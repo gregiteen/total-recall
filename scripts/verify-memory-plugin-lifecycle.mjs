@@ -15,8 +15,15 @@ const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-native-memory-'));
 const cwd = path.join(fixture, 'repository');
 const agentDir = path.join(fixture, 'agent');
 const brainDir = path.join(agentDir, 'skills', 'total-recall');
+// This fixture must run offline, so it removes every embedding provider rather
+// than using a kill switch (R-37 bans disabling embeddings by environment).
+// With no Ollama endpoint and no provider keys, getEmbeddingWithProvenance
+// degrades to the labelled lexical fallback on its own — the same path
+// production takes when a provider is unavailable, which this script verifies.
 const env = { ...process.env, HOME: fixture, AGENT_DIR: agentDir, _TR_TEST_AGENT_DIR: agentDir,
-  TR_EMBEDDINGS_DISABLED: '1', TR_SECRETS_NO_KEYCHAIN: '1', TR_ENV_FILE: '/nonexistent/tr-test.env' };
+  TR_OLLAMA_URL: '', TR_OLLAMA_EMBED_MODEL: '',
+  OPENROUTER_API_KEY: '', GOOGLE_API_KEY: '', OPENAI_API_KEY: '',
+  TR_SECRETS_NO_KEYCHAIN: '1', TR_ENV_FILE: '/nonexistent/tr-test.env' };
 const cli = process.argv[3] ? path.resolve(process.argv[3]) : path.join(root, 'bin', 'total-recall-memory.mjs');
 const results = [];
 async function command(args, expected = 0, commandEnv = env, commandCwd = cwd) {

@@ -22,7 +22,10 @@ it('keeps local CLI and installed help usable when Auth is locked', () => {
     TR_SECRETS_NO_KEYCHAIN: '1',
     TR_SECRETS_NO_HOST_CARRIER: '1',
     TR_ENV_FILE: path.join(root, 'missing-carrier.env'),
-    TR_EMBEDDINGS_DISABLED: '1',
+    // R-37: no embedding kill switch. Offline is enforced by removing every
+    // provider instead, so no network call can be made from this spec.
+    TR_OLLAMA_URL: '', TR_OLLAMA_EMBED_MODEL: '',
+    OPENROUTER_API_KEY: '', GOOGLE_API_KEY: '', OPENAI_API_KEY: '',
   };
   const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: root, env, encoding: 'utf8', timeout: 12_000 });
   try {

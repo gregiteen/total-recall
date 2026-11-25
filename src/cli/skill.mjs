@@ -367,7 +367,7 @@ export default async function skillCli(args) {
         console.warn(`⚠️  Installed but registry update/sync skipped: ${regErr.message}`);
       }
       const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-      await autoCompileSurfaces({ layer, semantic: false, force: true });
+      await autoCompileSurfaces({ layer, force: true });
     } catch (err) {
       console.error('❌ Loading skill failed:', err.message);
       process.exit(1);
@@ -441,7 +441,7 @@ export default async function skillCli(args) {
 
     // Hot-recompile shims to strip the removed rules
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    await autoCompileSurfaces({ layer, semantic: false, force: true });
+    await autoCompileSurfaces({ layer, force: true });
   }
 
   else if (command === 'create' || command === 'new') {

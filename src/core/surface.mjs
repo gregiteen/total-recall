@@ -783,7 +783,16 @@ function globalVaultFor(vaultDir) {
   return path.resolve(globalVault) === path.resolve(vaultDir) ? null : globalVault;
 }
 
-export async function compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force = false, semantic = true }) {
+export async function compileSurface({
+  vaultDir, skillsDir, derivedDir, instructionsFile, force = false, semantic = true,
+  // Dependency-injection seams for tests and offline hosts. Production callers
+  // omit these and get the real, provider-backed builders. R-37: `semantic` is
+  // never derived from the environment, and no seam may be used to express
+  // "embeddings are banned" — it exists so a test can supply a deterministic
+  // builder instead of reaching a network provider.
+  buildEmbeddings = null,
+  buildCliIndex = null,
+} = {}) {
   if (isSurfaceCodeStale()) {
     logger.warn('surface', 'Surface compile skipped: this process runs an outdated copy of surface.mjs. Restart it (server/daemon) so instruction files are built with the current code.');
     return { nodesProcessed: 0, skillsInjected: 0, semanticIndexed: 0, semanticUnavailable: false, skipped: true, reason: 'stale-surface-code' };
@@ -877,14 +886,14 @@ export async function compileSurface({ vaultDir, skillsDir, derivedDir, instruct
   // Awaiting is cheap in steady state: buildEmbeddingsIndex skips nodes whose
   // content hash is unchanged, so only genuinely new or edited nodes cost a call.
   semanticResult = { indexed: 0, skipped: nodes.length, unavailable: true };
-  if (!semantic || process.env.TR_EMBEDDINGS_DISABLED === '1') {
-    logger.info('surface', 'Semantic embeddings explicitly disabled; local indexes updated.', { derivedDir });
+  if (!semantic) {
+    logger.info('surface', 'Semantic embeddings not requested for this compile; local indexes updated.', { derivedDir });
   } else try {
-    const { buildEmbeddingsIndex } = await import('./embeddings.mjs');
+    const build = buildEmbeddings || (await import('./embeddings.mjs')).buildEmbeddingsIndex;
     // Forward `force`: the builder is content-hash incremental and skips a node
     // whose text is unchanged, so without this `compile --force` rebuilt nothing
     // and rows kept an outdated model label.
-    const built = await buildEmbeddingsIndex(nodes, derivedDir, { force });
+    const built = await build(nodes, derivedDir, { force });
     semanticResult = {
       indexed: built.built,
       skipped: built.skipped,
@@ -913,14 +922,14 @@ export async function compileSurface({ vaultDir, skillsDir, derivedDir, instruct
   // 3. The CLI semantic index, only when this brain's plugin catalog changed.
   let cliIndexResult = { built: 0, skipped: 0, failed: 0 };
   if (!cliCurrent) try {
-    const { buildCliSemanticIndex } = await import('./cli-semantic-index.mjs');
+    const buildCli = buildCliIndex || (await import('./cli-semantic-index.mjs')).buildCliSemanticIndex;
     const projectRoot = skillsDir ? path.dirname(path.dirname(skillsDir)) : process.cwd();
-    cliIndexResult = await buildCliSemanticIndex({
+    cliIndexResult = await buildCli({
       derivedDir,
       skillsDir,
       projectRoot,
       force,
-      semantic: semantic && process.env.TR_EMBEDDINGS_DISABLED !== '1',
+      semantic,
     });
     if (cliIndexResult.built > 0) {
       logger.info('surface', `CLI semantic index: ${cliIndexResult.built} indexed, ${cliIndexResult.skipped} skipped.`, { derivedDir });

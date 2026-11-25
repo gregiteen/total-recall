@@ -358,10 +358,11 @@ export function isGitSource(source) {
 export async function recompileAfterPluginMutation(projectRoot = process.cwd(), isGlobal = false, dependencies = {}) {
   try {
     const { compileSurface } = dependencies.compileSurface ? dependencies : await import('./surface.mjs');
+    const compileOptions = dependencies.compileOptions || {};
     // Only this layer's catalog changes. Entry files are static and rules and commands are
     // read on demand at preflight, so a shared plugin change compiles no other repository
     // (ON-DEMAND-CONTEXT-01; one install used to rebuild all registered brains).
-    await compileLayer(compileSurface, projectRoot, isGlobal);
+    await compileLayer(compileSurface, projectRoot, isGlobal, compileOptions);
     // A shared change made from the dashboard's global brain has no repository to refresh.
     if (isGlobal && projectRoot) {
       // The repository the command ran in refreshes its own catalog now, so its plugin library
@@ -370,7 +371,7 @@ export async function recompileAfterPluginMutation(projectRoot = process.cwd(), 
       const agentDir = path.dirname(path.dirname(path.dirname(globalPluginsDir())));
       const projectBrain = path.dirname(projectPluginsDir(projectRoot));
       if (path.resolve(projectRoot, '.agent') !== path.resolve(agentDir) && fs.existsSync(projectBrain)) {
-        await compileLayer(compileSurface, projectRoot, false);
+        await compileLayer(compileSurface, projectRoot, false, compileOptions);
       }
     }
     return { ok: true, inventoryUpdated: true };
@@ -383,7 +384,7 @@ export async function recompileAfterPluginMutation(projectRoot = process.cwd(), 
   }
 }
 
-async function compileLayer(compileSurface, projectRoot, isGlobal) {
+async function compileLayer(compileSurface, projectRoot, isGlobal, compileOptions = {}) {
     // Match the actual destination chosen by install/remove, not an ambient brain override.
     const pluginsDir = isGlobal ? globalPluginsDir() : projectPluginsDir(projectRoot);
     const brainDir = path.dirname(pluginsDir);
@@ -401,7 +402,14 @@ async function compileLayer(compileSurface, projectRoot, isGlobal) {
     // where no harness looks, while compilation still reported success.
     const surfaceDir = isGlobal ? agentDir : projectRoot;
     const instructionsFile = path.join(surfaceDir, 'INSTRUCTIONS.md');
-    const result = await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force: true, semantic: false });
+    // R-37: a plugin install must never switch semantic embeddings off. It used
+    // to pass `semantic: false`, which skipped the vector build entirely and made
+    // the catalog refresh look like a deliberate embeddings outage. The builder
+    // is content-hash incremental, so a cheap catalog-only compile still only
+    // embeds genuinely new or edited nodes; when no provider answers, it degrades
+    // to the labelled lexical fallback on its own. `compileOptions` carries a
+    // test-only builder seam — never a way to switch embeddings off.
+    const result = await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force: true, ...compileOptions });
     if (result.skipped && result.reason === 'stale-surface-code') throw new Error('Instruction compiler is stale; restart the host or run total-recall compile');
 }
 
@@ -627,7 +635,7 @@ export async function installPlugin(source, options = {}) {
   }
 
   // A batch of installs (automatic updates) compiles once after the batch instead.
-  const compilation = options.recompile === false ? { skipped: true } : await recompileAfterPluginMutation(projectRoot, isGlobal);
+  const compilation = options.recompile === false ? { skipped: true } : await recompileAfterPluginMutation(projectRoot, isGlobal, options.compileDependencies || {});
   return {
     plugin: { id: manifest.id, name: manifest.name, version: manifest.version, dir: dest, scope },
     source: sourceRecord,

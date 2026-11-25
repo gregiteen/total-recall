@@ -50,7 +50,7 @@ export default async function init(args = []) {
     // This function knows the layer as a boolean, not a `layer` variable, and
     // already passes projectRoot below. Use the same source of truth.
     instructionsFile: path.join(project ? process.cwd() : agentDir, 'INSTRUCTIONS.md'),
-    projectRoot: project ? process.cwd() : path.dirname(agentDir), semantic: false,
+    projectRoot: project ? process.cwd() : path.dirname(agentDir),
   });
   console.log(`Initialized ${project ? 'project' : 'global'} memory: ${brainDir} (${stats.nodesProcessed} nodes)`);
 }

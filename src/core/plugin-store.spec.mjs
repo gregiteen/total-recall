@@ -1,9 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
+
+// R-37: a plugin install compiles with embeddings ON, so no spec may allow that
+// compile to call a network provider. These seams return deterministic offline
+// builders; the lexical fallback and provider-degradation paths are covered by
+// their own specs. This is dependency injection, never a kill switch.
+vi.mock('./embeddings.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildEmbeddingsIndex: vi.fn(async (nodes, derivedDir) => ({ built: 0, skipped: nodes.length, failed: 0, derivedDir })),
+}));
+vi.mock('./cli-semantic-index.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildCliSemanticIndex: vi.fn(async () => ({ total: 0, built: 0, skipped: 0, failed: 0 })),
+}));
+
 import {
   installPlugin,
   uninstallPlugin,

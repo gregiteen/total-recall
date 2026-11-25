@@ -39,7 +39,7 @@ export async function installPlugin(args = []) {
     }
     const { autoCompileSurfaces } = await import('../../core/auto-compile.mjs');
     // The plugin landed in the shared folder, so the global layer is the one to compile.
-    if (!await autoCompileSurfaces({ layer: 'global', semantic: false, force: true })) process.exitCode = 1;
+    if (!await autoCompileSurfaces({ layer: 'global', force: true })) process.exitCode = 1;
   } catch (err) {
     console.error(`❌ ${err.message}`);
     process.exit(1);

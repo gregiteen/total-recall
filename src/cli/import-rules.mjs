@@ -80,7 +80,7 @@ export async function run(argv = []) {
 
   if (result.imported.length > 0) {
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    await autoCompileSurfaces({ layer, semantic: false, force: true });
+    await autoCompileSurfaces({ layer, force: true });
   }
 }
 

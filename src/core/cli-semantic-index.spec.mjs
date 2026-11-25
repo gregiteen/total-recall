@@ -112,25 +112,25 @@ describe('CLI Semantic Index', () => {
     expect(topResult.score).toBeGreaterThan(0.3);
   });
 
-  it('gracefully falls back to keyword matching when embeddings are unavailable', async () => {
-    const originalDisabled = process.env.TR_EMBEDDINGS_DISABLED;
-    process.env.TR_EMBEDDINGS_DISABLED = '1';
-
-    try {
-      const results = await queryCliSemanticIndex('daemon worker status', {
-        derivedDir: tempDir,
-        limit: 5
-      });
-      expect(results.length).toBeGreaterThan(0);
-      const daemonResult = results.find(r => r.name === 'daemon');
-      expect(daemonResult).toBeDefined();
-    } finally {
-      if (originalDisabled === undefined) {
-        delete process.env.TR_EMBEDDINGS_DISABLED;
-      } else {
-        process.env.TR_EMBEDDINGS_DISABLED = originalDisabled;
-      }
-    }
+  it('gracefully falls back to keyword matching when the embedding provider is unavailable', async () => {
+    // R-37: no environment kill switch exists. Provider outage is simulated by
+    // injecting an `embed` that throws on the query, exactly how a failed
+    // provider surfaces. Build a real index first so the query has vectors to
+    // fall back from.
+    const snapshot = harvestAllCliVerbs({ projectRoot: process.cwd() });
+    await buildCliSemanticIndex({ derivedDir: tempDir, projectRoot: process.cwd(), force: true, harvest: () => snapshot });
+    const failingEmbed = vi.fn(async () => { throw new Error('no embedding provider available'); });
+    const results = await queryCliSemanticIndex('daemon worker status', {
+      derivedDir: tempDir,
+      limit: 5,
+      embed: failingEmbed,
+    });
+    expect(failingEmbed).toHaveBeenCalled();
+    expect(results.length).toBeGreaterThan(0);
+    const daemonResult = results.find(r => r.name === 'daemon');
+    expect(daemonResult).toBeDefined();
+    // The fallback is labelled: lexical scoring, no vector score.
+    expect(daemonResult.vectorScore).toBeNull();
   });
 
   it('uses current command metadata and skips query embedding for a lexical-only index', async () => {

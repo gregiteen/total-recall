@@ -1,7 +1,20 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// R-37: a plugin install compiles with embeddings ON. This spec asserts
+// connection state, not embeddings, so it injects deterministic offline
+// builders instead of letting the compile reach a network provider.
+vi.mock('./embeddings.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildEmbeddingsIndex: vi.fn(async (nodes, derivedDir) => ({ built: 0, skipped: nodes.length, failed: 0, derivedDir })),
+}));
+vi.mock('./cli-semantic-index.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildCliSemanticIndex: vi.fn(async () => ({ total: 0, built: 0, skipped: 0, failed: 0 })),
+}));
+
 import { installPlugin } from './plugin-store.mjs';
 import { getPlugin as discoverPlugin } from './plugin-loader.mjs';
 import { setPluginActive } from './plugin-activation.mjs';

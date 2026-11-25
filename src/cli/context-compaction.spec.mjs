@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 vi.mock('./agent-dir.mjs', () => ({
   parseLayerFlag: args => ({ layer: 'project', remainingArgs: args }),
   getBothBrains: () => ({ project: { brainDir: '/fixture/brain' } }),
@@ -19,7 +19,8 @@ import context, { CAPSULE_LIMIT } from './context.mjs';
 import { estimateTokens } from '../core/context-policy.mjs';
 
 const originalExitCode = process.exitCode;
-beforeAll(() => { process.env.TR_EMBEDDINGS_DISABLED = '1'; });
+// R-37: no embedding kill switch. The spec mocks cli-semantic-index.mjs above,
+// so no provider is ever reached without an environment override.
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; });
 const run = async (...args) => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});

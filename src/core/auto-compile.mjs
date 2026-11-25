@@ -10,12 +10,18 @@ import { compileRegisteredProjects } from '../cli/rebuild.mjs';
  *
  * @param {Object} options
  * @param {'global'|'project'|'auto'} [options.layer='auto']
- * @param {boolean} [options.semantic=false] - Whether to generate vector embeddings
+ * @param {boolean} [options.semantic=true] - Whether to generate vector embeddings
  * @param {boolean} [options.force=true] - Force recompilation
  * @param {boolean} [options.silent=false] - Suppress console output
  * @returns {Promise<boolean>}
+ *
+ * R-37: `semantic` defaults to true and must never be used as an environment
+ * kill switch. Every command that mutates memory, rules, plugins or skills
+ * recompiles through here, so defaulting to false silently starved the vector
+ * index on the exact writes that changed it. When no embedding provider is
+ * available the build degrades to the labelled lexical fallback on its own.
  */
-export async function autoCompileSurfaces({ layer = 'auto', semantic = false, force = true, silent = false } = {}) {
+export async function autoCompileSurfaces({ layer = 'auto', semantic = true, force = true, silent = false } = {}) {
   try {
     const resolvedAgentDir = resolveAgentDir(layer);
     const resolvedBrainDir = resolveBrainDir(layer);

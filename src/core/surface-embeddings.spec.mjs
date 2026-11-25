@@ -35,14 +35,23 @@ describe('compileSurface embedding build', () => {
 
   it('awaits the build instead of detaching it', () => {
     // Detached, the CLI process exits first and nothing is ever written.
-    expect(src()).toMatch(/await buildEmbeddingsIndex\(nodes, derivedDir, \{ force \}\)/);
+    // The builder is selected once (real module or an injected test seam) and
+    // must still be awaited with `force` forwarded.
+    expect(src()).toMatch(/const built = await build\(nodes, derivedDir, \{ force \}\)/);
   });
 
   it('forwards force so an explicit rebuild actually rebuilds', () => {
     // The builder is content-hash incremental: it skips a node whose text is
     // unchanged. Dropping `force` here meant `compile --force` reported success
     // while rebuilding nothing, leaving rows on an outdated model label.
-    expect(src()).toMatch(/buildEmbeddingsIndex\(nodes, derivedDir, \{ force \}\)/);
+    expect(src()).toMatch(/build\(nodes, derivedDir, \{ force \}\)/);
+  });
+
+  it('still defaults to the real embeddings builder when no seam is injected', () => {
+    // R-37: the injection seam is for tests/offline hosts, never a way to turn
+    // embeddings off. Without an injected builder, compileSurface must resolve
+    // the real module.
+    expect(src()).toMatch(/const build = buildEmbeddings \|\| \(await import\('\.\/embeddings\.mjs'\)\)\.buildEmbeddingsIndex/);
   });
 
   it('does not swallow embedding errors', () => {

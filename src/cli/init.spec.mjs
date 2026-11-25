@@ -202,7 +202,7 @@ describe('compatibility initialization explicit root isolation', () => {
             TR_SECRETS_BRAIN: path.join(selected, 'skills', 'total-recall'),
             TR_ENV_FILE: path.join(fixture, 'missing.env'), TR_SECRETS_PASSWORD: '', TR_MASTER_PASSWORD: '',
             OPENROUTER_API_KEY: '', OPENAI_API_KEY: '', GOOGLE_API_KEY: '', ANTHROPIC_API_KEY: '',
-            TR_EMBEDDINGS_DISABLED: '1', DISABLE_DAEMON: 'true' },
+            TR_OLLAMA_URL: '', TR_OLLAMA_EMBED_MODEL: '', DISABLE_DAEMON: 'true' },
         });
         expect(fs.existsSync(path.join(selected, 'skills', 'total-recall', 'config', 'brain.json'))).toBe(true);
         expect(fs.existsSync(path.join(home, '.agent'))).toBe(false);

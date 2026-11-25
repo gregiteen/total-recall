@@ -24,7 +24,7 @@ export async function removePlugin(args = []) {
       return;
     }
     const { autoCompileSurfaces } = await import('../../core/auto-compile.mjs');
-    if (!await autoCompileSurfaces({ layer: result.scope === 'global' ? 'global' : 'project', semantic: false, force: true })) process.exitCode = 1;
+    if (!await autoCompileSurfaces({ layer: result.scope === 'global' ? 'global' : 'project', force: true })) process.exitCode = 1;
   } catch (err) {
     console.error(`❌ ${err.message}`);
     process.exit(1);

@@ -45,7 +45,7 @@ async function triggerMutation(_node, vaultDir = VAULT_DIR) {
   const previous = maintenanceByVault.get(vaultDir) || Promise.resolve();
   const job = previous.catch(() => {}).then(() => compileSurface({
     vaultDir, skillsDir: paths.skillsDir, derivedDir: paths.derivedDir,
-    instructionsFile: paths.instructionsFile, semantic: false,
+    instructionsFile: paths.instructionsFile,
   }));
   maintenanceByVault.set(vaultDir, job);
   try { await job; }

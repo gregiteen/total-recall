@@ -430,13 +430,24 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), skillsDir = nu
 }
 
 /**
- * Load existing cli-semantic-index.json from candidate directories.
+ * Load an existing cli-semantic-index.json.
+ *
+ * An explicit `derivedDir` is authoritative: if it holds no index, this returns
+ * null rather than borrowing another brain's index from the process working
+ * directory or the home brain. That fallback made a build or query for one brain
+ * silently reuse unrelated vectors, so a fresh directory appeared to have a
+ * populated (and stale) index. The fallback survives only for the no-argument
+ * call, where the caller genuinely has no candidate directory.
  */
 export function loadCliSemanticIndex(derivedDir = null) {
   const candidateDirs = [];
-  if (derivedDir) candidateDirs.push(derivedDir);
-  candidateDirs.push(path.join(process.cwd(), '.agent', 'skills', 'total-recall', 'memory-derived'));
-  candidateDirs.push(path.join(os.homedir(), '.agent', 'skills', 'total-recall', 'memory-derived'));
+  if (derivedDir) {
+    // Explicit directory: never fall back to an ambient brain.
+    candidateDirs.push(derivedDir);
+  } else {
+    candidateDirs.push(path.join(process.cwd(), '.agent', 'skills', 'total-recall', 'memory-derived'));
+    candidateDirs.push(path.join(os.homedir(), '.agent', 'skills', 'total-recall', 'memory-derived'));
+  }
 
   for (const dir of candidateDirs) {
     const filePath = path.join(dir, 'cli-semantic-index.json');
@@ -469,8 +480,14 @@ export async function buildCliSemanticIndex({
   }
 
   const harvested = harvest({ projectRoot, skillsDir });
-  const allowSemantic = semantic && process.env.TR_EMBEDDINGS_DISABLED !== '1';
-  const existing = (force && allowSemantic) ? null : loadCliSemanticIndex(derivedDir);
+  const allowSemantic = Boolean(semantic);
+  // The index is content-hash incremental per verb, so this function does not
+  // need `force`: every changed verb already re-embeds, and reusing an unchanged
+  // verb is always correct. `force` used to discard the prior index and re-embed
+  // all ~386 verbs, so every plugin install (which compiles with force:true)
+  // paid a full re-embed for a one-verb catalog change. The option is accepted
+  // for call-site compatibility but no longer discards the index.
+  const existing = loadCliSemanticIndex(derivedDir);
   const existingMap = new Map();
 
   if (existing?.verbs && Array.isArray(existing.verbs)) {
@@ -492,7 +509,7 @@ export async function buildCliSemanticIndex({
     const batch = harvested.slice(i, i + BATCH_SIZE);
     await Promise.all(batch.map(async (verb) => {
       const prior = existingMap.get(verb.id);
-      if (prior && prior.hash === verb.hash && (!force || !allowSemantic)) {
+      if (prior && prior.hash === verb.hash) {
         processedVerbs.push({
           ...verb,
           embedding: prior.embedding
@@ -609,18 +626,25 @@ export async function queryCliSemanticIndex(query, {
   // Tokenize query terms
   const terms = cleanQuery.match(/[\p{L}\p{N}_-]+/gu) || [];
 
-  // Generate query vector if available
+  // Generate query vector if available. There is no kill switch: when a vector
+  // is absent the index is lexical-only by construction, and when the provider
+  // fails the reason is logged and retrieval falls back to the labelled lexical
+  // score below rather than silently returning nothing.
   let queryVec = null;
   const vectorAvailable = verbs.some(verb => Array.isArray(verb.embedding) && verb.embedding.length === 768);
-  if (vectorAvailable && process.env.TR_EMBEDDINGS_DISABLED !== '1') {
+  if (vectorAvailable) {
     try {
       queryVec = queryEmbedding === undefined ? await embed(cleanQuery) : queryEmbedding;
       if (!Array.isArray(queryVec) || queryVec.length !== 768) {
         queryVec = null;
+        logger.debug('cli-index', 'Query embedding unavailable; using lexical fallback');
       }
-    } catch {
+    } catch (err) {
       queryVec = null;
+      logger.debug('cli-index', `Query embedding unavailable; using lexical fallback: ${err.message}`);
     }
+  } else {
+    logger.debug('cli-index', 'No verb embeddings in the index; using lexical fallback');
   }
 
   const scored = [];

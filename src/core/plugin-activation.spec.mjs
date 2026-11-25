@@ -1,7 +1,20 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// R-37: activation recompiles with embeddings ON. This spec asserts the
+// activation lifecycle, not embeddings, so it injects deterministic offline
+// builders rather than reaching a network provider. Dependency injection only.
+vi.mock('./embeddings.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildEmbeddingsIndex: vi.fn(async (nodes, derivedDir) => ({ built: 0, skipped: nodes.length, failed: 0, derivedDir })),
+}));
+vi.mock('./cli-semantic-index.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  buildCliSemanticIndex: vi.fn(async () => ({ total: 0, built: 0, skipped: 0, failed: 0 })),
+}));
+
 import { installPlugin } from './plugin-store.mjs';
 import { getPlugin as discoverPlugin } from './plugin-loader.mjs';
 import { setPluginActive, pluginActivation } from './plugin-activation.mjs';

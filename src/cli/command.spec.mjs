@@ -68,7 +68,11 @@ describe('plugin command generation', () => {
     fs.mkdirSync(brain, { recursive: true });
     fs.writeFileSync(path.join(brain, 'SKILL.md'), '# Test brain\n');
     const cli = path.resolve('bin/total-recall.mjs');
-    const env = { ...process.env, AGENT_DIR: path.join(root, '.agent'), TR_COMMAND_NO_COMPILE: '1' };
+    // R-37: no embedding kill switch. The install compiles with embeddings ON,
+    // so remove every provider to keep this spawned CLI strictly offline.
+    const env = { ...process.env, AGENT_DIR: path.join(root, '.agent'), TR_COMMAND_NO_COMPILE: '1',
+      TR_OLLAMA_URL: '', TR_OLLAMA_EMBED_MODEL: '',
+      OPENROUTER_API_KEY: '', GOOGLE_API_KEY: '', OPENAI_API_KEY: '' };
     const installed = spawnSync(process.execPath, [cli, 'plugin', 'install', plugin], { cwd: root, encoding: 'utf8', env });
     expect(installed.status, installed.stderr).toBe(0);
     expect(installed.stdout).toContain('Commands: total-recall sample-run');

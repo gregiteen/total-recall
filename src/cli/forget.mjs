@@ -79,7 +79,7 @@ async function forgetInBrain(args) {
       // This branch operates on the GLOBAL vault, so its surface is the global
       // one. `layer` is not in scope here and must not be invented.
       await compileSurface({ vaultDir: globalVaultDir, skillsDir: path.join(agentDir, 'skills'),
-        derivedDir: path.join(brainDir, 'memory-derived'), instructionsFile: path.join(resolveSurfaceDir('global'), 'INSTRUCTIONS.md'), semantic: false });
+        derivedDir: path.join(brainDir, 'memory-derived'), instructionsFile: path.join(resolveSurfaceDir('global'), 'INSTRUCTIONS.md') });
     }
     return;
   }
@@ -145,7 +145,7 @@ async function forgetInBrain(args) {
   // Recompile unless --no-compile
   if (!noCompile) {
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    const compiled = await autoCompileSurfaces({ layer, semantic: false, force: true });
+    const compiled = await autoCompileSurfaces({ layer, force: true });
     if (!compiled) {
       process.exitCode = 1;
     }
