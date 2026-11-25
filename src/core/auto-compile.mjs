@@ -36,7 +36,7 @@ export async function autoCompileSurfaces({ layer = 'auto', semantic = true, for
     const instructionsFile = path.join(resolveSurfaceDir(layer), 'INSTRUCTIONS.md');
 
     invalidate(vaultDir);
-    await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic, force });
+    await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic, force, rebuildVectors: false });
 
     // A global write compiles ONLY the global brain by default. Each project
     // surface is regenerated from (global + project) rules the next time that

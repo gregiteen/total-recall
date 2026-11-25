@@ -481,12 +481,6 @@ export async function buildCliSemanticIndex({
 
   const harvested = harvest({ projectRoot, skillsDir });
   const allowSemantic = Boolean(semantic);
-  // The index is content-hash incremental per verb, so this function does not
-  // need `force`: every changed verb already re-embeds, and reusing an unchanged
-  // verb is always correct. `force` used to discard the prior index and re-embed
-  // all ~386 verbs, so every plugin install (which compiles with force:true)
-  // paid a full re-embed for a one-verb catalog change. The option is accepted
-  // for call-site compatibility but no longer discards the index.
   const existing = loadCliSemanticIndex(derivedDir);
   const existingMap = new Map();
 
@@ -509,7 +503,7 @@ export async function buildCliSemanticIndex({
     const batch = harvested.slice(i, i + BATCH_SIZE);
     await Promise.all(batch.map(async (verb) => {
       const prior = existingMap.get(verb.id);
-      if (prior && prior.hash === verb.hash) {
+      if (prior && prior.hash === verb.hash && (!force || !allowSemantic)) {
         processedVerbs.push({
           ...verb,
           embedding: prior.embedding

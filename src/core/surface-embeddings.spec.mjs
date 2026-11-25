@@ -13,7 +13,8 @@ vi.mock('./throttled-fetch.mjs', () => ({ throttledFetch: vi.fn() }));
 
 import fs from 'fs';
 import path from 'path';
-import { getEmbeddingWithProvenance } from './embeddings.mjs';
+import os from 'os';
+import { getEmbeddingWithProvenance, buildEmbeddingsIndex, loadEmbeddingsIndex } from './embeddings.mjs';
 import { throttledFetch } from './throttled-fetch.mjs';
 
 /**
@@ -30,6 +31,20 @@ import { throttledFetch } from './throttled-fetch.mjs';
 
 const read = (p) => fs.readFileSync(path.join(process.cwd(), p), 'utf8');
 
+describe('a forced vector rebuild', () => {
+  it('keeps every old vector until its replacement exists, and drops removed nodes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-vectors-'));
+    const nodes = ['keep1', 'keep2', 'gone'].map(slug => ({ slug, title: slug, body: `Body of ${slug}` }));
+    throttledFetch.mockResolvedValue({ ok: true, text: async () => '', json: async () => ({ embedding: { values: new Array(768).fill(0.1) }, models: [{ name: 'models/gemini-embedding-2' }] }) });
+    expect((await buildEmbeddingsIndex(nodes, dir, { force: true })).built).toBe(3);
+    throttledFetch.mockReset();
+    throttledFetch.mockRejectedValue(new Error('provider down'));
+    expect(await buildEmbeddingsIndex(nodes.slice(0, 2), dir, { force: true })).toMatchObject({ built: 0, failed: 2 });
+    expect(Object.keys(loadEmbeddingsIndex(dir)).sort()).toEqual(['keep1', 'keep2']);
+    throttledFetch.mockReset();
+  });
+});
+
 describe('compileSurface embedding build', () => {
   const src = () => read('src/core/surface.mjs');
 
@@ -37,14 +52,20 @@ describe('compileSurface embedding build', () => {
     // Detached, the CLI process exits first and nothing is ever written.
     // The builder is selected once (real module or an injected test seam) and
     // must still be awaited with `force` forwarded.
-    expect(src()).toMatch(/const built = await build\(nodes, derivedDir, \{ force \}\)/);
+    expect(src()).toMatch(/const built = await build\(nodes, derivedDir, \{ force: rebuildVectors \}\)/);
   });
 
   it('forwards force so an explicit rebuild actually rebuilds', () => {
     // The builder is content-hash incremental: it skips a node whose text is
     // unchanged. Dropping `force` here meant `compile --force` reported success
     // while rebuilding nothing, leaving rows on an outdated model label.
-    expect(src()).toMatch(/build\(nodes, derivedDir, \{ force \}\)/);
+    expect(src()).toMatch(/rebuildVectors = force,/);
+  });
+
+  it('a save or plugin change never rebuilds unchanged vectors', () => {
+    // Both compile with force so the surfaces refresh; vectors stay incremental by content.
+    expect(read('src/core/auto-compile.mjs')).toMatch(/semantic, force, rebuildVectors: false/);
+    expect(read('src/core/plugin-store.mjs')).toMatch(/force: true, rebuildVectors: false/);
   });
 
   it('still defaults to the real embeddings builder when no seam is injected', () => {

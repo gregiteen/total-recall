@@ -457,12 +457,9 @@ export async function buildEmbeddingsIndex(nodes, derivedDir, opts = {}) {
   const { model = DEFAULT_EMBED_MODEL, force = false, onProgress } = opts;
   const db = getDb(derivedDir);
 
-  if (force) {
-    if (hasVss(db)) db.exec('DELETE FROM vss_vault_embeddings;');
-    db.exec('DELETE FROM vault_embeddings;');
-  }
-
-  const existing = force ? {} : loadEmbeddingsIndex(derivedDir);
+  // A forced rebuild replaces each vector as its new one arrives. Deleting them first
+  // left an empty index whenever the provider was down.
+  const existing = loadEmbeddingsIndex(derivedDir);
   
   // Clean up stale
   const activeSlugs = new Set(nodes.map(n => n.slug));

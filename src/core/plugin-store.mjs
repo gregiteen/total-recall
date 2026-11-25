@@ -409,7 +409,7 @@ async function compileLayer(compileSurface, projectRoot, isGlobal, compileOption
     // embeds genuinely new or edited nodes; when no provider answers, it degrades
     // to the labelled lexical fallback on its own. `compileOptions` carries a
     // test-only builder seam — never a way to switch embeddings off.
-    const result = await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force: true, ...compileOptions });
+    const result = await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force: true, rebuildVectors: false, ...compileOptions });
     if (result.skipped && result.reason === 'stale-surface-code') throw new Error('Instruction compiler is stale; restart the host or run total-recall compile');
 }
 

@@ -785,6 +785,8 @@ function globalVaultFor(vaultDir) {
 
 export async function compileSurface({
   vaultDir, skillsDir, derivedDir, instructionsFile, force = false, semantic = true,
+  // Re-embed unchanged text too. Surfaces are often forced; vectors are incremental by content.
+  rebuildVectors = force,
   // Dependency-injection seams for tests and offline hosts. Production callers
   // omit these and get the real, provider-backed builders. R-37: `semantic` is
   // never derived from the environment, and no seam may be used to express
@@ -893,7 +895,7 @@ export async function compileSurface({
     // Forward `force`: the builder is content-hash incremental and skips a node
     // whose text is unchanged, so without this `compile --force` rebuilt nothing
     // and rows kept an outdated model label.
-    const built = await build(nodes, derivedDir, { force });
+    const built = await build(nodes, derivedDir, { force: rebuildVectors });
     semanticResult = {
       indexed: built.built,
       skipped: built.skipped,
@@ -928,7 +930,7 @@ export async function compileSurface({
       derivedDir,
       skillsDir,
       projectRoot,
-      force,
+      force: rebuildVectors,
       semantic,
     });
     if (cliIndexResult.built > 0) {
