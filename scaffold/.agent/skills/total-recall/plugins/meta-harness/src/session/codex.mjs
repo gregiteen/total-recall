@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { readJsonValue } from './result.mjs';
 
 const controls = ['reply', 'interrupt', 'answer', 'fork', 'goal', 'limits', 'schema', 'review'];
 const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
@@ -115,8 +116,12 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       }
       let structured = null;
       if (options.resultSchema !== undefined) {
-        try { structured = JSON.parse(response()); }
-        catch { settle({ error: 'Codex returned invalid JSON for the result schema.', failureKind: 'schema' }); return; }
+        // Share the reply reader with run.mjs, so one fenced JSON block is
+        // accepted. An unreadable reply is a schema failure the caller may
+        // correct once, exactly as before.
+        const read = readJsonValue(response());
+        if (read.errors.length) { settle({ error: 'Codex returned invalid JSON for the result schema.', failureKind: 'schema' }); return; }
+        structured = read.value;
       }
       settle({ ok: true, structured });
     });

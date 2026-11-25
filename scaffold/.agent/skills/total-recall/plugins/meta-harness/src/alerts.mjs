@@ -1,9 +1,85 @@
 /** Operator alerts go through the alerts plugin. A failed send is reported as failed. */
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { readReceipts, activeQuotaWalls } from './learner.mjs';
 import { readSessionUsageAnalytics } from './telemetry.mjs';
+import { configDir } from './paths.mjs';
 
 const SEVERITY = { info: 'info', warning: 'high', high: 'high', critical: 'critical' };
+
+function velocityAlertEventId(now = Date.now()) {
+  return `meta-harness-runaway-${Math.floor(now / (15 * 60_000))}`;
+}
+
+export async function priorityCacheProjects({ add, remove } = {}, store) {
+  if (!store) {
+    const { PluginStateStore } = await import('./ssss-store.mjs');
+    store = new PluginStateStore(path.join(configDir(), 'priority-cache.json'), 'meta-harness');
+  }
+  const state = store.read({ roots: [] });
+  if (!Array.isArray(state?.roots) || !state.roots.every(root => typeof root === 'string' && path.isAbsolute(root) && root !== path.parse(root).root)) {
+    throw new Error('Invalid Metaharness priority cache configuration.');
+  }
+  let roots = state.roots;
+  if (add !== undefined || remove !== undefined) {
+    if (process.env.TR_META_HARNESS_RUN) throw new Error('Only the operator may change cache priority.');
+    if (add !== undefined && remove !== undefined) throw new Error('Select either --add or --remove.');
+    const candidate = add ?? remove;
+    if (!path.isAbsolute(candidate)) throw new Error('Specify an absolute project checkout path.');
+    const root = add === undefined ? path.resolve(candidate) : fs.realpathSync(candidate);
+    if (add !== undefined && !fs.existsSync(path.join(root, '.git'))) throw new Error('Priority cache requires a Git checkout root.');
+    roots = add === undefined ? roots.filter(entry => entry !== root) : [...new Set([...roots, root])];
+    if (roots.length !== state.roots.length) store.write({ ...state, roots });
+  }
+  return { ok: true, roots };
+}
+
+const usageTotal = usage => (Number(usage?.inputTokens) || 0) + (Number(usage?.outputTokens) || 0);
+
+/**
+ * Metaharness job records are the authoritative list of background work on this machine. Each job
+ * reports its start times, harness session IDs, whether it is internal reasoning, and the largest usage
+ * snapshot it reported in the window (Codex snapshots are cumulative; internal jobs are single-turn).
+ */
+export function readMetaharnessJobs({ now = Date.now(), windowMs = 3600_000, dir = path.join(configDir(), 'jobs') } = {}) {
+  const since = now - windowMs;
+  let names;
+  try { names = fs.readdirSync(dir); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const jobs = [];
+  for (const name of names) {
+    if (!name.endsWith('.events.jsonl')) continue;
+    const file = path.join(dir, name);
+    try { if (fs.statSync(file).mtimeMs < since) continue; } catch { continue; }
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const id = name.slice(0, -'.events.jsonl'.length);
+    const starts = [], sessionIds = new Set();
+    let tokens1h = 0;
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      const at = Date.parse(event.t);
+      if (event.kind === 'start' && Number.isFinite(at)) starts.push(at);
+      for (const key of ['sessionId', 'session', 'rootSessionId']) {
+        if (typeof event[key] === 'string' && event[key]) sessionIds.add(event[key]);
+      }
+      const usage = event.kind === 'usage' ? event : event.kind === 'finish' ? event.usage : null;
+      if (usage && at >= since && at <= now) tokens1h = Math.max(tokens1h, usageTotal(usage));
+    }
+    let request = null;
+    try { request = JSON.parse(fs.readFileSync(path.join(dir, `${id}.session.json`), 'utf8')).request; } catch { /* a job without a saved request */ }
+    jobs.push({ id, internal: request?.internalReasoning === true, starts, sessionIds: [...sessionIds], tokens1h });
+  }
+  return jobs;
+}
+
+export function readBreakerUsage({ now = Date.now(), jobsDir, claudeHome, codexHome } = {}) {
+  const jobs = readMetaharnessJobs({ now, ...(jobsDir ? { dir: jobsDir } : {}) });
+  const backgroundSessionIds = new Set(jobs.flatMap(job => job.sessionIds));
+  return { ...readSessionUsageAnalytics({ now, claudeHome, codexHome, windowMs: 3600_000, rollingHour: true, backgroundSessionIds }), jobs };
+}
 
 export const DEFAULT_BREAKER_LIMITS = Object.freeze({
   maxInternalRunsPer15m: 15,
@@ -23,25 +99,41 @@ export async function notifyAlert({ title = 'Metaharness', message = '', severit
   }
 }
 
-// The breakers read only the 15-minute and 1-hour windows, so older sessions are never parsed.
-export function evaluateRunawayBreakers({ analytics = readSessionUsageAnalytics({ windowMs: 3600_000 }), limits = DEFAULT_BREAKER_LIMITS } = {}) {
-  const internal15m = (analytics?.codex?.m15?.internalSessions || 0) + (analytics?.claude?.m15?.internalSessions || 0);
-  const total15m = (analytics?.codex?.m15?.sessions || 0) + (analytics?.claude?.m15?.sessions || 0);
-  const tokens1h = (analytics?.codex?.h1?.totalTokens || 0) + (analytics?.claude?.h1?.totalTokens || 0);
+/**
+ * The breakers limit background work only: Metaharness jobs, marker-tagged internal sessions and their
+ * subagents. The operator's interactive sessions are reported in the metrics and never trip a limit.
+ * They read only the 15-minute and 1-hour windows, so older sessions are never parsed.
+ */
+export function evaluateRunawayBreakers({ analytics = readBreakerUsage(), limits = DEFAULT_BREAKER_LIMITS } = {}) {
+  const now = Date.parse(analytics?.observedAt) || Date.now();
+  const in15m = at => Number.isFinite(at) && at >= now - 15 * 60_000 && at <= now;
+  const jobs = analytics?.jobs || [];
+  const sessions = analytics?.rolling?.sessions || [];
+  const jobSessions = new Set(jobs.flatMap(job => job.sessionIds));
+  const loggedSessions = new Set(sessions.map(session => session.id).filter(Boolean));
+  // Marker-tagged sessions that no job record names were started outside Metaharness; they still count.
+  const unlinkedInternal15m = sessions.filter(session => session.internal && !session.subagent && !jobSessions.has(session.id) && in15m(session.startedAt)).length;
+  const starts15m = job => job.starts.filter(in15m).length;
+  const internal15m = jobs.filter(job => job.internal).reduce((sum, job) => sum + starts15m(job), 0) + unlinkedInternal15m;
+  const background15m = jobs.reduce((sum, job) => sum + starts15m(job), 0) + unlinkedInternal15m;
+  // Ephemeral jobs (internal reasoning) leave no harness log, so their own reported usage counts instead.
+  const unloggedJobTokens1h = jobs.filter(job => !job.sessionIds.some(id => loggedSessions.has(id))).reduce((sum, job) => sum + job.tokens1h, 0);
+  const tokens1h = (analytics?.rolling?.backgroundTokens || 0) + unloggedJobTokens1h;
+  const interactiveTokens1h = analytics?.rolling?.interactiveTokens || 0;
   const reasons = [];
   if (internal15m > limits.maxInternalRunsPer15m) {
     reasons.push(`internal runs in 15m (${internal15m}) exceeded limit (${limits.maxInternalRunsPer15m})`);
   }
-  if (total15m > limits.maxDispatchesPer15m) {
-    reasons.push(`total sessions in 15m (${total15m}) exceeded limit (${limits.maxDispatchesPer15m})`);
+  if (background15m > limits.maxDispatchesPer15m) {
+    reasons.push(`background runs in 15m (${background15m}) exceeded limit (${limits.maxDispatchesPer15m})`);
   }
   if (tokens1h > limits.maxHourlyTokenBurn) {
-    reasons.push(`1h token burn (${tokens1h.toLocaleString()}) exceeded limit (${limits.maxHourlyTokenBurn.toLocaleString()})`);
+    reasons.push(`1h background token burn (${tokens1h.toLocaleString()}) exceeded limit (${limits.maxHourlyTokenBurn.toLocaleString()})`);
   }
   return {
     tripped: reasons.length > 0,
     reasons,
-    metrics: { internal15m, total15m, tokens1h },
+    metrics: { internal15m, background15m, tokens1h, unloggedJobTokens1h, interactiveTokens1h, jobs1h: jobs.length },
     limits,
   };
 }
@@ -52,14 +144,13 @@ export function evaluateRunawayBreakers({ analytics = readSessionUsageAnalytics(
  */
 export async function enforceVelocityCircuitBreaker({ kind = 'dispatch', analytics, limits, notify = notifyAlert } = {}) {
   if (process.env.TR_DISABLE_CIRCUIT_BREAKER === '1') return { ok: true, skipped: true };
-  const check = evaluateRunawayBreakers({ analytics, limits });
+  const check = evaluateRunawayBreakers({ analytics: analytics ?? await readBreakerUsage(), limits });
   if (!check.tripped) return { ok: true, ...check };
-  const bucket = Math.floor(Date.now() / (15 * 60_000));
   await notify({
     title: `Metaharness Circuit Breaker Tripped (${kind})`,
     message: `Blocked ${kind}: ${check.reasons.join('; ')}.`,
     severity: 'critical',
-    eventId: `meta-harness-breaker-${kind}-${bucket}`,
+    eventId: velocityAlertEventId(),
   });
   throw Object.assign(new Error(`Metaharness circuit breaker tripped: ${check.reasons.join('; ')}`), {
     code: 'CIRCUIT_BREAKER_TRIPPED',
@@ -82,14 +173,14 @@ export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false,
       severity: 'warning', eventId: `meta-harness-usage-${id}-${new Date().toISOString().slice(0, 10)}`,
     });
   }
-  const breaker = evaluateRunawayBreakers({ analytics });
+  const breaker = evaluateRunawayBreakers({ analytics: analytics ?? await readBreakerUsage() });
   if (breaker.tripped) {
-    const bucket = Math.floor(Date.now() / (15 * 60_000));
+    breaker.eventId = velocityAlertEventId();
     candidates.push({
       title: 'Metaharness: Runaway usage spike detected',
       message: breaker.reasons.join('; '),
       severity: 'critical',
-      eventId: `meta-harness-runaway-${bucket}`,
+      eventId: breaker.eventId,
     });
   }
   const sent = [];

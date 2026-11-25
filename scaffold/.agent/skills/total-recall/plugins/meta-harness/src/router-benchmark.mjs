@@ -39,9 +39,10 @@ export async function loadCapabilityRouter({ coreRoot } = {}) {
     if (!fs.existsSync(predictor) || !fs.existsSync(index) || !fs.existsSync(path.join(root, 'bin/total-recall.mjs'))) continue;
     const [actions, retrieval] = await Promise.all([import(pathToFileURL(predictor).href), import(pathToFileURL(index).href)]);
     const catalogModule = path.join(root, 'src/core/plugin-catalog.mjs');
-    return { shortlist: actions.shortlistActions, query: (intent, options) => retrieval.queryCliSemanticIndex(intent, { ...options, minScore: 0, actionableOnly: false }),
+    const query = (intent, options, actionableOnly) => retrieval.queryCliSemanticIndex(intent, { ...options, minScore: 0, actionableOnly });
+    return { shortlist: (intent, options) => query(intent, options, true), query: (intent, options) => query(intent, options, false),
       questions: actions.buildActionQuestions, harvest: retrieval.harvestAllCliVerbs,
-      source: { implementation: 'shortlistActions/queryCliSemanticIndex', hostVersion: pkg.version, root,
+      source: { implementation: 'queryCliSemanticIndex', hostVersion: pkg.version, root,
         predictorHash: hash(fs.readFileSync(predictor)), retrievalHash: hash(fs.readFileSync(index)),
         catalogHash: fs.existsSync(catalogModule) ? hash(fs.readFileSync(catalogModule)) : null } };
   }
@@ -126,7 +127,7 @@ export function checkThresholds(report, { minRecall, minMrr, maxP95Ms, baseline,
     if (limit !== undefined && (!Number.isFinite(value) || (lower ? value < limit : value > limit))) failures.push({ metric: name, actual: value, threshold: limit });
   }
   if (baseline) {
-    if (baseline.schemaVersion !== 1 || baseline.corpus?.hash !== report.corpus.hash || (!allowCatalogChange && baseline.catalog?.hash !== report.catalog.hash) || baseline.configuration?.k !== report.configuration.k || baseline.configuration?.repeats !== report.configuration.repeats || baseline.configuration?.retrieval !== report.configuration.retrieval) throw new Error('Incompatible baseline corpus/catalog/configuration');
+    if (baseline.schemaVersion !== 1 || baseline.corpus?.hash !== report.corpus.hash || (!allowCatalogChange && baseline.catalog?.hash !== report.catalog.hash) || baseline.configuration?.k !== report.configuration.k || baseline.configuration?.repeats !== report.configuration.repeats || baseline.configuration?.retrieval?.split(':', 1)[0] !== report.configuration.retrieval) throw new Error('Incompatible baseline corpus/catalog/configuration');
     if (allowCatalogChange && (baseline.corpus?.labelMapping !== report.corpus.labelMapping || baseline.corpus?.resolvedLabelsHash !== report.corpus.resolvedLabelsHash)) throw new Error('Incompatible baseline label mappings');
     if (!Number.isFinite(baseline.capability.recallAtK) || measured.recallAtK === null) throw new Error('Baseline has no comparable recall');
     if (baseline.capability.recallAtK - measured.recallAtK > maxRecallDrop) failures.push({ metric: 'recallDrop', actual: baseline.capability.recallAtK - measured.recallAtK, threshold: maxRecallDrop });
@@ -144,7 +145,7 @@ export async function runRouterBenchmark(options = {}) {
   if (!Array.isArray(catalog.plugins) || !catalog.plugins.length || !Array.isArray(catalog.commands) || (!catalog.commands.length && !catalog.capabilities?.length) || !catalog.fingerprint) throw new Error('Installed catalog missing plugins, commands or fingerprint');
   const base = validateCorpus(options.corpus || ROUTER_CORPUS);
   const corpus = validateCorpus({ ...base, cases: [...base.cases, ...catalogCases(catalog, catalogSamples)] });
-    const harvested = adapter.harvest({ projectRoot });
+  const harvested = adapter.harvest({ projectRoot });
   if (!harvested.length) throw new Error('Router harvested no capabilities');
   const universe = new Set(harvested.map(h => h.id));
   if (catalog.capabilities?.some(c => !universe.has(c.id))) throw new Error('Host-source identity mismatch: catalog capability missing from harvest');
@@ -152,27 +153,23 @@ export async function runRouterBenchmark(options = {}) {
   const byCase = new Map(resolved.map(c => [c.id, c]));
   const actionableUniverse = new Set(harvested.filter(c => c.callable !== false).map(c => c.id));
   const samples = [], unsupported = [];
-  const prior = process.env.TR_EMBEDDINGS_DISABLED;
-  process.env.TR_EMBEDDINGS_DISABLED = '1';
-  try {
-    for (let pass = 0; pass < repeats; pass++) for (const c of corpus.cases) {
-
-      const start = performance.now();
-      if (c.layer === 'harness') {
-        const routed = await harnessScenario(c);
-        samples.push({ caseId: c.id, layer: c.layer, kind: c.kind, pass, ...routed, durationMs: performance.now() - start });
-      } else {
-        const hits = await (adapter.query || adapter.shortlist)(c.intent, { limit: k, projectRoot });
-        const durationMs = performance.now() - start;
-        samples.push({ caseId: c.id, layer: c.layer, kind: c.kind, pass, ...scoreRetrieval(byCase.get(c.id), hits, universe), durationMs,
-          candidates: hits.length, candidateReduction: 1 - hits.length / universe.size,
-          questionBytes: bytes(adapter.questions(hits, { intent: c.intent })), intentBytes: Buffer.byteLength(c.intent, 'utf8') });
-        const actionStart = performance.now();
-        const actions = await adapter.shortlist(c.intent, { limit: k, projectRoot });
-        samples.push({ caseId: c.id, layer: 'actionable', kind: c.kind, pass, ...scoreRetrieval(byCase.get(c.id), actions, actionableUniverse), durationMs: performance.now() - actionStart });
-      }
+  const lookup = { limit: k, projectRoot, queryEmbedding: null };
+  for (let pass = 0; pass < repeats; pass++) for (const c of corpus.cases) {
+    const start = performance.now();
+    if (c.layer === 'harness') {
+      const routed = await harnessScenario(c);
+      samples.push({ caseId: c.id, layer: c.layer, kind: c.kind, pass, ...routed, durationMs: performance.now() - start });
+    } else {
+      const hits = await (adapter.query || adapter.shortlist)(c.intent, lookup);
+      const durationMs = performance.now() - start;
+      samples.push({ caseId: c.id, layer: c.layer, kind: c.kind, pass, ...scoreRetrieval(byCase.get(c.id), hits, universe), durationMs,
+        candidates: hits.length, candidateReduction: 1 - hits.length / universe.size,
+        questionBytes: bytes(adapter.questions(hits, { intent: c.intent })), intentBytes: Buffer.byteLength(c.intent, 'utf8') });
+      const actionStart = performance.now();
+      const actions = await adapter.shortlist(c.intent, lookup);
+      samples.push({ caseId: c.id, layer: 'actionable', kind: c.kind, pass, ...scoreRetrieval(byCase.get(c.id), actions, actionableUniverse), durationMs: performance.now() - actionStart });
     }
-  } finally { if (prior === undefined) delete process.env.TR_EMBEDDINGS_DISABLED; else process.env.TR_EMBEDDINGS_DISABLED = prior; }
+  }
   for (const surface of ['api', 'mcp', 'router']) if (!harvested.some(c => capabilitySurface(c) === surface)) unsupported.push({ surface, reason: 'No installed declarations for this surface; live coverage missing' });
   const capability = samples.filter(s => s.layer === 'capability'), harness = samples.filter(s => s.layer === 'harness');
   const average = (rows, field) => mean(rows.map(s => s[field]).filter(Number.isFinite));
@@ -181,11 +178,11 @@ export async function runRouterBenchmark(options = {}) {
   const report = { schemaVersion: 1, id: randomUUID(), owner: 'meta-harness', benchmark: 'router-efficiency', startedAt, finishedAt: new Date().toISOString(),
     source: { capability: adapter.source, ownerVersion: JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version,
       hashes: Object.fromEntries(sourceFiles.map(f => [f, hash(fs.readFileSync(new URL(f, import.meta.url), 'utf8'))])) },
-    configuration: { k, repeats, catalogSamples, projectRoot, retrieval: 'lexical:TR_EMBEDDINGS_DISABLED=1', providerMode: 'none', execution: false },
+    configuration: { k, repeats, catalogSamples, projectRoot, retrieval: 'lexical', providerMode: 'none', execution: false },
     corpus: { id: corpus.id, version: corpus.version, hash: hash(corpus), labelMapping: 'declared-cli-identity-v1', resolvedLabelsHash: hash(resolved.map(c => ({ id: c.id, groups: c.groups.map(g => g.map(id => id.replace(/^(plugin:[^:]+):cli:([^:]+)$/, '$1:$2'))) }))), cases: corpus.cases.length, data: corpus },
     catalog: { sourceRoot: adapter.source.root || null, changedFromBaseline: options.baseline ? options.baseline.catalog.hash !== hash(catalog) : null, schemaVersion: catalog.schemaVersion, fingerprint: catalog.fingerprint, hash: hash(catalog), plugins: catalog.plugins.length, commands: catalog.commands.length,
       harvested: universe.size, harvestedHash: hash(harvested), declaredActivation: catalog.plugins.map(p => ({ id: p.id, activation: p.activation })) },
-    actionable: { ...summary(samples.filter(s => s.layer === 'actionable')), latency: timings(samples.filter(s => s.layer === 'actionable')), mode: 'actual-shortlist:callable-only', decisionCorrectness: null },
+    actionable: { ...summary(samples.filter(s => s.layer === 'actionable')), latency: timings(samples.filter(s => s.layer === 'actionable')), mode: 'actual-catalog-query:callable-only', decisionCorrectness: null },
     capability: { mode: 'actual-catalog-query:all-declarations', ...summary(capability), independent: summary(capability.filter(s => s.kind !== 'description-probe')), descriptionProbes: summary(capability.filter(s => s.kind === 'description-probe')),
       surfaces: Object.fromEntries(['cli', 'api', 'mcp', 'router'].map(surface => [surface, { declarations: harvested.filter(c => capabilitySurface(c) === surface).length, ...summary(capability.filter(s => corpus.cases.find(c => c.id === s.caseId)?.surface === surface)) }])),
       latency: timings(capability), firstCall: timings(capability.slice(0, 1)), warm: timings(capability.filter(s => s.pass > 0)),

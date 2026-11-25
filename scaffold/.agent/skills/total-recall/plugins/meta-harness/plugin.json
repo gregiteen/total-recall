@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.5",
+  "version": "0.5.9",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "gate": {
     "tasks": [
@@ -1069,6 +1069,18 @@
             "flag": "--timeout-ms",
             "type": "number",
             "label": "Remote wall-clock limit in milliseconds"
+          },
+          {
+            "name": "wait",
+            "flag": "--wait",
+            "type": "boolean",
+            "label": "Run in this command instead of the background"
+          },
+          {
+            "name": "agent",
+            "flag": "--agent",
+            "type": "string",
+            "label": "Run this harness only"
           }
         ]
       },
@@ -1192,6 +1204,12 @@
             "flag": "--timeout-ms",
             "type": "number",
             "label": "Remote wall-clock limit in milliseconds"
+          },
+          {
+            "name": "wait",
+            "flag": "--wait",
+            "type": "boolean",
+            "label": "Run in this command instead of the background"
           }
         ],
         "timeout_ms": 600000
@@ -1213,6 +1231,26 @@
             "flag": "--reason",
             "type": "string",
             "label": "Why the receipts are void"
+          }
+        ]
+      },
+      {
+        "name": "priority-cache",
+        "description": "Show, add or remove checkouts whose interactive cache reads do not count toward the token-velocity limit",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "add",
+            "flag": "--add",
+            "type": "string",
+            "label": "Absolute checkout path to prioritize"
+          },
+          {
+            "name": "remove",
+            "flag": "--remove",
+            "type": "string",
+            "label": "Absolute checkout path to remove"
           }
         ]
       },
@@ -1299,6 +1337,12 @@
             "flag": "--allow-same-family",
             "type": "boolean",
             "label": "Accept a Verifier from the Implementer's model family"
+          },
+          {
+            "name": "wait",
+            "flag": "--wait",
+            "type": "boolean",
+            "label": "Run in this command instead of the background"
           }
         ],
         "timeout_ms": 600000

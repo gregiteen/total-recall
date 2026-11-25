@@ -22,6 +22,9 @@ function runningHomes() {
   } catch { return []; }
 }
 
+/** The account's own home from the user database. `$HOME`, which os.homedir() follows, is also set by a sandbox. */
+const accountHome = () => { try { return os.userInfo().homedir; } catch { return null; } };
+
 /**
  * Every DSH home to cover. DSH's default is ~/.dsh. A home set in the environment or in use by a
  * running process is also covered, and remembered so it stays covered when it is not running.
@@ -35,7 +38,7 @@ function dshHomes(home, env, { scanProcesses = true } = {}) {
   const others = new Set(Array.isArray(remembered) ? remembered : []);
   if (env.DSH_HOME) others.add(path.resolve(env.DSH_HOME));
   // The process list can hold any text, so a running process only counts if it names a real home.
-  if (scanProcesses && home === os.homedir()) for (const dir of runningHomes()) if (fs.existsSync(path.join(dir, 'profiles'))) others.add(dir);
+  if (scanProcesses && home === accountHome()) for (const dir of runningHomes()) if (fs.existsSync(path.join(dir, 'profiles'))) others.add(dir);
   others.delete(path.join(home, '.dsh'));
   const present = [...others].filter((dir) => fs.existsSync(dir));
   return { record, others: present, all: [path.join(home, '.dsh'), ...present] };
@@ -240,7 +243,9 @@ export const dshAdapter = {
       if (remove || off) {
         const patch = path.join(dshHome, 'cordis.patch.yml');
         if (fs.existsSync(patch) && MOUNT.test(fs.readFileSync(patch, 'utf8'))) {
-          if (!dryRun) fs.writeFileSync(patch, fs.readFileSync(patch, 'utf8').replace(MOUNT, ''));
+          const rest = fs.readFileSync(patch, 'utf8').replace(MOUNT, '');
+          // DSH refuses to start on a patch file that is not a list, and an empty one is not.
+          if (!dryRun) { if (rest.trim()) fs.writeFileSync(patch, rest); else fs.rmSync(patch); }
           removed.push(`hook bridge in ${patch}`);
         }
         continue;

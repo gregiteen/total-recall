@@ -5,6 +5,7 @@ import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBilling
 import { measuredWalls } from './telemetry.mjs';
 import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy } from './included-usage.mjs';
 import os from 'node:os';
+import { codexModelRefusal } from './codex-models.mjs';
 
 const describe = (id, extra = {}) => {
   const cap = ADAPTER_CATALOG[id] || {};
@@ -24,7 +25,7 @@ export function exclusionReason(agent, wall, credentialBlock, { allowUnknownAuth
 }
 
 /** An explicit list is the caller's decision and is not filtered. */
-export async function resolvePool({ availableHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy } = {}) {
+export async function resolvePool({ availableHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy, model, codexRefusal = codexModelRefusal } = {}) {
   policy ??= await readIncludedPolicy();
   if (!policy.enabled && Array.isArray(availableHarnesses) && availableHarnesses.length) return { ready: availableHarnesses.map(id => describe(id)), excluded: [], walls: {} };
   // A token bound from Total Recall Auth stands in for any per-machine login, so no native login is probed.
@@ -38,7 +39,9 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
   for (const installed of agents) {
     const agent = policy.enabled && installed.id === 'claude' && !claudePlan ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
     const policyBlocked = policy.enabled && (!INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
-    const reason = policyBlocked ? 'outside the included usage route' : exclusionReason(agent, walls[agent.id], blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth });
+    const reason = policyBlocked ? 'outside the included usage route' : exclusionReason(agent, walls[agent.id], blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth })
+      // Without a requested model Codex runs its configured default, which the account may not have.
+      || (agent.id === 'codex' && model === undefined ? codexRefusal() : null);
     if (!reason) ready.push(describe(agent.id, { authVerified: agent.authenticated === true }));
     else if (agent.installed) excluded.push({ harness: agent.id, reason,
       ...(policy.enabled && !policyBlocked && agent.authenticated === true && agent.versionVerified && !agent.blockedBy && walls[agent.id]

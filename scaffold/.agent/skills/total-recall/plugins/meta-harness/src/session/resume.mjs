@@ -149,13 +149,17 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       (value.type === 'session' ? value.id : null) || agentMeta?.sessionId);
     const type = value.type;
     const message = value.message;
+    // dsh reports a turn end as a status phase and starts tools with tool_call.
+    const dshPhase = id === 'dsh' && type === 'status' ? value.phase : null;
     if (['turn_start', 'turn.started'].includes(type)) emit({ kind: 'step-start', text: 'Turn started' });
     if (['tool_use', 'tool_execution_start'].includes(type)) emit({ kind: 'step-start', text: value.name || value.toolName || 'Tool started' });
+    if (type === 'tool_call' && id === 'dsh') emit({ kind: 'step-start', text: value.tool || value.name || 'Tool started' });
     if (['tool_result', 'tool_execution_end'].includes(type)) emit({ kind: 'step-end', text: value.name || value.toolName || 'Tool finished' });
     const text = type === 'text' ? value.text : type === 'message_update' ? value.assistantMessageEvent?.delta
       : type === 'message_end' && message?.role === 'assistant' ? textOf(message.content) : null;
     if (text) emit({ kind: 'message', text });
     if (type === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
+    if (dshPhase === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
     if (typeof value.num_turns === 'number') run.turns = Math.max(run.turns, value.num_turns);
     const error = errorText(value.error) || (value.is_error ? value.result : null);
     if (error || type === 'error') { run.error = String(error || value.message || 'Agent failed'); emit({ kind: 'error', text: run.error }); }
@@ -179,6 +183,12 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       }
       if (type === 'message_end' && message?.role === 'assistant') run.sawMessageUsage = true;
       usage = sumUsage(run.messageUsage, run.partialUsage);
+    } else if (id === 'dsh') {
+      // dsh reports each step's own usage; cache reads are separate and uncounted.
+      if (dshPhase === 'step_end') {
+        run.stepUsage = sumUsage(run.stepUsage, usageOf(value.usage));
+        usage = run.stepUsage;
+      }
     } else if (value.usage || value.tokens || value.total_cost_usd !== undefined || agentMeta?.usage) {
       usage = usageOf(value.usage || value.tokens || agentMeta?.usage);
       usage.costUsd = number(value.total_cost_usd, value.costUsd, usage.costUsd);
@@ -243,7 +253,7 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     catch (error) { finish({ ok: false, error: error.message, failureKind: 'process' }); throw error; }
     let resolveExit, resolveSession;
     const run = { child, awaitingHeader: ['pi', 'hermes'].includes(id), frames: [], stdout: '', stderr: '', buffer: '', bytes: 0, turns: 0,
-      usage: emptyUsage(), messageUsage: emptyUsage(), partialUsage: emptyUsage(),
+      usage: emptyUsage(), messageUsage: emptyUsage(), partialUsage: emptyUsage(), stepUsage: emptyUsage(),
       exit: new Promise(resolve => { resolveExit = resolve; }),
       session: new Promise(resolve => { resolveSession = resolve; }), sessionReady: value => resolveSession(value) };
     active = run;

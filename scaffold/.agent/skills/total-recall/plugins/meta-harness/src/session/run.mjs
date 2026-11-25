@@ -208,14 +208,25 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
     }
     const work = result;
     if (result.ok && !internal) {
-      const check = await next(`Check the goal against what you did. Goal: ${goal}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and all remaining work.`, GOAL_SCHEMA);
-      if (!check.ok) result = { ...work, ...check };
-      else {
-        const parsed = readResult(check, GOAL_SCHEMA);
-        result = { ...work, goalCheck: parsed.value, ...(parsed.errors.length ? { ok: false, failureKind: 'goal', error: parsed.errors.join('; ') }
-          : !parsed.value.met ? { ok: false, failureKind: 'goal', error: parsed.value.remaining.join('\n') || 'The goal was not met.' }
-          : !parsed.value.evidence.length || parsed.value.remaining.length ? { ok: false, failureKind: 'goal', error: 'The goal check needs evidence and no remaining work.' } : {}) };
+      const goalPrompt = `Check the goal against what you did. Goal: ${goal}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and, in remaining, only unfinished work of this goal. Put anything else, such as work outside this goal, in notes.`;
+      let check = await next(goalPrompt, GOAL_SCHEMA);
+      // Like a result schema, the goal check gets one correction turn when its
+      // reply does not parse (a schema failure) or does not validate; a second
+      // bad reply fails as before.
+      let parsed = check.ok || check.failureKind === 'schema' ? readResult(check, GOAL_SCHEMA) : { errors: [] };
+      if (check.failureKind === 'schema' || (check.ok && parsed.errors.length)) {
+        const why = check.failureKind === 'schema' ? check.error : parsed.errors.join('; ');
+        check = await next(`Correct your goal check once. Return only JSON matching ${JSON.stringify(GOAL_SCHEMA)}. Errors: ${why}`, GOAL_SCHEMA);
+        parsed = check.ok || check.failureKind === 'schema' ? readResult(check, GOAL_SCHEMA) : { errors: [] };
       }
+      // A failed goal check is a goal failure, even when its reply would not
+      // parse: the driver's schema error belongs to the goal check.
+      if (!check.ok) result = check.failureKind === 'schema'
+        ? { ...work, ok: false, failureKind: 'goal', error: check.error, response: check.response ?? work.response, usage: check.usage ?? work.usage }
+        : { ...work, ...check };
+      else result = { ...work, goalCheck: parsed.value, ...(parsed.errors.length ? { ok: false, failureKind: 'goal', error: parsed.errors.join('; ') }
+        : !parsed.value.met ? { ok: false, failureKind: 'goal', error: parsed.value.remaining.join('\n') || 'The goal was not met.' }
+        : !parsed.value.evidence.length || parsed.value.remaining.length ? { ok: false, failureKind: 'goal', error: 'The goal check needs evidence and no remaining work.' } : {}) };
     }
     return { ...result, ...stopResult, usage: { ...usage }, turns,
       capabilities: capabilities(),

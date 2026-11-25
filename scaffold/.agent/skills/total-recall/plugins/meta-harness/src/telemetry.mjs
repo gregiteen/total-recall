@@ -75,14 +75,30 @@ const INTERNAL_MARKERS = [
   'You are a Session Post-Mortem Analyst for an AI memory system called Total Recall.',
   'You are a Rule Compliance Auditor for an AI memory system.',
 ];
+const hasInternalMarker = text => typeof text === 'string' && INTERNAL_MARKERS.some(marker => text.includes(marker));
 
-function emptyBucket() {
-  return { sessions: 0, interactiveSessions: 0, internalSessions: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, totalTokens: 0, codexCredits: 0 };
+/**
+ * The text of a Claude prompt the session was given, or null for a tool result or meta entry.
+ * Only the first prompt can mark a session internal: a session that reads Metaharness source or logs
+ * meets the marker text in tool results without being an internal job.
+ */
+function claudePromptText(entry) {
+  if (entry.type !== 'user' || entry.isMeta || !entry.message?.content) return null;
+  const { content } = entry.message;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.some(block => block?.type === 'tool_result')) return null;
+  const text = content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text);
+  return text.length ? text.join('\n') : null;
 }
 
-function addToBucket(b, { internal, input = 0, cached = 0, output = 0, credits = 0 }) {
+function emptyBucket() {
+  return { sessions: 0, interactiveSessions: 0, backgroundSessions: 0, internalSessions: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, totalTokens: 0, codexCredits: 0 };
+}
+
+function addToBucket(b, { internal, background, input = 0, cached = 0, output = 0, credits = 0 }) {
   b.sessions += 1;
-  if (internal) b.internalSessions += 1; else b.interactiveSessions += 1;
+  if (internal) b.internalSessions += 1;
+  if (background) b.backgroundSessions += 1; else b.interactiveSessions += 1;
   b.inputTokens += input;
   b.cachedTokens += cached;
   b.outputTokens += output;
@@ -92,7 +108,9 @@ function addToBucket(b, { internal, input = 0, cached = 0, output = 0, credits =
 
 /**
  * Scan recent Claude and Codex session logs across 15m, 1h, 24h, and 7d windows.
- * Separates interactive sessions from internal/background sessions.
+ * A session is background when it carries the internal-job marker, when Metaharness ran it
+ * (`backgroundSessionIds`, from its job records), or when it is a Claude subagent of such a session.
+ * Every other session, and every subagent it starts, is interactive: the operator's own foreground work.
  */
 export function readSessionUsageAnalytics({
   now = Date.now(),
@@ -101,6 +119,8 @@ export function readSessionUsageAnalytics({
   claudeHome = process.env.CLAUDE_HOME,
   // Sessions that started earlier than this are skipped before their logs are parsed.
   windowMs = 7 * 86400_000,
+  rollingHour = false,
+  backgroundSessionIds = new Set(),
 } = {}) {
   const win = { m15: 15 * 60_000, h1: 3600_000, h24: 86400_000, d7: 7 * 86400_000 };
   const cutoff = now - Math.min(windowMs, win.d7);
@@ -108,34 +128,56 @@ export function readSessionUsageAnalytics({
   const makeHarness = () => ({ m15: emptyBucket(), h1: emptyBucket(), h24: emptyBucket(), d7: emptyBucket() });
   const codex = makeHarness();
   const claude = makeHarness();
+  const rolling = { totalTokens: 0, backgroundTokens: 0, interactiveTokens: 0, sessions: [] };
+  const seenHourlyClaude = new Set();
+  const inHour = time => rollingHour && time >= now - win.h1 && time <= now;
+  const addRolling = ({ id, harness, internal, background, subagent, startedAt, tokens1h }) => {
+    rolling.totalTokens += tokens1h;
+    if (background) rolling.backgroundTokens += tokens1h; else rolling.interactiveTokens += tokens1h;
+    rolling.sessions.push({ id: id || null, harness, internal, background, subagent, startedAt: startedAt || null, tokens1h });
+  };
+  const addBuckets = (harness, firstTs, row) => {
+    const age = now - firstTs;
+    if (age > win.d7 || tooOld(firstTs)) return;
+    if (age <= win.m15) addToBucket(harness.m15, row);
+    if (age <= win.h1) addToBucket(harness.h1, row);
+    if (age <= win.h24) addToBucket(harness.h24, row);
+    addToBucket(harness.d7, row);
+  };
+  const delta = (current = 0, previous = 0) => current >= previous ? current - previous : current;
 
   const codexBase = codexHome || path.join(home, '.codex');
   for (const file of [...walkJsonlFiles(path.join(codexBase, 'sessions'), cutoff), ...walkJsonlFiles(path.join(codexBase, 'archived_sessions'), cutoff)]) {
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    let internal = false, lastTotal = null, firstTs = 0, model = '';
+    let internal = false, firstPromptSeen = false, lastTotal = null, firstTs = 0, model = '', sessionId;
+    let hourTokens = 0;
     for (const line of raw.split('\n')) {
       if (!line) continue;
       let o;
       try { o = JSON.parse(line); } catch { continue; }
-      if (!firstTs && o.timestamp) { const t = Date.parse(o.timestamp); if (Number.isFinite(t)) firstTs = t; }
-      if (tooOld(firstTs)) break;
+      const at = Date.parse(o.timestamp);
+      if (!firstTs && Number.isFinite(at)) firstTs = at;
+      if (!rollingHour && tooOld(firstTs)) break;
+      if (o.type === 'session_meta' && !sessionId && o.payload?.id) sessionId = String(o.payload.id);
       if ((o.type === 'turn_context' || o.type === 'session_meta') && o.payload?.model) model = String(o.payload.model);
-      if (o.type === 'event_msg' && (o.payload?.type === 'thread_goal_updated' || o.payload?.type === 'user_message')) {
-        const txt = o.payload?.goal?.objective || o.payload?.message || '';
-        if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
-      }
-      if (o.type === 'response_item' && o.payload?.type === 'message' && o.payload?.role === 'user') {
-        const txt = JSON.stringify(o.payload.content || '');
-        if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
+      if (o.type === 'event_msg' && o.payload?.type === 'thread_goal_updated' && hasInternalMarker(o.payload.goal?.objective)) internal = true;
+      // Only the first prompt marks a session: later turns can quote the marker without being internal work.
+      if (o.type === 'event_msg' && o.payload?.type === 'user_message' && !firstPromptSeen) {
+        firstPromptSeen = true;
+        if (hasInternalMarker(o.payload.message)) internal = true;
       }
       if (o.type === 'event_msg' && o.payload?.type === 'token_count' && o.payload?.info?.total_token_usage) {
-        lastTotal = o.payload.info.total_token_usage;
+        const usage = o.payload.info.total_token_usage;
+        if (inHour(at)) {
+          hourTokens += delta(usage.input_tokens, lastTotal?.input_tokens) + delta(usage.output_tokens, lastTotal?.output_tokens);
+        }
+        lastTotal = usage;
       }
     }
     if (!firstTs) { try { firstTs = fs.statSync(file).mtimeMs; } catch { continue; } }
-    const age = now - firstTs;
-    if (age > win.d7 || tooOld(firstTs)) continue;
+    const background = internal || (sessionId !== undefined && backgroundSessionIds.has(sessionId));
+    if (rollingHour) addRolling({ id: sessionId, harness: 'codex', internal, background, subagent: false, startedAt: firstTs, tokens1h: hourTokens });
     const input = lastTotal?.input_tokens || 0;
     const cached = lastTotal?.cached_input_tokens || 0;
     const output = lastTotal?.output_tokens || 0;
@@ -144,48 +186,65 @@ export function readSessionUsageAnalytics({
     const credits = isLuna
       ? (uncached * 2.5 + cached * 0.25 + output * 12.5) / 1e6
       : (uncached * 50 + cached * 2.5 + output * 250) / 1e6;
-    const row = { internal, input, cached, output, credits };
-    if (age <= win.m15) addToBucket(codex.m15, row);
-    if (age <= win.h1) addToBucket(codex.h1, row);
-    if (age <= win.h24) addToBucket(codex.h24, row);
-    addToBucket(codex.d7, row);
+    addBuckets(codex, firstTs, { internal, background, input, cached, output, credits });
   }
 
+  // A Claude subagent log carries its parent's sessionId, so it is classified after every parent is read.
+  const claudeRows = [];
   const claudeBase = claudeHome || path.join(home, '.claude', 'projects');
   for (const file of walkJsonlFiles(claudeBase, cutoff)) {
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    let internal = false, firstTs = 0, input = 0, cached = 0, output = 0;
+    let internal = false, firstPromptSeen = false, subagent = false, firstTs = 0, input = 0, cached = 0, output = 0, sessionId;
+    let hourTokens = 0;
     const seen = new Set();
     for (const line of raw.split('\n')) {
       if (!line) continue;
       let o;
       try { o = JSON.parse(line); } catch { continue; }
-      if (!firstTs && o.timestamp) { const t = Date.parse(o.timestamp); if (Number.isFinite(t)) firstTs = t; }
-      if (tooOld(firstTs)) break;
-      if (o.type === 'user' && o.message?.content) {
-        const txt = typeof o.message.content === 'string' ? o.message.content : JSON.stringify(o.message.content);
-        if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
+      const at = Date.parse(o.timestamp);
+      if (!firstTs && Number.isFinite(at)) firstTs = at;
+      if (!rollingHour && tooOld(firstTs)) break;
+      if (!sessionId && typeof o.sessionId === 'string' && o.sessionId) sessionId = o.sessionId;
+      if (o.isSidechain === true) subagent = true;
+      if (!firstPromptSeen) {
+        const prompt = claudePromptText(o);
+        if (prompt !== null) {
+          firstPromptSeen = true;
+          if (hasInternalMarker(prompt)) internal = true;
+        }
       }
       if (o.type === 'assistant' && o.message?.usage) {
         const msgId = o.message.id || o.uuid;
+        const u = o.message.usage;
+        if (inHour(at) && (!msgId || !seenHourlyClaude.has(msgId))) {
+          if (msgId) seenHourlyClaude.add(msgId);
+          hourTokens += (u.cache_read_input_tokens || 0) + (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+        }
         if (msgId && seen.has(msgId)) continue;
         if (msgId) seen.add(msgId);
-        const u = o.message.usage;
         input += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
         cached += u.cache_read_input_tokens || 0;
         output += u.output_tokens || 0;
       }
     }
     if (!firstTs) { try { firstTs = fs.statSync(file).mtimeMs; } catch { continue; } }
-    const age = now - firstTs;
-    if (age > win.d7 || tooOld(firstTs)) continue;
-    const row = { internal, input: input + cached, cached, output, credits: 0 };
-    if (age <= win.m15) addToBucket(claude.m15, row);
-    if (age <= win.h1) addToBucket(claude.h1, row);
-    if (age <= win.h24) addToBucket(claude.h24, row);
-    addToBucket(claude.d7, row);
+    // Claude keeps a subagent's log under <parent session>/subagents/.
+    if (!sessionId && subagent) {
+      const parts = file.split(path.sep);
+      const at = parts.lastIndexOf('subagents');
+      if (at > 0) sessionId = parts[at - 1];
+    }
+    claudeRows.push({ sessionId, internal, subagent, firstTs, hourTokens, input, cached, output });
+  }
+  // A subagent shares its parent's sessionId, so a Metaharness job's subagents match backgroundSessionIds directly.
+  const internalParents = new Set(claudeRows.filter(row => !row.subagent && row.internal && row.sessionId).map(row => row.sessionId));
+  for (const row of claudeRows) {
+    const internal = row.internal || (row.subagent && internalParents.has(row.sessionId));
+    const background = internal || (row.sessionId !== undefined && backgroundSessionIds.has(row.sessionId));
+    if (rollingHour) addRolling({ id: row.sessionId, harness: 'claude', internal, background, subagent: row.subagent, startedAt: row.firstTs, tokens1h: row.hourTokens });
+    addBuckets(claude, row.firstTs, { internal, background, input: row.input + row.cached, cached: row.cached, output: row.output, credits: 0 });
   }
 
-  return { observedAt: new Date(now).toISOString(), codex, claude };
+  return { observedAt: new Date(now).toISOString(), codex, claude, ...(rollingHour ? { rolling } : {}) };
 }

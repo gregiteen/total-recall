@@ -14,7 +14,7 @@ import { forwardRemoteOperation } from './remote-operation.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { configDir } from './paths.mjs';
 import path from 'node:path';
-import { cancellationResult } from './worker.mjs';
+import { cancellationResult, getActiveAdapters } from './worker.mjs';
 import { executeCodeReview, reviewBlocksPush } from './review.mjs';
 import { sessionOptions } from './session/run.mjs';
 import fs from 'node:fs';
@@ -48,7 +48,11 @@ export async function executeRoutedTask(task, options = {}) {
   // The requested model travels with the controls, so every attempt and a queued replay run it.
   const controls = { ...sessionOptions({ ...options, cwd }), ...(options.model !== undefined ? { model: options.model } : {}) };
   if (!isGitRepo(cwd)) throw new Error('Routed execution writes on its own branch, so it must run inside a git repository');
-  const route = options.route || await routeTask(task, options);
+  // A chosen harness is the operator's decision. Nothing else is tried after it, so a run can never move to
+  // another harness's billing; dispatch still applies every admission check.
+  if (options.agent !== undefined && !getActiveAdapters().some(adapter => adapter.id === options.agent)) throw new Error(`Unknown harness ${options.agent}`);
+  const chosen = options.agent === undefined ? null : { ok: true, selected: options.agent, tier: 'frontier', reason: 'Chosen by the operator' };
+  const route = options.route || chosen || await routeTask(task, options);
   const replay = { kind: 'route', gate: options.gate === true, gateOptions: options.gateOptions, controls };
   if (!route.selected && route.deferred) {
     const blocked = { ok: false, failureKind: 'quota', error: 'The included usage allowance is exhausted.', resetsAt: route.deferred.resetsAt };
@@ -58,8 +62,8 @@ export async function executeRoutedTask(task, options = {}) {
   }
   if (!route.selected) return { ok: false, route, attempts: [], error: 'No harness can take this task right now.' };
   const node = localExecutionNode(options, route.placement);
-  const pool = options.pool || (await resolvePool(options)).ready.map(h => h.id);
-  const maxAttempts = options.maxAttempts || 3;
+  const pool = chosen ? [options.agent] : options.pool || (await resolvePool(options)).ready.map(h => h.id);
+  const maxAttempts = chosen ? 1 : options.maxAttempts || 3;
   const id = `route-${Date.now().toString(36)}`;
   const attempts = [];
   const alerts = [];

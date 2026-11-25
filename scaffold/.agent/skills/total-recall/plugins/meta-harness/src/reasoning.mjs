@@ -149,13 +149,21 @@ export async function checkRuntimeHealth(config, { inspect = inspectAgents } = {
 
 export async function callLocalRuntime(prompt, system, config, dependencies = {}) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('A nonempty reasoning task is required');
-  await (dependencies.enforceBreaker || enforceVelocityCircuitBreaker)({ kind: 'reasoning' });
+  try {
+    await (dependencies.enforceBreaker || enforceVelocityCircuitBreaker)({ kind: 'reasoning' });
+  } catch (error) {
+    if (error?.code !== 'CIRCUIT_BREAKER_TRIPPED') throw error;
+    throw Object.assign(new Error(error.message, { cause: error }), {
+      code: 'REASONING_DEFERRED', retryAfterMs: REASONING_HOLD_MS,
+    });
+  }
   config ||= loadRuntimeConfig();
   const text = `${INTERNAL_JOB_MARKER}\n${system ? `${system}\n\n---\n\n${prompt}` : prompt}`;
   const agents = (config.agents || []).filter(agent => agent.enabled !== false).sort((a, b) => a.priority - b.priority);
   if (!agents.length) throw new Error(`No background reasoning harness is configured. ${REASONING_CONFIG_HINT}`);
   const { resolvePool } = await import('./pool.mjs');
-  const pool = await (dependencies.resolvePool || resolvePool)({ allowUnknownAuth: config.allowUnknownAuth === true });
+  const pool = await (dependencies.resolvePool || resolvePool)({ allowUnknownAuth: config.allowUnknownAuth === true,
+    model: agents.find(agent => agent.name === 'codex')?.model });
   // An operator OpenRouter binding admits a metered harness explicitly; dispatch bills it through that binding.
   const policy = await (dependencies.readPolicy || readIncludedPolicy)();
   const bound = id => Object.hasOwn(policy?.openRouter ?? {}, id);

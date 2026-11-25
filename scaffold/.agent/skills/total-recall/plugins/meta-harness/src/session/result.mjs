@@ -56,12 +56,35 @@ export function validateSchema(schema, value, root = schema, at = '$') {
 }
 
 export const GOAL_SCHEMA = { type: 'object', required: ['met', 'evidence', 'remaining'], additionalProperties: false,
-  properties: { met: { type: 'boolean' }, evidence: { type: 'array', items: { type: 'string' } }, remaining: { type: 'array', items: { type: 'string' } } } };
+  properties: { met: { type: 'boolean' }, evidence: { type: 'array', items: { type: 'string' } }, remaining: { type: 'array', items: { type: 'string' } },
+    notes: { type: 'array', items: { type: 'string' } } } };
+
+// A reply may wrap its single JSON value in one fenced block, with or without
+// prose around it. Two JSON blocks are ambiguous, so they stay invalid.
+function fencedValue(text) {
+  if (typeof text !== 'string') return undefined;
+  const blocks = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map(match => match[1].trim());
+  if (blocks.length !== 1) return undefined;
+  try { return JSON.parse(blocks[0]); } catch { return undefined; }
+}
+
+/** Reads the single JSON value out of a reply, fenced or bare. Drivers share it. */
+export function readJsonValue(text) {
+  if (typeof text !== 'string' || !text.trim()) return { value: undefined, errors: ['The final message must be JSON.'] };
+  try { return { value: JSON.parse(text), errors: [] }; }
+  catch {
+    const fenced = fencedValue(text);
+    if (fenced === undefined) return { value: undefined, errors: ['The final message must be JSON.'] };
+    return { value: fenced, errors: [] };
+  }
+}
 
 export function readResult(result, schema) {
   let value = result.structured;
   if (value === undefined || value === null) {
-    try { value = JSON.parse(result.response); } catch { return { errors: ['The final message must be JSON.'] }; }
+    const read = readJsonValue(result.response);
+    if (read.errors.length) return { errors: read.errors };
+    value = read.value;
   }
   return { value, errors: validateSchema(schema, value) };
 }

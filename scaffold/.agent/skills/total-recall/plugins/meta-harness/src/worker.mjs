@@ -556,10 +556,12 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const invoke = async (args, at = cwd) => {
     const result = await probe(binary, args, { cwd: at, timeoutMs: 120000, maxBytes: 4 * 1024 * 1024, env: agentEnvironment(env) });
     if (result.reason || result.exitCode !== 0) {
-      let detail = result.reason || String(result.stderr || '').trim();
+      // Structured log lines share stderr and would push the reason out of view.
+      let detail = result.reason || String(result.stderr || '').split('\n').filter(line => !line.startsWith('{"timestamp"')).join('\n').trim();
       try {
         const report = JSON.parse(result.stdout);
-        detail = report.problems?.join('; ') || report.agents?.find(agent => agent.error)?.error || report.error || detail;
+        detail = report.problems?.join('; ') || report.agents?.find(agent => agent.error)?.error || report.error ||
+          (report.reason && `${report.reason}${report.stats?.required_budget ? ` (needs ${report.stats.required_budget} of ${report.stats.budget} tokens)` : ''}`) || detail;
       } catch { /* plain output */ }
       const diagnostic = toolOutput(detail).slice(0, 300);
       throw notReady(`Total Recall ${args[0]} failed in ${at}, so dispatch was refused${diagnostic ? `: ${diagnostic}` : ''}`);
@@ -614,7 +616,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
 }
 
 /** Authentication is `true` or `false` only when a real probe says so. Everything else stays 'unknown' until a run proves it. */
-export async function inspectAgents({ probe = runProcess, env = process.env, ids, cwd, claudeKey, claudePlan, claudeToken, settingSources } = {}) {
+export async function inspectAgents({ probe = runProcess, env = process.env, ids, cwd, claudeKey, claudePlan, claudeToken, openRouterAgents, settingSources } = {}) {
   const selected = getActiveAdapters().filter(adapter => !ids || ids.includes(adapter.id));
   // Probes run together: this is on the path of every route, and each harness answers on its own.
   const agents = await Promise.all(selected.map(async adapter => {
@@ -647,6 +649,8 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
         const names = String(list.stdout || '').split('\n').slice(1).map(line => line.trim().split(/\s+/)[0]).filter(Boolean);
         item.chatModels = names.filter(name => !/embed|bge-|minilm|rerank/i.test(name));
         if (!item.chatModels.length) item.blockedBy = 'no-chat-model';
+      } else if (Array.isArray(openRouterAgents) && openRouterAgents.includes(adapter.id)) {
+        item.authenticated = true;
       } else if (adapter.auth?.length) {
         const auth = await probe(binary, adapter.auth, { timeoutMs: 15000, env: agentEnvironment(env) });
         item.authenticated = auth.reason ? 'unknown' : auth.exitCode === 0;
@@ -810,8 +814,10 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   if (adapter.id === 'muse' && !allowWrites) args.push('--disable-write');
   if (adapter.id === 'pi') args[args.indexOf('--tools') + 1] = allowWrites ? 'read,bash,edit,write' : 'read';
   if (adapter.id === 'ollama') args.push(request.model ?? (env.TR_OLLAMA_MODEL || state.chatModels[0]));
+  // An agent environment that names no store (a bare PATH in tests) must not fall through to the operator's home.
+  const storeEnv = env.TR_SECRETS_BRAIN || env.AGENT_DIR || env.HOME ? env : process.env;
   const progressFile = request.progressFile || path.join(
-    env.TR_SECRETS_BRAIN || path.join(env.AGENT_DIR || path.join(env.HOME || os.homedir(), '.agent'), 'skills/total-recall'),
+    storeEnv.TR_SECRETS_BRAIN || path.join(storeEnv.AGENT_DIR || path.join(storeEnv.HOME || os.homedir(), '.agent'), 'skills/total-recall'),
     'config/meta-harness/jobs', `${request.jobId || process.env.TR_METAHARNESS_JOB || `session-${randomUUID()}`}.events.jsonl`);
   const progress = createProgress({ file: progressFile, harness: adapter.id,
     onStall: reason => sendStallAlert(`Metaharness: ${adapter.id} stalled`, `${reason}. Live log: ${progressFile}`) });
@@ -869,7 +875,7 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
 }
 
 export async function runWorker(request) {
-  if (request.operation === 'inspect') return { ...await inspectAgents(), defaultCwd: os.homedir() };
+  if (request.operation === 'inspect') return { ...await inspectAgents(request.inspectOptions), defaultCwd: os.homedir() };
   if (request.operation === 'dispatch') return dispatchAgent(request);
   if (request.operation === 'direct') {
     if (!Array.isArray(request.argv) || request.argv.some(arg => typeof arg !== 'string')) throw new Error('Explicit argv required');
@@ -1051,10 +1057,20 @@ export function createProgress({ file, harness, stallMs = STALL_MS, longStepMs =
 }
 
 /** Status and the last `tail` events of a job, for `meta-harness watch`. */
+/** EPERM means the process exists and belongs to another user. */
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return true;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+}
+
 export function readProgress(file, tail = 20) {
   const statusFile = file.replace(/\.events\.jsonl$/, '') + '.status.json';
   let status = null;
   try { status = JSON.parse(fs.readFileSync(statusFile, 'utf8')); } catch { /* not started or not a job */ }
+  // A killed process cannot write its own ending, so its last status would read as running for ever.
+  if (status && ['running', 'stalled'].includes(status.state) && !processAlive(status.pid)) {
+    status = { ...status, state: 'failed', in_progress: 0, result: { ok: false, error: 'The job process ended without a result.', failureKind: 'lost' } };
+  }
   let events = [];
   try { events = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).slice(-tail).map(line => JSON.parse(line)); } catch { /* none yet */ }
   return { status, events };

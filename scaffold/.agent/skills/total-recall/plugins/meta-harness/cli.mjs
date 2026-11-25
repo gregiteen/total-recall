@@ -16,7 +16,7 @@ import { coordinateTask } from './src/coordinator.mjs';
 import { executeRoutedTask } from './src/cascade.mjs';
 import { dispatchWithReceipt } from './src/dispatch.mjs';
 import { resolvePool } from './src/pool.mjs';
-import { checkAlerts, notifyAlert } from './src/alerts.mjs';
+import { checkAlerts, notifyAlert, priorityCacheProjects } from './src/alerts.mjs';
 import { learnFromHistory, voidReceipts } from './src/learner.mjs';
 import { decomposeTask } from './capability/index.mjs';
 import { listThreads, getThread, createThread, updateThread, closeThread, deleteThread, cleanupFixtureThreads } from './src/threads.mjs';
@@ -61,7 +61,8 @@ export async function run(argv = [], { backgroundJobId } = {}) {
   const previousJob = process.env.TR_METAHARNESS_JOB;
   try {
     const args = argv.slice(3), operation = args[0];
-    if (!args.includes('--help') && !args.includes('-h') && !args.includes('--background') &&
+    const detached = args.includes('--background') || (['route', 'coordinate', 'orchestrate'].includes(operation) && args.includes('--execute') && !backgroundJobId && !args.includes('--wait') && process.env.TR_METAHARNESS_INLINE !== '1');
+    if (!args.includes('--help') && !args.includes('-h') && !detached &&
         (['dispatch', 'fork', 'resume'].includes(operation) || (['route', 'coordinate', 'orchestrate'].includes(operation) && args.includes('--execute')))) {
       job = startJob(operation, backgroundJobId ? { id: backgroundJobId } : {});
       process.env.TR_METAHARNESS_JOB = job.job;
@@ -96,7 +97,7 @@ async function detachRun(argv) {
   const output = fs.openSync(log, 'a', 0o600);
   const entry = new URL('./cli.mjs', import.meta.url).href;
   const input = argv[3] === 'dispatch' ? fs.readFileSync(0, 'utf8') : null;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(argv.filter(arg => arg !== '--background'))}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify([...argv.filter(arg => arg !== '--background'), ...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])])}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
   if (input !== null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   try {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
@@ -130,7 +131,10 @@ async function runOperation(argv) {
     for(const command of manifest.cli.subcommands)console.log(`  ${command.name} ${(command.args || []).map(arg=>arg.flag?`${arg.flag} <${arg.name}>`:`<${arg.name}>`).join(' ')} — ${command.description}`);
     return;
   }
-  if (has('--background') && (['dispatch', 'fork', 'resume'].includes(operation) || (['route', 'coordinate', 'orchestrate'].includes(operation) && has('--execute')))) return detachRun(argv);
+  // The host stops a plugin command after 10 minutes and a routed run takes longer, so it detaches unless the caller waits.
+  const executes = ['route', 'coordinate', 'orchestrate'].includes(operation) && has('--execute');
+  const detachByDefault = executes && !has('--wait') && process.env.TR_METAHARNESS_INLINE !== '1';
+  if ((has('--background') && (['dispatch', 'fork', 'resume'].includes(operation) || executes)) || detachByDefault) return detachRun(argv);
   const controls = () => sessionOptions({ cwd: value('--cwd') || process.cwd(),
     ...(value('--result-schema-json') !== undefined ? { resultSchema: JSON.parse(value('--result-schema-json')) } : {}),
     ...Object.fromEntries([['goal', '--goal'], ['maxTurns', '--max-turns'], ['maxBudgetUsd', '--max-budget-usd'], ['maxTokens', '--max-tokens'],
@@ -209,6 +213,8 @@ async function runOperation(argv) {
     const task = positional.join(' ');
     if (!task) throw new Error('route requires a task description');
     const options = { ...controls(), jev: has('--jev'), preferLocal: has('--prefer-local'), preferFrontier: has('--prefer-frontier'), node: value('--node'), cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout() };
+    const agent = value('--agent');
+    if (agent !== undefined) options.agent = agent;
     result = has('--execute') ? await executeRoutedTask(task, { ...options, gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' } }) : await routeTask(task, options);
     if (!result.ok) process.exitCode = 1;
   }
@@ -280,6 +286,9 @@ async function runOperation(argv) {
       ? await voidReceipts({ ids: String(value('--void')).split(',').map(id => id.trim()).filter(Boolean), reason: value('--reason') })
       : await learnFromHistory();
     if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'priority-cache') {
+    result = await priorityCacheProjects({ add: value('--add'), remove: value('--remove') });
   }
   else if (operation === 'alerts') {
     const sub = positional[0] || 'check';
@@ -439,7 +448,8 @@ async function runOperation(argv) {
     const request=validateDispatchRequest({...body,...controls(),...modelOption()});
     // A-107: a local dispatch streams its agent's events to a live log, announced before it starts.
     const progressFile=(request.node||'local')==='local'?path.join(configDir(),'jobs',`${process.env.TR_METAHARNESS_JOB || `dispatch-${Date.now().toString(36)}-${request.agent}`}.events.jsonl`):undefined;
-    if(progressFile)console.error(JSON.stringify({progress:progressFile,agent:request.agent}));
+    const edits=request.permissions?.write===true?'kept on a branch':'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to keep them';
+    if(progressFile)console.error(JSON.stringify({progress:progressFile,agent:request.agent,edits}));
     result=await dispatchWithReceipt(progressFile?{...request,progressFile}:request,{node:request.node || 'local',role:'Dispatch',manageWrites:true});
     if(!result.ok)process.exitCode=1;
   }

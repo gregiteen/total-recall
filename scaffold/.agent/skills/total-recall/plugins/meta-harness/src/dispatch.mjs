@@ -1,6 +1,7 @@
 /** One path for every agent run: contain it if needed, dispatch it, classify the outcome, write its receipt. */
 import { executeOnNode } from './executor.mjs';
 import { classifyFailure, INCLUDED_BILLING, READ_ONLY_ADAPTERS, cancellationResult } from './worker.mjs';
+import { codexModelRefusal } from './codex-models.mjs';
 import { recordRunReceipt } from './learner.mjs';
 import { isGitRepo, createWorktree, removeWorktree, commitAll, deleteBranch, gitPointerProblem } from './worktree.mjs';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +16,10 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   if (cancellationResult()) return cancellationResult();
   try { await enforceVelocityCircuitBreaker({ kind: request.internalReasoning ? 'reasoning' : 'dispatch' }); } catch (error) {
     return { ok: false, agent: request.agent, failureKind: 'circuit-breaker', error: error.message, launchPrevented: true, exitCode: null, durationMs: Date.now() - started };
+  }
+  if (request.agent === 'codex' && request.model === undefined && node === 'local') {
+    const refused = codexModelRefusal();
+    if (refused) return { ok: false, agent: request.agent, failureKind: 'model', error: refused, launchPrevented: true, exitCode: null, durationMs: Date.now() - started };
   }
   // A model this harness must not or cannot run is refused before launch; it says nothing about the harness, so no receipt.
   if (request.model !== undefined) {

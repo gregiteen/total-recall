@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { modelRefusal } from './worker.mjs';
 import { getModelCatalog, normalizeModelName } from './model-catalog.mjs';
+import { codexModelRefusal } from './codex-models.mjs';
 
 /** Ask the AI Models owner. Null means it gave no verdict (not installed, not implemented, or unreadable). */
 export function queryAiModels(harness, model, { bin = process.env.TOTAL_RECALL_BIN || 'total-recall' } = {}) {
@@ -29,11 +30,14 @@ export function queryAiModels(harness, model, { bin = process.env.TOTAL_RECALL_B
 }
 
 /** One validator per decision: after the owner fails to answer once, it is not asked again. */
-export function createModelValidator({ aiModels = queryAiModels, catalog = getModelCatalog, local = true } = {}) {
+export function createModelValidator({ aiModels = queryAiModels, catalog = getModelCatalog, local = true, codexRefusal = codexModelRefusal } = {}) {
   let ownerAnswers = true, listed;
   return (harness, model) => {
     const refusal = modelRefusal(harness, model);
     if (refusal) return { ok: false, harness, model, source: 'policy', reason: refusal };
+    // The account's own list decides first: the API catalog also holds models the account cannot run.
+    const unavailable = local && harness === 'codex' ? codexRefusal(model) : null;
+    if (unavailable) return { ok: false, harness, model, source: 'codex-account', reason: unavailable };
     if (ownerAnswers) {
       const answer = aiModels(harness, model);
       if (answer) return { ok: answer.ok, harness, model, source: 'ai-models', ...(answer.ok ? {} : { reason: answer.reason || `AI Models does not list ${model} for ${harness}` }) };
