@@ -12,6 +12,8 @@ Plugin commands run in a child process with piped, bounded output and a timeout 
 
 Configuration uses validated records/SSSS contracts. A manifest task schedule is not an active runner. Resolve node placement and daemon evidence; do not run recurring work on an arbitrary laptop. Verify tests/package provenance separately from install/runtime readiness. Keep the owner skill and this router's relevant reference synchronized whenever capabilities change.
 
+Reading install state: `plugin list --json` reports `managed_by` (`owner` for a link, `package` for a default plugin, `install` for a copy) and `modified_since_install`, which is true only for a copy whose bytes differ from its recorded hash and never for a link. Each task carries `placement_state`; `unplaced` means a selected-node task has no node and never runs anywhere, and `plugin list` and `plugin info` name those tasks. `plugin update --check` adds `package_state` for default plugins (`current`, `behind`, `ahead`, `differs`, `unknown`) against the bundle the running package ships. `plugin refresh` corrects records that contradict the disk and lists them under `records`; it never clears the modified flag of an edited copy.
+
 
 All 29 installed manifests declare auth. This is declaration evidence only: the expanded source audit fails while CRM Python/local credential paths remain. Sixteen affected service-owner suites have passing isolated results; these do not certify all 29 plugins or live providers.
 

@@ -153,6 +153,15 @@ try {
     const found = fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(text);
     check(`${harness} hook installed by init`, found, found ? '' : `nothing in ${parts.join('/')}`);
   }
+  const codexFile = path.join(home, '.codex', 'hooks.json');
+  const codexHooks = () => fs.existsSync(codexFile) ? JSON.parse(fs.readFileSync(codexFile, 'utf8')).hooks || {} : {};
+  const hookCommand = (groups, expected, matcher) => (groups || []).some(group =>
+    (matcher === undefined || group.matcher === matcher) && group.hooks?.some(hook => hook.command === expected));
+  const codexPrompt = 'total-recall preflight remind --harness codex';
+  const codexSession = 'total-recall preflight session-start --harness codex';
+  check('codex prompt lifecycle installed by init', hookCommand(codexHooks().UserPromptSubmit, codexPrompt));
+  check('codex compaction lifecycle installed by init', hookCommand(codexHooks().SessionStart, codexSession, 'compact|clear'));
+
   const patch = path.join(home, '.dsh', 'cordis.patch.yml');
   check('dsh hook bridge mounted', fs.existsSync(patch) && fs.readFileSync(patch, 'utf8').includes('dsh-hooks-claude-code'));
 
@@ -210,6 +219,8 @@ try {
     const left = fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(text);
     check(`${harness} hook removed for uninstall`, !left, left ? `still in ${parts.join('/')}` : '');
   }
+  check('codex prompt lifecycle removed by uninstall', !hookCommand(codexHooks().UserPromptSubmit, codexPrompt));
+  check('codex compaction lifecycle removed by uninstall', !hookCommand(codexHooks().SessionStart, codexSession));
   const unmounted = !fs.existsSync(patch) || !fs.readFileSync(patch, 'utf8').includes('dsh-hooks-claude-code');
   check('dsh hook bridge unmounted', unmounted);
   exitCode = failures.length ? 1 : 0;

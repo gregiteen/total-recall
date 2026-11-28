@@ -7,6 +7,7 @@ import { isBrainEnabled } from '../core/brain-registry.mjs';
 import {
   CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, estimateTokens, ruleAppliesToRepo,
 } from '../core/context-policy.mjs';
+import { findDuplicates, similarRule } from '../core/context-compactor.mjs';
 import remember from './remember.mjs';
 import edit from './edit.mjs';
 import { readConfigValue } from './config.mjs';
@@ -70,7 +71,15 @@ function help() {
     draft   [--all] [--actions a,b] [--out F]  Write a policy scaffold (original text as directives) to shorten
     apply   <file> [--dry-run] [--allow-exclude]  Validate a policy file and merge it into this repo's policy node
     verify  [--budget N] [--json]              Exit 1 on stale/orphan curation or a capsule context cannot serve even compacted; --budget checks raw size
-    prune   [--apply] [--archive] [--json]     Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
+    prune   [--apply] [--archive] [--global] [--json]
+                                              Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
+
+  prune finds duplicates with the capsule's own test (identical text) and decides which rule
+  of each pair stays without asking: higher priority, a global rule over a project copy,
+  curated, a named slug over a generated one, higher importance, hand-written over a lesson
+  rule, newer. An absolute rule is never a candidate. Rules that are only similar in meaning
+  are listed to read and never archived: opposite rules look as similar as repeated ones.
+  --archive archives project rules; add --global to archive global ones too.
 
   Workflow: audit -> draft -> shorten each directive by hand (keep every operative
   constraint; history and quotes stay in the original rule) -> apply -> verify.
@@ -287,41 +296,133 @@ async function verify(args) {
   console.log(`✔ policy ${state.health}; every action capsule within ${budget} tokens${explicit ? '' : ' (compacted where needed)'}`);
 }
 
-async function prune(args) {
+const layerOf = n => n._layer || 'project';
+const idOf = n => `${layerOf(n)}:${n.slug}`;
+const bodyOf = n => (n.body || n.content || '').trim();
+const PRIORITY_RANK = { absolute: 3, high: 2, normal: 1, low: 0 };
+// Slugs written by a generator: a category or "lesson-rule" followed by a hash. A slug somebody chose reads as a name.
+const GENERATED_SLUG = /^(?:[a-z-]+)-[0-9a-f]{8,}$/;
+const isLessonRule = n => n.slug.startsWith('lesson-rule-');
+const stamp = n => Date.parse(n.updated || n.timestamp || n.created || '') || 0;
+
+/**
+ * Which of two rules stays when they say the same thing. Each entry returns a number that is
+ * higher for the rule to keep; the first rule that tells two rules apart decides, and its name
+ * is reported as the reason. No rule here reads the text for meaning: prune never asks.
+ */
+export const KEEP_RULES = [
+  ['higher priority', n => PRIORITY_RANK[n.priority] ?? PRIORITY_RANK.normal],
+  // A global rule already reaches this repository, so a project copy of it is the redundant one.
+  ['global rule over a project copy', n => (layerOf(n) === 'global' ? 1 : 0)],
+  ['curated', (n, state) => (state.policy.rules[idOf(n)] && !state.stale.includes(idOf(n)) ? 1 : 0)],
+  ['named slug over a generated one', n => (GENERATED_SLUG.test(n.slug) ? 0 : 1)],
+  ['higher importance', n => Number(n.importance) || 3],
+  ['hand-written over a lesson rule', n => (isLessonRule(n) ? 0 : 1)],
+  ['newer', n => stamp(n)],
+];
+
+function compareKeep(a, b, state) {
+  for (const [reason, value] of KEEP_RULES) {
+    const difference = value(b, state) - value(a, state);
+    if (difference) return { order: difference, reason };
+  }
+  // Nothing tells them apart: the stable sort leaves the rule listed first in the vault as the keeper.
+  return { order: 0, reason: 'listed first' };
+}
+
+/** Embeddings the capsule already uses, by slug. Without them no similar rules can be listed. */
+async function ruleVectors() {
+  try {
+    const [{ loadContextNodes }, { loadEmbeddingsIndex }] = await Promise.all([import('./context.mjs'), import('../core/embeddings.mjs')]);
+    const vectors = {};
+    for (const dir of loadContextNodes().derivedDirs) {
+      try { for (const [slug, entry] of Object.entries(loadEmbeddingsIndex(dir))) vectors[slug] ??= entry.embedding; }
+      catch { /* a brain without an index contributes no vectors */ }
+    }
+    return vectors;
+  } catch { return {}; }
+}
+
+/**
+ * Group rules with identical text and choose the keeper of each group by KEEP_RULES, then list
+ * the pairs that are only similar. A similar pair is for a person to read: it has no keeper
+ * and neither rule is ever a candidate.
+ * @returns {{ duplicates: Array<{ id, slug, layer, keep, reason }>, similar: Array<{ id, with, similarity }>, semantic: boolean }}
+ */
+export function findDuplicateRules(rules, state, vectors = {}) {
+  const ordered = [...rules].sort((a, b) => compareKeep(a, b, state).order);
+  const items = ordered.map(n => ({ slug: idOf(n), body: bodyOf(n), priority: n.priority, modality: n.modality, vector: vectors[n.slug] }));
+  const duplicateOf = findDuplicates(items);
+  const byId = new Map(ordered.map(n => [idOf(n), n]));
+  const duplicates = [...duplicateOf].map(([id, keepId]) => {
+    const loser = byId.get(id), keeper = byId.get(keepId);
+    return { id, slug: loser.slug, layer: layerOf(loser), keep: keepId, reason: compareKeep(keeper, loser, state).reason };
+  });
+  const similar = [];
+  items.forEach((item, i) => {
+    if (duplicateOf.has(item.slug)) return;
+    for (const earlier of items.slice(0, i)) {
+      if (duplicateOf.has(earlier.slug)) continue;
+      const similarity = similarRule(item, earlier);
+      if (similarity !== null) similar.push({ id: item.slug, with: earlier.slug, similarity: Math.round(similarity * 1000) / 1000 });
+    }
+  });
+  similar.sort((a, b) => b.similarity - a.similarity);
+  return { duplicates, similar, semantic: items.some(item => item.vector) };
+}
+
+async function prune(args, { vectors } = {}) {
   const { flags } = parseFlags(args);
   const state = loadState();
   const now = Date.now();
   const active = state.all.filter(n => RULE_CATEGORIES.has(n.category) && n.status === 'active');
-  const norm = n => (n.body || n.content || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  const seen = new Map(), dup = [];
-  for (const n of active) {
-    const k = norm(n);
-    if (!k) continue;
-    if (seen.has(k)) dup.push(n); else seen.set(k, n);
-  }
   const expired = active.filter(n => n.expires_at && Date.parse(n.expires_at) <= now);
   const superseded = active.filter(n => n.superseded_by);
-  const candidates = [...new Set([...expired, ...superseded, ...dup])].filter(n => n._layer !== 'global');
+  // Only rules that still reach a capsule can duplicate one another.
+  const gone = new Set([...expired, ...superseded]);
+  const { duplicates, similar, semantic } = findDuplicateRules(active.filter(n => !gone.has(n)), state, vectors ?? await ruleVectors());
+  const byId = new Map(active.map(n => [idOf(n), n]));
+  const dup = duplicates.map(row => byId.get(row.id));
+  // Global rules belong to every repository, so they are archived only when asked for.
+  const inScope = n => flags.global || layerOf(n) !== 'global';
+  const candidates = [...new Set([...expired, ...superseded, ...dup])].filter(inScope);
+  const replacedBy = new Map(duplicates.map(row => [row.id, row.keep]));
   if (flags.json) {
     console.log(JSON.stringify({
       stale: state.stale,
       orphan: state.orphan,
-      candidates: candidates.map(n => ({ slug: n.slug, category: n.category })),
-      counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: dup.length },
+      candidates: candidates.map(n => ({ slug: n.slug, category: n.category, layer: layerOf(n), ...(replacedBy.has(idOf(n)) ? { duplicate_of: replacedBy.get(idOf(n)) } : {}) })),
+      duplicates,
+      similar,
+      duplicate_test: 'identical text',
+      counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: duplicates.length, similar: similar.length },
     }, null, 1));
-    return;
+    if (!flags.apply && !flags.archive) return;
+  } else {
+    console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
+    console.log(`Archive candidates (${flags.global ? 'project and global' : 'project'} rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.filter(inScope).length})`);
+    for (const n of candidates) console.log(`  ${idOf(n)}${replacedBy.has(idOf(n)) ? `  duplicate of ${replacedBy.get(idOf(n))}` : ''}`);
+    if (!semantic) console.log('No embeddings index was found, so similar rules could not be listed.');
+    const outOfScope = dup.filter(n => !inScope(n)).length;
+    if (outOfScope) console.log(`${outOfScope} duplicate global rule(s) are not listed; add --global to include them.`);
+    if (similar.length) {
+      console.log(`Similar in meaning (${similar.length}), to read and decide. These are never archived here:`);
+      for (const row of similar) console.log(`  ${row.similarity}  ${row.id}  and  ${row.with}`);
+    }
+    if (!flags.apply && !flags.archive) { console.log('Dry run. --apply drops stale/orphan policy entries; --archive archives the candidates.'); return; }
   }
-  console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
-  console.log(`Archive candidates (project rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.length})`);
-  for (const n of candidates) console.log(`  ${n.slug}`);
-  if (!flags.apply && !flags.archive) { console.log('Dry run. --apply drops stale/orphan policy entries; --archive archives the candidates.'); return; }
   if (flags.apply && (state.stale.length || state.orphan.length) && state.node) {
     const drop = new Set([...state.stale, ...state.orphan]);
     const rules = Object.fromEntries(Object.entries(state.policy.rules).filter(([id]) => !drop.has(id)));
     await edit([state.node.slug, JSON.stringify({ rules }), '--project']);
-    console.log(`Dropped ${drop.size} stale/orphan policy entries.`);
+    if (!flags.json) console.log(`Dropped ${drop.size} stale/orphan policy entries.`);
   }
-  if (flags.archive) for (const n of candidates) await edit([n.slug, '--status', 'archived', '--project']);
+  if (flags.archive) {
+    for (const n of candidates) {
+      await edit([n.slug, '--status', 'archived', layerOf(n) === 'global' ? '--global' : '--project']);
+      if (!flags.json) console.log(`Archived ${idOf(n)}${replacedBy.has(idOf(n)) ? ` (kept ${replacedBy.get(idOf(n))})` : ''}`);
+    }
+  }
 }
 
 export default async function rules(args = []) {

@@ -49,10 +49,10 @@ describe('compactRules', () => {
     const { tiers } = compactRules([...rules, absolute], { budget: 110, header });
     expect(tiers['zz-absolute']).not.toBe('omitted');
   });
-  it('drops a near-duplicate to a reference of the rule it repeats', () => {
-    const a = rule('alpha', 40, { score: 1, vector: [1, 0] });
-    const b = { ...rule('beta', 40, { score: 0.5, vector: [0.999, 0.01] }) };
-    const c = rule('gamma', 40, { score: 0.2, vector: [0, 1] });
+  it('drops a rule with identical text to a reference of the rule it repeats', () => {
+    const a = rule('alpha', 40, { score: 1 });
+    const b = { ...rule('beta', 40, { score: 0.5 }), body: a.body };
+    const c = rule('gamma', 40, { score: 0.2 });
     const { tiers, context } = compactRules([a, b, c], { budget: 5000, header });
     expect(tiers.beta).toBe('duplicate');
     expect(tiers.gamma).toBe('full');
@@ -61,10 +61,17 @@ describe('compactRules', () => {
   it('never collapses an absolute rule, even into another absolute rule', () => {
     const a = rule('alpha', 40, { priority: 'absolute', score: 1, vector: [1, 0] });
     const b = rule('beta', 40, { priority: 'absolute', score: 1, vector: [1, 0] });
-    const c = rule('gamma', 40, { score: 0.5, vector: [1, 0] });
-    const { tiers } = compactRules([a, b, c], { budget: 5000, header });
+    const c = { ...rule('gamma', 40, { score: 0.5 }), body: a.body };
+    const { tiers } = compactRules([a, { ...b, body: a.body }, c], { budget: 5000, header });
     expect([tiers.alpha, tiers.beta]).toEqual(['full', 'full']);
     expect(tiers.gamma).toBe('duplicate');
+  });
+  it('never folds a rule away because its embedding is alike: the opposite rule scores the same', () => {
+    const a = { ...rule('alpha', 40, { score: 1, vector: [1, 0] }), body: 'Share plugins over the mesh.' };
+    const b = { ...rule('beta', 40, { score: 0.5, vector: [1, 0] }), body: 'Never share plugins over the mesh.' };
+    const { tiers, counts } = compactRules([a, b], { budget: 5000, header });
+    expect(tiers).toEqual({ alpha: 'full', beta: 'full' });
+    expect(counts.duplicate).toBe(0);
   });
   it('expands a requested rule in full ahead of ranking', () => {
     const { tiers, context } = compactRules(rules, { budget: 400, expand: ['rule-59'], header });

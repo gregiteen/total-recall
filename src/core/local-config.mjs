@@ -3,39 +3,12 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import { detectProjectBrain } from './brain-locate.mjs';
+import { expandProcessPath } from './path-expansion.mjs';
 
 export { detectProjectBrain };
 
 // ─── Robust PATH-Expansion for LaunchAgents & background processes ─────────────
-try {
-  const HOME = os.homedir();
-  const commonPaths = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(HOME, '.local/bin'),
-    path.join(HOME, '.nvm/versions/node/v24.12.0/bin'),
-    path.join(HOME, '.npm-global/bin'),
-    path.join(HOME, 'bin'),
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin'
-  ];
-
-  const nvmVersionsDir = path.join(HOME, '.nvm', 'versions', 'node');
-  if (fs.existsSync(nvmVersionsDir)) {
-    const versions = fs.readdirSync(nvmVersionsDir);
-    for (const v of versions) {
-      commonPaths.unshift(path.join(nvmVersionsDir, v, 'bin'));
-    }
-  }
-
-  const activePaths = process.env.PATH ? process.env.PATH.split(path.delimiter) : [];
-  const uniquePaths = Array.from(new Set([...activePaths, ...commonPaths])).filter(p => fs.existsSync(p));
-  process.env.PATH = uniquePaths.join(path.delimiter);
-} catch (e) {
-  // Silent fallback
-}
+expandProcessPath();
 
 
 /**

@@ -12,9 +12,9 @@
 
 import fs from 'node:fs';
 import restRouter from '../src/server/rest.mjs';
-import { MANIFEST_PATH, extractRoutes, sortRoutes } from '../src/server/route-inventory.mjs';
+import { MANIFEST_PATH, extractDistributionRoutes, sortRoutes } from '../src/server/route-inventory.mjs';
 
-const live = sortRoutes(extractRoutes(restRouter));
+const live = sortRoutes(await extractDistributionRoutes(restRouter));
 
 let previous = [];
 try {

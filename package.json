@@ -36,7 +36,8 @@
     "README.md",
     "LICENSE",
     "package.json",
-    "metadata.plugin.schema.json"
+    "metadata.plugin.schema.json",
+    "ssss-registry.lock.json"
   ],
   "exports": {
     ".": "./src/server/index.mjs",

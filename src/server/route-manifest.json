@@ -529,6 +529,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/plugins/store/:id"
+  },
+  {
+    "method": "POST",
+    "path": "/api/plugins/store/:id/add"
+  },
+  {
+    "method": "GET",
     "path": "/api/proposals"
   },
   {

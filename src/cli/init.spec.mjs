@@ -196,13 +196,14 @@ describe('compatibility initialization explicit root isolation', () => {
       const home = path.join(fixture, 'home'), cwd = path.join(fixture, 'repository'), selected = path.join(fixture, 'selected-agent');
       fs.mkdirSync(home); fs.mkdirSync(cwd);
       try {
-        execFileSync(process.execPath, [fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url)), 'init', '--yes', ...(layer === 'project' ? ['--project'] : [])], {
+        const networkFixture = new URL('../../scripts/fixtures/no-fetch.mjs', import.meta.url).href;
+        execFileSync(process.execPath, ['--import', networkFixture, fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url)), 'init', '--yes', ...(layer === 'project' ? ['--project'] : [])], {
           cwd, timeout: 20000, stdio: 'pipe', env: { ...process.env, HOME: home,
             AGENT_DIR: selected, _TR_TEST_AGENT_DIR: selected, TR_SECRETS_NO_KEYCHAIN: '1',
             TR_SECRETS_BRAIN: path.join(selected, 'skills', 'total-recall'),
             TR_ENV_FILE: path.join(fixture, 'missing.env'), TR_SECRETS_PASSWORD: '', TR_MASTER_PASSWORD: '',
             OPENROUTER_API_KEY: '', OPENAI_API_KEY: '', GOOGLE_API_KEY: '', ANTHROPIC_API_KEY: '',
-            TR_EMBEDDINGS_DISABLED: '1', DISABLE_DAEMON: 'true' },
+            DISABLE_DAEMON: 'true' },
         });
         expect(fs.existsSync(path.join(selected, 'skills', 'total-recall', 'config', 'brain.json'))).toBe(true);
         expect(fs.existsSync(path.join(home, '.agent'))).toBe(false);

@@ -3,6 +3,14 @@ import path from 'node:path';
 
 export const RULE_CATEGORIES = new Set(['invariants', 'preferences', 'anti-patterns']);
 export const CONTEXT_ACTIONS = new Set(['read', 'edit', 'test', 'build', 'publish', 'deploy', 'secrets', 'network', 'memory', 'skills', 'project']);
+export function mergeGlobalRuleNodes(projectNodes, globalNodes) {
+  const own = new Set(projectNodes.filter((n) => RULE_CATEGORIES.has(n.category)).map((n) => n.slug));
+  const inherited = globalNodes
+    .filter((n) => RULE_CATEGORIES.has(n.category) && !own.has(n.slug))
+    .map((n) => ({ ...n, _layer: 'global' }));
+  return [...projectNodes, ...inherited];
+}
+
 const ACTION_ALIASES = Object.freeze({ compose: 'edit', create: 'edit', plan: 'project' });
 export const estimateTokens = text => Math.ceil(String(text || '').length / 4);
 

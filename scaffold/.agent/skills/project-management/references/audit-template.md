@@ -60,6 +60,7 @@
 - Every failure and its cause:
 - Lint / type status:
 - Coverage gaps around touched files:
+- Screenshot evidence index (relative link, actual local scenario, or exact verification blocker):
 
 ## 9. Debt and dead code
 ## 10. Deploy and operations
@@ -85,6 +86,7 @@
 - [ ] Sections 1–14 filled (N/A with a reason where not applicable)
 - [ ] Baseline tests run before any change, results recorded in section 8
 - [ ] Every finding has a severity and a disposition
+- [ ] Applicable screenshots were inspected, linked, and labeled with actual workflow evidence or its blocker
 - [ ] `Audit Status` set to Complete and the audited commit recorded
 
 ## Action recording handoff

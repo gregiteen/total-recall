@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import matter from '../core/frontmatter.mjs';
 import { resolveBrainDir, parseLayerFlag, getBothBrains } from './agent-dir.mjs';
+import { withTargetBrains } from './brain-target.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
 import { isSafeVaultName } from '../core/vault.mjs';
 
@@ -24,6 +25,9 @@ function printHelp() {
     --status <status>         active | archived | deprecated
     --global                  Edit the node in the global brain
     --project                 Edit the node in the project brain
+    --brain <name|path>       Edit the node in this brain: a name from 'total-recall brain list',
+                              a repository path, a brain path or 'global'. Repeatable.
+                              Not combined with --global or --project.
     --no-compile              Skip auto-recompilation after the edit
     --help, -h                Show this help
 
@@ -37,6 +41,7 @@ function printHelp() {
     npx total-recall edit <slug> "Never run tests on the MacBook."
     npx total-recall edit my-rule --priority absolute --modality must --global
     cat new-body.md | npx total-recall edit my-fact -
+    npx total-recall edit my-fact "Corrected text." --brain other-repo
 `);
 }
 
@@ -141,7 +146,11 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export default async function edit(args) {
+export default function edit(args) {
+  return withTargetBrains(args, editInBrain);
+}
+
+async function editInBrain(args) {
   const { layer: explicitLayer, remainingArgs } = parseLayerFlag(args);
   if (!remainingArgs.length || remainingArgs.includes('--help') || remainingArgs.includes('-h')) {
     printHelp();

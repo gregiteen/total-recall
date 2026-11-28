@@ -88,12 +88,13 @@
 
   /**
    * @param {string} path
-   * @param {{method?: string, body?: any, timeoutMs?: number, brainScoped?: boolean, config?: object}} [opts]
+   * @param {{method?: string, body?: any, timeoutMs?: number, brainScoped?: boolean, config?: object, idempotencyKey?: string}} [opts]
    */
   async function request(path, opts = {}) {
     const config = opts.config || await getConfig();
     const headers = { Accept: 'application/json' };
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
     if (config.pat) headers.Authorization = `Bearer ${config.pat}`;
     if (opts.brainScoped !== false && config.activeBrainId && config.activeBrainId !== 'global') {
       headers['x-total-recall-brain'] = config.activeBrainId;
@@ -168,6 +169,23 @@
     async findByUrl(url) {
       const data = await request(`/api/memory?q=${encodeURIComponent(url)}&limit=5`);
       return (data && data.nodes) || [];
+    },
+
+    // The side panel pins the selected workspace for the lifetime of an action.
+    async listPageNotes(url, brainId) {
+      const config = { ...await getConfig(), activeBrainId: brainId };
+      return request(`/api/page-notes?url=${encodeURIComponent(url)}`, { config });
+    },
+
+    async savePageNote(url, text, brainId, { noteId, idempotencyKey } = {}) {
+      const config = { ...await getConfig(), activeBrainId: brainId };
+      const path = noteId ? `/api/page-notes/${encodeURIComponent(noteId)}` : '/api/page-notes';
+      return request(path, { config, method: noteId ? 'PATCH' : 'POST', body: { url, text }, idempotencyKey });
+    },
+
+    async archivePageNote(url, brainId, id) {
+      const config = { ...await getConfig(), activeBrainId: brainId };
+      return request(`/api/page-notes/${encodeURIComponent(id)}`, { config, method: 'DELETE', body: { url } });
     },
 
     share: (payload) => request('/api/share', { body: payload }),

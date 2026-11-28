@@ -13,7 +13,7 @@ it('calls remember with literal content, a pinned brain, provenance and guarded 
   const [, args, opts] = execute.mock.calls[0];
   expect(args.slice(1, 4)).toEqual(['remember', 'invariant', 'Use tabs.']);
   expect(args).not.toContain('--allow-long'); expect(args).not.toContain('--force');
-  expect(args).toContain('draft'); expect(opts.env.AGENT_DIR).toBe(agent);
+  expect(args).toContain('draft'); expect(args).toContain('--draft-if-similar'); expect(opts.env.AGENT_DIR).toBe(agent);
   expect(opts.env.TR_SESSION_ID).toBe('s/turns/1-10');
 });
 it('keeps the real remember hard limit and propagates its refusal without a canonical write', async () => {
@@ -36,4 +36,21 @@ it('rejects every other remember failure, including a generic exit code 1', asyn
   await expect(rememberLessonRule('Use tabs.', { brainDir: brain, sourceRef: 's/turns/1-10', execute })).rejects.toThrow('Lesson remember failed');
   const killed = vi.fn((binary, args, opts, done) => done(Object.assign(new Error('killed'), { code: 'ETIMEDOUT' }), '', ''));
   await expect(rememberLessonRule('Use tabs.', { brainDir: brain, sourceRef: 's/turns/1-10', execute: killed })).rejects.toThrow('Lesson remember failed');
+});
+it('keeps a lesson that contradicts an active rule as a draft through the real remember command', async () => {
+  const rules = path.join(brain, 'memory-vault/invariants');
+  fs.mkdirSync(rules, { recursive: true });
+  const active = path.join(rules, 'share-over-mesh.md');
+  fs.writeFileSync(active, '---\ntype: memory\nslug: share-over-mesh\ncategory: invariants\ntitle: Sharing\nstatus: active\nschema_version: 2\n---\nShare every plugin between owner machines over the private mesh network.\n');
+  const result = await rememberLessonRule('Never share any plugin between owner machines over the private mesh network.', { brainDir: brain, sourceRef: 'fixture' });
+  const saved = fs.readFileSync(path.join(rules, `${result.slug}.md`), 'utf8');
+  expect(result.duplicate).toBeUndefined();
+  expect(saved).toContain('Never share any plugin');
+  expect(saved).toMatch(/status: draft/);
+  expect(saved).toContain('share-over-mesh');
+  expect(fs.readFileSync(active, 'utf8')).toMatch(/status: active/);
+}, 120_000);
+it('still fails on any other remember refusal', async () => {
+  const execute = vi.fn((binary, args, opts, done) => done(new Error('exit 1'), '', 'Validation failed: title'));
+  await expect(rememberLessonRule('Use tabs.', { brainDir: brain, sourceRef: 'fixture', execute })).rejects.toThrow('Lesson remember failed: Validation failed: title');
 });

@@ -6,6 +6,7 @@ import { recordAccess } from './access-ledger.mjs';
 import { brainDir as globalBrainDir } from './local-config.mjs';
 import crypto from 'node:crypto';
 import { selectRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES } from './context-policy.mjs';
+import { preparedRuleReader } from './prepared-rules.mjs';
 import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 
@@ -75,8 +76,13 @@ export async function compileContext({
   const b = { ...DEFAULT_BUDGET, total: 4000, ...budget };
   const allNodes = (nodes || getNodes(vaultDir)).map(n => ({ ...n }));
   const rules = selectRules(curatedRules(allNodes), { actions, projectRoot });
-  const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
-    text: n._directive ? `[${n.slug}] ${n._directive}` : `## ${n.title || n.slug} [${n.slug}]\n\n${(n.body || n.content || '').trim()}` }));
+  const readRule = preparedRuleReader([derivedDir, ...(indexScopes || []).map(scope => scope.derivedDir)]);
+  let ruleArtifactHits = 0;
+  const required = rules.map(node => {
+    const { text, reused } = readRule(node);
+    if (reused) ruleArtifactHits++;
+    return { id: `${node._layer || 'project'}:${node.slug}`, required: true, text };
+  });
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
     projectRoot, actions, semantic, ...knowledgeOptions }) : { contributions: [], summary: { mode: 'disabled', selected: 0 }, queryVector: null };
 
@@ -128,6 +134,7 @@ export async function compileContext({
   result.stats.rules_hash = crypto.createHash('sha256')
     .update(JSON.stringify([...required, ...contributions.filter(item => item.required)].map(item => [item.id, item.text]).sort()))
     .digest('hex').slice(0, 16);
+  result.stats.rule_artifact_hits = ruleArtifactHits;
   result.stats.retrieval = knowledge.summary;
   result.stats.total_nodes = allNodes.length;
   result.stats.compile_ms = Date.now() - startTime;

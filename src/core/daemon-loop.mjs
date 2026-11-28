@@ -248,6 +248,7 @@ export function releasePidLock() {
 let taskCount = 0;
 let running = true;
 let vaultWatcher = null;
+let preparedRuleWatcher = null;
 let shuttingDown = false;
 let schedulerProtocolActive = false;
 let lastLessonScan = 0;
@@ -278,6 +279,7 @@ function shutdown(signal) {
   logger.info({ subsystem: 'daemon-loop', message: `${signal} received — shutting down gracefully` });
   running = false;
   if (vaultWatcher) vaultWatcher.stop();
+  preparedRuleWatcher?.stop();
   if (stopPluginServices) stopPluginServices();
   stopCliMaintenance?.();
   stopAutomaticUpdates?.();
@@ -346,6 +348,13 @@ async function main() {
     vaultWatcher = startVaultWatcher(VAULT_DIR, SKILLS_DIR, DERIVED_DIR, SESSIONS_DIR, INSTRUCTIONS_FILE);
   } catch (err) {
     logger.info({ subsystem: 'daemon-loop', message: `Failed to start vault watcher: ${err.message}` });
+  }
+
+  try {
+    const { startPreparedRuleWatchers } = await import('./prepared-rule-watcher.mjs');
+    preparedRuleWatcher = startPreparedRuleWatchers({ brainDir: BRAIN_DIR });
+  } catch (error) {
+    logger.warn('daemon-loop', 'Could not start local prepared-rule watcher', { code: error.code || error.name });
   }
 
   // Start source watcher (auto-regenerates repo-expert on code changes)

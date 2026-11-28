@@ -76,14 +76,35 @@ html, body { height: 100%; overflow: hidden; }
 .page-title { font-size: 13px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .page-host { margin-top: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-tertiary); }
 .page-host .chip { height: 19px; padding: 0 7px 0 5px; font-size: 10.5px; }
+.page-host .chip[hidden] { display: none; }
 .page-actions { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
 .btn.icon-only { width: 32px; padding: 0; }
 .btn.icon-only[aria-expanded="true"] { background: var(--accent-muted); border-color: var(--border-accent); color: var(--accent-hover); }
 .page-disabled { font-size: 11.5px; color: var(--text-tertiary); }
+
 .note-area { display: flex; flex-direction: column; gap: 8px; animation: rise 0.18s ease both; }
 .note-area[hidden] { display: none; }
 .note-actions { display: flex; align-items: center; gap: 6px; }
 .note-actions .hint { flex: 1; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--text-tertiary); }
+
+/* ── Shared page notes ────────────────────────────────────────────────────── */
+.page-notes { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 9px 12px 12px; background: var(--bg-secondary); }
+.page-notes-scope, .page-notes-audience, .page-notes-status, .page-note-meta { font-size: 11.5px; line-height: 1.4; color: var(--text-secondary); }
+.page-notes-scope { overflow-wrap: anywhere; }
+.page-notes-status.error-note { color: var(--error); }
+.page-notes-list { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.page-notes-list:empty { display: none; }
+.page-note { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-primary); }
+.page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+.page-note-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; overflow-wrap: anywhere; }
+.page-note-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
+.page-note-confirmation { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.page-note-confirmation[hidden] { display: none; }
+.page-note-confirmation p { width: 100%; color: var(--text-secondary); font-size: 11.5px; }
+.page-note-form { display: grid; gap: 6px; }
+.page-note-form[hidden], .page-note-actions [hidden] { display: none; }
+.page-note-label { font-size: 12px; font-weight: 600; }
+.page-note-actions { display: flex; justify-content: flex-end; gap: 6px; }
 
 /* ── Search ───────────────────────────────────────────────────────────────── */
 .search {

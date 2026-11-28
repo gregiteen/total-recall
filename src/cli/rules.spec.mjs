@@ -210,4 +210,35 @@ describe('rules CLI', () => {
     expect(report.counts.duplicate).toBe(1);
     expect(writes).toEqual([]);
   });
+
+  it('prune --archive archives the duplicate it chose and names the rule that stays', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await rules(['prune', '--archive']);
+    expect(writes).toEqual([['edit', ['dup-rule', '--status', 'archived', '--project']]]);
+    expect(log.mock.calls.flat().join('\n')).toContain('Archived project:dup-rule (kept project:short-rule)');
+  });
+
+  it('prune leaves a duplicate global rule alone unless --global is given', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // A generated global rule repeating a named global rule: the generated one is the duplicate.
+    const extra = [
+      { slug: 'shared-rule', category: 'invariants', status: 'active', body: 'Ship on green only.', _layer: 'global' },
+      { slug: 'invariants-0a1b2c3d', category: 'invariants', status: 'active', body: 'Ship on green only.', _layer: 'global' },
+    ];
+    nodes.push(...extra);
+    try {
+      await rules(['prune', '--archive']);
+      expect(writes).toEqual([['edit', ['dup-rule', '--status', 'archived', '--project']]]);
+      expect(log.mock.calls.flat().join('\n')).toContain('1 duplicate global rule(s) are not listed');
+      writes.length = 0;
+      await rules(['prune', '--archive', '--global']);
+      expect(writes).toHaveLength(2);
+      expect(writes).toEqual(expect.arrayContaining([
+        ['edit', ['dup-rule', '--status', 'archived', '--project']],
+        ['edit', ['invariants-0a1b2c3d', '--status', 'archived', '--global']],
+      ]));
+    } finally {
+      nodes.splice(nodes.length - extra.length, extra.length);
+    }
+  });
 });

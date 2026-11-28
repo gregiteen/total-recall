@@ -16,7 +16,7 @@ import { brainDir as globalBrainDir, globalAgentDir } from './local-config.mjs';
 import { listSurfaceCommands, buildCommandsSection, surfaceInputsHash, commandScopeDirectories } from './command-surface.mjs';
 import { fileURLToPath } from 'url';
 import { buildLocalSearchIndex } from './fast-recall.mjs';
-import { selectRules, assembleContext, curatedRules } from './context-policy.mjs';
+import { selectRules, assembleContext, curatedRules, mergeGlobalRuleNodes } from './context-policy.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
 import { buildPluginCatalog, refreshPluginCatalog } from './plugin-catalog.mjs';
 import { syncPluginCapabilities } from './plugin-capability-store.mjs';
@@ -768,13 +768,7 @@ async function compilePointers(instructionsFile, skillsDir, nodes = [], { vaultD
  * vault stays search-only. Without this every repo carried only its own vault,
  * and a rule saved with `remember --global` reached no repo at all.
  */
-export function mergeGlobalRuleNodes(projectNodes, globalNodes) {
-  const own = new Set(projectNodes.filter((n) => RULE_CATEGORIES.has(n.category)).map((n) => n.slug));
-  const inherited = globalNodes
-    .filter((n) => RULE_CATEGORIES.has(n.category) && !own.has(n.slug))
-    .map((n) => ({ ...n, _layer: 'global' }));
-  return [...projectNodes, ...inherited];
-}
+export { mergeGlobalRuleNodes };
 
 const RULE_CATEGORIES = new Set(['invariants', 'preferences', 'anti-patterns']);
 
@@ -877,8 +871,8 @@ export async function compileSurface({ vaultDir, skillsDir, derivedDir, instruct
   // Awaiting is cheap in steady state: buildEmbeddingsIndex skips nodes whose
   // content hash is unchanged, so only genuinely new or edited nodes cost a call.
   semanticResult = { indexed: 0, skipped: nodes.length, unavailable: true };
-  if (!semantic || process.env.TR_EMBEDDINGS_DISABLED === '1') {
-    logger.info('surface', 'Semantic embeddings explicitly disabled; local indexes updated.', { derivedDir });
+  if (!semantic) {
+    logger.info('surface', 'Local indexes updated without rebuilding semantic embeddings.', { derivedDir });
   } else try {
     const { buildEmbeddingsIndex } = await import('./embeddings.mjs');
     // Forward `force`: the builder is content-hash incremental and skips a node
@@ -920,7 +914,7 @@ export async function compileSurface({ vaultDir, skillsDir, derivedDir, instruct
       skillsDir,
       projectRoot,
       force,
-      semantic: semantic && process.env.TR_EMBEDDINGS_DISABLED !== '1',
+      semantic,
     });
     if (cliIndexResult.built > 0) {
       logger.info('surface', `CLI semantic index: ${cliIndexResult.built} indexed, ${cliIndexResult.skipped} skipped.`, { derivedDir });

@@ -148,7 +148,7 @@ export async function ensurePluginRecord(plugin, options = {}) {
   try {
     sha256 = hashPluginDir(plugin.dir).sha256;
   } catch {}
-  return writeRecord({
+  const written = await writeRecord({
     id: plugin.id,
     manifest: plugin.manifest,
     scope: plugin.scope,
@@ -157,6 +157,72 @@ export async function ensurePluginRecord(plugin, options = {}) {
     sha256: sha256 || existing?.sha256,
     shared: existing?.shared || false
   });
+  // A forced refresh replaces the recorded hash. Keep the previous one in the journal,
+  // or the only evidence that an installed copy was edited is gone.
+  if (existing?.sha256 && sha256 && existing.sha256 !== sha256) {
+    await emit(vaultFor(plugin), plugin.id, 'refreshed', { reason: 'record-refresh', previous_sha256: existing.sha256, sha256, source: written.source });
+  }
+  return written;
+}
+
+/**
+ * Who keeps an installed plugin's bytes current: the checkout a link points at,
+ * the Total Recall package for a default plugin, or the install that copied it.
+ */
+export function pluginManagedBy(plugin) {
+  if (plugin.linked) return 'owner';
+  return DEFAULT_PLUGIN_IDS.includes(plugin.id) ? 'package' : 'install';
+}
+
+/**
+ * Bring install records back in line with what is on disk, for the cases where
+ * Total Recall itself can prove the answer:
+ *  - a link is recorded as a link to its real target, whatever an older record says;
+ *  - a default plugin whose bytes equal the bundle shipped by this package is recorded
+ *    as bundled with that hash (the package refreshes defaults during bootstrap, before
+ *    a record can be written).
+ * A copy that differs from its recorded hash for any other reason is left alone, so
+ * `modified_since_install` keeps meaning that somebody edited it. Every correction
+ * appends a `plugin.refreshed` event carrying the previous source and hash.
+ * @returns {Promise<Array<{ id: string, reason: string, previous_source: object|null, source: object, previous_sha256: string|null, sha256: string|null }>>}
+ */
+export async function reconcilePluginRecords({ bundled = listBundledPlugins } = {}) {
+  const changes = [];
+  let shipped = null;
+  for (const plugin of readPluginsDir(globalPluginsDir(), 'global')) {
+    if (!plugin.valid) continue;
+    const record = readPluginRecord(plugin) || await ensurePluginRecord(plugin);
+    const previousSource = record.source || null;
+    const previousSha = record.sha256 || null;
+    let current = null;
+    try { current = hashPluginDir(plugin.dir).sha256; } catch { continue; }
+    let source = null;
+    let sha256 = previousSha;
+    let reason = null;
+    if (plugin.linked) {
+      let target;
+      try { target = fs.realpathSync(plugin.dir); } catch { continue; }
+      if (previousSource?.kind !== 'link' || previousSource.ref !== target) {
+        source = { kind: 'link', ref: target };
+        reason = 'linked-checkout';
+      }
+    } else if (DEFAULT_PLUGIN_IDS.includes(plugin.id) && current !== previousSha) {
+      shipped ||= bundled();
+      const pack = shipped.find((p) => p.id === plugin.id && p.valid);
+      let packHash = null;
+      try { packHash = pack ? hashPluginDir(pack.dir).sha256 : null; } catch { /* unreadable bundle: nothing to prove */ }
+      if (packHash && packHash === current) {
+        source = { kind: 'bundled', ref: plugin.id };
+        sha256 = current;
+        reason = 'package-refresh';
+      }
+    }
+    if (!reason) continue;
+    await patchPluginRecord(plugin, { source, sha256, version: plugin.manifest.version });
+    await emit(vaultFor(plugin), plugin.id, 'refreshed', { reason, previous_source: previousSource, source, previous_sha256: previousSha, sha256 });
+    changes.push({ id: plugin.id, reason, previous_source: previousSource, source, previous_sha256: previousSha, sha256 });
+  }
+  return changes;
 }
 
 export async function syncAllPluginRecords(projectRoot = process.cwd()) {
@@ -248,6 +314,24 @@ function describeActivation(plugin, projectRoot) {
   }
 }
 
+/**
+ * Where a scheduled task runs, read from the plugin record alone. A per-node task runs on
+ * every node. A selected-node task runs only on the node named in `task_nodes[command]`;
+ * with no node named it is `unplaced` and the scheduler never runs it anywhere.
+ */
+export function taskPlacement(task, taskNodes = {}) {
+  if (task?.placement !== 'selected-node') return { placement_state: 'per-node', selected_node: null };
+  const selected = typeof taskNodes?.[task.command] === 'string' ? taskNodes[task.command].trim() : '';
+  return { placement_state: selected ? 'selected' : 'unplaced', selected_node: selected || null };
+}
+
+/** Scheduled tasks of enabled, valid plugins that no node will ever run. */
+export function unplacedTasks(descriptions) {
+  return descriptions.flatMap((plugin) => (plugin.valid && plugin.activation?.enabled !== false ? plugin.tasks || [] : [])
+    .filter((task) => task.placement_state === 'unplaced')
+    .map((task) => ({ plugin: plugin.id, command: task.command, schedule: task.schedule, intent: task.intent || '' })));
+}
+
 /** Facts about one installed plugin, merged with its record. */
 export function describePlugin(plugin, projectRoot = process.cwd()) {
   const record = readPluginRecord(plugin);
@@ -258,6 +342,7 @@ export function describePlugin(plugin, projectRoot = process.cwd()) {
   } catch {}
   const recordedSha = record?.sha256 || null;
   const taskRuns = record?.task_runs || {};
+  const taskNodes = record?.task_nodes && typeof record.task_nodes === 'object' && !Array.isArray(record.task_nodes) ? record.task_nodes : {};
   return {
     id: plugin.id,
     core: DEFAULT_PLUGIN_IDS.includes(plugin.id),
@@ -281,12 +366,14 @@ export function describePlugin(plugin, projectRoot = process.cwd()) {
     installed_at: record?.installed_at || null,
     sha256: current?.sha256 || null,
     installed_sha256: recordedSha,
-    modified_since_install: !!(recordedSha && current?.sha256 && recordedSha !== current.sha256),
+    // A link is its owner's checkout: it changes with every edit there, and a hash taken
+    // when it was linked says nothing about an installed copy having been altered.
+    modified_since_install: !plugin.linked && !!(recordedSha && current?.sha256 && recordedSha !== current.sha256),
+    managed_by: pluginManagedBy(plugin),
     file_count: current?.file_count ?? null,
     size_bytes: current?.size_bytes ?? null,
     categories: m.ssss_schemas?.categories || [],
-    tasks: (m.tasks || []).map((t) => ({ ...t, last_run: t.command ? taskRuns[t.command] || null : null })),
-    openwiki_hubs: m.openwiki_hubs || [],
+    tasks: (m.tasks || []).map((t) => ({ ...t, last_run: t.command ? taskRuns[t.command] || null : null, ...taskPlacement(t, taskNodes) })),    openwiki_hubs: m.openwiki_hubs || [],
     cli: m.cli ? { command: m.cli.command || null, subcommands: [...(m.cli.subcommands || []).filter(command => !['on', 'off'].includes(command.name)),
       ...['on', 'off'].map(name => ({ name, description: `${name === 'on' ? 'Enable' : 'Disable'} host execution and compile surfaces`, effect: 'write', output: 'json', args: [] }))] } : null,
     has_generator: !!m.compile?.generator,

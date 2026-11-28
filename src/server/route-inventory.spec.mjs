@@ -13,7 +13,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import express from 'express';
 import restRouter from './rest.mjs';
-import { MANIFEST_PATH, extractRoutes, sortRoutes } from './route-inventory.mjs';
+import { MANIFEST_PATH, extractDistributionRoutes, extractRoutes, mountOwnerRouter, sortRoutes } from './route-inventory.mjs';
 
 describe('Express Router Stack Inventory', () => {
   it('records each method for every alias and preserves regular expression paths', () => {
@@ -49,9 +49,33 @@ describe('Express Router Stack Inventory', () => {
       expect(routes.filter(route => route.method === 'GET' && route.path === kept)).toHaveLength(1);
     }
   });
-  it('exactly matches the committed route-manifest.json', () => {
+  it('registers the authenticated Store path and leaves the Page Notes prototype unmounted', () => {
+    const routes = extractRoutes(restRouter, { includeOwnerRoutes: false });
+    expect(routes.filter(route => route.path === '/api/plugins/store/:id')).toEqual([
+      { method: 'GET', path: '/api/plugins/store/:id' },
+    ]);
+    expect(routes.filter(route => route.path === '/api/plugins/store/:id/add')).toEqual([
+      { method: 'POST', path: '/api/plugins/store/:id/add' },
+    ]);
+    expect(routes.filter(route => route.path.startsWith('/api/page-notes'))).toEqual([]);
+  });
+
+  it('excludes optional owner routes from the Core manifest while retaining them in the runtime inventory', () => {
+    const core = express.Router();
+    const owner = express.Router();
+    core.get('/api/core-fixture', () => {});
+    owner.get('/api/owner-fixture', () => {});
+    mountOwnerRouter(core, owner);
+    expect(extractRoutes(core, { includeOwnerRoutes: false })).toEqual([{ method: 'GET', path: '/api/core-fixture' }]);
+    expect(extractRoutes(core)).toEqual([
+      { method: 'GET', path: '/api/core-fixture' },
+      { method: 'GET', path: '/api/owner-fixture' },
+    ]);
+  });
+
+  it('exactly matches the committed route-manifest.json', async () => {
     const expectedRoutes = sortRoutes(JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')));
-    const liveRoutes = sortRoutes(extractRoutes(restRouter));
+    const liveRoutes = sortRoutes(await extractDistributionRoutes(restRouter));
 
     // Compared before the length assertion so a mismatch names the offending
     // routes instead of only reporting two numbers that differ.

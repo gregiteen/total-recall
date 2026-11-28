@@ -12,16 +12,19 @@ function describePluginWithShare(plugin, projectRoot) {
   return result;
 }
 
-async function resolveStoreBundle(id, { storeUrl = process.env.TR_STORE_URL || 'http://127.0.0.1:3000', fetchImpl = fetch, licenseKey } = {}) {
+async function resolveStoreBundle(id, { storeUrl = process.env.TR_STORE_URL || 'http://127.0.0.1:3000', fetchImpl = fetch, licenseKey, requireFree = false } = {}) {
   const base = storeUrl.replace(/\/+$/, '');
   const headers = {};
-  const resolvedKey = licenseKey || process.env[`${id.toUpperCase().replace(/-/g, '_')}_LICENSE_KEY`] || process.env.TR_LICENSE_KEY;
+  const resolvedKey = requireFree ? null : licenseKey || process.env[`${id.toUpperCase().replace(/-/g, '_')}_LICENSE_KEY`] || process.env.TR_LICENSE_KEY;
   if (resolvedKey) headers['x-license-key'] = resolvedKey;
   const listRes = await fetchImpl(`${base}/api/store/plugins?q=${encodeURIComponent(id)}`);
   if (!listRes.ok) throw new Error(`Store catalog unavailable (HTTP ${listRes.status})`);
   const listData = await listRes.json();
   const entry = (listData.plugins || []).find((p) => p.id === id);
   if (!entry) throw new Error(`Plugin '${id}' not found in Store catalog`);
+  if (requireFree && entry.monetization?.model && entry.monetization.model !== 'free') {
+    throw Object.assign(new Error('This listing needs a separate Store license.'), { code: 'store-license-required' });
+  }
   const bundleRes = await fetchImpl(`${base}/api/store/plugins/${encodeURIComponent(id)}/bundle`, { headers });
   if (!bundleRes.ok) {
     let reason = `HTTP ${bundleRes.status}`;
