@@ -9,10 +9,22 @@ function printHelp() {  console.log(`
   Usage: total-recall brain <command> [options]
 
   Commands:
-    list                       List global and all registered project brains, on/off (default)
+    list [--json]              List the global and every registered project brain: name, paths,
+                               on/off, and whether recall reads it from here (default)
+    select <brain> [<brain>…]  Choose the brains recall reads from this directory: one or several,
+                               by name, repo path, brain path, or "global". Saved until changed.
+    select --all               Recall reads every brain that is switched on
+    select --clear             Back to the default: the global brain and this directory's brain
+    select [--json]            Show which brains recall reads from here
     on <brain>                 Switch a brain on  (name, repo path, brain path, or "global")
-    off <brain>                Switch a brain off — recall stops reading it
-    status                     Show active context resolution paths and loaded layers
+    off <brain>                Switch a brain off — recall never reads it, selected or not
+    status                     Show the brain layers here and which brains recall reads
+
+  Recall reads the global brain and this directory's project brain unless you select others.
+  ON means "not excluded": an ON brain is read only when it is one of those two or selected.
+  A selection is saved for the directory's project it was made in and changes nothing elsewhere.
+  For one call: total-recall recall "<query>" --brain <name|path> [--brain …] | --all-brains.
+  Selecting a brain only reads it. Nothing is written to, copied or merged between brains.
     relocate-global <dir> [--apply]
                                Move shared skills and the global brain to a new private directory
                                outside Git. Preview by default. Keep home access through a link.
@@ -31,6 +43,10 @@ function printHelp() {  console.log(`
     npx total-recall brain register /path/to/any-app
     npx total-recall brain ensure ~/code/my-lib
     npx total-recall brain list
+    npx total-recall brain list --json
+    npx total-recall brain select global other-repo
+    npx total-recall brain select --all
+    npx total-recall brain select --clear
     npx total-recall brain off hermes-agent
     npx total-recall brain on global
     npx total-recall brain unregister /path/to/project
@@ -52,7 +68,10 @@ export default async function brain(args) {
   const registryPath = path.join(globalBrainDir, 'config', 'project-registry.json');
   switch (subcommand.toLowerCase()) {
     case 'list':
-      await handleList(registryPath, globalBrainDir);
+      await handleList(registryPath, globalBrainDir, args.slice(1));
+      break;
+    case 'select':
+      await handleSelect(args.slice(1), globalBrainDir);
       break;
     case 'status':
       await handleStatus();
@@ -145,12 +164,84 @@ async function handleEnsure(targetArgs, globalBrainDir) {
 
 
 
-async function handleList(registryPath, globalBrainDir) {
+/** Every brain with what recall reads from here. One listing for text, JSON and select. */
+async function describeBrains(globalBrainDir) {
+  const { resolveRecallBrains } = await import('../core/brain-selection.mjs');
+  const resolved = resolveRecallBrains({ globalBrainDir, project: getBothBrains().project });
+  const read = new Set(resolved.targets.map((t) => t.brainDir));
+  const known = [...resolved.brains,
+    ...[...resolved.targets, ...resolved.skipped].filter((t) => !resolved.brains.some((b) => b.brainDir === t.brainDir))];
+  return {
+    source: resolved.source,
+    unknown: resolved.unknown,
+    brains: known.map((b) => ({ name: b.name, kind: b.kind, path: b.root, brain_path: b.brainDir,
+      state: b.enabled ? 'on' : 'off', enabled: b.enabled, active: b.active, exists: b.exists,
+      nodes: b.nodes, recall_reads: read.has(b.brainDir) })),
+  };
+}
+
+function printRecallReads(view) {
+  const names = view.brains.filter((b) => b.recall_reads).map((b) => b.name);
+  const why = view.source === 'selection' ? 'saved selection' : 'default: global and this directory';
+  console.log(`  🔎 Recall reads from here (${why}): ${names.length > 8 ? `${names.length} brains` : names.join(', ') || 'no brain'}`);
+  for (const dir of view.unknown) console.log(`     ⚠️  Selected brain not found: ${dir}`);
+  console.log('     Change it: total-recall brain select <brain>… | --all | --clear');
+  console.log('');
+}
+
+async function handleSelect(targetArgs, globalBrainDir) {
+  const json = targetArgs.includes('--json');
+  const flags = targetArgs.filter((a) => a.startsWith('-'));
+  const queries = targetArgs.filter((a) => !a.startsWith('-'));
+  const bad = flags.find((f) => !['--json', '--all', '--clear'].includes(f));
+  if (bad || (flags.includes('--all') && flags.includes('--clear')) ||
+    (queries.length && (flags.includes('--all') || flags.includes('--clear')))) {
+    console.error('  ⚠️  Usage: npx total-recall brain select <brain> [<brain>…] | --all | --clear | (nothing, to show it) [--json]');
+    process.exit(1);
+  }
+  const { findBrain, selectionScope, writeBrainSelection } = await import('../core/brain-selection.mjs');
+  const { listLocalBrains, readBrainToggles } = await import('../core/brain-registry.mjs');
+  const project = getBothBrains().project;
+  const scope = selectionScope({ globalBrainDir, project });
+  if (flags.includes('--clear')) writeBrainSelection(scope, null, { globalBrainDir });
+  else if (flags.includes('--all')) writeBrainSelection(scope, { all: true }, { globalBrainDir });
+  else if (queries.length) {
+    const brains = listLocalBrains({ globalBrainDir, activeProject: project });
+    const toggles = readBrainToggles(globalBrainDir);
+    const chosen = queries.map((query) => findBrain(brains, query, { toggles }));
+    const missing = queries.filter((_, i) => !chosen[i]);
+    if (missing.length) {
+      console.error(`  ⚠️  No single brain matches: ${missing.map((m) => `"${m}"`).join(', ')}. Known: ${brains.map((b) => b.name).join(', ')}`);
+      process.exit(1);
+    }
+    writeBrainSelection(scope, { brains: chosen.map((b) => b.brainDir) }, { globalBrainDir });
+  }
+  const view = await describeBrains(globalBrainDir);
+  if (json) {
+    console.log(JSON.stringify({ scope, source: view.source, unknown: view.unknown,
+      brains: view.brains.filter((b) => b.recall_reads) }, null, 2));
+    return;
+  }
+  console.log('');
+  printRecallReads(view);
+  for (const b of view.brains.filter((x) => x.recall_reads)) console.log(`     • ${b.name}  ${b.brain_path}`);
+  const off = view.brains.filter((b) => !b.enabled && !b.recall_reads);
+  if (view.source === 'selection' && off.length) console.log(`     Switched off, never read: ${off.map((b) => b.name).join(', ')}`);
+  console.log('');
+}
+
+async function handleList(registryPath, globalBrainDir, listArgs = []) {
+  const view = await describeBrains(globalBrainDir);
+  if (listArgs.includes('--json')) {
+    console.log(JSON.stringify(view.brains, null, 2));
+    return;
+  }
+  const reads = new Set(view.brains.filter((b) => b.recall_reads).map((b) => b.brain_path));
   const brains = getBothBrains();
   const activeProjectDir = brains.project ? brains.project.brainDir : null;
   const { isBrainEnabled, readBrainToggles } = await import('../core/brain-registry.mjs');
   const toggles = readBrainToggles(globalBrainDir);
-  const state = (dir) => (isBrainEnabled(dir, { toggles }) ? ' [ON]' : ' ⏸ [OFF]');
+  const state = (dir) => (isBrainEnabled(dir, { toggles }) ? ' [ON]' : ' ⏸ [OFF]') + (reads.has(path.resolve(dir)) ? ' 🔎 [RECALL READS]' : '');
 
   console.log('\n  🧠 Active Total Recall Brain Registry:\n');
 
@@ -173,6 +264,8 @@ async function handleList(registryPath, globalBrainDir) {
       const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
       if (registry.length === 0) {
         console.log('  📁 No registered project brains yet. Run `total-recall brain register .` to track one.');
+        console.log('');
+        printRecallReads(view);
         return;
       }
 
@@ -197,6 +290,7 @@ async function handleList(registryPath, globalBrainDir) {
     console.log('  📁 No registered project brains yet. Run `total-recall brain register .` to track one.');
   }
   console.log('');
+  printRecallReads(view);
 }
 
 async function handleRelocateGlobal(args) {
@@ -243,6 +337,7 @@ async function handleStatus() {
     console.log(`  📁 Project Layer:       None Detected (Context defaults fully to Global)`);
   }
   console.log('');
+  printRecallReads(await describeBrains(path.join(getGlobalAgentDir(), 'skills', 'total-recall')));
 }
 
 async function handleRegister(registryPath, targetArgs) {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { withTargetBrains } from './brain-target.mjs';
 import { resolveAgentDir, resolveBrainDir, parseLayerFlag, getBothBrains, defaultLayerForCategory, resolveSurfaceDir } from './agent-dir.mjs';
 import { compileSurface } from '../core/surface.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
@@ -38,6 +39,8 @@ function printHelp() {
     --related <list>          Comma-separated list of related slugs
     --expires <duration>       TTL for temporary rules (e.g. "7d", "2w", "30d", "6h", "3m")
     --allow-long              Permit a rule above 800 characters (context:policy also permits it)
+    --brain <name|path>        Save into this brain: a name from 'total-recall brain list', a repository path,
+                               a brain path or 'global'. Repeat for several. Not combined with --global/--project
     --confined-fact            Create a descriptive fact with generated identity; refresh local search without executable generators
 
   Examples:
@@ -46,6 +49,7 @@ function printHelp() {
     npx total-recall remember fact "The server runs on port 3000." --tags "config,port" --importance 4
     npx total-recall remember fact "Uses Drizzle ORM" --project   # Saves to project brain
     npx total-recall remember invariant "No var" --global          # Saves to global brain
+    npx total-recall remember fact "Billing moved" --brain other-repo   # Saves to that repository's brain
 `);
 }
 
@@ -75,7 +79,11 @@ function parseDuration(str) {
   return date;
 }
 
-export default async function remember(args) {
+export default function remember(args) {
+  return withTargetBrains(args, rememberInBrain);
+}
+
+async function rememberInBrain(args) {
   // Parse layer flag first
   const { layer: explicitLayer, remainingArgs: layerArgs } = parseLayerFlag(args);
   const type = layerArgs[0];

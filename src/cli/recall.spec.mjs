@@ -9,7 +9,6 @@ import { compileField } from '../core/vector-field.mjs';
 import { readAccess } from '../core/access-ledger.mjs';
 import { evaluateField } from '../core/field-evaluation.mjs';
 
-vi.mock('../core/brain-registry.mjs', () => ({ readBrainToggles: () => ({}), isBrainEnabled: () => true }));
 vi.mock('../core/logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 const queries = JSON.parse(fs.readFileSync(new URL('../../fixtures/vector-field/queries.json', import.meta.url), 'utf8'));

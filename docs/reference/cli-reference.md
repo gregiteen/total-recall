@@ -78,6 +78,7 @@ Autonomously learn and save a new memory node to the vault.
 - **Options**:
   - `--global`: Force-write to the global brain layer vault (`~/.agent/skills/total-recall/`).
   - `--project`: Force-write to the project brain layer vault (`<repo>/.agent/skills/total-recall/`).
+  - `--brain <name|path>`: Write to this brain instead: a name from `brain list`, a repository path, a brain path or `global`. Repeat for several brains. The write is validated, logged and compiled exactly as if `remember --project` had been run inside that repository. Not combined with `--global` or `--project`. `edit` and `forget` take the same option. An unknown or switched-off brain fails before anything is written, and the selection saved by `brain select` never redirects a write.
   - `--tags, -t <list>`: Comma-separated list of tags.
   - `--importance, -i <1-5>`: Weighting score (default: 3).
   - `--priority <normal|high|absolute>`: Rule priority level (default: normal).
@@ -161,9 +162,12 @@ Search local metadata and indexed full text across enabled memory layers.
 - **Options**:
   - `--global`: Query the global layer only.
   - `--project`: Query the local project layer only.
+  - `--brain <name|path>`: Query this brain. Repeat for several. Takes a name from `brain list`, a repository path, a brain path or `global`. Combines with `--global` and `--project`, and replaces the default and the saved selection for this call.
+  - `--all-brains`: Query every brain on this machine that is switched on.
+  - Without these, recall reads the selection saved by `brain select`, or else the global brain and this directory's project brain. Every result names its brain: `[name]` in text, `brain` and `brain_path` in JSON. A brain that is switched off is never read. Another repository's brain is read from its existing local index and nothing is written to it; `--semantic` applies only to the global and this directory's brain.
   - `--top-k, -k <number>`: Number of results to return (default: 5).
   - `--no-sessions, -ns`: Exclude ingested session archives from search results.
-  - `--local`: Indexed metadata and body text (default), without a provider.
+  - `--local`: Indexed metadata and body text (default), without a provider. A query word also matches its other endings (`decommission` finds `decommissioned`), ranked below an exact word.
   - `--fast`: Metadata matches and selective hydration only.
   - `--semantic`: Request semantic enrichment for non-exact queries.
   - `--timings`: Report local index, matching and hydration timing on stderr.
@@ -524,7 +528,9 @@ Completely purge background services, configurations, and shims.
 
 
 ### `brain`
-List, inspect or register brain layers. `total-recall brain status` shows the current project brain and physical global storage.
+List, inspect or register brain layers. `total-recall brain status` shows the current project brain, physical global storage and the brains recall reads from here.
+
+`total-recall brain list [--json]` lists the global brain and every registered project brain with its name, repository path, brain path, on/off state and whether recall reads it from the current directory. `total-recall brain select <brain> [<brain>…]` chooses the brains recall reads, by name, repository path, brain path or `global`; `--all` selects every brain that is switched on, `--clear` returns to the default (the global brain and this directory's project brain), and with no argument it shows the selection. A selection is saved for the project it is made in and does not change recall in other repositories. `brain off <brain>` excludes a brain everywhere, selected or not; ON only means it is not excluded. For a single call use `recall --brain` or `--all-brains`.
 
 Use `total-recall brain relocate-global <dir>` to preview moving the home skills tree. Add `--apply` to perform the move. Choose a new local directory outside Git on the same filesystem as home. The command creates an owner-only destination and preserves the home skills path as a link. The move includes the global brain, skill catalog and shared plugins. Project brains stay in their own directories.
 

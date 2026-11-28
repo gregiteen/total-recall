@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveAgentDir, resolveBrainDir, parseLayerFlag, getBothBrains, resolveSurfaceDir } from './agent-dir.mjs';
+import { withTargetBrains } from './brain-target.mjs';
 import { compileSurface } from '../core/surface.mjs';
 import { isSafeVaultName } from '../core/vault.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
@@ -17,6 +18,9 @@ function printHelp() {
     Options:
     --global              Delete from the global brain
     --project             Delete from the project brain
+    --brain <name|path>   Delete from this brain: a name from 'total-recall brain list', a repository
+                          path, a brain path or 'global'. Repeat for several brains.
+                          Not combined with --global or --project.
     --project-all <name>  Archive nodes for a project through validated memory operations
     --no-compile          Skip auto-recompilation after deletion
     --help, -h            Show this help
@@ -29,10 +33,15 @@ function printHelp() {
     npx total-recall forget old-invariant --global
     npx total-recall forget stale-fact --project
     npx total-recall forget my-node --no-compile
+    npx total-recall forget stale-fact --brain other-repo
 `);
 }
 
-export default async function forget(args) {
+export default function forget(args) {
+  return withTargetBrains(args, forgetInBrain);
+}
+
+async function forgetInBrain(args) {
   // Checked first: a destructive command must never act on a request for help.
   if (args.includes('--help') || args.includes('-h')) { printHelp(); return; }
   const { layer: explicitLayer, remainingArgs } = parseLayerFlag(args);

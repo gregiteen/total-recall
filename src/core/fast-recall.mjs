@@ -8,6 +8,39 @@ const caches = new Map();
 const words = text => [...new Set(String(text).toLowerCase().match(/[\p{L}\p{N}_-]+/gu) || [])];
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 
+/**
+ * A light English stem, so a query word also finds its plural, past and
+ * progressive forms (decommission, decommissioned, decommissioning). Short
+ * words are left alone. It only ever widens a body match, at a lower score.
+ */
+export function stemOf(word) {
+  let stem = String(word);
+  if (stem.length < 5) return stem;
+  for (const suffix of ['ing', 'ed', 'es', 's']) {
+    if (!stem.endsWith(suffix) || stem.length - suffix.length < 4) continue;
+    if (suffix === 's' && /(?:ss|us|is)$/u.test(stem)) break;
+    stem = stem.slice(0, -suffix.length);
+    break;
+  }
+  return stem.length > 4 && stem.endsWith('e') ? stem.slice(0, -1) : stem;
+}
+
+const families = new WeakMap();
+/** Indexed words grouped by stem, built once per loaded index. */
+function stemFamilies(postings) {
+  let family = families.get(postings);
+  if (!family) {
+    family = new Map();
+    for (const word of Object.keys(postings)) {
+      const stem = stemOf(word);
+      const list = family.get(stem);
+      if (list) list.push(word); else family.set(stem, [word]);
+    }
+    families.set(postings, family);
+  }
+  return family;
+}
+
 function containedFile(vaultDir, relative) {
   if (!relative || path.isAbsolute(relative) || relative.includes('\\') || relative.split('/').some(p => !p || p === '.' || p === '..')) return null;
   try {
@@ -73,7 +106,7 @@ function readIndex(file) {
 
 /** Local retrieval never imports the whole-vault cache or a provider. */
 export function fastSearch(query, { derivedDir, vaultDir, top_k = 5, category = null,
-  tags = null, modality = null, importance = null, priority = null, fullText = false, rankResults = null } = {}) {
+  tags = null, modality = null, importance = null, priority = null, fullText = false, stem = false, rankResults = null } = {}) {
   const started = performance.now();
   const stats = { mode: fullText ? 'local-full-text' : 'local-metadata', index: 'missing',
     freshness: 'index-snapshot; selected documents verified against canonical Markdown', hydrated_documents: 0, stale_documents: 0 };
@@ -95,10 +128,16 @@ export function fastSearch(query, { derivedDir, vaultDir, top_k = 5, category = 
   } catch { stats.index = 'corrupt'; return results; }
   stats.index_ms = performance.now() - started;
   const terms = words(q);
-  const bodyCandidates = new Set();
+  const bodyCandidates = new Set(), stemCandidates = new Set();
   if (fullText && postings && terms.length) {
-    const lists = terms.map(term => new Set(postings[term] || []));
+    const exact = term => (Object.hasOwn(postings, term) && Array.isArray(postings[term]) ? postings[term] : []);
+    const lists = terms.map(term => new Set(exact(term)));
     for (const id of lists[0]) if (lists.every(list => list.has(id))) bodyCandidates.add(id);
+    if (stem) {
+      const family = stemFamilies(postings);
+      const wide = terms.map(term => new Set((family.get(stemOf(term)) || []).flatMap(exact)));
+      for (const id of wide[0]) if (!bodyCandidates.has(id) && wide.every(list => list.has(id))) stemCandidates.add(id);
+    }
   }
   const candidates = [];
   documents.forEach((node, id) => {
@@ -108,7 +147,7 @@ export function fastSearch(query, { derivedDir, vaultDir, top_k = 5, category = 
     if (tags?.length && !tags.some(tag => node.tags?.includes(tag))) return;
     const slug = String(node.slug || '').toLowerCase(), title = String(node.title || '').toLowerCase();
     const score = slug === q || title === q ? 1 : slug.includes(q) || title.includes(q) ? .8 :
-      node.tags?.some(tag => String(tag).toLowerCase().includes(q)) ? .7 : bodyCandidates.has(id) ? .6 : 0;
+      node.tags?.some(tag => String(tag).toLowerCase().includes(q)) ? .7 : bodyCandidates.has(id) ? .6 : stemCandidates.has(id) ? .55 : 0;
     if (score) candidates.push({ ...node, score, type: 'vault' });
   });
   candidates.sort((a, b) => b.score - a.score);
@@ -128,7 +167,9 @@ export function fastSearch(query, { derivedDir, vaultDir, top_k = 5, category = 
       if (stale) {
         stats.stale_documents++;
         const current = `${data.slug} ${data.title || ''} ${(data.tags || []).join(' ')} ${fullText ? content : ''}`;
-        if (!terms.every(term => words(current).includes(term))) continue;
+        const present = words(current);
+        const stems = stem ? new Set(present.map(stemOf)) : null;
+        if (!terms.every(term => present.includes(term) || stems?.has(stemOf(term)))) continue;
       }
       if (category && data.category !== category || modality && data.modality !== modality || priority && data.priority !== priority ||
         importance && (data.importance || 3) < Number(importance) || tags?.length && !tags.some(tag => data.tags?.includes(tag))) continue;
