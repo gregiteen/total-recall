@@ -1,3 +1,7 @@
+## Unreleased
+
+- `release verify` agrees with `update` about a checkout with nothing installed. `update` changes only the pin of a checkout that has no `node_modules`; verify then failed that checkout as `not-installed` although nothing there runs a stale copy. It now passes it as `pin-only` when the pin names the release, and fails it as `pin-behind-not-installed` when the pin lags. A checkout that has `node_modules` but no copy of the package still fails.
+
 ## 3.52.0 — 2026-11-28
 
 - Recall can read any brain on the machine, and every result names its brain. `recall "<query>" --brain <name|path>` (repeat it for several) and `--all-brains` choose the brains for one call; `brain select <brain>… | --all | --clear` saves the choice for the project it is made in; `brain list --json` prints every brain with its name, paths, on/off state and whether recall reads it from here. Until now recall read only the global brain and the working directory’s project brain, so a memory in another registered project could not be found, although `brain list` showed that brain as ON. ON only ever meant "not switched off". Text results carry `[brain]` and JSON results carry `brain` and `brain_path`. Reading another repository’s brain writes nothing to it: no access record, no index, no field compile. A brain that is switched off is never read, and an unknown brain name fails instead of searching something else. `context` and the preflight capsule are unchanged.

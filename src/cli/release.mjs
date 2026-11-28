@@ -257,6 +257,12 @@ export function consumerState(root, pkg, version = null) {
   // purpose, because `update` installs plugin copies with --no-save. Comparing against the pin
   // would fail those and pass a consumer whose pin and install both lag.
   const expected = version || want;
+  // A checkout with no installed tree runs nothing, and `update` updates only its pin there.
+  // The pin is the whole answer: it either names the release or it lags.
+  if (!installed && want && !resolved && !fs.existsSync(path.join(root, 'node_modules'))) {
+    const pinned = Boolean(expected && want === expected);
+    return { root, declared, want, range, installed: null, satisfied: pinned, pinBehind: false, pinOnly: pinned, reason: pinned ? 'pin-only' : 'pin-behind-not-installed' };
+  }
   const satisfied = Boolean(expected && installed === expected);
   return {
     root,
@@ -296,6 +302,7 @@ export function verifyConsumers(pkg, version, opts = {}) {
     failures: failing.map((s) => ({ root: s.root, declared: s.declared, installed: s.installed, reason: s.reason })),
     pin_behind: relevant.filter((s) => s.pinBehind).map((s) => ({ root: s.root, declared: s.declared, installed: s.installed })),
     dev_not_installed: relevant.filter((s) => s.devNotInstalled).map((s) => s.root),
+    pin_only: relevant.filter((s) => s.pinOnly).map((s) => s.root),
   };
 }
 
@@ -402,6 +409,7 @@ export async function run(argv = process.argv, deps = {}) {
       log(`  ✓ ${pkg}@${version} verified: registry + ${consumers.consumers}/${consumers.consumers} consumers`);
       if (consumers.pin_behind.length) log(`    ${consumers.pin_behind.length} run it with an older pin in package.json, such as ${consumers.pin_behind[0].root}`);
       if (consumers.dev_not_installed.length) log(`    ${consumers.dev_not_installed.length} keep no dev copy of it and run under the shared install`);
+  if (consumers.pin_only?.length) log(`    ${consumers.pin_only.length} have nothing installed and pin the release, such as ${consumers.pin_only[0]}`);
       continue;
     }
 

@@ -19,9 +19,10 @@ function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-release-'));
 }
 
-function fakeRepo({ deps = {}, devDeps = {}, installed = null, aliasInstalled = null } = {}) {
+function fakeRepo({ deps = {}, devDeps = {}, installed = null, aliasInstalled = null, nodeModules = false } = {}) {
   const root = tmp();
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'consumer', dependencies: deps, devDependencies: devDeps }, null, 2));
+  if (nodeModules) fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true });
   if (installed) {
     const dir = path.join(root, 'node_modules', '@gregiteen', 'ssss-cli');
     fs.mkdirSync(dir, { recursive: true });
@@ -181,11 +182,27 @@ describe('consumerState', () => {
     expect(s.reason).toBe('installed-mismatch');
   });
 
-  it('reports not-installed when nothing is present', () => {
-    const root = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' } });
+  it('reports not-installed when an installed tree lacks the package', () => {
+    const root = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' }, nodeModules: true });
     const s = consumerState(root, '@gregiteen/ssss-cli');
     expect(s.satisfied).toBe(false);
     expect(s.reason).toBe('not-installed');
+  });
+
+  it('verifies a checkout with no installed tree by its pin, as update leaves it', () => {
+    // update --all-brains updates only the pin of a checkout with no node_modules.
+    const root = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' } });
+    const s = consumerState(root, '@gregiteen/ssss-cli', '0.14.4');
+    expect(s.satisfied).toBe(true);
+    expect(s.reason).toBe('pin-only');
+    expect(s.pinOnly).toBe(true);
+  });
+
+  it('fails a checkout with no installed tree whose pin lags the version named', () => {
+    const root = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.3' } });
+    const s = consumerState(root, '@gregiteen/ssss-cli', '0.14.4');
+    expect(s.satisfied).toBe(false);
+    expect(s.reason).toBe('pin-behind-not-installed');
   });
 
   it('resolves an npm: alias pin', () => {
@@ -317,11 +334,20 @@ describe('verifyConsumers', () => {
 
   it('reports absent dev dependencies without failing, and an absent runtime one as a failure', () => {
     const idle = fakeRepo({ devDeps: { '@gregiteen/ssss-cli': '0.14.4' } });
-    const broken = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' } });
+    const broken = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' }, nodeModules: true });
     const r = verifyConsumers('@gregiteen/ssss-cli', '0.14.4', { roots: [idle, broken] });
     expect(r.failing).toBe(1);
     expect(r.failures[0].root).toBe(broken);
     expect(r.dev_not_installed).toEqual([idle]);
+  });
+
+  it('lists pin-only checkouts without failing them', () => {
+    const pinned = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' } });
+    const lagging = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.3' } });
+    const r = verifyConsumers('@gregiteen/ssss-cli', '0.14.4', { roots: [pinned, lagging] });
+    expect(r.failing).toBe(1);
+    expect(r.failures[0]).toMatchObject({ root: lagging, reason: 'pin-behind-not-installed' });
+    expect(r.pin_only).toEqual([pinned]);
   });
 
   it('passes when every declaring consumer is satisfied', () => {
