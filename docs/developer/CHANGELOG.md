@@ -1,3 +1,7 @@
+## Unreleased
+
+- `edit <slug> --superseded-by <successor>` links a rule to the rule that replaces it and takes it out of force (deprecated unless `--status archived` is given; it cannot stay active). The successor must exist in the project or global vault; `--superseded-by none` clears the link. Before this, no command could set `superseded_by`, so a corrected rule could only be deprecated without naming its correction.
+
 ## 3.52.1 — 2026-11-29
 
 - `release verify` agrees with `update` about a checkout with nothing installed. `update` changes only the pin of a checkout that has no `node_modules`; verify then failed that checkout as `not-installed` although nothing there runs a stale copy. It now passes it as `pin-only` when the pin names the release, and fails it as `pin-behind-not-installed` when the pin lags. A checkout that has `node_modules` but no copy of the package still fails.

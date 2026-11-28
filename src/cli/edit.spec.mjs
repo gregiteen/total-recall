@@ -129,4 +129,46 @@ describe('edit command', () => {
     await edit(['nope', 'x', '--global', '--no-compile']);
     expect(process.exitCode).toBe(1);
   });
+
+  const writeRule = (slug, body) => {
+    const { body: _, ...data } = { ...baseNode, slug };
+    fs.writeFileSync(path.join(vaultDir, 'anti-patterns', `${slug}.md`), matter.stringify(`${body}\n`, data));
+  };
+  const readRule = slug => matter(fs.readFileSync(path.join(vaultDir, 'anti-patterns', `${slug}.md`), 'utf8')).data;
+
+  it('links a node to its successor and takes it out of force', async () => {
+    writeRule('anti-patterns-def67890', 'Corrected body.');
+    await edit([baseNode.slug, '--superseded-by', 'anti-patterns-def67890', '--global', '--no-compile']);
+    expect(process.exitCode).toBeUndefined();
+    const data = readRule(baseNode.slug);
+    expect(data.superseded_by).toBe('anti-patterns-def67890');
+    expect(data.status).toBe('deprecated');
+    expect(readRule('anti-patterns-def67890').status).toBe('active');
+  });
+
+  it('clears the link with none', async () => {
+    writeRule('anti-patterns-def67890', 'Corrected body.');
+    await edit([baseNode.slug, '--superseded-by', 'anti-patterns-def67890', '--status', 'archived', '--global', '--no-compile']);
+    expect(readRule(baseNode.slug).status).toBe('archived');
+    await edit([baseNode.slug, '--superseded-by', 'none', '--status', 'active', '--global', '--no-compile']);
+    expect(process.exitCode).toBeUndefined();
+    expect(readRule(baseNode.slug).superseded_by).toBeNull();
+    expect(readRule(baseNode.slug).status).toBe('active');
+  });
+
+  it('refuses a missing successor and leaves the node unchanged', async () => {
+    const before = fs.readFileSync(path.join(vaultDir, 'anti-patterns', `${baseNode.slug}.md`), 'utf8');
+    await edit([baseNode.slug, '--superseded-by', 'no-such-rule', '--global', '--no-compile']);
+    expect(process.exitCode).toBe(1);
+    expect(fs.readFileSync(path.join(vaultDir, 'anti-patterns', `${baseNode.slug}.md`), 'utf8')).toBe(before);
+  });
+});
+
+describe('parseEditArgs --superseded-by', () => {
+  it('refuses self-supersession, an active status and an unsafe slug', () => {
+    expect(() => parseEditArgs(['a', '--superseded-by', 'a'])).toThrow('cannot supersede itself');
+    expect(() => parseEditArgs(['a', '--superseded-by', 'b', '--status', 'active'])).toThrow('cannot stay active');
+    expect(() => parseEditArgs(['a', '--superseded-by', '../x'])).toThrow('memory slug or none');
+    expect(parseEditArgs(['a', '--superseded-by', 'b']).changes).toEqual({ superseded_by: 'b', status: 'deprecated' });
+  });
 });

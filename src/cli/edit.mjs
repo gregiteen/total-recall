@@ -23,7 +23,10 @@ function printHelp() {
     --modality, -m <type>     must | must_not | should | should_not | descriptive | preference
     --tags, -t <list>         Replace the tags (comma-separated)
     --status <status>         active | archived | deprecated
-    --global                  Edit the node in the global brain
+    --superseded-by <slug>    Name the rule that replaces this one ('none' clears it). The
+                              successor must exist in the project or global vault. Without
+                              --status the node becomes deprecated; it cannot stay active.
+    --global                 Edit the node in the global brain
     --project                 Edit the node in the project brain
     --brain <name|path>       Edit the node in this brain: a name from 'total-recall brain list',
                               a repository path, a brain path or 'global'. Repeatable.
@@ -92,12 +95,24 @@ export function parseEditArgs(args) {
       const value = next().toLowerCase();
       if (!STATUSES.includes(value)) throw new Error(`--status must be one of: ${STATUSES.join(', ')}.`);
       result.changes.status = value;
+    } else if (arg === '--superseded-by') {
+      const value = next().trim();
+      if (value === 'none') result.changes.superseded_by = null;
+      else if (!isSafeVaultName(value)) throw new Error('--superseded-by must be a memory slug or none.');
+      else result.changes.superseded_by = value;
     } else if (/^--?[a-z]/i.test(arg)) {
       throw new Error(`Unknown option: ${arg}`);
     } else positional.push(arg);
   }
   if (positional.length > 2) throw new Error('Quote the new content as a single argument.');
   [result.slug, result.body] = positional;
+  const successor = result.changes.superseded_by;
+  if (successor) {
+    if (successor === result.slug) throw new Error('A node cannot supersede itself.');
+    // A replaced rule leaves force: deprecated unless the caller chose another inactive status.
+    if (result.changes.status === 'active') throw new Error('A superseded node cannot stay active; omit --status or choose archived or deprecated.');
+    result.changes.status ??= 'deprecated';
+  }
   return result;
 }
 
@@ -176,6 +191,12 @@ async function editInBrain(args) {
   if (!found) {
     const where = explicitLayer === 'auto' ? 'project or global' : explicitLayer;
     console.error(`  ❌ Node "${parsed.slug}" not found in the ${where} vault.`);
+    process.exitCode = 1;
+    return;
+  }
+  const successor = parsed.changes.superseded_by;
+  if (successor && !locate(successor, 'auto')) {
+    console.error(`  ❌ Successor "${successor}" not found in the project or global vault.`);
     process.exitCode = 1;
     return;
   }

@@ -138,8 +138,8 @@ const CORE_METADATA = {
     effect: 'write'
   },
   edit: {
-    description: 'Change an existing memory node in place, in this project, the global brain, or another brain named with --brain.',
-    usage: 'total-recall edit <slug> ["<new content>"] [--global|--project|--brain <name|path>]',
+    description: 'Change an existing memory node in place, in this project, the global brain, or another brain named with --brain. --superseded-by names the rule that replaces it and takes it out of force.',
+    usage: 'total-recall edit <slug> ["<new content>"] [--status <status>] [--superseded-by <slug>|none] [--global|--project|--brain <name|path>]',
     effect: 'write'
   },
   recall: {
