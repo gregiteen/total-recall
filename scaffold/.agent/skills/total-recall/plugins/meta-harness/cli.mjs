@@ -16,7 +16,7 @@ import { coordinateTask } from './src/coordinator.mjs';
 import { executeRoutedTask } from './src/cascade.mjs';
 import { dispatchWithReceipt } from './src/dispatch.mjs';
 import { resolvePool } from './src/pool.mjs';
-import { checkAlerts, notifyAlert } from './src/alerts.mjs';
+import { checkAlerts, notifyAlert, priorityCacheProjects } from './src/alerts.mjs';
 import { learnFromHistory, voidReceipts } from './src/learner.mjs';
 import { decomposeTask } from './capability/index.mjs';
 import { listThreads, getThread, createThread, updateThread, closeThread, deleteThread, cleanupFixtureThreads } from './src/threads.mjs';
@@ -280,6 +280,9 @@ async function runOperation(argv) {
       ? await voidReceipts({ ids: String(value('--void')).split(',').map(id => id.trim()).filter(Boolean), reason: value('--reason') })
       : await learnFromHistory();
     if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'priority-cache') {
+    result = await priorityCacheProjects({ add: value('--add'), remove: value('--remove') });
   }
   else if (operation === 'alerts') {
     const sub = positional[0] || 'check';

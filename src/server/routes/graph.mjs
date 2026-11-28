@@ -24,7 +24,6 @@ import { getNodes, invalidate } from '../../core/vault-cache.mjs';
 import {
   VAULT_DIR,
   BRAIN_DIR,
-  DERIVED_DIR,
   SKILLS_DIR,
   INSTRUCTIONS,
   ROOT,
@@ -134,16 +133,14 @@ function safeReferencePath(name) {
  * Requires dashboard-enhanced feature flag.
  */
 router.get('/api/graph', requireAuth, requireScope('ssss:read'), (req, res) => {
-  const vaultDir = resolveVaultFromQuery(req);
-  if (!isDashboardEnhanced(vaultDir)) {
-    return res.status(404).json({ error: 'dashboard-enhanced feature flag not enabled' });
-  }
   try {
+    const vaultDir = resolveVaultFromQuery(req, { strict: true });
+    if (!isDashboardEnhanced(vaultDir)) {
+      return res.status(404).json({ error: 'dashboard-enhanced feature flag not enabled' });
+    }
     const { derivedDir } = pathsForVault(vaultDir);
-    // Prefer brain-local derived; fall back to shared DERIVED_DIR (tests/mocks)
-    const derived = fs.existsSync(derivedDir) ? derivedDir : DERIVED_DIR;
-    const graphFile = path.join(derived, 'graph-index.jsonl');
-    const routesFile = path.join(derived, 'skill-routes.jsonl');
+    const graphFile = path.join(derivedDir, 'graph-index.jsonl');
+    const routesFile = path.join(derivedDir, 'skill-routes.jsonl');
     const nodes = fs.existsSync(graphFile)
       ? fs.readFileSync(graphFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
       : [];

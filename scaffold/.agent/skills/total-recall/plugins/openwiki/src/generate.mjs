@@ -5,6 +5,7 @@
  * using the hermetic bundled generator `vendor/openwiki.mjs`.
  */
 import fs from 'node:fs';
+import { credentialNameForProvider } from './token.mjs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadOpenWikiConfig } from './config.mjs';
@@ -93,17 +94,11 @@ export async function generateWiki({
   const config = loadOpenWikiConfig();
   const { key, from } = resolveKey({ provider: config.provider });
   if (!key) {
-    const keyName = config.provider === 'google'
-      ? 'GOOGLE_API_KEY'
-      : config.provider === 'anthropic'
-        ? 'ANTHROPIC_API_KEY'
-        : config.provider === 'claude-plan'
-          ? 'CLAUDE_CODE_OAUTH_TOKEN'
-          : 'OPENROUTER_API_KEY';
+    const keyName = credentialNameForProvider(config.provider);
     throw new Error(`No API credential found for provider '${config.provider}'. Save via: total-recall auth secret set ${keyName} --stdin`);
   }
 
-  const gen = resolveGenerator({ provider: config.provider });
+  const gen = resolveGenerator();
   if (!gen.command) {
     throw new Error('No openwiki generator available (missing bundled generator, local .bin, PATH entry, or npx)');
   }

@@ -15,7 +15,7 @@ import { loadOpenWikiConfig, setOpenWikiConfigValue, resetOpenWikiConfig, resolv
 import { discoverAllHubs } from './src/mesh-vaults.mjs';
 import { searchWikiHubs } from './src/search.mjs';
 import { buildKnowledgeGraph } from './src/graph.mjs';
-import { getTokenStatus, setTokenValue } from './src/token.mjs';
+import { credentialNameForProvider, getTokenStatus, setTokenValue } from './src/token.mjs';
 import { lintWikiHubs } from './src/lint.mjs';
 import { generateWiki } from './src/generate.mjs';
 import { retrieveContext } from './src/context-provider.mjs';
@@ -121,7 +121,7 @@ export async function refreshCommand(args, {
     }
     const { key, from } = getKey({ provider: config.provider });
     if (!key) {
-      const keyName = config.provider === 'google' ? 'GOOGLE_API_KEY' : 'OPENROUTER_API_KEY';
+      const keyName = credentialNameForProvider(config.provider);
       const error = `No model credential for provider '${config.provider}'. Save via: total-recall auth secret set ${keyName} --stdin`;
       if (json) console.log(JSON.stringify({ ok: false, error, reports }));
       else console.error(`OpenWiki refresh: ${error}`);
@@ -389,7 +389,7 @@ async function tokenCommand(args) {
           const icon = t.configured ? '✔' : '✖';
           console.log(`  ${icon} ${provider.padEnd(12)} : ${t.key} (${t.status})`);
         }
-        console.log('\nTo set a token: total-recall openwiki token set <openrouter|google> --stdin\n');
+        console.log('\nTo set a token: total-recall openwiki token set <openrouter|anthropic|google> --stdin\n');
       }
       return;
     }
@@ -699,34 +699,39 @@ async function loadScheduleCore() {
  */
 export async function scheduleCommand(args = [], { core = null, config = loadOpenWikiConfig } = {}) {
   const json = args.includes('--json');
-  const usage = 'Usage: total-recall openwiki schedule [--node <mesh hostname>|--node self|--off] [--json]';
+  const usage = 'Usage: total-recall openwiki schedule [--task auto-refresh|watch] [--node <mesh hostname>|--node self|--off] [--json]';
   try {
     if (args.includes('--help') || args.includes('-h')) { console.log(usage); return; }
     const nodeIndex = args.indexOf('--node');
     const nodeArg = nodeIndex >= 0 ? args[nodeIndex + 1] : null;
     if (nodeIndex >= 0 && (!nodeArg || nodeArg.startsWith('--'))) throw new Error(usage);
+    const taskIndex = args.indexOf('--task');
+    const taskName = taskIndex < 0 ? 'auto-refresh' : args[taskIndex + 1];
+    if (taskName !== 'auto-refresh' && taskName !== 'watch') throw new Error(usage);
     const off = args.includes('--off');
     if (off && nodeArg) throw new Error(usage);
     const owner = core || await loadScheduleCore();
     const plugin = owner.getPlugin('openwiki');
     if (!plugin?.valid) throw new Error('Install a valid OpenWiki plugin first');
     const record = owner.readPluginRecord(plugin) || {};
-    const task = plugin.manifest?.tasks?.find((entry) => entry.command === 'auto-refresh') || null;
-    let node = record.task_nodes?.['auto-refresh'] || null;
+    const task = plugin.manifest?.tasks?.find((entry) => entry.command === taskName) || null;
+    let node = record.task_nodes?.[taskName] || null;
     if (off || nodeArg) {
       node = off ? null : nodeArg === 'self' ? owner.getMeshSelf()?.hostname || null : nodeArg;
       if (!off && !node) throw new Error('This machine has no mesh hostname; name the node with --node <hostname>');
       const taskNodes = { ...(record.task_nodes || {}) };
-      if (node) taskNodes['auto-refresh'] = node;
-      else delete taskNodes['auto-refresh'];
+      if (node) taskNodes[taskName] = node;
+      else delete taskNodes[taskName];
       await owner.patchPluginRecord(plugin, { task_nodes: taskNodes });
     }
-    const model = config().model || null;
-    const payload = { ok: true, task: 'auto-refresh', schedule: task?.schedule || null, placement: task?.placement || null, node, model, ready: Boolean(node && model) };
+    const refresh = taskName === 'auto-refresh';
+    const model = refresh ? config().model || null : null;
+    const payload = { ok: true, task: taskName, schedule: task?.schedule || null, placement: task?.placement || null, node, model, ready: Boolean(node && (!refresh || model)) };
     if (json) console.log(JSON.stringify(payload, null, 2));
     else {
-      console.log(`OpenWiki nightly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
-      console.log(`  Model: ${model || `not set — ${NO_MODEL}`}`);
+      const label = refresh ? 'nightly refresh' : 'release watcher';
+      console.log(`OpenWiki ${label}: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
+      if (refresh) console.log(`  Model: ${model || `not set — ${NO_MODEL}`}`);
     }
   } catch (err) {
     if (json) console.log(JSON.stringify({ ok: false, error: err.message }));

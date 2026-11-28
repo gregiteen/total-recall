@@ -49,8 +49,8 @@ panel: home
 <section class="emb-status" data-design-component="section">
   <h3>Embedding provider status</h3>
   <dl>
-    <dt>Provider</dt><dd><code>ollama</code>, <code>hosted-fallback</code> or <code>disabled</code></dd>
-    <dt>Locality</dt><dd><span class="local" data-design-component="locality-chip">local</span> only when a loopback endpoint serves a non-upstream model. Otherwise <span class="away">remote</span>, <span class="away">unknown</span> or <code>disabled</code>.</dd>
+    <dt>Provider</dt><dd><code>ollama</code> or <code>hosted-fallback</code></dd>
+    <dt>Locality</dt><dd><span class="local" data-design-component="locality-chip">local</span> only when a loopback endpoint serves a non-upstream model. Otherwise <span class="away">remote</span> or <span class="away">unknown</span>.</dd>
     <dt>Model</dt><dd>The selected model and its vector width. The vault requires 768 dimensions.</dd>
     <dt>Coverage</dt><dd>Usable vectors out of vault nodes, with stale, wrong-width, missing and orphaned counts.</dd>
     <dt>Credentials</dt><dd>Hosted fallback keys stay with the Auth owner and are reported as <code>unknown</code>, never read here.</dd>

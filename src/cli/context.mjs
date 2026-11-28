@@ -9,7 +9,7 @@ import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { estimateTokens } from '../core/context-policy.mjs';
 import { summarizeRetrieval } from '../core/task-context.mjs';
-import { findRoot, recordCapsuleDelivery, skillHashes, takeCaller } from '../core/preflight-receipt.mjs';
+import { coversWorkingActions, findRoot, lastSessionAck, preparedRulesFor, recordCapsuleDelivery, recordPreparedDelivery, skillHashes, takeCaller } from '../core/preflight-receipt.mjs';
 
 /** About 28 KB: harnesses save output over about 30 KB to a file instead of showing it, which agents then cannot read (audit C-005, F-019). */
 export const CAPSULE_LIMIT = 7000;
@@ -36,16 +36,30 @@ export const compactedHeader = (version, budget, rulesHash) => (counts, tokens, 
   `COMPACTED: every rule below still applies. Read a referenced rule with: total-recall compact "<task>" --expand <slug>`,
 ].join('\n');
 
-/**
- * Tells a later `ack` that this session already received the capsule, so it does not print it
- * again. Only the gate knows the session, and only for a command that ran alone.
- */
-function noteDelivery(query, rulesHash) {
+/** Pin complete destination context before reading. A scoped lookup never confers work standing. */
+function beginDelivery(query, layer, actions) {
+  if (layer !== 'auto' || !coversWorkingActions(actions)) return null;
   try {
+    const at = Date.now();
     const root = findRoot();
     const session = takeCaller(root, 'context', { task: query });
-    if (session) recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query });
-  } catch { /* the only cost is one more printed capsule */ }
+    if (!session) return null;
+    const { hashes, missing } = skillHashes(root);
+    return missing.length ? null : { root, session, at, skills: hashes, preparedRules: preparedRulesFor(root) };
+  } catch { return null; }
+}
+
+function noteDelivery(delivery, query, rulesHash) {
+  if (!delivery) return;
+  const { root, session, at, skills, preparedRules } = delivery;
+  try {
+    const { hashes, missing } = skillHashes(root);
+    const last = lastSessionAck(session);
+    if ((last?.voided && last.at >= at) || missing.length || preparedRulesFor(root) !== preparedRules ||
+      Object.entries(hashes).some(([file, hash]) => skills[file] !== hash)) return;
+    recordCapsuleDelivery(root, session, { rulesHash, skills, task: query }, { now: at });
+    recordPreparedDelivery(root, session, { skills, preparedRules }, { now: at });
+  } catch { /* Context still prints, but no destination standing is established. */ }
 }
 
 /**
@@ -139,6 +153,7 @@ export default async function context(args = []) {
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
     else throw new Error(`Unknown context option: ${flag}`);
   }
+  const delivery = beginDelivery(query, layer, actions);
   const { nodes, projectRoot, skillsDir, derivedDirs, indexScopes } = loadContextNodes(layer);
   const derivedDir = derivedDirs[0];
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot,
@@ -154,10 +169,10 @@ export default async function context(args = []) {
   });
   if (!response.ready && !debug) {
     const printed = await printCompacted({ query, actions, budget, format, version: response.stats.version, rulesHash: result.stats.rules_hash, nodes, projectRoot, skillsDir, derivedDirs, knowledge: result.taskKnowledge });
-    if (printed) noteDelivery(query, result.stats.rules_hash);
+    if (printed) noteDelivery(delivery, query, result.stats.rules_hash);
     return;
   }
   console.log(renderCapsule(response, format));
-  if (response.ready) noteDelivery(query, result.stats.rules_hash);
+  if (response.ready) noteDelivery(delivery, query, result.stats.rules_hash);
   else process.exitCode = 2;
 }

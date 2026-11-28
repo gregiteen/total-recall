@@ -14,14 +14,23 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_PLUGIN_IDS } from '../core/default-plugins.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** The single source of truth both the spec and the generator read/write. */
 export const MANIFEST_PATH = path.join(__dirname, 'route-manifest.json');
 
+const pluginRouters = new WeakSet();
+
+/** Mount a standalone owner router without making its routes part of the Core API contract. */
+export function mountOwnerRouter(coreRouter, pluginRouter) {
+  pluginRouters.add(pluginRouter);
+  coreRouter.use(pluginRouter);
+}
+
 /** Flatten an Express router stack into `{ method, path }` entries. */
-export function extractRoutes(router) {
+export function extractRoutes(router, { includeOwnerRoutes = true } = {}) {
   const routes = [];
 
   function traverse(stack) {
@@ -40,13 +49,31 @@ export function extractRoutes(router) {
         }
       } else if (layer.name === 'router' && layer.handle && layer.handle.stack) {
         // Sub-router mounted via router.use()
-        traverse(layer.handle.stack);
+        if (includeOwnerRoutes || !pluginRouters.has(layer.handle)) traverse(layer.handle.stack);
       }
     }
   }
 
   traverse(router.stack);
   return routes;
+}
+
+/**
+ * Inventory the shipped API from Core and the canonical bundled default owners.
+ * Installed owner overrides, activation and optional plugins are runtime concerns.
+ */
+export async function extractDistributionRoutes(coreRouter) {
+  const { bundledPluginsDir, readPluginsDir } = await import('../core/plugin-loader.mjs');
+  const { loadPluginRouters } = await import('../core/plugin-runtime.mjs');
+  const bundled = readPluginsDir(bundledPluginsDir(), 'scaffold')
+    .filter(plugin => DEFAULT_PLUGIN_IDS.includes(plugin.id));
+  const routers = await loadPluginRouters({
+    discover: () => bundled,
+    activation: () => ({ enabled: true }),
+  });
+  const failed = routers.find(router => router.stack.length === 0);
+  if (failed) throw new Error(`Bundled router did not load: ${failed.pluginId}`);
+  return [...extractRoutes(coreRouter, { includeOwnerRoutes: false }), ...routers.flatMap(router => extractRoutes(router))];
 }
 
 /**

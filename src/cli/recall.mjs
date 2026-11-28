@@ -12,7 +12,7 @@ export async function searchRecallBrain(query, { semantic = false, forceFast = f
     rankResults = results => rankWithField(results, { field: compiled, derivedDir: options.derivedDir });
   }
   const { fastSearch } = await import('../core/fast-recall.mjs');
-  const fastResults = fastSearch(query, { ...options, fullText: !forceFast, rankResults });
+  const fastResults = fastSearch(query, { ...options, fullText: !forceFast, stem: !forceFast && options.stem === true, rankResults });
   if (!semantic || fastResults.some(result => (result.base_score ?? result.score) === 1) || forceFast) return fastResults;
   const { semanticSearch } = await import('../core/search.mjs');
   return semanticSearch(query, { ...options, rankResults });
@@ -20,7 +20,7 @@ export async function searchRecallBrain(query, { semantic = false, forceFast = f
 
 function printHelp() {
   console.log(`
-  total-recall recall — Semantic search across rules, facts, and session history
+  total-recall recall — Search rules, facts, and session history in the selected brains
 
   Usage: total-recall recall "<query>" [options]
   Alias: total-recall search "<query>" [options]
@@ -42,6 +42,20 @@ function printHelp() {
     --evaluate-field <file>     Compare local recall with/without field on fixed JSON queries
     --timings                  Print local stage timings on stderr
 
+  Which brains are searched (every result names its brain):
+    (default)                  The global brain and this directory's project brain,
+                               or the selection saved with: total-recall brain select
+    --brain <name|path>        Search this brain. Repeat for several. Takes a name from
+                               'total-recall brain list', a repository path, a brain path
+                               or 'global'. Replaces the default and the saved selection.
+    --all-brains               Search every brain on this machine that is switched on
+    --project                  This directory's project brain only
+    --global                   The global brain only
+    --project and --global combine with --brain. A brain that is switched off is never
+    read. Another repository's brain is read from its existing local index: nothing is
+    written to it, and --semantic applies only to the global and this directory's brain.
+    Local search also matches word endings (decommission finds decommissioned).
+
   Field operations (support --project/--global, --top-k, --format):
     total-recall recall --compile-field --project
     total-recall recall --evaluate-field queries.json --project --format json
@@ -57,6 +71,9 @@ function printHelp() {
     npx total-recall recall "port" --tags config,port --importance 4
     npx total-recall recall "ORM choice" --project    # Search project brain only
     npx total-recall recall "coding style" --global    # Search global brain only
+    npx total-recall recall "billing cutover" --brain other-repo
+    npx total-recall recall "billing cutover" --global --brain other-repo --brain ~/code/app
+    npx total-recall recall "billing cutover" --all-brains --format json
 `);
 }
 
@@ -68,6 +85,10 @@ export default async function recall(args) {
   if (!query || query === '--help' || query === '-h') {
     printHelp();
     return;
+  }
+  if (query.startsWith('--') && query !== '--compile-field' && query !== '--evaluate-field') {
+    console.error(`Put the query first: total-recall recall "<query>" ${query} ...`);
+    process.exit(1);
   }
 
   // Parse options
@@ -83,6 +104,8 @@ export default async function recall(args) {
   let semantic = false;
   let timings = false;
   let field = false;
+  const namedBrains = [];
+  let allBrains = false;
 
   for (let i = 1; i < remainingArgs.length; i++) {
     const arg = remainingArgs[i];
@@ -141,38 +164,43 @@ export default async function recall(args) {
       timings = true;
     } else if (arg === '--field') {
       field = true;
+    } else if (arg === '--all-brains') {
+      allBrains = true;
+    } else if (arg === '--brain') {
+      const val = remainingArgs[i + 1];
+      if (!val || val.startsWith('--')) {
+        console.error('--brain needs a brain name or path. Run `total-recall brain list` to see them.');
+        process.exit(1);
+      }
+      if (val.trim().toLowerCase() === 'all') allBrains = true;
+      else namedBrains.push(val);
+      i++;
     }
   }
   top_k = Math.max(1, Math.min(20, top_k));
 
-  // Determine which brains to search
+  // Determine which brains to search: the brains named on this call, else the
+  // saved selection, else global plus this directory's project brain. Brains
+  // switched off with `brain off` are dropped after that, so asking for an
+  // off brain says why it came back empty instead of silently searching nothing.
   const brains = getBothBrains();
-  let searchTargets = [];
-
-  if (layer === 'global' || layer === 'auto') {
-    if (brains.global) {
-      searchTargets.push({ label: 'global', brainDir: brains.global.brainDir });
-    }
+  const project = layer === 'project' && process.env.AGENT_DIR
+    ? { brainDir: resolveBrainDir('project') } : brains.project;
+  const { resolveRecallBrains } = await import('../core/brain-selection.mjs');
+  const resolved = resolveRecallBrains({ layer, named: namedBrains, all: allBrains,
+    globalBrainDir: brains.global?.brainDir, project });
+  if (resolved.unknown.length) {
+    for (const name of resolved.unknown) console.error(`  ⚠️  No single brain matches "${name}".`);
+    console.error(`     Known brains: ${resolved.brains.map((b) => b.name).join(', ')}`);
+    console.error(resolved.source === 'selection'
+      ? '     The saved selection names it. Choose again: npx total-recall brain select <brain>… | --clear'
+      : '     Run `npx total-recall brain list` for their paths.');
+    process.exit(1);
   }
-  if (layer === 'project' || layer === 'auto') {
-    if (layer === 'project' && process.env.AGENT_DIR) {
-      searchTargets.push({ label: 'project', brainDir: resolveBrainDir('project') });
-    } else if (brains.project) {
-      searchTargets.push({ label: 'project', brainDir: brains.project.brainDir });
-    }
-  }
-
-  // Brains switched off with `brain off` are not read. Filtered here, after
-  // layer selection, so an explicit --layer on an off brain says why it came
-  // back empty instead of silently searching nothing.
-  const { isBrainEnabled, readBrainToggles } = await import('../core/brain-registry.mjs');
-  const toggles = readBrainToggles();
-  const skipped = searchTargets.filter((t) => !isBrainEnabled(t.brainDir, { toggles }));
-  if (skipped.length) {
-    searchTargets = searchTargets.filter((t) => !skipped.includes(t));
-    for (const t of skipped) {
-      console.error(`  ⏸  ${t.label} brain is switched off (npx total-recall brain on ${t.label === 'global' ? 'global' : t.brainDir})`);
-    }
+  const searchTargets = resolved.targets;
+  const skipped = resolved.skipped;
+  for (const t of skipped) {
+    console.error(`  ⏸  ${t.label} brain is switched off (npx total-recall brain on ${t.label === 'global' ? 'global' : t.brainDir})`);
   }
 
   if (searchTargets.length === 0) {
@@ -187,6 +215,13 @@ export default async function recall(args) {
       const reports = [];
       const cases = query === '--evaluate-field'
         ? JSON.parse(fs.readFileSync(remainingArgs[1], 'utf8')) : null;
+      // Field operations write derived state, so they stay in the brains this
+      // directory owns. Another repository's brain is only ever read.
+      const foreign = searchTargets.filter((t) => !t.home);
+      if (foreign.length) {
+        console.error(`Field operations run only on the global and this directory's brain, not on: ${foreign.map((t) => t.name).join(', ')}. Run them inside that repository.`);
+        process.exit(1);
+      }
       for (const target of searchTargets) {
         const options = { vaultDir: path.join(target.brainDir, 'memory-vault'),
           derivedDir: path.join(target.brainDir, 'memory-derived'), top_k, includeSessions: false };
@@ -209,6 +244,9 @@ export default async function recall(args) {
     const searchErrors = [];
     const degradedReasons = new Map();
 
+    if (semantic && !forceFast && searchTargets.some((t) => !t.home)) {
+      console.error(`  ℹ️  --semantic applies to the global and this directory's brain. Searched locally: ${searchTargets.filter((t) => !t.home).map((t) => t.name).join(', ')}`);
+    }
     for (const target of searchTargets) {
       const vaultDir = path.join(target.brainDir, 'memory-vault');
       const derivedDir = path.join(target.brainDir, 'memory-derived');
@@ -224,8 +262,8 @@ export default async function recall(args) {
           modality,
           importance,
           priority,
-          forceFast, semantic, field,
-          includeSessions: includeSessions && target.label !== 'global',
+          forceFast, semantic: semantic && target.home, field, stem: true,
+          includeSessions: includeSessions && target.home && target.label !== 'global',
         });
         if (timings) console.error(JSON.stringify({ brain: target.label, ...results.stats }));
         if (['missing', 'corrupt', 'metadata-only'].includes(results.stats?.index) && !forceFast) {
@@ -238,9 +276,11 @@ export default async function recall(args) {
             detail: results.degradedDetail || '',
           });
         }
-        // Tag each result with its layer
+        // Name the brain every result came from.
         for (const r of results) {
           r._layer = target.label;
+          r.brain = target.name;
+          r.brain_path = target.brainDir;
         }
         allResults = allResults.concat(results);
       } catch (err) {
@@ -260,11 +300,13 @@ export default async function recall(args) {
     allResults.sort((a, b) => (b.score || 0) - (a.score || 0));
     allResults = allResults.slice(0, top_k);
 
-    // DECAY-01: a recalled memory is a used memory; record it in the brain it came from.
+    // DECAY-01: a recalled memory is a used memory; record it in the brain it came
+    // from. Only in the brains this directory owns: reading another repository's
+    // brain writes nothing to it.
     try {
       const { recordAccess } = await import('../core/access-ledger.mjs');
-      for (const target of searchTargets) {
-        const slugs = allResults.filter(r => r._layer === target.label).map(r => r.slug || r.id).filter(Boolean);
+      for (const target of searchTargets.filter((t) => t.home)) {
+        const slugs = allResults.filter(r => r.brain_path === target.brainDir).map(r => r.slug || r.id).filter(Boolean);
         recordAccess(path.join(target.brainDir, 'memory-derived'), slugs);
       }
     } catch { /* access accounting never breaks recall */ }
@@ -322,7 +364,8 @@ export default async function recall(args) {
         console.log('      Cause: unknown — embeddings unavailable and no reason was reported.');
       }
     }
-    const layerSuffix = searchTargets.length > 1 ? ' (merged)' : ` (${searchTargets[0].label})`;
+    const layerSuffix = searchTargets.length > 4 ? ` (${searchTargets.length} brains)`
+      : ` (${searchTargets.map((t) => t.name).join(', ')})`;
     // Never call it "Semantic search results" when semantic search did not run.
     // The old header said exactly that regardless, so degraded keyword output
     // was indistinguishable from real vector results — same header, same
@@ -333,7 +376,7 @@ export default async function recall(args) {
       const match = allResults[i];
       const rank = i + 1;
       const score = Math.round(match.score * 100) + '%';
-      const layerTag = searchTargets.length > 1 ? ` [${match._layer}]` : '';
+      const layerTag = ` [${match.brain}]`;
 
       if (match.type === 'vault') {
         const modalityTag = match.modality ? ` [${match.modality.toUpperCase()}]` : '';

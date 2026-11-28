@@ -7,6 +7,7 @@ import { discoverPlugins, listBundledPlugins } from './plugin-loader.mjs';
 import { describePlugin } from './plugin-store.mjs';
 import { hashPluginDir } from './plugin-bundle.mjs';
 import { DEFAULT_PLUGIN_IDS } from './default-plugins.mjs';
+import { comparePackageVersions } from './package-version.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +31,26 @@ async function peerSha({ id, ref }) {
 }
 
 /**
+ * Compare an installed default plugin with the copy this package ships.
+ * `current` same bytes; `behind` / `ahead` by version; `differs` same version, other bytes
+ * (an edited copy, or one installed from its owner's checkout); `unknown` when the package
+ * ships no such plugin or either side cannot be read.
+ */
+export function defaultPackageState(plugin, bundled = listBundledPlugins) {
+  try {
+    const shipped = bundled().find(p => p.id === plugin.id && p.valid);
+    if (!shipped) return { package_state: 'unknown' };
+    const versions = { package_version: shipped.manifest.version };
+    const installed = plugin.sha256 || hashPluginDir(plugin.dir).sha256;
+    if (hashPluginDir(shipped.dir).sha256 === installed) return { package_state: 'current', ...versions };
+    const order = comparePackageVersions(plugin.version, shipped.manifest.version);
+    return { package_state: order === -1 ? 'behind' : order === 1 ? 'ahead' : 'differs', ...versions };
+  } catch {
+    return { package_state: 'unknown' };
+  }
+}
+
+/**
  * Decide whether one installed plugin is behind its source.
  * Returns { status, install? } where install is the source to reinstall from.
  */
@@ -39,7 +60,10 @@ export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = 
   // checkout (often recorded long ago as a copy) and is as current as that checkout.
   if (plugin.linked || source?.kind === 'link') return { status: 'linked', ref: source?.ref || plugin.dir };
   // Default plugins are refreshed in every brain by ensureRequiredPlugins with the package.
-  if (DEFAULT_PLUGIN_IDS.includes(id)) return { status: 'package' };
+  // The status stays `package` (nothing here reinstalls them); `package_state` says whether
+  // this copy matches the bundle the running package ships, so a default that failed to
+  // refresh is no longer indistinguishable from a current one.
+  if (DEFAULT_PLUGIN_IDS.includes(id)) return { status: 'package', ...defaultPackageState(plugin, bundled) };
   // A copy that records itself (or nothing) as its source has no upstream to follow.
   if (!source?.ref || (source.kind === 'local' && path.resolve(source.ref) === path.resolve(plugin.dir))) {
     return { status: 'unmanaged', error: 'No install source recorded; reinstall it from its git repository or a mesh peer with --replace to keep it updated' };

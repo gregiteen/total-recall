@@ -22,9 +22,9 @@ it('keeps local CLI and installed help usable when Auth is locked', () => {
     TR_SECRETS_NO_KEYCHAIN: '1',
     TR_SECRETS_NO_HOST_CARRIER: '1',
     TR_ENV_FILE: path.join(root, 'missing-carrier.env'),
-    TR_EMBEDDINGS_DISABLED: '1',
   };
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: root, env, encoding: 'utf8', timeout: 12_000 });
+  const networkFixture = new URL('../../scripts/fixtures/no-fetch.mjs', import.meta.url).href;
+  const run = (...args) => spawnSync(process.execPath, ['--import', networkFixture, bin, ...args], { cwd: root, env, encoding: 'utf8', timeout: 12_000 });
   try {
     fs.mkdirSync(path.join(brain, 'plugins'), { recursive: true });
     fs.symlinkSync(auth, path.join(brain, 'plugins', 'auth'), 'dir');

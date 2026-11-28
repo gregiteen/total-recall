@@ -1,5 +1,7 @@
 # OpenWiki
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 > Multi-repo knowledge graph and documentation wiki engine for Total Recall
 
 ## Sharing

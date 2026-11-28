@@ -8,14 +8,16 @@
  * rule-violation incidents by re-recording existing invariants.
  *
  * Invariant:
- * If an active rule or invariant with high token similarity or vector semantic proximity
- * already exists, the write MUST FAIL CLOSED (Exit Code 1) with ZERO disk bytes written.
+ * If a rule in force has the same text, or wording that overlaps heavily, the write MUST FAIL
+ * CLOSED (Exit Code 1) with ZERO disk bytes written. A rule that is only close in embedding is
+ * reported and never refused: a correction is as close to the rule it corrects as a repeat is.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { getNodes } from './vault-cache.mjs';
 import { loadEmbeddingsIndex, cosineSimilarity } from './embeddings.mjs';
+import { DUPLICATE_SIMILARITY, isDuplicateRule } from './context-compactor.mjs';
 import { logger } from './logger.mjs';
 
 const RULE_CATEGORIES = new Set(['invariants', 'anti-patterns', 'preferences', 'rules']);
@@ -168,8 +170,11 @@ export function logIncident(incident, derivedDir) {
  * @param {string} [options.projectRoot] - Repository root directory.
  * @param {number} [options.jaccardThreshold=0.45] - Threshold for token overlap.
  * @param {number} [options.containmentThreshold=0.60] - Threshold for candidate containment.
- * @param {number} [options.cosineThreshold=0.82] - Threshold for embedding cosine similarity.
- * @returns {object} { isDuplicate: boolean, matchedNode?: object, similarity?: number, surfaceLoc?: object }
+ * @param {string[]} [options.derivedDirs] - Every memory-derived directory whose vectors may be compared (defaults to derivedDir).
+ * @param {number[]} [options.candidateVector] - The candidate's embedding, made before the write. A rule that is not saved yet has no vector in any index, so without this only word overlap can match.
+ * @param {string} [options.candidateModel] - The model that made candidateVector. Vectors from another model are never compared.
+ * @param {number} [options.cosineThreshold] - Threshold for embedding cosine similarity; the capsule's duplicate threshold by default.
+ * @returns {object} { isDuplicate: boolean, identical?: boolean, matchedNode?: object, similarity?: number, surfaceLoc?: object, similar?: { node: object, similarity: number } }
  */
 export function checkDuplicateRule(candidate, options = {}) {
   const {
@@ -179,25 +184,26 @@ export function checkDuplicateRule(candidate, options = {}) {
     projectRoot = process.cwd(),
     jaccardThreshold = 0.45,
     containmentThreshold = 0.60,
-    cosineThreshold = 0.82,
+    derivedDirs = derivedDir ? [derivedDir] : [],
+    candidateVector,
+    candidateModel,
+    cosineThreshold = DUPLICATE_SIMILARITY,
   } = options;
 
   if (!candidate || !RULE_CATEGORIES.has(candidate.category)) {
     return { isDuplicate: false };
   }
 
-  // Load existing active nodes from the target vault
-  const vaultNodes = getNodes(vaultDir).filter(
-    (n) => n.status === 'active' && RULE_CATEGORIES.has(n.category) && n.slug !== candidate.slug
-  );
+  // Only a rule still in force can already say something: a superseded or expired one is gone from every capsule.
+  const inForce = (n) => n.status === 'active' && RULE_CATEGORIES.has(n.category) && n.slug !== candidate.slug
+    && !n.superseded_by && !(n.expires_at && Date.parse(n.expires_at) <= Date.now());
+  const vaultNodes = getNodes(vaultDir).filter(inForce);
 
   // If in a project brain, also check global vault to prevent duplicating global invariants
   let allNodes = [...vaultNodes];
   if (globalVaultDir && vaultDir !== globalVaultDir && fs.existsSync(globalVaultDir)) {
     try {
-      const globalNodes = getNodes(globalVaultDir).filter(
-        (n) => n.status === 'active' && RULE_CATEGORIES.has(n.category) && n.slug !== candidate.slug
-      );
+      const globalNodes = getNodes(globalVaultDir).filter(inForce);
       allNodes = [...allNodes, ...globalNodes];
     } catch {
       // Ignore global load errors if any
@@ -209,30 +215,33 @@ export function checkDuplicateRule(candidate, options = {}) {
   }
 
   const candidateBody = (candidate.body || '').trim();
-  const candidateNorm = candidateBody.toLowerCase().replace(/\s+/g, ' ');
-  const candidateTokens = tokenize(
-    `${candidate.title || ''} ${candidateBody} ${candidate.subject || ''} ${candidate.predicate || ''} ${candidate.object || ''}`
-  );
+  // Title and body only: nearly every rule shares the generated subject, predicate and object.
+  const candidateTokens = tokenize(`${candidate.title || ''} ${candidateBody}`);
 
-  // Optional vector index check
-  let embeddingsIndex = null;
-  if (derivedDir && fs.existsSync(path.join(derivedDir, 'embeddings.db'))) {
+  // Vectors by slug from every index given; the first index that has a slug wins.
+  const embeddingsIndex = {};
+  for (const dir of new Set(derivedDirs.filter(Boolean))) {
+    if (!fs.existsSync(path.join(dir, 'embeddings.db'))) continue;
     try {
-      embeddingsIndex = loadEmbeddingsIndex(derivedDir);
+      for (const [slug, entry] of Object.entries(loadEmbeddingsIndex(dir))) embeddingsIndex[slug] ??= entry;
     } catch {
-      embeddingsIndex = null;
+      // An unreadable index contributes no vectors.
     }
   }
+  const candidateEntry = candidateVector
+    ? { embedding: candidateVector, model: candidateModel }
+    : embeddingsIndex[candidate.slug];
 
+  let similar, worded;
   for (const existing of allNodes) {
     const existingBody = (existing.body || '').trim();
-    const existingNorm = existingBody.toLowerCase().replace(/\s+/g, ' ');
 
-    // 1. Exact or near-exact normalized body match
-    if (candidateNorm.length > 10 && (candidateNorm === existingNorm || existingNorm.includes(candidateNorm) || candidateNorm.includes(existingNorm))) {
+    // 1. Identical text
+    if (isDuplicateRule({ body: candidateBody, modality: candidate.modality }, { body: existingBody, modality: existing.modality })) {
       const surfaceLoc = findSurfaceLocation(existing.slug, projectRoot);
       return {
         isDuplicate: true,
+        identical: true,
         matchedNode: existing,
         similarity: 1.0,
         surfaceLoc,
@@ -240,55 +249,51 @@ export function checkDuplicateRule(candidate, options = {}) {
     }
 
     // 2. Token Jaccard similarity & Containment
-    const existingTokens = tokenize(
-      `${existing.title || ''} ${existingBody} ${existing.subject || ''} ${existing.predicate || ''} ${existing.object || ''}`
-    );
+    const existingTokens = tokenize(`${existing.title || ''} ${existingBody}`);
     const tokenSim = jaccard(candidateTokens, existingTokens);
     const containSim = containment(candidateTokens, existingTokens);
 
     if (tokenSim >= jaccardThreshold || containSim >= containmentThreshold) {
-      const surfaceLoc = findSurfaceLocation(existing.slug, projectRoot);
-      const effectiveSim = Math.max(tokenSim, containSim);
-      return {
-        isDuplicate: true,
-        matchedNode: existing,
-        similarity: Math.round(effectiveSim * 1000) / 1000,
-        surfaceLoc,
-      };
+      const overlap = Math.max(tokenSim, containSim);
+      // Keep looking: a later rule may be identical, and identical is the stronger answer.
+      if (!worded || overlap > worded.overlap) worded = { existing, overlap };
+      continue;
     }
 
     // 3. Vector Embedding similarity (if available)
-    if (embeddingsIndex && embeddingsIndex[candidate.slug] && embeddingsIndex[existing.slug]) {
+    const existingEntry = embeddingsIndex[existing.slug];
+    // Similarity between vectors from two models means nothing, so those pairs are skipped.
+    const sameModel = existingEntry && candidateEntry
+      && (!candidateEntry.model || !existingEntry.model || candidateEntry.model === existingEntry.model);
+    if (sameModel) {
       try {
-        const vecSim = cosineSimilarity(
-          embeddingsIndex[candidate.slug].embedding,
-          embeddingsIndex[existing.slug].embedding
-        );
-        if (vecSim >= cosineThreshold) {
-          const surfaceLoc = findSurfaceLocation(existing.slug, projectRoot);
-          return {
-            isDuplicate: true,
-            matchedNode: existing,
-            similarity: Math.round(vecSim * 1000) / 1000,
-            surfaceLoc,
-          };
-        }
+        const vecSim = cosineSimilarity(candidateEntry.embedding, existingEntry.embedding);
+        if (vecSim >= cosineThreshold && (!similar || vecSim > similar.similarity)) similar = { node: existing, similarity: vecSim };
       } catch {
         // Fall back to token match
       }
     }
   }
 
-  return { isDuplicate: false };
+  if (worded) {
+    return {
+      isDuplicate: true,
+      identical: false,
+      matchedNode: worded.existing,
+      similarity: Math.round(worded.overlap * 1000) / 1000,
+      surfaceLoc: findSurfaceLocation(worded.existing.slug, projectRoot),
+    };
+  }
+  return { isDuplicate: false, ...(similar && { similar: { node: similar.node, similarity: Math.round(similar.similarity * 1000) / 1000 } }) };
 }
 
 /**
  * Enforces that a candidate rule is not a duplicate.
- * Throws an Error and logs an incident if a collision occurs.
+ * Throws an Error and logs an incident if a collision occurs; otherwise returns the check.
  */
 export function assertNoDuplicateRule(candidate, options = {}) {
   const check = checkDuplicateRule(candidate, options);
-  if (!check.isDuplicate) return;
+  if (!check.isDuplicate) return check;
 
   const { matchedNode, similarity, surfaceLoc } = check;
   const surfaceStr = surfaceLoc ? `${surfaceLoc.file} at Line ${surfaceLoc.line}` : 'Active Invariant Pool';
@@ -326,7 +331,7 @@ export function assertNoDuplicateRule(candidate, options = {}) {
     '--------------------------------------------------------------------------------',
     `Attempted Rule: "${candidate.body}"`,
     `Existing Rule:  [${matchedNode.slug}] "${matchedNode.body}"`,
-    `Similarity:     ${Math.round(similarity * 100)}%`,
+    `Match:          ${check.identical ? 'identical text' : `overlapping wording, ${Math.round(similarity * 100)}%`}`,
     `Surface Status: Active (${surfaceStr})`,
     '',
     'ROOT-CAUSE ANALYSIS:',

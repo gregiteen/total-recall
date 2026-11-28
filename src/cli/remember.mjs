@@ -1,10 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { withTargetBrains } from './brain-target.mjs';
 import { resolveAgentDir, resolveBrainDir, parseLayerFlag, getBothBrains, defaultLayerForCategory, resolveSurfaceDir } from './agent-dir.mjs';
 import { compileSurface } from '../core/surface.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
 import { defaultTitleFromBody } from '../core/memory-title.mjs';
+
+const RULE_CATEGORIES = new Set(['invariants', 'anti-patterns', 'preferences', 'rules']);
+const EMBED_TIMEOUT_MS = 20_000;
+
+/**
+ * The vector a rule would get in the index, made before the rule is written, so a rule close in
+ * meaning can be pointed out. Returns null, and says so, when no embedding provider answers.
+ */
+export async function embedCandidate(node, { embed, timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  if (!RULE_CATEGORIES.has(node.category)) return null;
+  let timer;
+  try {
+    const { getEmbeddingWithProvenance, nodeToEmbedText } = await import('../core/embeddings.mjs');
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs / 1000}s`)), timeoutMs); });
+    const { embedding, model } = await Promise.race([(embed || getEmbeddingWithProvenance)(nodeToEmbedText(node)), timeout]);
+    return Array.isArray(embedding) && embedding.length ? { embedding, model } : null;
+  } catch (err) {
+    console.error(`  ⚠️  Meaning check for similar rules did not run (${err.message}); only identical text and shared words were checked.`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function printHelp() {
   console.log(`
@@ -37,7 +61,10 @@ function printHelp() {
     --object <string>         SPO Object (default: brain)
     --related <list>          Comma-separated list of related slugs
     --expires <duration>       TTL for temporary rules (e.g. "7d", "2w", "30d", "6h", "3m")
+    --draft-if-similar        Save as a draft when an active rule is similar but not identical
     --allow-long              Permit a rule above 800 characters (context:policy also permits it)
+    --brain <name|path>        Save into this brain: a name from 'total-recall brain list', a repository path,
+                               a brain path or 'global'. Repeat for several. Not combined with --global/--project
     --confined-fact            Create a descriptive fact with generated identity; refresh local search without executable generators
 
   Examples:
@@ -46,6 +73,7 @@ function printHelp() {
     npx total-recall remember fact "The server runs on port 3000." --tags "config,port" --importance 4
     npx total-recall remember fact "Uses Drizzle ORM" --project   # Saves to project brain
     npx total-recall remember invariant "No var" --global          # Saves to global brain
+    npx total-recall remember fact "Billing moved" --brain other-repo   # Saves to that repository's brain
 `);
 }
 
@@ -75,7 +103,11 @@ function parseDuration(str) {
   return date;
 }
 
-export default async function remember(args) {
+export default function remember(args) {
+  return withTargetBrains(args, rememberInBrain);
+}
+
+async function rememberInBrain(args) {
   // Parse layer flag first
   const { layer: explicitLayer, remainingArgs: layerArgs } = parseLayerFlag(args);
   const type = layerArgs[0];
@@ -148,6 +180,7 @@ export default async function remember(args) {
   let slug = null;
   let title = null;
   let status = 'active';
+  let draftIfSimilar = false;
   let subject = 'system';
   let predicate = 'remembers_fact';
   let object = 'brain';
@@ -231,6 +264,8 @@ export default async function remember(args) {
         }
         i++;
       }
+    } else if (arg === '--draft-if-similar') {
+      draftIfSimilar = true;
     } else if (arg === '--no-dedup') {
       // Skips the duplicate guard below; remember never archives another node.
     } else if (arg === '--allow-long') {
@@ -315,13 +350,30 @@ export default async function remember(args) {
   // Hermes-grade fail-closed duplicate guard: prevent writing duplicate rules/invariants
   if (!layerArgs.includes('--force') && !layerArgs.includes('--no-dedup')) {
     try {
-      const { assertNoDuplicateRule } = await import('../core/duplicate-guard.mjs');
-      assertNoDuplicateRule(node, {
+      const guards = await import('../core/duplicate-guard.mjs');
+      const globalBrain = getBothBrains().global.brainDir;
+      const candidate = await embedCandidate(node);
+      const guard = {
         vaultDir,
         derivedDir,
-        globalVaultDir: path.join(getBothBrains().global.brainDir, 'memory-vault'),
+        derivedDirs: [derivedDir, path.join(globalBrain, 'memory-derived')],
+        candidateVector: candidate?.embedding,
+        candidateModel: candidate?.model,
+        globalVaultDir: path.join(globalBrain, 'memory-vault'),
         projectRoot: (project && project.projectRoot) ? project.projectRoot : process.cwd(),
-      });
+      };
+      // Not identical means nobody has established that it says the same thing, so a caller that
+      // cannot ask keeps the rule as a draft instead of losing it or putting it in force.
+      const check = draftIfSimilar ? guards.checkDuplicateRule(node, guard) : guards.assertNoDuplicateRule(node, guard);
+      const near = check?.similar?.node || (check?.isDuplicate && !check.identical ? check.matchedNode : null);
+      if (check?.identical) guards.assertNoDuplicateRule(node, guard);
+      if (near && draftIfSimilar) {
+        node.status = 'draft';
+        node.related = [...new Set([...(node.related || []), near.slug])];
+        console.log(`  Saved as a draft: similar to the active rule [${near.slug}].`);
+      } else if (near) {
+        console.error(`  ⚠️  Similar to the active rule [${near.slug}] (${Math.round(check.similar.similarity * 100)}% alike). Saved; check that they agree and that both are needed.`);
+      }
     } catch (err) {
       if (err.code === 'ERR_DUPLICATE_RULE') {
         process.exit(1);

@@ -103,6 +103,24 @@ Every IDE and agent reads specific memory instruction files at startup. Total Re
 
 ---
 
+### 6. Dot manual Markdown handoff
+
+Dot is a ChatGPT personal assistant. Total Recall exposes a manual file handoff alongside its IDE integrations. Choose one authored Markdown file in the project, such as a regular `AGENTS.md` or a reviewed brief, and copy it to a new local file.
+
+```sh
+total-recall connect dot --from AGENTS.md --out for-dot.md --json
+```
+
+Review `for-dot.md` and share only the copy you choose through your normal Dot interface. If you save and review a reply as `reviewed-reply.md` in the project, use the same command to bring it into your workflow.
+
+```sh
+total-recall connect dot --from reviewed-reply.md --out from-dot.md
+```
+
+The command copies one file inside the current directory, refuses symlinks, runtime paths and existing destinations, and reports only output metadata. It does not register a MetaHarness agent, connect an account, send messages, or import conversations. Use `connect dot --help` to inspect the local path without writing a file.
+
+---
+
 ## 🔄 The Self-Improving Feedback Loop
 
 ```

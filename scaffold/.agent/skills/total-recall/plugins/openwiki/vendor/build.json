@@ -1,11 +1,15 @@
 {
   "package": "openwiki",
   "version": "0.7.3",
-  "sourceHead": "aa2eaec86ae80829bf919200583b69f9231d9393",
+  "sourceHead": "13a2640a5d92dcc020a62cb7ca37571fd817cdd9",
   "sourceDirty": true,
   "esbuild": "0.28.2",
-  "builderSha256": "1c4ada1c57b1c25b7a6f37afa51d4630800c072a1e96b5b44cb174cfffb9f26a",
+  "builderSha256": "8ea170c2c602eecc0a242cb97d1d14e9ac45154aa1b000a157861ea2485e55c9",
   "overlays": {
+    "src/agent/repository-runner.ts": {
+      "original": "e97e2d432ad68fabcdc12d0b99549a32f4db1960418b535d4941bdcdf3a73399",
+      "patched": "62cb062179f080f4e46ef60d877f632ff8277262082949ac593e2648cd41edbe"
+    },
     "src/agent/skills.ts": {
       "original": "667ad249bde496ba4e8344f85dd6232667da15a41488d20bde78a63171607299",
       "patched": "24c42f9b0329f8f9e178a1d330e1659b48c5e53b50824c8f4c6d2783ca2c08fe"
@@ -17,6 +21,10 @@
     "src/cli/commands.ts": {
       "original": "14a71f9d41d89e66455bb5efb1fbc58def1ef042491022e50cf2fc07350e51f6",
       "patched": "ac1a7417c6292b09a773a81fd215eea20d2616fa84c7d9355feccf5637b7a279"
+    },
+    "src/generation/repository-run.ts": {
+      "original": "26b203e6558a3d95bf5ffe2320452772283ed41b81dea4741b9f09891a5a4a5d",
+      "patched": "93f6bcaeeb40fcf6724691084cd8a43f90f2903f516475d1c3d110575dde553c"
     },
     "src/ingestion/code-mode.ts": {
       "original": "643972bf358662627a37292d61c7c0f2263e95ad9d4e7d3ee44ed66cff35a58e",
@@ -191,5 +199,5 @@
     "pnpm-lock.yaml": "8e9db89bf5c485a2e4255030563b84aa05de21b01d4d3528794e90d341a83ec8"
   },
   "artifact": "vendor/openwiki.mjs",
-  "artifactSha256": "b19f254e53c336800aa76443bf41e63addfac7daaa2c9b5d87411babbf152b86"
+  "artifactSha256": "57f653d3f861f975aedfccbb40c6d78cf8a4adcac80d25275f65fd8de4d917ad"
 }

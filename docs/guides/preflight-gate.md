@@ -10,6 +10,8 @@ An agent must read the current rules before it starts work. It reads the context
 total-recall tr-preflight --ack --task "<task>" --action read,edit,test
 ```
 
+If context reports a budget overflow, rerun the acknowledgement with the required `--budget N` from the error. The receipt is issued only for a context command that succeeds and reports `ready:true`.
+
 Without this receipt, working tools are denied. There is no setting to turn this off, and the commands that satisfy it are always allowed, so the gate cannot lock out its own repair.
 
 For an `edit` or `test` action, acknowledgement also restores missing or stale dependencies at the resolved project root. It checks on every acknowledgement, including an unchanged capsule. It skips a repository without a supported lockfile. Read-only actions do not install. Text output reports the dependency status. JSON output includes a `dependencies` result, or `null` when no check ran. An install failure exits nonzero. The instruction receipt remains available so the agent can repair the install.
@@ -41,13 +43,16 @@ Each session has to do this for itself. Where the harness sends a session id, an
 
 ## What an acknowledgement covers
 
-An acknowledgement is for the work it named, in the session that made it. Three things end it early. Each denial names the one command that clears it.
+An acknowledgement is for the work it named, in the session that made it. A new prompt, a change in effective instructions, or compaction can end it early.
 
 | What happened | What the gate does | What clears it |
 | --- | --- | --- |
 | The user sent a new instruction | Denies every tool call from that session. The prompt hook says so and never blocks the user. | A new acknowledgement that names the new task. Routing is then due again. |
-| The session started working under another project brain | Denies working tools there. Reading, searching, the web, starting a subagent and plain Total Recall commands stay open. | `cd <brain> && total-recall context "<task>" --action read,edit,test`, or an acknowledgement there. A capsule counts for 2 hours. |
+| The session started working under another project brain, or that brain changed after delivery | Denies working tools there until the session has a current capsule. Existing recovery and read-only tools stay open. | `cd <brain> && total-recall context "<task>" --action read,edit,test`, or an acknowledgement there. A complete capsule can cover that destination for up to two hours while its prepared rule revision and mandatory skill hashes still match. |
+| A commit changed the local instruction journal before the daemon processed it | Temporarily denies protected work on a named receipt that depends on the watched brain. | The daemon settles the journal. An unrelated write preserves the existing acknowledgment. A new instruction revision requires a fresh acknowledgment. |
 | The harness compacted or cleared the session | Voids that session's acknowledgement, because it no longer has the rules it read. | A new acknowledgement, which prints the full capsule. |
+
+The destination record requires a ready capsule from the default merged context with coverage for read, edit and test. Narrow action or layer lookups remain available. They leave any existing destination record alone. Compaction invalidates destination records, including a delivery that began before compaction and finished later.
 
 Subagents and runs started by Metaharness are delegated and are not stopped by any of these. A harness that sends no session id keeps the directory rule. A harness with no prompt hook or session hook cannot report those events, so only the receipt's age ends its acknowledgement.
 

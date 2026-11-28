@@ -104,6 +104,25 @@
           <p class="page-disabled" id="page-disabled" hidden>This page can't be captured. Notes still work.</p>
         </article>
 
+        <section class="section page-notes" aria-labelledby="page-notes-heading" hidden>
+          <div class="section-head">
+            <h3 id="page-notes-heading">Page notes</h3>
+            <button class="icon-btn small" id="page-notes-refresh" type="button" aria-label="Refresh page notes" title="Refresh page notes" disabled><svg class="icon sm"><use href="#i-refresh"/></svg></button>
+          </div>
+          <p class="page-notes-scope" id="page-notes-scope" hidden></p>
+          <p class="page-notes-status" id="page-notes-status" role="status">Loading page notes…</p>
+          <ul class="page-notes-list" id="page-notes-list" aria-label="Notes for the selected page"></ul>
+          <form class="page-note-form" id="page-note-form" aria-describedby="page-notes-audience" hidden>
+            <label for="page-note-input" class="page-note-label" id="page-note-label">Add a note</label>
+            <p class="page-notes-audience" id="page-notes-audience"></p>
+            <textarea class="textarea" id="page-note-input" rows="3" maxlength="1200" required spellcheck="false" autocomplete="off"></textarea>
+            <div class="page-note-actions">
+              <button class="btn ghost" id="page-note-cancel" type="button" hidden>Cancel edit</button>
+              <button class="btn primary" id="page-note-submit" type="submit" disabled>Share note</button>
+            </div>
+          </form>
+        </section>
+
         <label class="search" for="search-input">
           <svg class="icon sm"><use href="#i-search"/></svg>
           <input type="search" id="search-input" placeholder="Search your brain" autocomplete="off" spellcheck="false">
@@ -239,6 +258,7 @@
   <script src="../config.js"></script>
   <script src="../lib/brain-client.js"></script>
   <script src="../lib/ui-helpers.js"></script>
+  <script src="page-notes.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

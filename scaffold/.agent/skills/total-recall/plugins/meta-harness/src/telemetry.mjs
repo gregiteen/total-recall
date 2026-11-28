@@ -101,6 +101,8 @@ export function readSessionUsageAnalytics({
   claudeHome = process.env.CLAUDE_HOME,
   // Sessions that started earlier than this are skipped before their logs are parsed.
   windowMs = 7 * 86400_000,
+  rollingHour = false,
+  priorityProjects = [],
 } = {}) {
   const win = { m15: 15 * 60_000, h1: 3600_000, h24: 86400_000, d7: 7 * 86400_000 };
   const cutoff = now - Math.min(windowMs, win.d7);
@@ -108,19 +110,34 @@ export function readSessionUsageAnalytics({
   const makeHarness = () => ({ m15: emptyBucket(), h1: emptyBucket(), h24: emptyBucket(), d7: emptyBucket() });
   const codex = makeHarness();
   const claude = makeHarness();
+  const rolling = { totalTokens: 0, priorityCacheReads: 0 };
+  const seenHourlyClaude = new Set();
+  const inHour = time => rollingHour && time >= now - win.h1 && time <= now;
+  const isPriority = cwd => typeof cwd === 'string' && path.isAbsolute(cwd) && priorityProjects.some(root => {
+    const relative = path.relative(root, cwd);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  });
+  const addRolling = (total, cached, internal) => {
+    rolling.totalTokens += total;
+    if (!internal) rolling.priorityCacheReads += cached;
+  };
+  const delta = (current = 0, previous = 0) => current >= previous ? current - previous : current;
 
   const codexBase = codexHome || path.join(home, '.codex');
   for (const file of [...walkJsonlFiles(path.join(codexBase, 'sessions'), cutoff), ...walkJsonlFiles(path.join(codexBase, 'archived_sessions'), cutoff)]) {
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    let internal = false, lastTotal = null, firstTs = 0, model = '';
+    let internal = false, lastTotal = null, firstTs = 0, model = '', cwd;
+    let hourTokens = 0, priorityCacheReads = 0;
     for (const line of raw.split('\n')) {
       if (!line) continue;
       let o;
       try { o = JSON.parse(line); } catch { continue; }
-      if (!firstTs && o.timestamp) { const t = Date.parse(o.timestamp); if (Number.isFinite(t)) firstTs = t; }
-      if (tooOld(firstTs)) break;
+      const at = Date.parse(o.timestamp);
+      if (!firstTs && Number.isFinite(at)) firstTs = at;
+      if (!rollingHour && tooOld(firstTs)) break;
       if ((o.type === 'turn_context' || o.type === 'session_meta') && o.payload?.model) model = String(o.payload.model);
+      if ((o.type === 'turn_context' || o.type === 'session_meta') && o.payload?.cwd) cwd = o.payload.cwd;
       if (o.type === 'event_msg' && (o.payload?.type === 'thread_goal_updated' || o.payload?.type === 'user_message')) {
         const txt = o.payload?.goal?.objective || o.payload?.message || '';
         if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
@@ -130,9 +147,16 @@ export function readSessionUsageAnalytics({
         if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
       }
       if (o.type === 'event_msg' && o.payload?.type === 'token_count' && o.payload?.info?.total_token_usage) {
-        lastTotal = o.payload.info.total_token_usage;
+        const usage = o.payload.info.total_token_usage;
+        if (inHour(at)) {
+          const input = delta(usage.input_tokens, lastTotal?.input_tokens);
+          hourTokens += input + delta(usage.output_tokens, lastTotal?.output_tokens);
+          if (isPriority(cwd)) priorityCacheReads += Math.min(input, delta(usage.cached_input_tokens, lastTotal?.cached_input_tokens));
+        }
+        lastTotal = usage;
       }
     }
+    addRolling(hourTokens, priorityCacheReads, internal);
     if (!firstTs) { try { firstTs = fs.statSync(file).mtimeMs; } catch { continue; } }
     const age = now - firstTs;
     if (age > win.d7 || tooOld(firstTs)) continue;
@@ -156,27 +180,38 @@ export function readSessionUsageAnalytics({
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     let internal = false, firstTs = 0, input = 0, cached = 0, output = 0;
+    let hourTokens = 0, priorityCacheReads = 0, cwd;
     const seen = new Set();
     for (const line of raw.split('\n')) {
       if (!line) continue;
       let o;
       try { o = JSON.parse(line); } catch { continue; }
-      if (!firstTs && o.timestamp) { const t = Date.parse(o.timestamp); if (Number.isFinite(t)) firstTs = t; }
-      if (tooOld(firstTs)) break;
+      const at = Date.parse(o.timestamp);
+      if (!firstTs && Number.isFinite(at)) firstTs = at;
+      if (!rollingHour && tooOld(firstTs)) break;
+      if (o.cwd) cwd = o.cwd;
+      if (o.isSidechain === true) internal = true;
       if (o.type === 'user' && o.message?.content) {
         const txt = typeof o.message.content === 'string' ? o.message.content : JSON.stringify(o.message.content);
         if (INTERNAL_MARKERS.some((m) => txt.includes(m))) internal = true;
       }
       if (o.type === 'assistant' && o.message?.usage) {
         const msgId = o.message.id || o.uuid;
+        const u = o.message.usage;
+        if (inHour(at) && (!msgId || !seenHourlyClaude.has(msgId))) {
+          if (msgId) seenHourlyClaude.add(msgId);
+          const cacheRead = u.cache_read_input_tokens || 0;
+          hourTokens += cacheRead + (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+          if (isPriority(cwd)) priorityCacheReads += cacheRead;
+        }
         if (msgId && seen.has(msgId)) continue;
         if (msgId) seen.add(msgId);
-        const u = o.message.usage;
         input += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
         cached += u.cache_read_input_tokens || 0;
         output += u.output_tokens || 0;
       }
     }
+    addRolling(hourTokens, priorityCacheReads, internal);
     if (!firstTs) { try { firstTs = fs.statSync(file).mtimeMs; } catch { continue; } }
     const age = now - firstTs;
     if (age > win.d7 || tooOld(firstTs)) continue;
@@ -187,5 +222,5 @@ export function readSessionUsageAnalytics({
     addToBucket(claude.d7, row);
   }
 
-  return { observedAt: new Date(now).toISOString(), codex, claude };
+  return { observedAt: new Date(now).toISOString(), codex, claude, ...(rollingHour ? { rolling } : {}) };
 }

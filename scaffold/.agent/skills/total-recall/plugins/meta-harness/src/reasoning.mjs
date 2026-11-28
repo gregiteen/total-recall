@@ -149,7 +149,14 @@ export async function checkRuntimeHealth(config, { inspect = inspectAgents } = {
 
 export async function callLocalRuntime(prompt, system, config, dependencies = {}) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('A nonempty reasoning task is required');
-  await (dependencies.enforceBreaker || enforceVelocityCircuitBreaker)({ kind: 'reasoning' });
+  try {
+    await (dependencies.enforceBreaker || enforceVelocityCircuitBreaker)({ kind: 'reasoning' });
+  } catch (error) {
+    if (error?.code !== 'CIRCUIT_BREAKER_TRIPPED') throw error;
+    throw Object.assign(new Error(error.message, { cause: error }), {
+      code: 'REASONING_DEFERRED', retryAfterMs: REASONING_HOLD_MS,
+    });
+  }
   config ||= loadRuntimeConfig();
   const text = `${INTERNAL_JOB_MARKER}\n${system ? `${system}\n\n---\n\n${prompt}` : prompt}`;
   const agents = (config.agents || []).filter(agent => agent.enabled !== false).sort((a, b) => a.priority - b.priority);

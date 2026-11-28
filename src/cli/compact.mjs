@@ -2,6 +2,7 @@ import { parseLayerFlag } from './agent-dir.mjs';
 import { loadContextNodes } from './context.mjs';
 import { curatedRules, selectRules } from '../core/context-policy.mjs';
 import { compactRules } from '../core/context-compactor.mjs';
+import { preparedRuleReader } from '../core/prepared-rules.mjs';
 import { cosineSimilarity, getEmbedding, loadEmbeddingsIndex } from '../core/embeddings.mjs';
 import { legacyRuleContributions } from '../core/surface.mjs';
 
@@ -69,11 +70,12 @@ export async function compactNodes({ task, actions = [], budget, expand = [], co
     const invariantBoost = node?.category === 'invariants' ? 0.05 : 0;
     return base + curatedBoost + invariantBoost;
   };
+  const readRule = preparedRuleReader(derivedDirs);
   const items = rules.map(node => {
-    const body = (node._directive || node.body || node.content || '').trim();
+    const { body, text } = readRule(node);
     return {
       slug: node.slug, body, priority: node.priority, importance: node.importance,
-      text: node._directive ? `[${node.slug}] ${node._directive}` : `## ${node.title || node.slug} [${node.slug}]\n\n${body}`,
+      text,
       vector: vectors[node.slug], score: score(node.slug, `${node.title || ''} ${body}`, node),
     };
   });

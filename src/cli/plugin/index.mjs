@@ -120,12 +120,18 @@ export async function run(argv = []) {
       console.log('Usage: total-recall plugin refresh [--global]');
       return;
     }
-    const { recompileAfterPluginMutation } = await import('../../core/plugin-store.mjs');
+    const { recompileAfterPluginMutation, reconcilePluginRecords } = await import('../../core/plugin-store.mjs');
+    // Records first: the catalog compiled next reads them. A record that cannot be
+    // corrected is reported and fails the command; it never blocks the compile.
+    let records;
+    try { records = { ok: true, corrected: await reconcilePluginRecords() }; }
+    catch (error) { records = { ok: false, error: error.message, corrected: [] }; }
     const result = await recompileAfterPluginMutation(process.cwd(), rest.includes('--global'));
     const { setupInstalledPlugins } = await import('../../core/plugin-setup.mjs');
     const setup = result.ok ? await setupInstalledPlugins() : {ok:false,results:[]};
-    console.log(JSON.stringify({...result,setup,ok:result.ok && setup.ok}));
-    if (!result.ok || !setup.ok) process.exitCode = 1;
+    const ok = result.ok && setup.ok && records.ok;
+    console.log(JSON.stringify({...result,setup,records,ok}));
+    if (!ok) process.exitCode = 1;
     return;
   }
   if (['on', 'off', 'on-use'].includes(command)) {
@@ -267,7 +273,9 @@ export async function run(argv = []) {
     if (rest.includes('--json')) console.log(JSON.stringify(report, null, 2));
     else {
       const mark = { updated: '⬆️ ', current: '✅', behind: '⏳', failed: '❌', linked: '🔗', pinned: '📌', package: '📦', unmanaged: '⚠️ ' };
-      for (const row of report.results) console.log(`${mark[row.status] || '•'} ${row.id || row.root} ${row.status}${row.version ? ` v${row.version}` : ''}${row.error ? ` — ${row.error}` : ''}`);
+      const packaged = row => !row.package_state ? '' : row.package_state === 'current' ? ' (matches this package)'
+        : ` (${row.package_state}${row.package_version ? `; this package ships v${row.package_version}` : ''})`;
+      for (const row of report.results) console.log(`${mark[row.status] || '•'} ${row.id || row.root} ${row.status}${row.version ? ` v${row.version}` : ''}${packaged(row)}${row.error ? ` — ${row.error}` : ''}`);
       console.log(`\n${report.updated} updated, ${report.failed} failed, ${report.unmanaged} with no install source`);
     }
     if (report.failed) process.exitCode = 1;
@@ -322,6 +330,7 @@ export async function run(argv = []) {
     console.log(`   Source:      ${src}`);
     console.log(`   Installed:   ${d.installed_at || 'unknown (no install record)'}`);
     console.log(`   sha256:      ${d.sha256 || '—'}${d.modified_since_install ? '  (changed since install)' : ''}`);
+    console.log(`   Kept current by: ${{ owner: 'its owner checkout (linked)', package: 'the Total Recall package', install: 'plugin update, from its install source' }[d.managed_by]}`);
     console.log(`   Shared:      ${d.shared ? 'yes' : 'no'}`);
     if (d.share_url) console.log(`   Share link:  ${d.share_url}`);
     console.log(`   Valid:       ${d.valid ? '✅ Yes' : '❌ No'}`);
@@ -343,7 +352,9 @@ export async function run(argv = []) {
     if (d.tasks.length > 0) {
       console.log(`   Scheduled Tasks:`);
       for (const t of d.tasks) {
-        console.log(`     - [${t.schedule}] ${t.command} — ${t.intent} (last run: ${t.last_run || 'not yet'})`);
+        const where = t.placement_state === 'unplaced' ? '; ⚠️  no node selected, so it never runs'
+          : t.placement_state === 'selected' ? `; runs on ${t.selected_node}` : '';
+        console.log(`     - [${t.schedule}] ${t.command} — ${t.intent} (last run: ${t.last_run || 'not yet'}${where})`);
       }
     }
     console.log();

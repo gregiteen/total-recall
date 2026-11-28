@@ -10,9 +10,12 @@ import { spawnSync } from 'node:child_process';
 const PROVIDER_KEY_MAP = {
   openrouter: 'OPENROUTER_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
-  'claude-plan': 'CLAUDE_CODE_OAUTH_TOKEN',
   google: 'GOOGLE_API_KEY',
 };
+
+export function credentialNameForProvider(provider) {
+  return Object.hasOwn(PROVIDER_KEY_MAP, provider) ? PROVIDER_KEY_MAP[provider] : PROVIDER_KEY_MAP.openrouter;
+}
 
 /**
  * Checks token readiness across supported providers.

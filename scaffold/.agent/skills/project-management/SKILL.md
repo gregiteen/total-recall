@@ -17,6 +17,12 @@ Track every blocker and append timestamp, actor, action, outcome and evidence to
 
 Read the document conventions and the relevant operating mode from the task index when planning, triaging, reviewing or verifying. Discover real test/deploy commands; synthetic checks do not prove production readiness. Vault changes use their owning CLI/API. Delegation requires authorization.
 
+## Screenshot evidence
+
+For a user-facing UI or CLI workflow, record evidence from the actual running implementation with synthetic or explicitly approved data. Capture a meaningful workflow where feasible. Label fixtures and known limitations. When safe execution is unavailable, record the exact reason and leave the workflow unverified.
+
+Save each screenshot once with a relative path, meaningful alt text, scenario and verification status in the project evidence index. Inspect the generated image for legibility, accurate output and private data before linking it. Link the same evidence index from the AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER, and from any storefront page that uses the evidence. A rendered capture of real terminal output is CLI evidence. A mock screen is design material only.
+
 Before an operation, read its [task references](references/optimized/index.md), including prerequisites and constraints. If the applicable procedure is unclear, read the preserved original instead of guessing. Commands assume the skill root.
 
 <!-- BEGIN INJECTED MEMORY: do not edit by hand; rebuilt by total-recall surface -->

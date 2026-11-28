@@ -65,9 +65,9 @@ async function printHelp() {
   Core (default product path):
     init [--project]    Bootstrap a portable global or project brain
     new <name> [--with ids]  Create a project (ssss new + Total Recall) with plugins as owned bricks
-    connect <client>    Wire IDE surface (Cursor, Claude, Codex, Grok, Replit, Lovable)
-    remember / forget / edit   Write-path memory (SSSS vault)
-    recall              Read-path hybrid search
+    connect <client>    Wire IDE rules or prepare a manual Dot handoff
+    remember / forget / edit   Write-path memory (SSSS vault); --brain <name> targets another brain
+    recall              Read-path search; --brain <name> / --all-brains pick the brains
     context "<task>"    Required-rule capsule to read before acting (require ready:true)
     preflight <cmd>     ack | check | gate: the receipt every harness hook enforces (alias: tr-preflight)
     auth secret <cmd>   Credentials (the only secrets path): list|get|set|rotate|remote deploy|diff-env|export-env
@@ -82,7 +82,7 @@ async function printHelp() {
     plugin <cmd>        Plugin manager: list, install, search, remove, info
     harness <cmd>       Metaharness manager: list, usage (5h/weekly quotas), dispatch, council
     agent <cmd>         Process controller: spawn, list, logs, kill across mesh
-    brain <cmd>         Register / ensure any project brain
+    brain <cmd>         List, select, switch on/off, register any project brain
     status / doctor     Health and diagnostics
     brief               Session-start brief: state, runtime, rules, harnesses, trackers
     startup check|ensure Readiness checks / missing managed local runtime start

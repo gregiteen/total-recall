@@ -299,9 +299,6 @@ export async function getEmbedding(text, _unused, model = DEFAULT_EMBED_MODEL) {
  * @returns {Promise<{embedding: number[], provider: string, model: string}>}
  */
 export async function getEmbeddingWithProvenance(text, model = DEFAULT_EMBED_MODEL) {
-  if (process.env.TR_EMBEDDINGS_DISABLED === '1') {
-    throw new Error('Semantic embeddings explicitly disabled; local recall remains available');
-  }
   const input = String(text).slice(0, 8000);
   let embedding;
   let provider = null;

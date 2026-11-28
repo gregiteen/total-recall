@@ -128,23 +128,23 @@ const CORE_METADATA = {
     effect: 'read'
   },
   remember: {
-    description: 'Write-path memory: save facts, rules, or invariants into the vault.',
-    usage: 'total-recall remember <category> "<text>" [--global|--project]',
+    description: 'Write-path memory: save facts, rules, or invariants into the vault of this project, the global brain, or any other brain named with --brain.',
+    usage: 'total-recall remember <category> "<text>" [--global|--project|--brain <name|path>]',
     effect: 'write'
   },
   forget: {
-    description: 'Mark memory nodes inactive or archive outdated facts.',
-    usage: 'total-recall forget <slug>',
+    description: 'Delete a memory node by slug from this project, the global brain, or another brain named with --brain.',
+    usage: 'total-recall forget <slug> [--global|--project|--brain <name|path>]',
     effect: 'write'
   },
   edit: {
-    description: 'Directly edit a vault memory node in your editor.',
-    usage: 'total-recall edit <slug>',
+    description: 'Change an existing memory node in place, in this project, the global brain, or another brain named with --brain.',
+    usage: 'total-recall edit <slug> ["<new content>"] [--global|--project|--brain <name|path>]',
     effect: 'write'
   },
   recall: {
-    description: 'Read-path hybrid vector and keyword memory search.',
-    usage: 'total-recall recall "<query>" [--local]',
+    description: 'Read-path memory search. Searches the global and current project brain, or other repositories\' brains selected with --brain, --all-brains or brain select; each result names its brain.',
+    usage: 'total-recall recall "<query>" [--local] [--brain <name|path>]... [--all-brains] [--global|--project]',
     effect: 'read'
   },
   context: {
@@ -158,8 +158,8 @@ const CORE_METADATA = {
     effect: 'write'
   },
   search: {
-    description: 'Query vault memory nodes via keyword and vector search.',
-    usage: 'total-recall search "<query>"',
+    description: 'Query vault memory nodes via keyword and vector search, in the selected brains (alias of recall).',
+    usage: 'total-recall search "<query>" [--brain <name|path>]... [--all-brains]',
     effect: 'read'
   },
   research: {
@@ -278,8 +278,8 @@ const CORE_METADATA = {
     effect: 'read'
   },
   brain: {
-    description: 'Register or inspect project brains and relocate the shared global skills tree.',
-    usage: 'total-recall brain [list|status|ensure|register|relocate-global]',
+    description: 'List every brain on this machine, select which brains recall reads, switch brains on or off, register or inspect project brains, and relocate the shared global skills tree.',
+    usage: 'total-recall brain [list [--json]|select <brain>...|select --all|select --clear|on|off|status|ensure|register|relocate-global]',
     effect: 'write'
   },
   config: {
@@ -469,8 +469,7 @@ export async function buildCliSemanticIndex({
   }
 
   const harvested = harvest({ projectRoot, skillsDir });
-  const allowSemantic = semantic && process.env.TR_EMBEDDINGS_DISABLED !== '1';
-  const existing = (force && allowSemantic) ? null : loadCliSemanticIndex(derivedDir);
+  const existing = (force && semantic) ? null : loadCliSemanticIndex(derivedDir);
   const existingMap = new Map();
 
   if (existing?.verbs && Array.isArray(existing.verbs)) {
@@ -492,7 +491,7 @@ export async function buildCliSemanticIndex({
     const batch = harvested.slice(i, i + BATCH_SIZE);
     await Promise.all(batch.map(async (verb) => {
       const prior = existingMap.get(verb.id);
-      if (prior && prior.hash === verb.hash && (!force || !allowSemantic)) {
+      if (prior && prior.hash === verb.hash && (!force || !semantic)) {
         processedVerbs.push({
           ...verb,
           embedding: prior.embedding
@@ -501,7 +500,7 @@ export async function buildCliSemanticIndex({
         return;
       }
 
-      if (!allowSemantic) {
+      if (!semantic) {
         processedVerbs.push({
           ...verb,
           embedding: null
@@ -612,7 +611,7 @@ export async function queryCliSemanticIndex(query, {
   // Generate query vector if available
   let queryVec = null;
   const vectorAvailable = verbs.some(verb => Array.isArray(verb.embedding) && verb.embedding.length === 768);
-  if (vectorAvailable && process.env.TR_EMBEDDINGS_DISABLED !== '1') {
+  if (vectorAvailable) {
     try {
       queryVec = queryEmbedding === undefined ? await embed(cleanQuery) : queryEmbedding;
       if (!Array.isArray(queryVec) || queryVec.length !== 768) {

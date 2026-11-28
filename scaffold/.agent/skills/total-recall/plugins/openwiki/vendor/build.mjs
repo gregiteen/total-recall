@@ -45,6 +45,110 @@ function disableWorkflowCreation(source) {
   ].join('\n'), '');
 }
 
+// Let the planner gather evidence, then finish through the existing validated tool.
+// Exploration-only turns can otherwise take the whole run without producing a plan.
+function requireRepositoryPlan(source) {
+  source = replaceOnce(source, '  let submitted = false;\n  const submitPlanTool', [
+    '  let explorationRounds = 0;',
+    '  let submitted = false;',
+    '  const existingPages = new Set(run.state.initialPages);',
+    '  const preserveOutline = process.env.OPENWIKI_PRESERVE_OUTLINE === "1"',
+    '    && run.state.mode === "update" && existingPages.size > 0;',
+    '  const submitPlanTool',
+  ].join('\n'));
+  source = replaceOnce(source, '        const result = await submitRepositoryPlan(run, input);', [
+    '        if (preserveOutline && (input.deletePages?.length || input.pages.some(({ path }) => !existingPages.has(path)))) {',
+    '          throw new RepositoryRunError("invalid_input", "A refresh can only schedule existing page paths and cannot delete pages.");',
+    '        }',
+    '        const result = await submitRepositoryPlan(run, input);',
+  ].join('\n'));
+  source = replaceOnce(source, '    systemPrompt: createRepositoryPlannerPrompt(view, planningContext),', [
+    '    systemPrompt: [',
+    '      preserveOutline ? [',
+    '        "This is a maintenance refresh. Keep the outline fixed. Plan affected pages using only the exact paths below, including in relatedPages. Do not propose additions, moves, or deletions.",',
+    '        ...existingPages,',
+    '      ].join("\\n") : "",',
+    '      createRepositoryPlannerPrompt(view, planningContext),',
+    '    ].filter(Boolean).join("\\n\\n"),',
+  ].join('\n'));
+  return replaceOnce(source, '      submissionLimit("submit_plan"),\n      NO_DELEGATION_MIDDLEWARE,', [
+    '      submissionLimit("submit_plan"),',
+    '      createMiddleware({',
+    '        name: "OpenWikiRepositoryPlannerCompletion",',
+    '        wrapModelCall: async (request, handler) => {',
+    '          if (submitted) return new AIMessage({ content: "" });',
+    '          if (++explorationRounds > 12) throw new Error("OpenWiki planner reached its turn limit without a validated plan.");',
+    '          const complete = () => handler({',
+    '            ...request,',
+    '            tools: request.tools.filter(tool => tool.name === "submit_plan"),',
+    '            toolChoice: "required",',
+    '          });',
+    '          if (explorationRounds > 6) return complete();',
+    '          const response = await handler(request);',
+    '          return AIMessage.isInstance(response) && !response.tool_calls?.length ? complete() : response;',
+    '        },',
+    '      }),',
+    '      NO_DELEGATION_MIDDLEWARE,',
+  ].join('\n'));
+}
+
+// Replace incompatible legacy queues through the native replan path. Committed
+// page coverage still comes from the native page manifest.
+function replanExpandedRefresh(source) {
+  return replaceOnce(source, '  if (sourceChanged) {\n    nextState.phase = "planning";', [
+    '  const existingPages = new Set(state.initialPages);',
+    '  const expandedRefresh = process.env.OPENWIKI_PRESERVE_OUTLINE === "1"',
+    '    && state.mode === "update" && existingPages.size > 0 && state.plan',
+    '    && (state.plan.deletePages.length > 0 || state.plan.pages.some(({ path }) => !existingPages.has(path)));',
+    '  if (sourceChanged || expandedRefresh) {',
+    '    nextState.phase = "planning";',
+  ].join('\n'));
+}
+
+function boundPageExploration(source) {
+  source = replaceOnce(source, '  let fatalSubmissionFailure = false;', [
+    '  let pageRounds = 0;',
+    '  let drafted = false;',
+    '  let mayCorrectDraft = false;',
+    '  let fatalSubmissionFailure = false;',
+  ].join('\n'));
+  source = replaceOnce(source, '          content: "Research and document the assigned page, then submit it.",', [
+    '          content: "Research and document the assigned page, then submit it. For updates, read the existing page and prefer targeted edit_file changes. Once the prose is accurate, submit the required Claim decisions; an existing page may retain unchanged prose when supported by evidence.",',
+  ].join('\n'));
+  return replaceOnce(source, '      submissionLimit("submit_page"),\n      NO_DELEGATION_MIDDLEWARE,', [
+    '      submissionLimit("submit_page"),',
+    '      createMiddleware({',
+    '        name: "OpenWikiRepositoryPageCompletion",',
+    '        wrapToolCall: async (request, handler) => {',
+    '          const result = await handler(request);',
+    '          if (request.toolCall.name === "submit_page" && !submitted) mayCorrectDraft = true;',
+    '          if (["write_file", "edit_file"].includes(request.toolCall.name) && ToolMessage.isInstance(result) && result.status !== "error") {',
+    '            drafted = true;',
+    '            mayCorrectDraft = false;',
+    '          }',
+    '          return result;',
+    '        },',
+    '        wrapModelCall: async (request, handler) => {',
+    '          if (submitted) return new AIMessage({ content: "" });',
+    '          if (++pageRounds > 13) throw new Error("OpenWiki page worker reached its turn limit without a validated submission.");',
+    '          const complete = () => {',
+    '            const canEdit = mayCorrectDraft || (!drafted && pageRounds <= 8);',
+    '            mayCorrectDraft = false;',
+    '            return handler({',
+    '              ...request,',
+    '              tools: request.tools.filter(({ name }) => name === "submit_page" || (canEdit && ["write_file", "edit_file"].includes(name))),',
+    '              toolChoice: "required",',
+    '            });',
+    '          };',
+    '          if (drafted || pageRounds > 6) return complete();',
+    '          const response = await handler(request);',
+    '          return AIMessage.isInstance(response) && !response.tool_calls?.length ? complete() : response;',
+    '        },',
+    '      }),',
+    '      NO_DELEGATION_MIDDLEWARE,',
+  ].join('\n'));
+}
+
 export async function build({ sourceRoot, esbuildPath, check = false }) {
   if (!sourceRoot || !path.isAbsolute(sourceRoot)) throw new Error('--source must be an absolute fork directory');
   sourceRoot = fs.realpathSync(sourceRoot);
@@ -86,6 +190,18 @@ export async function build({ sourceRoot, esbuildPath, check = false }) {
           const original = fs.readFileSync(file, 'utf8');
           const contents = replaceOnce(original, 'new URL("../../skills", import.meta.url)', 'new URL("./skills", import.meta.url)');
           overlays['src/agent/skills.ts'] = { original: hash(original), patched: hash(contents) };
+          return { contents, loader: 'ts', resolveDir: path.dirname(file) };
+        });
+        builder.onLoad({ filter: /src[/\\]agent[/\\]repository-runner\.ts$/ }, ({ path: file }) => {
+          const original = fs.readFileSync(file, 'utf8');
+          const contents = boundPageExploration(requireRepositoryPlan(original));
+          overlays['src/agent/repository-runner.ts'] = { original: hash(original), patched: hash(contents) };
+          return { contents, loader: 'ts', resolveDir: path.dirname(file) };
+        });
+        builder.onLoad({ filter: /src[/\\]generation[/\\]repository-run\.ts$/ }, ({ path: file }) => {
+          const original = fs.readFileSync(file, 'utf8');
+          const contents = replanExpandedRefresh(original);
+          overlays['src/generation/repository-run.ts'] = { original: hash(original), patched: hash(contents) };
           return { contents, loader: 'ts', resolveDir: path.dirname(file) };
         });
         builder.onResolve({ filter: /^react-devtools-core$/ }, () => ({ path: 'react-devtools-core', namespace: 'optional-devtools' }));

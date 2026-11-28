@@ -16,12 +16,13 @@ const cwd = path.join(fixture, 'repository');
 const agentDir = path.join(fixture, 'agent');
 const brainDir = path.join(agentDir, 'skills', 'total-recall');
 const env = { ...process.env, HOME: fixture, AGENT_DIR: agentDir, _TR_TEST_AGENT_DIR: agentDir,
-  TR_EMBEDDINGS_DISABLED: '1', TR_SECRETS_NO_KEYCHAIN: '1', TR_ENV_FILE: '/nonexistent/tr-test.env' };
+  TR_SECRETS_NO_KEYCHAIN: '1', TR_ENV_FILE: '/nonexistent/tr-test.env' };
+const networkFixture = new URL('./fixtures/no-fetch.mjs', import.meta.url).href;
 const cli = process.argv[3] ? path.resolve(process.argv[3]) : path.join(root, 'bin', 'total-recall-memory.mjs');
 const results = [];
 async function command(args, expected = 0, commandEnv = env, commandCwd = cwd) {
   let result;
-  try { result = { ...await exec(process.execPath, [cli, ...args], { cwd: commandCwd, env: commandEnv, timeout: 45_000 }), code: 0 }; }
+  try { result = { ...await exec(process.execPath, ['--import', networkFixture, cli, ...args], { cwd: commandCwd, env: commandEnv, timeout: 45_000 }), code: 0 }; }
   catch (err) { result = { stdout: err.stdout || '', stderr: err.stderr || '', code: err.code }; }
   assert.equal(result.code, expected, `${args.join(' ')}: ${result.stderr}`);
   results.push({ command: args[0], exit: result.code });

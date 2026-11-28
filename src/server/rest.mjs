@@ -45,6 +45,7 @@
 
 
 import express from 'express';
+import { mountOwnerRouter } from './route-inventory.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -80,6 +81,8 @@ import { detectRuleFiles, importRuleFiles } from '../core/import-rules.mjs';
 import { synthesize as synthesizeTts, isTtsEnabled, TtsNotConfiguredError } from '../core/tts.mjs';
 import { logger } from '../core/logger.mjs';
 import { memoryRouter }   from './routes/memory.mjs';
+import { resolvePluginBrainTargets } from './plugin-brain-targets.mjs';
+import { keyHasScope } from './keys.mjs';
 import ssssRouter         from './routes/ssss.mjs';
 import { keysRouter }     from './routes/keys.mjs';
 import { sessionsRouter } from './routes/sessions.mjs';
@@ -235,7 +238,7 @@ router.use(rulesRouter);
 router.use(notificationsRouter);
 router.use(pluginsRouter);
 router.use(uiChunksRouter);
-for (const pluginRouter of await (await import('../core/plugin-runtime.mjs')).loadPluginRouters()) router.use(pluginRouter);
+for (const pluginRouter of await (await import('../core/plugin-runtime.mjs')).loadPluginRouters()) mountOwnerRouter(router, pluginRouter);
 
 export { router as restRouter };
 export default router;

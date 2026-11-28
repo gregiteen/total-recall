@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 vi.mock('./agent-dir.mjs', () => ({
   parseLayerFlag: args => ({ layer: 'project', remainingArgs: args }),
   getBothBrains: () => ({ project: { brainDir: '/fixture/brain' } }),
@@ -12,6 +12,10 @@ vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: () => true }));
 vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixture' }));
 vi.mock('./config.mjs', () => ({ readConfigValue: () => 20000 }));
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
+vi.mock('../core/embeddings.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getEmbedding: async () => { throw new Error('No provider in the context compaction fixture'); },
+}));
 vi.mock('../core/cli-semantic-index.mjs', () => ({ queryCliSemanticIndex: async () => [{
   verb: 'total-recall context', description: 'Check task context.', usage: 'OVERSIZED_USAGE_FIXTURE', vectorScore: null,
 }] }));
@@ -19,7 +23,6 @@ import context, { CAPSULE_LIMIT } from './context.mjs';
 import { estimateTokens } from '../core/context-policy.mjs';
 
 const originalExitCode = process.exitCode;
-beforeAll(() => { process.env.TR_EMBEDDINGS_DISABLED = '1'; });
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; });
 const run = async (...args) => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});

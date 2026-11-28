@@ -6,6 +6,9 @@
   const Brain = self.BrainClient;
   const UI = self.TRUi;
   const $ = (id) => document.getElementById(id);
+  const Notes = self.TRPageNotes;
+  const notesPanel = document.querySelector('.page-notes:not([hidden])');
+  const pageNotes = notesPanel ? Notes.mount(Brain, { currentTab: selectedBrowserTab }) : null;
 
   const TABS = ['recall', 'chat', 'research'];
   const CHAT_HISTORY_LIMIT = 40;
@@ -99,6 +102,8 @@
   }
 
   function showGate(err) {
+    ++pageToken;
+    pageNotes?.invalidate('Page Notes is disconnected.');
     const [title, message] = GATE_COPY[err.code] || GATE_COPY.offline;
     $('gate-title').textContent = title;
     $('gate-message').textContent = message;
@@ -112,11 +117,15 @@
     $('app').classList.remove('is-gated');
   }
 
+  let connectionToken = 0;
+
   async function checkConnection({ quiet = false } = {}) {
+    const token = ++connectionToken;
     if (!quiet) setStatusDot('checking');
     try {
       // /health is public; an authenticated read proves the token works too.
       const [health] = await Promise.all([Brain.health(), Brain.request('/api/memory?limit=1')]);
+      if (token !== connectionToken) return false;
       state.health = health;
       const wasGated = state.connection !== 'ok';
       state.connection = 'ok';
@@ -126,11 +135,15 @@
       renderSheetFooter();
       return wasGated;
     } catch (err) {
+      if (token !== connectionToken) return false;
       if (isAuthOrOffline(err)) {
         state.connection = err.code;
         showGate(err);
       } else {
         // Reachable but something narrower failed (e.g. scope); keep the UI usable.
+        if (err.code === 'forbidden') {
+          pageNotes?.invalidate('Page Notes access could not be verified.');
+        }
         state.connection = 'ok';
         hideGate();
         setStatusDot('warn', err.message);
@@ -181,18 +194,33 @@
 
   let pageToken = 0;
 
+  async function selectedBrowserTab() {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab || null;
+  }
+
   async function refreshPage() {
     const token = ++pageToken;
     let tab = null;
-    try {
-      [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    } catch { /* ignore */ }
+    try { tab = await selectedBrowserTab(); } catch { /* ignore */ }
     if (token !== pageToken) return;
-    state.page = tab || null;
+    state.page = tab;
     renderPageCard();
-    if (state.connection !== 'ok') return;
-    loadPageSavedState(token);
-    loadRelated(token);
+    const url = Notes.canonicalUrl(tab?.url);
+    const blocked = Boolean(url && UI.isBlocked(url, state.settings.blocklist));
+    pageNotes?.select(tab, {
+      connected: state.connection === 'ok',
+      brainId: state.activeBrainId,
+      brainName: state.activeBrainId === 'global' ? 'Global Brain' : brainLabel(state.activeBrainId),
+      blocked,
+    });
+    if (state.connection !== 'ok' || !url || blocked || tab.pendingUrl && tab.pendingUrl !== tab.url) {
+      $('related-section').hidden = true;
+      return;
+    }
+    loadPageSavedState(token, url);
+    if (state.settings.pageRecall) loadRelated(token);
+    else $('related-section').hidden = true;
   }
 
   function renderPageCard() {
@@ -218,11 +246,9 @@
     renderBlockButton();
   }
 
-  async function loadPageSavedState(token) {
-    const tab = state.page;
-    if (!tab || !UI.isCapturableUrl(tab.url)) return;
+  async function loadPageSavedState(token, url) {
     try {
-      const matches = await Brain.findByUrl(tab.url);
+      const matches = await Brain.findByUrl(url);
       if (token !== pageToken) return;
       const newest = matches
         .map((n) => Date.parse(n.created) || 0)
@@ -772,15 +798,26 @@
   }
 
   $('brain-select').addEventListener('change', async (e) => {
-    state.activeBrainId = e.target.value || 'global';
-    await chrome.storage.sync.set({ activeBrainId: state.activeBrainId });
+    const brainId = e.target.value || 'global';
+    ++pageToken;
+    pageNotes?.invalidate();
+    await chrome.storage.sync.set({ activeBrainId: brainId });
+    activateBrain(brainId);
+    refreshPage();
+    toast(`Using ${brainLabel(brainId)} brain`);
+  });
+
+  function activateBrain(brainId) {
+    if (state.activeBrainId === brainId) return;
+    ++pageToken;
+    pageNotes?.invalidate();
+    state.activeBrainId = brainId;
     renderBrainChip();
-    toast(`Using ${brainLabel(state.activeBrainId)} brain`);
     loadChat();
     loadRecent();
     refreshPage();
     if ($('search-input').value.trim()) onSearchInput();
-  });
+  }
 
   function renderSettingsToggles() {
     $('toggle-page-recall').checked = !!state.settings.pageRecall;
@@ -890,17 +927,22 @@
   });
 
   let pageTimer = null;
-  function schedulePageRefresh() {
+  function schedulePageRefresh(invalidateNotes = false) {
+    if (invalidateNotes) {
+      ++pageToken;
+      pageNotes?.invalidate();
+    }
     clearTimeout(pageTimer);
     pageTimer = setTimeout(() => { refreshPage(); updateSendState(); }, 150);
   }
 
-  chrome.tabs.onActivated.addListener(schedulePageRefresh);
+  chrome.tabs.onActivated.addListener(() => schedulePageRefresh(true));
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (!state.page || tabId !== state.page.id) return;
-    if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete' || changeInfo.favIconUrl) schedulePageRefresh();
+    if (changeInfo.url || changeInfo.status === 'loading') schedulePageRefresh(true);
+    else if (changeInfo.title || changeInfo.status === 'complete' || changeInfo.favIconUrl) schedulePageRefresh();
   });
-  chrome.windows?.onFocusChanged?.addListener(schedulePageRefresh);
+  chrome.windows?.onFocusChanged?.addListener(() => schedulePageRefresh(true));
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg && msg.type === 'CAPTURED') afterCapture(msg.action);
@@ -909,10 +951,26 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.pendingAsk && changes.pendingAsk.newValue) consumePendingAsk();
     if (area === 'sync') {
-      if (changes.blocklist) { state.settings.blocklist = changes.blocklist.newValue || []; renderBlockButton(); }
-      if (changes.pageRecall) { state.settings.pageRecall = !!changes.pageRecall.newValue; renderSettingsToggles(); }
+      if (changes.blocklist) {
+        state.settings.blocklist = changes.blocklist.newValue || [];
+        renderBlockButton();
+        schedulePageRefresh(true);
+      }
+      if (changes.pageRecall) {
+        state.settings.pageRecall = !!changes.pageRecall.newValue;
+        renderSettingsToggles();
+        schedulePageRefresh();
+      }
+      if (changes.activeBrainId) {
+        const brainId = changes.activeBrainId.newValue || 'global';
+        $('brain-select').value = brainId;
+        activateBrain(brainId);
+      }
     }
     if (area === 'local' && (changes.brainUrl || changes.pat)) {
+      ++pageToken;
+      pageNotes?.invalidate();
+      state.connection = 'checking';
       checkConnection().then((recovered) => { if (recovered) loadAll(); });
     }
   });

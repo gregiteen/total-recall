@@ -54,7 +54,6 @@ async function readSource(args) {
   try {
     result = await execute(process.execPath, [cli, ...args, '--json'], {
       cwd: process.cwd(), timeout: 20000, maxBuffer: 262144, encoding: 'utf8',
-      env: { ...process.env, TR_EMBEDDINGS_DISABLED: '1' },
     });
   } catch (error) {
     // Do not forward arbitrary owner output or command diagnostics into a read view.

@@ -7,11 +7,11 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, noteCaller, recordDecision, sessionHasStanding, sessionKey, readDecisions, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, coversWorkingActions, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastConsultMs, lastPreparedDelivery, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, noteCaller, preparedRulesFor, recordDecision, recordPreparedDelivery, sessionHasStanding, sessionKey, skillHashes, readDecisions, takeCaller, takeCallerRecord, voidSessionAck } from '../core/preflight-receipt.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
-  ack --task "<task>" [--action read,edit,test] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
+  ack --task "<task>" [--action read,edit,test] [--budget N] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
                                                             Prints one line instead when this session received the same rules and skills within 2 hours
                                                             Restores missing or stale locked dependencies for edit/test actions
   check [--json]                                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
@@ -70,7 +70,8 @@ function printFailure(problems) {
 function check(args) {
   const root = findRoot();
   // The gate names the session that is asking. Run by hand, this directory's receipt decides.
-  const result = checkAgentReceipt(root, takeCaller(root, 'check'), { maxAgeMs: envMaxAgeMs() });
+  const session = takeCaller(root, 'check');
+  const result = checkNamedReceipt(root, session, { maxAgeMs: envMaxAgeMs() });
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: result.ok, problems: result.problems, root, task: result.receipt?.task ?? null, ageMs: result.ageMs, fix: result.ok ? null : ACK_COMMAND }));
     if (!result.ok) process.exitCode = 1;
@@ -81,20 +82,71 @@ function check(args) {
   console.log(`  task: ${result.receipt.task || '(unspecified)'}`);
 }
 
+function matchesSkills(root, expected) {
+  try {
+    const { hashes, missing } = skillHashes(root);
+    return missing.length === 0 && Object.entries(hashes).every(([file, hash]) => expected?.[file] === hash);
+  } catch {
+    return false;
+  }
+}
+
+function checkNamedReceipt(root, session, { maxAgeMs, own = session ? lastSessionAck(session) : null } = {}) {
+  const receipt = checkAgentReceipt(root, session, { maxAgeMs });
+  if (!receipt.ok || !own?.at || own.voided || !own.root) return receipt;
+  if (own.skills && !matchesSkills(own.root, own.skills)) {
+    return { ...receipt, ok: false, problems: ['a mandatory skill changed after this session acknowledged'] };
+  }
+  try {
+    if (preparedRulesFor(own.root) === (own.preparedRules ?? null)) return receipt;
+  } catch (error) {
+    const problem = error.code === 'ERR_PREPARED_RULES_PENDING'
+      ? 'the daemon has not yet processed committed instruction journal changes'
+      : 'the prepared instruction revision is unreadable or invalid';
+    return { ...receipt, ok: false, problems: [problem] };
+  }
+  return { ...receipt, ok: false, problems: ['the prepared instruction revision changed after this session acknowledged'] };
+}
+
 async function ack(args) {
   const root = findRoot();
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
-  const result = acknowledge({ root, task, actions, maxAgeMs: await configuredMaxAgeMs(), session: takeCaller(root, 'ack', { task }) });
+  const budget = args.includes('--budget') ? Number(flag(args, '--budget')) : undefined;
+  const caller = takeCallerRecord(root, 'ack', { task });
+  const readPreparation = () => {
+    try { return preparedRulesFor(root); } catch { return undefined; }
+  };
+  const preparedRules = caller ? readPreparation() : null;
+  const result = acknowledge({ root, task, actions, budget, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
-  const ok = result.ok && dependencies?.ok !== false;
+  const completed = result.ok && dependencies?.ok !== false;
+  const latestPreparation = completed && caller ? readPreparation() : null;
+  const preparationInvalid = preparedRules === undefined || latestPreparation === undefined;
+  const preparationChanged = completed && caller && latestPreparation !== preparedRules;
+  const skills = result.receipt?.skills;
+  const skillsChanged = completed && caller && !matchesSkills(root, skills);
+  const sessionRecorded = !completed || !caller || (!preparationInvalid && !preparationChanged && !skillsChanged &&
+    markSessionAck(root, caller.session, { startedAt: caller.at, preparedRules, skills }));
+  const problems = [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])];
+  if (!sessionRecorded) problems.push(preparationInvalid
+    ? 'could not acknowledge this session; the prepared instruction revision is unreadable or invalid'
+    : preparationChanged
+    ? 'could not acknowledge this session; the prepared instruction revision changed during verification'
+    : skillsChanged
+    ? 'could not acknowledge this session; a mandatory skill changed during verification'
+    : 'could not acknowledge this session; its prompt or compaction changed, or session state is unwritable');
+  const ok = completed && sessionRecorded;
+  if (ok && caller && coversWorkingActions(actions.split(',').filter(Boolean))) {
+    recordPreparedDelivery(root, caller.session, { skills, preparedRules }, { now: caller.at });
+  }
   if (args.includes('--json')) {
-    console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies }));
+    console.log(JSON.stringify({ ok, problems, receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies }));
     if (!ok) process.exitCode = 1;
     return;
   }
-  if (!result.ok) return printFailure(result.problems);
+  if (!result.ok || !sessionRecorded) return printFailure(problems);
   if (dependencies) {
     const detail = dependencies.ok ? (dependencies.command?.join(' ') || dependencies.trigger) : dependencies.error;
     console.log(`  dependencies: ${dependencies.status} — ${detail}`);
@@ -422,8 +474,10 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const delegated = runByRouter || subagent;
   const own = session ? lastSessionAck(session) : null;
   const ownAck = own?.voided ? 0 : (own?.at || 0);
-  const check = () => (delegated ? checkAnyReceipt(root, { maxAgeMs: limit }) : checkAgentReceipt(root, session, { maxAgeMs: limit }));
-  const working = own && !delegated ? rootOfWork(call, root) : null;
+  const check = () => delegated
+    ? checkAnyReceipt(root, { maxAgeMs: limit })
+    : checkNamedReceipt(root, session, { maxAgeMs: limit, own });
+  const working = own?.root && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
   let layers;
   const decision = decide(call, {
@@ -439,8 +493,12 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       if (!working || working === own.root) return null;
       const brain = projectBrainRoot(working);
       if (!brain || brain === projectBrainRoot(own.root)) return null;
-      const delivered = lastCapsuleDelivery(brain, session);
-      if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS) return null;
+      const delivered = lastPreparedDelivery(brain, session);
+      if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS && matchesSkills(working, delivered.skills)) {
+        try {
+          if (delivered.preparedRules === preparedRulesFor(working)) return null;
+        } catch { /* An invalid destination revision cannot reuse a previous capsule. */ }
+      }
       // What clears this is a record, so it is not required where none can be kept.
       if (!canKeepStamps()) return null;
       arrivedAt = brain;
@@ -462,7 +520,6 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // The decision is made. Nothing after this line may change it, so keep all bookkeeping in this block.
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
-      if (session && isAckCommand(call.command)) markSessionAck(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
       // A subagent shares its parent's session id and has not seen the parent's capsule.
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
       if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CAPSULE_REFRESH_MS, SKILLS, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
+import { CAPSULE_REFRESH_MS, SKILLS, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastPreparedDelivery, lastSessionAck, markArrival, markPrompt, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, recordPreparedDelivery, takeCaller, receiptPath, sessionKey, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath, voidSessionAck } from './preflight-receipt.mjs';
 
 let root;
 let home;
@@ -103,10 +103,27 @@ describe('checkReceipt', () => {
 
 describe('acknowledge', () => {
   it('refuses without ready:true and explains an overflow', () => {
-    const r = acknowledge({ root, run: run({ context: { ok: false, out: 'ready:false reason:budget-overflow', err: '', code: 2 } }), home });
+    const output = 'ready:false reason:budget-overflow required_budget:7100\nRetry with --budget 7100; do not act until ready:true.';
+    const r = acknowledge({ root, run: run({ context: { ok: false, out: output, err: '', code: 2 } }), home });
     expect(r.ok).toBe(false);
     expect(r.problems.join(' ')).toContain('capsule overflow');
+    expect(r.problems.join(' ')).toContain('--budget 7100');
     expect(readReceipt(root, home)).toBeNull();
+  });
+  it('requires both an affirmative context status line and a successful invocation', () => {
+    const reportedFailure = { ...ready, out: 'ready:false\nA successful capsule is labeled ready:true.' };
+    expect(acknowledge({ root, run: run({ context: reportedFailure }), home }).ok).toBe(false);
+    const failedProcess = { ...ready, ok: false, code: 1 };
+    expect(acknowledge({ root, run: run({ context: failedProcess }), home }).ok).toBe(false);
+    expect(readReceipt(root, home)).toBeNull();
+  });
+  it('forwards a valid explicit budget and refuses invalid budgets before starting context', () => {
+    const invoke = vi.fn(run());
+    expect(acknowledge({ root, task: 'wide capsule', actions: 'test', budget: 7100, run: invoke, home }).ok).toBe(true);
+    expect(invoke).toHaveBeenCalledWith(['context', 'wide capsule', '--action', 'test', '--budget', '7100'], root);
+    invoke.mockClear();
+    expect(acknowledge({ root, budget: 0, run: invoke, home }).problems).toContain('--budget must be a positive integer');
+    expect(invoke).not.toHaveBeenCalled();
   });
   it('acknowledges through a stale curation, because the rule already falls back to its full text', () => {
     const rules = { ok: false, out: '✖ stale curation: global:some-rule (rule edited; full text in use)\n', err: '', code: 1 };
@@ -251,6 +268,15 @@ describe('acknowledge hands over the capsule', () => {
     expect(lastCapsuleDelivery(root, 's1', { home })).toBeNull();
     expect(ack().capsule).toContain('the rules');
   });
+  it('discards a scoped delivery completed after compaction if it started before the boundary', () => {
+    const at = Date.now();
+    const scope = { skills: skillHashes(root, home).hashes, preparedRules: null };
+    voidSessionAck('compacted-delivery', 'compact', { home, now: at + 1 });
+    recordPreparedDelivery(root, 'compacted-delivery', scope, { home, now: at });
+    expect(lastPreparedDelivery(root, 'compacted-delivery', { home })).toBeNull();
+    recordPreparedDelivery(root, 'compacted-delivery', scope, { home, now: at + 2 });
+    expect(lastPreparedDelivery(root, 'compacted-delivery', { home })).toMatchObject(scope);
+  });
   it('never skips on a capsule that carries no rules hash', () => {
     recordCapsuleDelivery(root, 's1', { rulesHash: null, skills: skillHashes(root).hashes }, { home });
     expect(acknowledge({ root, home, session: 's1', run: run() }).capsule).toContain('rules');
@@ -326,6 +352,21 @@ describe('an agent is not bound to one repository', () => {
     expect(lastSessionAck('s1', { home })).toMatchObject({ root });
     expect(checkReceipt(other, { home }).ok).toBe(false);
     expect(checkAgentReceipt(other, 's1', { home }).ok).toBe(true);
+  });
+  it('does not complete a slow acknowledgment after a prompt or compaction invalidates it', () => {
+    const start = Date.now() - 100;
+    markPrompt('prompt', { home, now: start + 1 });
+    voidSessionAck('compact', 'compact', { home, now: start + 1 });
+    expect(markSessionAck(root, 'prompt', { home, startedAt: start })).toBe(false);
+    expect(markSessionAck(root, 'compact', { home, startedAt: start })).toBe(false);
+    expect(lastSessionAck('prompt', { home })).toBeNull();
+    expect(lastSessionAck('compact', { home })).toMatchObject({ voided: 'compact' });
+    // Simulate a process that passed its check before compaction and wrote afterward.
+    const stamp = path.join(home, '.agent', 'tr-preflight', `session-ack-${sessionKey('compact')}.stamp`);
+    fs.writeFileSync(stamp, JSON.stringify({ at: start, root }), { mode: 0o600 });
+    expect(lastSessionAck('compact', { home })).toMatchObject({ voided: 'compact' });
+    expect(markSessionAck(root, 'compact', { home, startedAt: start + 2 })).toBe(true);
+    expect(lastSessionAck('compact', { home })).toEqual({ root, at: start + 2 });
   });
   it('keeps the directory rule for a caller with no session, or one that never acknowledged', () => {
     acknowledged(root);

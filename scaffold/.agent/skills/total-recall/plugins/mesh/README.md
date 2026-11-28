@@ -1,5 +1,29 @@
 # Mesh
 
+## Quick start
+
+Mesh reads Headscale control membership and recorded login information, and provides operator-controlled SSH actions.
+
+### First check
+
+```sh
+node --test --test-name-pattern '^(the capability imports|every lifecycle step)' test/capability.test.mjs
+```
+
+From this checkout, the two standalone checks use Node built-ins and an injected command runner. Expect two fixture checks to pass. Installed CLI discovery can require a configured, unlocked host.
+
+### Next workflow
+
+```sh
+total-recall mesh view machines --json
+```
+
+On a configured host, inspect the Machines sources, check times, and any explicit errors. This is a read workflow against the configured mesh. An online membership row establishes control visibility. Execution still needs a separate probe.
+
+Live inspection requires an enrolled host, Headscale and compatible Auth and transport. Enrollment, policy and grants are separate mutations. File transfer sends data to the selected node.
+
+[Local quick-start evidence](docs/projects/in-progress/MESH_CARD/evidence/local-quick-start.md)
+
 `total-recall mesh access verify --all-pairs --json` executes actual shell
 identity probes in every direction between configured SSH machines. Offline
 machines and devices without an account remain explicitly unverified. Existing

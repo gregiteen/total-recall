@@ -113,24 +113,15 @@ describe('CLI Semantic Index', () => {
   });
 
   it('gracefully falls back to keyword matching when embeddings are unavailable', async () => {
-    const originalDisabled = process.env.TR_EMBEDDINGS_DISABLED;
-    process.env.TR_EMBEDDINGS_DISABLED = '1';
-
-    try {
-      const results = await queryCliSemanticIndex('daemon worker status', {
-        derivedDir: tempDir,
-        limit: 5
-      });
-      expect(results.length).toBeGreaterThan(0);
-      const daemonResult = results.find(r => r.name === 'daemon');
-      expect(daemonResult).toBeDefined();
-    } finally {
-      if (originalDisabled === undefined) {
-        delete process.env.TR_EMBEDDINGS_DISABLED;
-      } else {
-        process.env.TR_EMBEDDINGS_DISABLED = originalDisabled;
-      }
-    }
+    await buildCliSemanticIndex({ derivedDir: tempDir, force: true });
+    const embed = vi.fn().mockRejectedValue(new Error('Fixture provider unreachable'));
+    const results = await queryCliSemanticIndex('daemon worker status', {
+      derivedDir: tempDir,
+      limit: 5,
+      embed,
+    });
+    expect(embed).toHaveBeenCalledOnce();
+    expect(results.some(result => result.name === 'daemon' && result.vectorScore === null)).toBe(true);
   });
 
   it('uses current command metadata and skips query embedding for a lexical-only index', async () => {

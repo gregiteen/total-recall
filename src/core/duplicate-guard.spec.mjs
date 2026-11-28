@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { checkDuplicateRule, assertNoDuplicateRule, tokenize, jaccard } from './duplicate-guard.mjs';
+import { saveEmbeddingToIndex } from './embeddings.mjs';
+import { DUPLICATE_SIMILARITY } from './context-compactor.mjs';
 
 describe('duplicate-guard (Hermes Fail-Closed Memory Gatekeeper)', () => {
   let tmpDir;
@@ -140,6 +142,41 @@ describe('duplicate-guard (Hermes Fail-Closed Memory Gatekeeper)', () => {
     expect(incident.attempted.body).toContain('Search current official documentation');
   });
 
+  describe('what counts as saying the same thing', () => {
+    const write = (slug, body, extra = '') => fs.writeFileSync(path.join(vaultDir, 'invariants', `${slug}.md`),
+      `---\ntype: memory\nslug: ${slug}\ncategory: invariants\nstatus: active\nsubject: system\npredicate: remembers_fact\nobject: brain\n${extra}---\n${body}\n`);
+    const check = (body, extra = {}) => checkDuplicateRule({ category: 'invariants', slug: 'new-rule', body, subject: 'system', predicate: 'remembers_fact', object: 'brain', ...extra }, { vaultDir, derivedDir, projectRoot: tmpDir });
+
+    it('does not count the generated subject, predicate and object as shared words', () => {
+      write('short-rule', 'Indent with tabs.');
+      expect(check('Deploy with scripts.').isDuplicate).toBe(false);
+      expect(check('Indent with spaces.').isDuplicate).toBe(false);
+    });
+
+    it('says whether the match is identical text or only shared wording', () => {
+      expect(check('Search current official documentation before using APIs, especially model  APIs. never hardcode model names.')).toMatchObject({ isDuplicate: true, identical: true });
+      expect(check('Search current official documentation before using model APIs. Never hardcode model names.')).toMatchObject({ isDuplicate: true, identical: false });
+    });
+
+    it('finds the identical rule even when an earlier rule shares wording', () => {
+      write('a-worded', 'Rotate staging signing keys every ninety days after release.');
+      write('z-identical', 'Rotate staging signing keys every ninety days.');
+      expect(check('Rotate staging signing keys every ninety days.')).toMatchObject({ identical: true, matchedNode: { slug: 'z-identical' } });
+    });
+
+    it('allows a rule that contains an existing one and adds to it', () => {
+      write('short-rule', 'Keep one backup.');
+      expect(check('Keep one backup. Encrypt it with the host key, store it outside the checkout, verify a restore monthly and alert the operator when verification fails.').isDuplicate).toBe(false);
+    });
+
+    it('ignores rules that are superseded or expired', () => {
+      write('old-rule', 'Publish releases on Fridays only.', 'superseded_by: newer-rule\n');
+      write('gone-rule', 'Freeze merges during the migration.', 'expires_at: 2026-01-01T00:00:00.000Z\n');
+      expect(check('Publish releases on Fridays only.').isDuplicate).toBe(false);
+      expect(check('Freeze merges during the migration.').isDuplicate).toBe(false);
+    });
+  });
+
   it('ignores non-rule categories (facts, lore, concepts)', () => {
     const candidateFact = {
       category: 'facts',
@@ -150,5 +187,52 @@ describe('duplicate-guard (Hermes Fail-Closed Memory Gatekeeper)', () => {
 
     const res = checkDuplicateRule(candidateFact, { vaultDir, derivedDir, projectRoot: tmpDir });
     expect(res.isDuplicate).toBe(false);
+  });
+
+  // Launch plan R-22 and R-24: a rule that is not saved yet has no vector in the index, so the
+  // caller embeds it first. A close vector is reported and never refused.
+  describe('meaning check for a rule that is not saved yet', () => {
+    const NEAR = [0.95, Math.sqrt(1 - 0.95 ** 2), 0];
+    const BELOW = [0.9, Math.sqrt(1 - 0.9 ** 2), 0];
+    const reworded = { category: 'invariants', slug: 'lesson-rule-0123456789abcdef', body: 'Read the vendor manual first; avoid fixed identifiers.' };
+
+    it('points out a reworded rule through the vector the caller made, and does not refuse it', () => {
+      saveEmbeddingToIndex(derivedDir, 'invariants-530a41b1', [1, 0, 0], 'embed-a');
+      expect(checkDuplicateRule(reworded, { vaultDir, derivedDir, projectRoot: tmpDir })).toEqual({ isDuplicate: false });
+      const res = checkDuplicateRule(reworded, { vaultDir, derivedDir, projectRoot: tmpDir, candidateVector: NEAR, candidateModel: 'embed-a' });
+      expect(res).toMatchObject({ isDuplicate: false, similar: { similarity: 0.95 } });
+      expect(res.similar.node.slug).toBe('invariants-530a41b1');
+      expect(() => assertNoDuplicateRule(reworded, { vaultDir, derivedDir, projectRoot: tmpDir, candidateVector: NEAR, candidateModel: 'embed-a' })).not.toThrow();
+    });
+
+    it('uses the capsule threshold, so a pair the capsule would keep apart is allowed', () => {
+      expect(DUPLICATE_SIMILARITY).toBe(0.92);
+      saveEmbeddingToIndex(derivedDir, 'invariants-530a41b1', [1, 0, 0], 'embed-a');
+      expect(checkDuplicateRule(reworded, { vaultDir, derivedDir, projectRoot: tmpDir, candidateVector: BELOW, candidateModel: 'embed-a' })).toEqual({ isDuplicate: false });
+    });
+
+    it('never compares vectors made by different models', () => {
+      saveEmbeddingToIndex(derivedDir, 'invariants-530a41b1', [1, 0, 0], 'embed-a');
+      expect(checkDuplicateRule(reworded, { vaultDir, derivedDir, projectRoot: tmpDir, candidateVector: NEAR, candidateModel: 'embed-b' })).toEqual({ isDuplicate: false });
+    });
+
+    it('compares a project rule with a global rule whose vector is in the global index', () => {
+      const projectVault = path.join(tmpDir, 'project', 'memory-vault');
+      const projectDerived = path.join(tmpDir, 'project', 'memory-derived');
+      fs.mkdirSync(path.join(projectVault, 'invariants'), { recursive: true });
+      fs.mkdirSync(projectDerived, { recursive: true });
+      saveEmbeddingToIndex(derivedDir, 'invariants-530a41b1', [1, 0, 0], 'embed-a');
+      const options = { vaultDir: projectVault, globalVaultDir: vaultDir, projectRoot: tmpDir, candidateVector: NEAR, candidateModel: 'embed-a' };
+      expect(checkDuplicateRule(reworded, { ...options, derivedDir: projectDerived })).toEqual({ isDuplicate: false });
+      const res = checkDuplicateRule(reworded, { ...options, derivedDir: projectDerived, derivedDirs: [projectDerived, derivedDir] });
+      expect(res.isDuplicate).toBe(false);
+      expect(res.similar.node.slug).toBe('invariants-530a41b1');
+    });
+
+    it('falls back to shared words when the caller has no vector', () => {
+      saveEmbeddingToIndex(derivedDir, 'invariants-530a41b1', [1, 0, 0], 'embed-a');
+      const paraphrase = { category: 'invariants', slug: 'new-rule', body: 'Search current official documentation before using model APIs. Never hardcode model names.' };
+      expect(checkDuplicateRule(paraphrase, { vaultDir, derivedDir, projectRoot: tmpDir }).isDuplicate).toBe(true);
+    });
   });
 });

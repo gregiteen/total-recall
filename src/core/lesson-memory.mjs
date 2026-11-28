@@ -7,7 +7,11 @@ import { brainDir as globalBrainDir } from './local-config.mjs';
 
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/total-recall.mjs');
 
-/** Use remember's length, duplicate and validated-write guards, with a pinned brain. */
+/**
+ * Use remember's length, duplicate and validated-write guards, with a pinned brain.
+ * Resolves `{ duplicate: true, existing }` when an active rule has the same text. A lesson that is
+ * only similar to one is saved as a draft, because similar rules can also contradict each other.
+ */
 export function rememberLessonRule(content, { brainDir, title, sourceRef, hold = false, execute = execFile } = {}) {
   if (typeof content !== 'string' || !content.trim()) throw new Error('Lesson rule has no content');
   const agentDir = path.resolve(brainDir, '../..');
@@ -18,10 +22,16 @@ export function rememberLessonRule(content, { brainDir, title, sourceRef, hold =
   const isGlobal = path.resolve(brainDir) === path.resolve(globalBrainDir);
   const scopeFlag = isGlobal ? '--global' : '--project';
   const args = [cli, 'remember', 'invariant', content, scopeFlag, '--slug', slug,
-    '--status', hold ? 'draft' : 'active', '--tags', 'lesson-review',
+    '--status', hold ? 'draft' : 'active', '--tags', 'lesson-review', '--draft-if-similar',
     ...(title ? ['--title', title] : [])];
   return new Promise((resolve, reject) => {
     execute(process.execPath, args, { env: { ...process.env, AGENT_DIR: agentDir, TR_SESSION_ID: sourceRef }, timeout: 120_000, maxBuffer: 1024 * 1024 },
-      (error, stdout, stderr) => error ? reject(new Error(`Lesson remember failed: ${stderr || error.message}`)) : resolve({ slug, stdout }));
+      (error, stdout, stderr) => {
+        if (!error) return resolve({ slug, stdout });
+        // Only identical text means the lesson is already known.
+        const known = /DUPLICATE RULE REJECTED[\s\S]*?Existing Rule:\s+\[([^\]]+)\][\s\S]*?Match:\s+identical text/.exec(String(stderr || ''));
+        if (known) return resolve({ slug, duplicate: true, existing: known[1] });
+        reject(new Error(`Lesson remember failed: ${stderr || error.message}`));
+      });
   });
 }

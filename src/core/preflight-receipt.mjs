@@ -14,6 +14,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
+import { globalBrainDirFor, isBrainEnabled } from './brain-registry.mjs';
+import { activePreparedRuleRevision } from './prepared-rules.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000;
@@ -122,6 +124,17 @@ export function skillHashes(root, home = os.homedir()) {
   return { hashes, missing, files };
 }
 
+/** Identify the enabled project and global rule layers of a default context capsule. */
+export function preparedRulesFor(root) {
+  const global = globalBrainDirFor();
+  const project = detectProjectBrain(root)?.brainDir;
+  const revision = dir => dir && isBrainEnabled(dir)
+    ? activePreparedRuleRevision(path.join(dir, 'memory-derived'))
+    : null;
+  const revisions = [revision(project), revision(global)];
+  return revisions.some(Boolean) ? JSON.stringify(revisions) : null;
+}
+
 export function readReceipt(root, home = os.homedir()) {
   const file = receiptPath(root, home);
   let newest = null;
@@ -205,22 +218,32 @@ function runSelf(args, cwd) {
  * the rules do not depend on it.
  * `run` is injectable so the specs need no child process.
  */
-export function acknowledge({ root, task = '', actions = 'read,edit,test', maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
+export function acknowledge({ root, task = '', actions = 'read,edit,test', budget, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
+  if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 1)) {
+    return { ok: false, problems: ['--budget must be a positive integer'] };
+  }
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
-  const context = run(['context', task || '(no task given)', '--action', actions], root);
-  if (!/ready:true/.test(context.out)) {
-    return { ok: false, problems: ['total-recall context did not return ready:true',
-      context.code === 2 ? 'exit 2: capsule overflow; the budget cannot hold every rule even compacted, so retry with the required_budget it reports' : `context exit=${context.code ?? '?'}`] };
+  const contextArgs = ['context', task || '(no task given)', '--action', actions];
+  if (budget !== undefined) contextArgs.push('--budget', String(budget));
+  const context = run(contextArgs, root);
+  const status = context.out.match(/^ready:(true|false)(?=[ \t\r\n]|$)[^\r\n]*/m);
+  if (!context.ok || status?.[1] !== 'true') {
+    const requiredBudget = status?.[0].match(/\brequired_budget:(\d+)\b/)?.[1];
+    const detail = context.code === 2
+      ? `exit 2: capsule overflow. Rerun preflight ack with ${requiredBudget ? `--budget ${requiredBudget}` : 'the required budget reported by total-recall context'}.`
+      : `context exit=${context.code ?? '?'}`;
+    return { ok: false, problems: ['total-recall context did not return ready:true', detail] };
   }
-  const version = (context.out.match(/version:([0-9a-f]+)/) || [])[1] || null;
+  const header = status[0];
+  const version = header.match(/\bversion:([0-9a-f]+)/)?.[1] ?? null;
   const rules = run(['rules', 'verify'], root);
   const ruleProblems = String(rules.out || '').split('\n').filter((line) => line.startsWith('✖ '));
   // A rule edited after curation already reverts to its full text, so nothing is lost. One
   // agent editing a rule must not stop every other agent from acknowledging.
   const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => line.startsWith('✖ stale curation:'));
   if (!rules.ok && !onlyStale) return { ok: false, problems: ['total-recall rules verify failed', (rules.out || rules.err).trim().split('\n').slice(0, 5).join(' | ')] };
-  const rulesHash = (context.out.match(/\brules_hash:([0-9a-f]+)/) || [])[1] || null;
+  const rulesHash = header.match(/\brules_hash:([0-9a-f]+)/)?.[1] ?? null;
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
   const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) && now - last.at < CAPSULE_REFRESH_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
@@ -252,19 +275,29 @@ export function noteCaller(root, session, verb, command, { home = os.homedir(), 
  * command is left alone and answers null, and null means the capsule gets printed, so every doubt
  * costs tokens and never a skipped capsule.
  */
-export function takeCaller(root, verb, { task = '', home = os.homedir(), now = Date.now() } = {}) {
+export function takeCaller(root, verb, options) {
+  return takeCallerRecord(root, verb, options)?.session ?? null;
+}
+
+export function takeCallerRecord(root, verb, { task = '', home = os.homedir(), now = Date.now() } = {}) {
   const file = callerPath(root, verb, home);
   for (const target of [file, fallbackFile(file)]) {
     let note;
     try { note = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { continue; }
     if (now - note.at > CALLER_WINDOW_MS || !String(note.command).includes(task)) continue;
     try { fs.rmSync(target); } catch { /* it expires by itself */ }
-    return note.session;
+    return note;
   }
   return null;
 }
 
-const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
+const capsulePath = (root, session, home, kind = 'capsule') =>
+  path.join(stateDir(home), scoped(kind, brainRootOf(root), session));
+
+/** Capsules with no action filter include all applicable actions. */
+export function coversWorkingActions(actions) {
+  return actions.length === 0 || ['read', 'edit', 'test'].every(action => actions.includes(action));
+}
 
 /** This session has just been handed a capsule with these rules and skills. */
 export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '' }, { home = os.homedir(), now = Date.now() } = {}) {
@@ -273,6 +306,20 @@ export function recordCapsuleDelivery(root, session, { rulesHash, skills, task =
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {
   return newestRecord(capsulePath(root, session, home));
+}
+
+/** Destination standing is independent of the last narrow or diagnostic capsule rendered here. */
+export function recordPreparedDelivery(root, session, { skills, preparedRules }, { home = os.homedir(), now = Date.now() } = {}) {
+  writeBookkeeping(capsulePath(root, session, home, 'capsule-scope'), target =>
+    fs.writeFileSync(target, JSON.stringify({ at: now, skills, preparedRules }), { mode: 0o600 }));
+}
+
+export function lastPreparedDelivery(root, session, { home = os.homedir() } = {}) {
+  const delivery = newestRecord(capsulePath(root, session, home, 'capsule-scope'));
+  if (!delivery) return null;
+  // A delivery that began before compaction can finish after stale stamps were removed.
+  const invalidation = newestRecord(sessionVoidPath(session, home));
+  return invalidation && invalidation.at >= delivery.at ? null : delivery;
 }
 
 /**
@@ -316,16 +363,22 @@ export const sessionKey = (session) => crypto.createHash('sha256').update(String
 const scoped = (stem, root, session) => `${stem}-${rootKey(root)}${session ? `-${sessionKey(session)}` : ''}.stamp`;
 
 const sessionAckPath = (session, home) => path.join(stateDir(home), `session-ack-${sessionKey(session)}.stamp`);
+const sessionVoidPath = (session, home) => path.join(stateDir(home), `session-void-${sessionKey(session)}.stamp`);
 const delegatedPath = (root, home) => path.join(stateDir(home), scoped('delegated', root));
 
-/** The gate saw this session run the acknowledgement in this repository. */
-export function markSessionAck(root, session, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root }), { mode: 0o600 }));
+/** Publish standing after a successful ack. A newer lifecycle event wins over a slow ack. */
+export function markSessionAck(root, session, { home = os.homedir(), now = Date.now(), startedAt = now, preparedRules = null, skills = null } = {}) {
+  const previous = lastSessionAck(session, { home });
+  if (previous?.at >= startedAt || lastPromptMs(session, { home }) >= startedAt) return false;
+  return Boolean(writeBookkeeping(sessionAckPath(session, home), (target) =>
+    fs.writeFileSync(target, JSON.stringify({ at: startedAt, root, ...(preparedRules && { preparedRules }), ...(skills && { skills }) }), { mode: 0o600 })));
 }
 
 /** When and where this session last acknowledged, or null. */
 export function lastSessionAck(session, { home = os.homedir() } = {}) {
-  return newestRecord(sessionAckPath(session, home));
+  const ack = newestRecord(sessionAckPath(session, home));
+  const invalidation = newestRecord(sessionVoidPath(session, home));
+  return invalidation && (!ack || invalidation.at >= ack.at) ? invalidation : ack;
 }
 
 /**
@@ -334,8 +387,10 @@ export function lastSessionAck(session, { home = os.homedir() } = {}) {
  */
 export function voidSessionAck(session, reason, { home = os.homedir(), now = Date.now() } = {}) {
   const last = lastSessionAck(session, { home });
-  if (!last) return;
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root: last.root, voided: reason }), { mode: 0o600 }));
+  // An in-flight acknowledgment can finish after compaction. Record the barrier
+  // separately so that even a late write of its older stamp cannot erase it.
+  writeBookkeeping(sessionVoidPath(session, home), (target) =>
+    fs.writeFileSync(target, JSON.stringify({ at: now, root: last?.root ?? null, voided: reason }), { mode: 0o600 }));
 }
 
 const promptPath = (session, home) => path.join(stateDir(home), `prompt-${sessionKey(session)}.stamp`);
@@ -393,7 +448,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|session-void|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|capsule-scope|arrival)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
