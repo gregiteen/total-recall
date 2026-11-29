@@ -321,7 +321,8 @@ function sedSearch(words) {
 }
 
 function perlSearch(words, heredoc) {
-  const flags = words.slice(1).filter((arg) => /^-[A-Za-z]/.test(arg)).join('');
+  // Bundled flags may start with a digit (`-0pi`): read them all, or an in-place edit hides its `i`.
+  const flags = words.slice(1).filter((arg) => /^-[A-Za-z0-9]/.test(arg)).join('');
   if (/i/.test(flags.replace(/-I\S*/g, ''))) return null;
   const code = [...words.slice(1).filter((arg, index, all) => /^-[A-Za-z]*e$/.test(all[index - 1] || '')), heredoc].join('\n');
   const regex = /m?\/[^/\n]+\/|=~|\bgrep\s*[({]|\bindex\s*\(/.test(code);
@@ -354,6 +355,33 @@ function scriptSearch(name, words, heredoc, readFile) {
   return null;
 }
 
+// ssh options that take a value, so the host is the first word after them.
+const SSH_VALUE_FLAGS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w']);
+// `total-recall mesh exec|ssh <node>` flags that take a value.
+const MESH_VALUE_FLAGS = new Set(['--timeout', '--user', '--port', '--identity', '--host', '--tail', '--wait']);
+
+/**
+ * The words a remote command runner sends to a node's shell, or null. A search
+ * sent to a node (this host included, through `mesh exec macmini`) is still a
+ * search (WA-05), so the classifier reads it like a local command line.
+ */
+function remoteCommand(name, words) {
+  if (name === 'ssh') {
+    let i = 1;
+    while (i < words.length && words[i].startsWith('-')) i += SSH_VALUE_FLAGS.has(words[i]) ? 2 : 1;
+    return i + 1 < words.length ? words.slice(i + 1) : null;
+  }
+  if (name === 'total-recall' && words[1] === 'mesh' && (words[2] === 'exec' || words[2] === 'ssh')) {
+    let i = 3;
+    while (i < words.length && words[i].startsWith('-') && words[i] !== '--') i += MESH_VALUE_FLAGS.has(words[i]) ? 2 : 1;
+    i += 1; // the node
+    while (i < words.length && words[i].startsWith('-') && words[i] !== '--') i += MESH_VALUE_FLAGS.has(words[i]) ? 2 : 1;
+    if (words[i] === '--') i += 1;
+    return i < words.length ? words.slice(i) : null;
+  }
+  return null;
+}
+
 function classify(words, heredoc, ctx, depth) {
   words = unwrap(words);
   if (!words.length || depth > 4) return null;
@@ -361,6 +389,11 @@ function classify(words, heredoc, ctx, depth) {
   if (SEARCH_TOOLS.has(name)) return `\`${name}\` searches text`;
   if (name === 'git') return gitSearch(words.slice(1));
   if (name === 'total-recall' && words[1] === 'git') return gitSearch(words.slice(2));
+  const remote = remoteCommand(name, words);
+  if (remote) {
+    const found = searchEquivalentAt(remote.join(' '), ctx, depth + 1);
+    return found ? `${found} on a node` : null;
+  }
   if (SHELLS.has(name) || name === 'eval') {
     const at = name === 'eval' ? 1 : words.indexOf('-c') + 1;
     if (at > 0 && words[at] !== undefined) return searchEquivalentAt(words.slice(at).join(' '), ctx, depth + 1);

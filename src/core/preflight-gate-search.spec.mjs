@@ -41,6 +41,13 @@ describe('searchEquivalent: refused', () => {
     ["env LC_ALL=C awk '$0 ~ /x/' f"],
     ["cat f | node -e \"process.stdin.on('data',d=>{for(const l of String(d).split('\\n'))if(l.includes('x'))console.log(l)})\""],
     ["sed -n 's/^version: //p' SKILL.md"],
+    // WA-05: a search sent to a node, including this host, is still a search.
+    ["total-recall mesh exec macmini 'grep -rn TODO /repo'"],
+    ["total-recall mesh exec portfolio-site --timeout 90 'ls; sed -n \"/jsn-dashboard/p\" /etc/x'"],
+    ["total-recall mesh exec cloud --json -- awk '/needle/' /opt/f"],
+    ["total-recall mesh ssh cloud 'awk \"/x/\" f'"],
+    ["ssh root@host 'grep -r x /opt'"],
+    ["ssh -i ~/.ssh/k -o BatchMode=yes -p 2222 root@host \"node -e \\\"const s=require('fs').readFileSync('f','utf8');console.log(s.indexOf('x'))\\\"\""],
   ])('%s', (command) => {
     expect(searchEquivalent(command)).not.toBeNull();
     expect(isBlockedGrep(command)).toBe(true);
@@ -74,6 +81,12 @@ describe('searchEquivalent: allowed', () => {
     // One value out of structured output is not a search (refused by 3.52.4).
     ["total-recall mesh job box 1-a --json | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const t=JSON.parse(s).log_tail;console.log(JSON.parse(t.slice(t.indexOf('{'))).failed)})\""],
     ["node -e \"const p=require('./package.json');console.log(p.name.startsWith('@')?p.name.split('/')[1]:p.name)\""],
+    ["perl -0pi -e 's/(\\| WA-04 \\|[^\\n]*\\n)/$1run on <node>\\n/' doc.md"],
+    ["perl -i -0pe 's/a/b/' file"],
+    ["total-recall mesh exec portfolio-site 'ls -la /opt; df -h'"],
+    ["total-recall mesh exec cloud --timeout 60 'systemctl status nginx --no-pager'"],
+    ["ssh root@host 'uptime'"],
+    ["git commit -m 'stop using grep -r in docs'"],
     ['tail -5 build.log'],
     ['npm test'],
     ["echo 'grep is only a word here'"],
