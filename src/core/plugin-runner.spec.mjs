@@ -140,16 +140,18 @@ describe('plugin-runner', () => {
     // timeout, then exits 4. Identity (device and inode) shows whether it was handed this
     // process's own streams or a pipe from the runner.
     const identity = fd => { const s = fs.fstatSync(fd); return `${s.dev}:${s.ino}`; };
-    const makeSession = (id) => {
+    // A piped run is killed at its timeout, so that child sleeps far past it; the timeout
+    // itself stays long enough for a loaded machine to start node and record its streams.
+    const makeSession = (id, { sleepMs = 700, timeoutMs = 200 } = {}) => {
       const out = path.join(root, `${id}.json`);
       const p = makePlugin(root, id, `import fs from 'node:fs';
         export async function run() {
           const id = fd => { const s = fs.fstatSync(fd); return s.dev + ':' + s.ino; };
           fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify([0, 1, 2].map(id)));
-          await new Promise(r => setTimeout(r, 700));
+          await new Promise(r => setTimeout(r, ${sleepMs}));
           process.exit(4);
         }`);
-      p.manifest.cli.subcommands = [{ name: 'ssh', effect: 'write', interactive: true, timeout_ms: 200 }];
+      p.manifest.cli.subcommands = [{ name: 'ssh', effect: 'write', interactive: true, timeout_ms: timeoutMs }];
       return { p, streams: () => JSON.parse(fs.readFileSync(out, 'utf8')) };
     };
 
@@ -167,11 +169,11 @@ describe('plugin-runner', () => {
     });
 
     it('keeps pipes and the timeout off a terminal', async () => {
-      const { p, streams } = makeSession('piped');
+      const { p, streams } = makeSession('piped', { sleepMs: 30000, timeoutMs: 3000 });
       const res = await runPluginCommand(p, { args: ['ssh', 'node'], stdin: 'inherit', cwd: root, tty: false });
       expect(res.interactive).toBeUndefined();
       expect(res.timedOut).toBe(true);
-      expect(res.output).toContain('[runner] killed after 200 ms');
+      expect(res.output).toContain('[runner] killed after 3000 ms');
       const [, stdout, stderr] = streams();
       expect(stdout).not.toBe(identity(1));
       expect(stderr).not.toBe(identity(2));
