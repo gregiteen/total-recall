@@ -262,13 +262,16 @@ function unwrap(words) {
   return words.slice(i);
 }
 
-// A search selects lines or items by a pattern. Slicing or parsing one value out
-// of structured output also calls indexOf or includes, and is not a search
-// (3.52.4 refused `JSON.parse(t.slice(t.indexOf('{')))`).
+// Matching text in a file on disk is a search. Reading command output on stdin
+// is one only when lines or items are selected by a pattern: slicing or parsing
+// one value out of structured output also calls indexOf or includes (3.52.4
+// refused `JSON.parse(t.slice(t.indexOf('{')))`).
+const READS_FILES = /readFileSync|readFile\(|createReadStream|readdirSync|readdir\(|opendirSync|globSync|\bglob\(|\bopen\(|\.read_text\(|\.read_bytes\(|os\.walk|os\.scandir|os\.listdir|\.r?glob\(|fileinput|File\.(read|foreach|readlines)|IO\.(read|readlines|foreach)|Dir\[|Dir\.glob|file_get_contents|\bfopen\(|scandir\(/;
 const SELECTS = /\.split\(\s*(?:(['"`])\\r?\\n\1|\/\\r?\\n\/|os\.EOL)|\.forEach\(|\.filter\(|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+of\b|\bfor\s+\w+\s+in\b|readline|createInterface|\.lines\(|readlines|splitlines|each_line|\.each\b|\bgrep\s*[({]/;
 
 function looksLikeSearchScript(code) {
-  return READS.test(code) && MATCHES.test(code) && SELECTS.test(code) && !WRITES.test(code);
+  return READS.test(code) && MATCHES.test(code) && !WRITES.test(code)
+    && (READS_FILES.test(code) || SELECTS.test(code));
 }
 
 function gitSearch(args) {
