@@ -1,6 +1,11 @@
 ## 3.52.4 — 2026-11-29
 
 - Bundles Mesh 0.3.7. `mesh exec <node>` keeps each word of a multi-word command whole: `mesh exec box sh -lc 'a; b'` runs `a; b` on the node. The words were joined with spaces and split again by the node's shell, so only `a`'s first word ran and a word such as `it's` broke the line. One argument still runs as a shell line, and a shell operator given as its own word (`&&`, `|`, `;`) stays an operator. Also brings `mesh exec --detach` jobs and `mesh job` from Mesh 0.3.6.
+- Compiles embed by default. No switch turns embeddings off: `TR_EMBEDDINGS_DISABLED` is removed and no compile passes `semantic: false`. With no embedding provider a compile falls back to the labelled lexical path. A save embeds only what changed, and a rebuild never deletes vectors before writing new ones. A compile given its own `derivedDir` no longer borrows another brain's CLI index (R-37).
+- Bundles Metaharness 0.5.9: its release check no longer touches live DSH homes.
+- The preflight gate refuses every way of searching text that grep would do, not only `grep`, `rg` and `ag`: inline node and python scripts that read and match, awk, sed and perl pattern scripts, and `git log -S`/`-G`, including after pipes, `xargs`, `find -exec`, `sh -c` and in heredocs or temporary scripts. Repository scripts and editing scripts still run.
+- `plugin install --replace` over a linked install no longer deletes the linked checkout's `node_modules`.
+- Default plugins refreshed from the bundled package get a true install record (bundled source, current hash); files that differ from the bundle, and links, are left alone.
 
 ## 3.52.3 — 2026-11-29
 
