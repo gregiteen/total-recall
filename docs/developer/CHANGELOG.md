@@ -5,6 +5,7 @@
 - An in-place `perl` edit with bundled flags (`perl -0pi -e 's/…/…/' file`) is an edit, not a search. The gate read only flags that start with a letter, so `-0pi` hid its `i`, and replacement text such as `<node>` looked like a filehandle read.
 - The preflight gate no longer refuses a script that only reads a value out of structured output. 3.52.4 counted any read plus `indexOf` or `includes` as a search, so pulling one field out of JSON on stdin was refused. A script that reads a file and matches it is still a search; one that reads stdin is a search when it also selects lines or items (split on newlines, iterate them, `filter`, `readline`). Every search 3.52.4 refused is still refused.
 - Bundles Git 2.3.5. A secret-firewall refusal names where the match is: `KEY in path:line` for a commit, `path＠commit:line` for a push, instead of only the key. Also brings 2.3.4's skip of submodule entries.
+- A server's `/health` no longer reports `degraded` just because nobody asked for a while. It refreshed the daemon placement and the leader's health only when a request arrived, and an observation older than 30 s counted as stale, so any monitor polling less often than every 30 s only ever saw `daemon-placement-stale` or `leader-observation-stale`. The server now keeps both refreshing in the background for 10 minutes after the last `/health` request, with one refresh chain each. One-shot checks such as `startup check` are unchanged.
 
 ## 3.52.5 — 2026-11-29
 

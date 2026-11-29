@@ -162,8 +162,31 @@ export const PEER_PROBE_HEADER = 'x-total-recall-health-probe';
 export const PEER_PROBE_TIMEOUT_MS = 10000;
 export const PEER_REFRESH_AFTER_MS = 5000;
 export const PEER_OBSERVATION_MAX_AGE_MS = 30000;
+// A server keeps refreshing what /health was asked about for this long after the last
+// request. Refreshing only inside a request let every observation age past its 30 s
+// limit between polls, so any monitor polling less often than that only ever saw
+// `daemon-placement-stale` or `leader-observation-stale`.
+export const KEEP_WARM_MS = 10 * 60 * 1000;
 const peerObservations = new Map();
 const peerInflight = new Map();
+const lastRequested = new Map();
+const warmTimers = new Set();
+const unrefTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; };
+
+/**
+ * Refresh `key` again after `refreshAfterMs` while it was requested within `keepWarmMs`.
+ * One timer per key: a refresh a request started does not add a second chain.
+ */
+function keepWarm(key, refresh, { now, refreshAfterMs, keepWarmMs, schedule, requested, scheduled = warmTimers }) {
+  if (!schedule || !(keepWarmMs > 0) || scheduled.has(key)) return;
+  scheduled.add(key);
+  schedule(() => {
+    scheduled.delete(key);
+    const last = requested.get(key);
+    if (last === undefined || now() - last > keepWarmMs) { requested.delete(key); return; }
+    refresh();
+  }, refreshAfterMs);
+}
 
 /**
  * One credential-free look at the configured leader's /health. The marker
@@ -195,14 +218,18 @@ async function probeLeader(url, fetchImpl, timeoutMs) {
   } catch { return failure('offline', 'leader-health-unreachable'); }
 }
 
-function startPeerRefresh(url, { fetchImpl, timeoutMs, now, cache, inflight }) {
+function startPeerRefresh(url, options) {
+  const { fetchImpl, timeoutMs, now, cache, inflight } = options;
   const key = url.origin;
   if (inflight.has(key)) return inflight.get(key);
   const pending = probeLeader(url, fetchImpl, timeoutMs).then(verdict => {
     const entry = { at: now(), verdict };
     cache.set(key, entry);
     return entry;
-  }).finally(() => inflight.delete(key));
+  }).finally(() => {
+    inflight.delete(key);
+    keepWarm(`peer\0${key}`, () => startPeerRefresh(url, options), options);
+  });
   inflight.set(key, pending);
   return pending;
 }
@@ -215,6 +242,7 @@ function startPeerRefresh(url, { fetchImpl, timeoutMs, now, cache, inflight }) {
  */
 function cachedPeerObservation(url, options) {
   const { now, cache, refreshAfterMs, maxAgeMs } = options;
+  options.requested?.set(`peer\0${url.origin}`, now());
   const hit = cache.get(url.origin);
   const age = hit ? now() - hit.at : null;
   if (!hit || age >= refreshAfterMs) void startPeerRefresh(url, options);
@@ -232,13 +260,17 @@ const placementInflight = new Map();
  * modules and reads Mesh state, which can wait on the network on a cold start, so
  * it starts after the current request has been answered and fills a cache.
  */
-function startPlacementRefresh(key, { placement, brainDir, cwd, now, placements, placementPending }) {
+function startPlacementRefresh(key, options) {
+  const { placement, brainDir, cwd, now, placements, placementPending } = options;
   if (placementPending.has(key)) return;
   const pending = new Promise(resolve => setImmediate(resolve))
     .then(() => placement(brainDir, { cwd }))
     .catch(() => ({ mode: 'unknown', reason: 'daemon-placement-unavailable' }))
     .then(value => { placements.set(key, { at: now(), value }); })
-    .finally(() => placementPending.delete(key));
+    .finally(() => {
+      placementPending.delete(key);
+      keepWarm(`placement\0${key}`, () => startPlacementRefresh(key, options), options);
+    });
   placementPending.set(key, pending);
 }
 
@@ -257,14 +289,18 @@ export async function observeRuntimeDaemon(brainDir, { identity = processIdentit
   peerTimeoutMs = PEER_PROBE_TIMEOUT_MS, nonBlocking = false, now = Date.now,
   refreshAfterMs = PEER_REFRESH_AFTER_MS, maxAgeMs = PEER_OBSERVATION_MAX_AGE_MS,
   cache = peerObservations, inflight = peerInflight,
-  placements = placementObservations, placementPending = placementInflight } = {}) {
+  placements = placementObservations, placementPending = placementInflight,
+  keepWarmMs = KEEP_WARM_MS, schedule = unrefTimer, requested = lastRequested, scheduled = warmTimers } = {}) {
   const local = localObservation ?? observeDaemon(brainDir, { identity });
+  // Only a long-running server (nonBlocking) keeps its observations warm between requests.
+  const warmth = nonBlocking ? { refreshAfterMs, keepWarmMs, schedule, requested, scheduled } : {};
   let owner;
   if (nonBlocking) {
     const key = `${brainDir}\0${cwd}`;
+    requested.set(`placement\0${key}`, now());
     const hit = placements.get(key);
     const age = hit ? now() - hit.at : null;
-    if (!hit || age >= refreshAfterMs) startPlacementRefresh(key, { placement, brainDir, cwd, now, placements, placementPending });
+    if (!hit || age >= refreshAfterMs) startPlacementRefresh(key, { placement, brainDir, cwd, now, placements, placementPending, ...warmth });
     if (!hit || age > maxAgeMs) {
       return { ...local, local, placement: { mode: 'unknown' }, warming: !hit, stale: Boolean(hit),
         placement_reason: hit ? 'daemon-placement-stale' : 'daemon-placement-warming' };
@@ -285,7 +321,7 @@ export async function observeRuntimeDaemon(brainDir, { identity = processIdentit
   }
   const url = new URL(`http://${owner.ip}:${owner.port}/health`);
   result.owner_url = url.origin;
-  const options = { fetchImpl, timeoutMs: peerTimeoutMs, now, cache, inflight, refreshAfterMs, maxAgeMs };
+  const options = { fetchImpl, timeoutMs: peerTimeoutMs, now, cache, inflight, refreshAfterMs, maxAgeMs, ...warmth };
   if (nonBlocking) return { ...result, ...cachedPeerObservation(url, options) };
   const entry = await startPeerRefresh(url, options);
   return { ...result, ...entry.verdict, observed_at: new Date(entry.at).toISOString(), cached: false, age_ms: 0 };

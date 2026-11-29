@@ -123,7 +123,9 @@ describe('runtime daemon observation', () => {
 });
 
 describe('non-blocking placement and peer observation on the /health request path', () => {
-  const fresh = () => ({ cache: new Map(), inflight: new Map(), placements: new Map(), placementPending: new Map() });
+  // No real keep-warm timers here; the keep-warm tests drive their own scheduler.
+  const fresh = () => ({ cache: new Map(), inflight: new Map(), placements: new Map(), placementPending: new Map(),
+    schedule: null, requested: new Map(), scheduled: new Set() });
   const never = () => new Promise(() => {});
   const clock = start => { let at = start; return { now: () => at, tick: ms => { at += ms; } }; };
   const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setTimeout(resolve, 10)); };
@@ -233,6 +235,60 @@ describe('non-blocking placement and peer observation on the /health request pat
     expect(expired).toMatchObject({ status: 'unknown', reason: 'leader-observation-stale', stale: true, last_status: 'failed', placement: endpoint });
   });
 
+  describe('keeps observations warm between requests', () => {
+    const scheduler = () => {
+      const timers = [];
+      return { schedule: (fn, ms) => { timers.push({ fn, ms }); }, timers,
+        run: async () => { for (const { fn } of timers.splice(0)) fn(); await settle(); } };
+    };
+
+    it('answers healthy to a request that comes after a quiet minute', async () => {
+      const state = fresh(), time = clock(0), timers = scheduler();
+      const fetchImpl = vi.fn(async () => json(health));
+      const options = { localObservation: absent, placement, fetchImpl, nonBlocking: true, now: time.now,
+        refreshAfterMs: 5000, maxAgeMs: 30000, ...state, schedule: timers.schedule };
+      await warm(options, 2);
+      expect(await observeRuntimeDaemon('/brain', options)).toMatchObject({ status: 'running', cached: true });
+      // A minute with no request: only the background refresh runs.
+      for (let i = 0; i < 12; i++) { time.tick(5000); await timers.run(); }
+      const later = await observeRuntimeDaemon('/brain', options);
+      expect(later).toMatchObject({ status: 'running', cached: true });
+      expect(later.age_ms).toBeLessThanOrEqual(5000);
+      expect(runtimeHealthFields(later, true)).toMatchObject({ status: 'healthy', daemon: 'running' });
+      expect(timers.timers.every(timer => timer.ms === 5000)).toBe(true);
+    });
+
+    it('keeps one refresh chain per observation however many requests arrive', async () => {
+      const state = fresh(), time = clock(0), timers = scheduler();
+      const options = { localObservation: absent, placement, fetchImpl: vi.fn(async () => json(health)), nonBlocking: true,
+        now: time.now, refreshAfterMs: 5000, ...state, schedule: timers.schedule };
+      await warm(options, 2);
+      for (let i = 0; i < 5; i++) { time.tick(6000); await observeRuntimeDaemon('/brain', options); await settle(); }
+      // One timer for placement, one for the peer.
+      expect(timers.timers).toHaveLength(2);
+    });
+
+    it('stops refreshing once nobody has asked for the observation within the keep-warm window', async () => {
+      const state = fresh(), time = clock(0), timers = scheduler();
+      const fetchImpl = vi.fn(async () => json(health));
+      const options = { localObservation: absent, placement, fetchImpl, nonBlocking: true, now: time.now,
+        refreshAfterMs: 5000, keepWarmMs: 60000, ...state, schedule: timers.schedule };
+      await warm(options, 2);
+      time.tick(61000);
+      await timers.run();
+      expect(timers.timers).toHaveLength(0);
+      const calls = fetchImpl.mock.calls.length;
+      await timers.run();
+      expect(fetchImpl).toHaveBeenCalledTimes(calls);
+    });
+
+    it('never schedules anything for a one-shot caller', async () => {
+      const timers = scheduler();
+      await observeRuntimeDaemon('/brain', { localObservation: absent, placement, fetchImpl: async () => json(health), schedule: timers.schedule });
+      expect(timers.timers).toHaveLength(0);
+    });
+  });
+
   it('caches an unreachable peer as an error instead of probing on every request', async () => {
     const state = fresh(), time = clock(0);
     const fetchImpl = vi.fn(async () => { throw new Error('offline'); });
@@ -264,7 +320,8 @@ describe('non-blocking placement and peer observation on the /health request pat
       // A probed node answers from its own process; an ordinary request observes its own leader.
       const observation = probed ? node.local
         : await observeRuntimeDaemon(`/${node.name}`, { localObservation: node.local, placement, nonBlocking: true,
-          fetchImpl: peer(), cache: node.cache, inflight: node.inflight, placements: node.placements, placementPending: node.placementPending });
+          fetchImpl: peer(), cache: node.cache, inflight: node.inflight, placements: node.placements, placementPending: node.placementPending,
+          schedule: null });
       return json({ ...health, ...runtimeHealthFields(observation, true), daemon: observation.status === 'running' ? 'running' : 'not_started' });
     };
     const toA = () => serve(a, () => toB());
