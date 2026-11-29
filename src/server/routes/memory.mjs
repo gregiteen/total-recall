@@ -27,6 +27,7 @@ import {
   sanitizeNode,
   resolveVaultFromQuery,
   resolveAllVaultsFromQuery,
+  resolveBrainsFromQuery,
   pathsForVault,
 } from './_shared.mjs';
 
@@ -80,20 +81,22 @@ function stripInternalFields(result) {
 
 router.get('/api/memory', requireAuth, requireScope('memory:read'), (req, res) => {
   try {
-    const vaultDirs = resolveAllVaultsFromQuery(req, { strict: true });
+    const brains = resolveBrainsFromQuery(req, { strict: true });
     let list = [];
 
-    // Track unique slugs so we don't count shadowing duplicates twice
-    const seenSlugs = new Set();
+    // Every node names its brain. A project memory shadows the global one with the same slug
+    // (the dashboard's layering); two project brains are never collapsed into one.
+    const perBrain = brains.map(b => ({ ...b, nodes: nodes(b.vaultDir) }));
+    const projectSlugs = new Set(perBrain.filter(b => b.brain !== 'global').flatMap(b => b.nodes.map(n => n.slug)));
 
     // Iterate backwards so most specific (last in list) is seen first
-    for (let i = vaultDirs.length - 1; i >= 0; i--) {
-      const vaultList = nodes(vaultDirs[i]);
+    for (let i = perBrain.length - 1; i >= 0; i--) {
+      const { brain, nodes: vaultList } = perBrain[i];
+      const seen = new Set();
       for (const n of vaultList) {
-        if (!seenSlugs.has(n.slug)) {
-          seenSlugs.add(n.slug);
-          list.push(n);
-        }
+        if (seen.has(n.slug) || (brain === 'global' && projectSlugs.has(n.slug))) continue;
+        seen.add(n.slug);
+        list.push({ ...n, brain });
       }
     }
     const { q, category, tag, tags, status, sort, limit = '200', offset = '0' } = req.query;
@@ -354,11 +357,12 @@ router.post('/api/memory/search/semantic', requireAuth, requireScope('memory:rea
     if (!query) return badRequest(res, 'query is required');
 
     const k = Math.min(Number(top_k) || 5, 20);
-    const vaultDirs = resolveAllVaultsFromQuery(req, { strict: true });
+    const brains = resolveBrainsFromQuery(req, { strict: true });
+    const vaultDirs = brains.map(b => b.vaultDir);
     const merged = [];
     let anyIndex = false;
 
-    for (const vaultDir of vaultDirs) {
+    for (const { vaultDir, brain } of brains) {
       const { derivedDir } = pathsForVault(vaultDir);
       try {
         const part = await semanticSearch(query, {
@@ -370,7 +374,7 @@ router.post('/api/memory/search/semantic', requireAuth, requireScope('memory:rea
         });
         if (part.length > 0) anyIndex = true;
         for (const r of part) {
-          merged.push({ ...r, _brainVault: vaultDir });
+          merged.push({ ...r, _brainVault: vaultDir, brain });
         }
       } catch {
         // per-vault search failure is non-fatal when multi-brain

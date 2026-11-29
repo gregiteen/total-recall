@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { agentDir, brainDir, globalBrainDir } from '../../core/config.mjs';
 import { resolveSurfaceDir } from '../../cli/agent-dir.mjs';
 import { logger } from '../../core/logger.mjs';
-import { dashboardBrainDir, readRegisteredProjects } from '../../core/brain-registry.mjs';
+import { dashboardBrainDir, readRegisteredProjects, readBrainToggles } from '../../core/brain-registry.mjs';
 
 export { globalBrainDir };
 export const AGENT_DIR    = process.env.AGENT_DIR || agentDir;
@@ -42,19 +42,32 @@ export const MODEL_CATALOG_DIR = path.join(ROOT, 'models', 'catalog', 'total-rec
  * @param {import('express').Request} req
  * @returns {string} Absolute path to the memory-vault directory
  */
-export function resolveVaultFromQuery(req, { strict = false } = {}) {
-  const rawBrainId = req.query?.brain || req.body?.brainId || req.headers?.['x-total-recall-brain'];
-  let brainId = rawBrainId;
+function requestedBrainIds(req) {
+  const raw = req.query?.brain || req.body?.brainId || req.headers?.['x-total-recall-brain'];
+  return raw ? String(raw).split(',').map(s => s.trim()).filter(Boolean) : [];
+}
 
-  if (rawBrainId && rawBrainId.includes(',')) {
-    const parts = rawBrainId.split(',').map(s => s.trim()).filter(Boolean);
-    if (parts.length > 0) {
-      brainId = parts[parts.length - 1];
-    }
+function globalVaultDir() {
+  return path.join(dashboardBrainDir(process.env, BRAIN_DIR), 'memory-vault');
+}
+
+/** Whether `brain off` switched this project brain off. A toggle file that cannot be read switches nothing off. */
+function switchedOff(brainDir) {
+  try {
+    const toggles = readBrainToggles(dashboardBrainDir(process.env, globalBrainDir));
+    return toggles[brainDir] === false || toggles[path.resolve(brainDir)] === false;
+  } catch {
+    return false;
   }
+}
 
-  if (!brainId) return VAULT_DIR;
-  if (brainId === 'global') return path.join(dashboardBrainDir(process.env, BRAIN_DIR), 'memory-vault');
+/**
+ * Resolve one brain id to `{ vaultDir, brain }`, where `brain` is the label results carry
+ * (`global`, the project name, `tenant:<name>`). Returns `{ off: true }` for a project brain
+ * switched off with `brain off`, and null for an id that names no available brain.
+ */
+function resolveBrainId(brainId) {
+  if (brainId === 'global') return { vaultDir: globalVaultDir(), brain: 'global' };
 
   if (brainId.startsWith('project:')) {
     const projectName = brainId.slice('project:'.length);
@@ -65,7 +78,8 @@ export function resolveVaultFromQuery(req, { strict = false } = {}) {
       if (project) {
         const projectVaultDir = path.join(project.brainDir, 'memory-vault');
         if (fs.existsSync(projectVaultDir)) {
-          return projectVaultDir;
+          if (switchedOff(project.brainDir)) return { off: true };
+          return { vaultDir: projectVaultDir, brain: project.name };
         }
       }
     } catch {
@@ -78,35 +92,61 @@ export function resolveVaultFromQuery(req, { strict = false } = {}) {
     const tenantName = brainId.slice('tenant:'.length).replace(/[^a-zA-Z0-9._-]/g, '');
     if (tenantName) {
       const tenantVaultDir = path.join(os.homedir(), '.agent', 'tenants', tenantName, 'vault');
-      if (fs.existsSync(tenantVaultDir)) {
-        return tenantVaultDir;
-      }
+      if (fs.existsSync(tenantVaultDir)) return { vaultDir: tenantVaultDir, brain: `tenant:${tenantName}` };
     }
   }
+  return null;
+}
 
+/** The label for the server's default vault: `global` when it is the dashboard's global brain, else its project name. */
+export function brainLabelForVault(vaultDir) {
+  if (path.resolve(vaultDir) === path.resolve(globalVaultDir())) return 'global';
+  try {
+    const project = readRegisteredProjects(dashboardBrainDir(process.env, globalBrainDir))
+      .find(p => p.brainDir && path.resolve(p.brainDir, 'memory-vault') === path.resolve(vaultDir));
+    if (project?.name) return project.name;
+  } catch {
+    // An unreadable registry leaves the default label.
+  }
+  return 'default';
+}
+
+/** Resolve one id strictly (throw) or for legacy callers (default vault). */
+function resolveOrFallback(brainId, strict) {
+  const resolved = resolveBrainId(brainId);
+  if (resolved?.off) {
+    if (strict) throw Object.assign(new Error('Selected brain is switched off'), { status: 409, code: 'BRAIN_SWITCHED_OFF' });
+    return null;
+  }
+  if (resolved) return resolved;
   if (strict) throw Object.assign(new Error('Selected brain is unavailable'), { status: 404 });
+  return null;
+}
+
+export function resolveVaultFromQuery(req, { strict = false } = {}) {
+  const ids = requestedBrainIds(req);
+  if (!ids.length) return VAULT_DIR;
   // Legacy callers retain the default fallback; context/instructions fail closed.
-  return VAULT_DIR;
+  return resolveOrFallback(ids[ids.length - 1], strict)?.vaultDir || VAULT_DIR;
+}
+
+/**
+ * Resolve every requested brain to `{ vaultDir, brain }`, in request order, without duplicates.
+ * Strict: an unknown brain is 404 and a switched-off brain is 409, for the whole request.
+ */
+export function resolveBrainsFromQuery(req, { strict = false } = {}) {
+  const ids = requestedBrainIds(req);
+  if (!ids.length) return [{ vaultDir: VAULT_DIR, brain: brainLabelForVault(VAULT_DIR) }];
+  const brains = [];
+  for (const id of ids) {
+    const resolved = resolveOrFallback(id, strict);
+    if (resolved && !brains.some(b => b.vaultDir === resolved.vaultDir)) brains.push(resolved);
+  }
+  return brains.length ? brains : [{ vaultDir: VAULT_DIR, brain: brainLabelForVault(VAULT_DIR) }];
 }
 
 export function resolveAllVaultsFromQuery(req, { strict = false } = {}) {
-  const rawBrainId = req.query?.brain || req.body?.brainId || req.headers?.['x-total-recall-brain'];
-  if (!rawBrainId) return [VAULT_DIR];
-
-  const ids = rawBrainId.split(',').map(s => s.trim()).filter(Boolean);
-  const vaults = [];
-
-  for (const id of ids) {
-    // We can reuse resolveVaultFromQuery by mocking the req object
-    const vault = resolveVaultFromQuery({ query: { brain: id } }, { strict });
-    if (vault) {
-      vaults.push(vault);
-    }
-  }
-
-  // Deduplicate vaults
-  const uniqueVaults = [...new Set(vaults)];
-  return uniqueVaults.length > 0 ? uniqueVaults : [VAULT_DIR];
+  return resolveBrainsFromQuery(req, { strict }).map(b => b.vaultDir);
 }
 
 /**
@@ -157,6 +197,7 @@ export function badRequest(res, msg) {
 
 export function serverError(res, err) {
   if (err.status === 404) return res.status(404).json({ error: 'Selected brain is unavailable' });
+  if (err.code === 'BRAIN_SWITCHED_OFF') return res.status(409).json({ error: 'Selected brain is switched off' });
   logger.error('rest', 'Internal server error', { error: err.message, stack: err.stack });
   return res.status(500).json({ error: 'Internal server error' });
 }

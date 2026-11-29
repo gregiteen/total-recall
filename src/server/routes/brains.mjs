@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { requireAuth, requireScope } from '../auth.mjs';
-import { dashboardBrainDir, readRegisteredProjects } from '../../core/brain-registry.mjs';
+import { dashboardBrainDir, readRegisteredProjects, readBrainToggles } from '../../core/brain-registry.mjs';
 import { getNodes } from '../../core/vault-cache.mjs';
 import { logger } from '../../core/logger.mjs';
 import { serverError } from './_shared.mjs';
@@ -67,6 +67,7 @@ router.get('/api/brains', requireAuth, requireScope('ssss:read'), async (req, re
       layer: 'global',
       path: globalBrainDir,
       exists: fs.existsSync(globalBrainDir),
+      enabled: true,
       node_count: globalNodeCount,
       last_compiled: getLastModified(path.join(globalBrainDir, 'memory-derived', 'graph-index.jsonl')),
     });
@@ -74,6 +75,8 @@ router.get('/api/brains', requireAuth, requireScope('ssss:read'), async (req, re
     // Project brains from registry
     try {
       const registry = readRegisteredProjects(globalBrainDir);
+      let toggles = {};
+      try { toggles = readBrainToggles(globalBrainDir); } catch { /* an unreadable toggle file switches nothing off */ }
       for (const project of registry) {
         if (!project.name || !project.path || !project.brainDir || !fs.existsSync(project.path)) continue;
         const duplicateName = registry.some(other => other !== project && other.name === project.name);
@@ -85,6 +88,7 @@ router.get('/api/brains', requireAuth, requireScope('ssss:read'), async (req, re
           path: project.brainDir,
           project_root: project.path,
           exists: true,
+          enabled: toggles[project.brainDir] !== false && toggles[path.resolve(project.brainDir)] !== false,
           node_count: countMd(path.join(project.brainDir, 'memory-vault')),
           registered_at: project.registered_at,
           last_compiled: project.last_compiled || getLastModified(path.join(project.brainDir, 'memory-derived', 'graph-index.jsonl')),

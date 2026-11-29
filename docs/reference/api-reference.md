@@ -46,6 +46,10 @@ List memory nodes.
   - `category`: Filter by SSSS folder (`facts`, `patterns`, `concepts`, `preferences`, etc.).
   - `tag`: Filter by tag list.
   - `limit`: Maximum results to return (default: 50).
+  - `brain`: Comma list of brains to read: `global`, `project:<name|id>`, `tenant:<name>`. Also accepted as the `x-total-recall-brain` header. An unknown brain is `404`; a brain switched off with `brain off` is `409`.
+- **Response**: every node carries `brain`, the label of the brain it came from. For one slug, a project memory shadows the global one; nodes from two different project brains are never collapsed.
+
+The same `brain` selection applies to `POST /api/memory/search/semantic`, whose results also carry `brain`. `GET /api/brains` lists the brains with `enabled: false` for a switched-off one.
 
 #### `GET /api/memory/:slug`
 Fetch a single SSSS Markdown node by its kebab-case slug name.
