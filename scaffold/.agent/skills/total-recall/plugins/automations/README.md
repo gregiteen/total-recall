@@ -1,5 +1,7 @@
 # Automations
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 Inspect automation sources, triggers, observed outcomes and source coverage across the Total Recall mesh. Composable CLI remains the owner of reusable commands; a command definition is labelled as a manual definition until an explicit automation binding exists.
 
 ```
@@ -10,6 +12,8 @@ total-recall automations status --node <node>
 total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
 total-recall automations dream --all-brains --json
+total-recall automations place <plugin> --node <hostname|self> [--task "<command>"]
+total-recall automations place <plugin> --off [--task "<command>"]
 ```
 
 Inventory includes plugin schedules, durable tasks, research queue work, daemon maintenance/watchers, SSSS workflow/trigger declarations, reusable composed commands, and operating-system automation declarations. macOS reads user/system launchd definitions and the current user’s crontab. Linux reads installed and loaded system/user timer units and the current user’s crontab. Commands, environment variables, queued payloads and secret values are excluded from OS summaries.
@@ -18,7 +22,7 @@ Each source reports its own coverage. A missing integration, unreadable definiti
 
 A declared schedule does not prove a running scheduler. Last handled slot is not a successful run. Observed execution outcomes come from source-owned records/events; unavailable telemetry stays unknown. Individual daemon watcher registration is not reported by the current owner, so those records remain unknown even when the daemon itself is running.
 
-Selected-node tasks report `selected_node` and `placement_state`. A task without a canonical selection is `unplaced`. Peer metadata without selection evidence stays `unknown`. `last_run` includes the observed slot. `last_handled_outcome` reports the event for the exact stored handled slot. It stays unknown when no matching event exists.
+Selected-node tasks report `selected_node` and `placement_state`. A task without a canonical selection is `unplaced`. `automations place <plugin> --node <hostname|self>` chooses the node for all of a plugin's selected-node tasks, or one with `--task`; `--off` returns them to unplaced. It writes only `task_nodes` in that plugin's record, refuses an unknown plugin, task or mesh node, and never runs the plugin. Peer metadata without selection evidence stays `unknown`. `last_run` includes the observed slot. `last_handled_outcome` reports the event for the exact stored handled slot. It stays unknown when no matching event exists.
 
 Full peer reads use mesh's authenticated command transport with a fixed local inventory command. If that read is unavailable, the plugin requests mesh-authenticated plugin metadata and marks coverage partial. It never sends a mesh-sync token to the PAT-protected plugin-run route.
 

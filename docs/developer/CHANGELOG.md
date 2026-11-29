@@ -3,6 +3,7 @@
 - `edit <slug> --superseded-by <successor>` links a rule to the rule that replaces it and takes it out of force (deprecated unless `--status archived` is given; it cannot stay active). The successor must exist in the project or global vault; `--superseded-by none` clears the link. Before this, no command could set `superseded_by`, so a corrected rule could only be deprecated without naming its correction.
 - `rules prune --apply --json` and `rules prune --archive --json` now do the work. With `--json`, prune printed its report and stopped, so stale curation stayed in place, preflight kept failing on it, and candidates were never archived, with nothing to say so. The JSON report now gives `dropped` and `archived`, and a failed write exits non-zero.
 - The task capsule folds a rule away as a duplicate only when its text is the same as another rule's. It also folded rules whose embeddings were merely alike, so distinct rules (and a rule and its opposite) were listed under "Duplicates" and their text never reached the agent.
+- Bundles Automations 1.3.1: `automations place <plugin> (--node <hostname|self> | --off) [--task "<command>"]` chooses the mesh node that runs a plugin's selected-node tasks. Before it, a placement could only be written by hand into the plugin record.
 
 ## 3.52.1 — 2026-11-29
 

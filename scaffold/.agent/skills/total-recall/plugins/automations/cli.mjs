@@ -1,6 +1,7 @@
 import { meshAutomationInventory, filterInventory } from './inventory.mjs';
 import { cancelAutomation, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
+import { placeTasks } from './place.mjs';
 
 export const HELP = `Usage: total-recall automations <command> [options]
 
@@ -10,6 +11,9 @@ Commands:
   show <id>            Inspect one source-owned automation record
   cancel <id>          Cancel a pending local durable task through its owner
   dream --all-brains   Run dream, including decay, for every brain on this node
+  place <plugin> (--node <hostname|self> | --off) [--task "<command>"]
+                       Choose the mesh node that runs a plugin's selected-node tasks
+                       (all of them, or one with --task); --off leaves them unplaced
 
 Options:
   --local              Inspect this node only (also used by authenticated peers)
@@ -29,7 +33,24 @@ export function parseArgs(argv) {
   const args = argv[2] === 'automations' ? argv.slice(3) : [...argv];
   if (!args.length || args.includes('--help') || args.includes('-h')) return { help: true };
   const command = args.shift();
-  if (!['list', 'status', 'show', 'cancel', 'dream'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (!['list', 'status', 'show', 'cancel', 'dream', 'place'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (command === 'place') {
+    const plugin = args.shift();
+    if (!plugin || !/^[a-z0-9][a-z0-9-]*$/.test(plugin)) throw new Error('place requires a plugin id');
+    const result = { command, plugin, task: null, node: null, off: false };
+    while (args.length) {
+      const flag = args.shift();
+      if (flag === '--json') continue;
+      if (flag === '--off') { result.off = true; continue; }
+      if (flag !== '--node' && flag !== '--task') throw new Error(`Unknown option: ${flag}`);
+      const value = args.shift(); if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`);
+      const key = flag.slice(2);
+      if (result[key] !== null) throw new Error(`Duplicate option: ${flag}`);
+      result[key] = value;
+    }
+    if (result.off === !!result.node) throw new Error('place requires exactly one of --node <hostname|self> or --off');
+    return result;
+  }
   if (command === 'dream') {
     if (args.filter(arg => arg === '--all-brains').length !== 1 || args.some(arg => !['--all-brains', '--json'].includes(arg))) {
       throw new Error('dream requires --all-brains and accepts only --json');
@@ -109,6 +130,10 @@ export async function run(argv = [], dependencies = {}) {
   if (parsed.receipt && !process.stdin.isTTY) throw new Error('--receipt requires a local terminal');
   const root = dependencies.packageRoot || process.env.TR_PACKAGE_ROOT;
   if (!root) throw new Error('TR_PACKAGE_ROOT is required');
+  if (parsed.command === 'place') {
+    const result = await (dependencies.place || placeTasks)(root, parsed);
+    write(`${JSON.stringify(result)}\n`); return result;
+  }
   if (parsed.command === 'cancel') {
     const result = await (dependencies.cancel || cancelAutomation)(root, parsed.id);
     write(`${JSON.stringify(result)}\n`); return result;
