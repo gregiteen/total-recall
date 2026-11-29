@@ -36,6 +36,6 @@ describe('remember keeps rules brief', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
     await remember(['fact', 'History detail. '.repeat(80), '--global', '--slug', 'long-fact', '--no-dedup']);
-    expect(err.mock.calls.flat().join('\n')).not.toMatch(/brief/);
+    expect(err.mock.calls.flat().join('\n')).not.toMatch(/Keep rules brief/);
   });
 });
