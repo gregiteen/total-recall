@@ -26,6 +26,9 @@ export default async function init(args = []) {
     fs.mkdirSync(path.join(brainDir, relative), { recursive: true });
   }
   ensureRequiredPlugins(brainDir);
+  // The defaults were written straight from the bundle, outside the plugin store.
+  const { reconcileBundledDefaultRecords } = await import('../core/plugin-store.mjs');
+  await reconcileBundledDefaultRecords();
   const skillFile = path.join(brainDir, 'SKILL.md');
   if (!fs.existsSync(skillFile)) {
     // Resolve the template by PATH, not `new URL(..., import.meta.url)`. Under a

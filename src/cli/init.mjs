@@ -288,6 +288,9 @@ export default async function init(args) {
     for (const report of Object.values(installations)) {
       if (report.skill?.path) managedSkills.add(path.basename(report.skill.path));
     }
+    // The defaults were written straight from the bundle, outside the plugin store.
+    const { reconcileBundledDefaultRecords } = await import('../core/plugin-store.mjs');
+    await reconcileBundledDefaultRecords();
     const { installHarnessHooks } = await import('../core/harness-hooks.mjs');
     const hooks = await installHarnessHooks();
     if (!hooks.ok) process.exitCode = 1;

@@ -131,6 +131,14 @@ export default async function update(args = []) {
   }
   if (opts.defaults) {
     const report = ensureBrainDefaults({ brainDir, roots: opts.repos });
+    // The refresh writes plugin files without the plugin store; make the records true.
+    try {
+      const { reconcileBundledDefaultRecords } = await import('../core/plugin-store.mjs');
+      report.records = await reconcileBundledDefaultRecords();
+    } catch (error) {
+      report.results.push({ root: 'default plugin records', status: 'failed', error: error.message });
+      report.failed += 1;
+    }
     if (opts.json) console.log(JSON.stringify(report, null, 2));
     else {
       console.log(`\n  Default plugins: ${report.results.length - report.failed} brain(s) ready, ${report.failed} failed`);

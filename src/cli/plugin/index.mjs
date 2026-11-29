@@ -122,12 +122,17 @@ export async function run(argv = []) {
       console.log('Usage: total-recall plugin refresh [--global]');
       return;
     }
-    const { recompileAfterPluginMutation } = await import('../../core/plugin-store.mjs');
+    const { recompileAfterPluginMutation, reconcileBundledDefaultRecords } = await import('../../core/plugin-store.mjs');
+    // Defaults the bundled package wrote outside the store get true records first,
+    // so the inventories compiled next describe what is installed.
+    let records;
+    try { records = { ok: true, updated: await reconcileBundledDefaultRecords() }; }
+    catch (error) { records = { ok: false, error: error.message }; }
     const result = await recompileAfterPluginMutation(process.cwd(), rest.includes('--global'));
     const { setupInstalledPlugins } = await import('../../core/plugin-setup.mjs');
     const setup = result.ok ? await setupInstalledPlugins() : {ok:false,results:[]};
-    console.log(JSON.stringify({...result,setup,ok:result.ok && setup.ok}));
-    if (!result.ok || !setup.ok) process.exitCode = 1;
+    console.log(JSON.stringify({...result,records,setup,ok:result.ok && setup.ok && records.ok}));
+    if (!result.ok || !setup.ok || !records.ok) process.exitCode = 1;
     return;
   }
   if (['on', 'off', 'on-use'].includes(command)) {

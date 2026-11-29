@@ -29,7 +29,7 @@ import {
   packPublicPlugin,
   patchPluginRecord
 } from './plugin-distribution.mjs';
-import { ensurePluginRecord, installPluginDependencies, pruneReplacementArchives, replacementArchiveDir } from './plugin-store.mjs';
+import { ensurePluginRecord, installPluginDependencies, pruneReplacementArchives, replacementArchiveDir, reconcileBundledDefaultRecords, readPluginRecord as readStoreRecord } from './plugin-store.mjs';
 import { projectPluginsDir, globalPluginsDir, listBundledPlugins, discoverPlugins } from './plugin-loader.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
 
@@ -303,6 +303,75 @@ describe('plugin-store', () => {
     expect(fs.existsSync(path.join(archive, old, 'node_modules'))).toBe(false);
     expect(fs.existsSync(path.join(archive, beta, 'node_modules'))).toBe(true);
     expect(fs.existsSync(path.join(archive, 'not-an-archive'))).toBe(true);
+  });
+
+  // Replacing a linked install archives the link itself. The prune followed it
+  // and deleted the linked checkout's own node_modules (found 2026-11-02).
+  it("replacing a linked install never touches the linked checkout's files", async () => {
+    const checkout = path.join(tmp, 'checkout', 'linked');
+    fs.mkdirSync(checkout, { recursive: true });
+    writeFixturePlugin(checkout, { id: 'linked', name: 'Linked', version: '0.1.0', description: 'Fixture' }, { fs, path });
+    fs.mkdirSync(path.join(checkout, 'node_modules', 'dep'), { recursive: true });
+    fs.writeFileSync(path.join(checkout, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;');
+    await installPlugin(checkout, { projectRoot: projA, link: true });
+    const copy = path.join(tmp, 'copy', 'linked');
+    fs.mkdirSync(copy, { recursive: true });
+    writeFixturePlugin(copy, { id: 'linked', name: 'Linked', version: '0.2.0', description: 'Fixture' }, { fs, path });
+    const result = await installPlugin(copy, { projectRoot: projA, replace: true });
+    expect(fs.lstatSync(result.previousDirectory).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(checkout, 'node_modules', 'dep', 'index.js'), 'utf8')).toBe('module.exports = 1;');
+    expect(fs.existsSync(path.join(checkout, 'plugin.json'))).toBe(true);
+  });
+
+  it('prunes an archived link by removing the link, never what it points at', () => {
+    const archive = path.join(tmp, 'archive-links');
+    fs.mkdirSync(archive, { recursive: true });
+    const target = path.join(tmp, 'owner-checkout');
+    fs.mkdirSync(path.join(target, 'node_modules', 'dep'), { recursive: true });
+    fs.writeFileSync(path.join(target, 'node_modules', 'dep', 'big.bin'), 'z'.repeat(800));
+    const older = 'gamma-44444444-4444-4444-8444-444444444444';
+    const newer = 'gamma-55555555-5555-4555-8555-555555555555';
+    fs.symlinkSync(target, path.join(archive, older));
+    fs.symlinkSync(target, path.join(archive, newer));
+    const past = new Date(Date.now() - 5000);
+    fs.lutimesSync(path.join(archive, older), past, past);
+
+    const report = pruneReplacementArchives(archive, { id: 'gamma', prefer: newer });
+    expect(report).toMatchObject({ kept: [newer], removed: [older], stripped: [], bytesFreed: 0 });
+    expect(fs.lstatSync(path.join(archive, older), { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.readFileSync(path.join(target, 'node_modules', 'dep', 'big.bin'), 'utf8')).toHaveLength(800);
+  });
+
+  // The default refresh copies bundled files outside the store, so the record
+  // kept an older source and hash and `plugin info` called the plugin changed.
+  it('records a default the bundled package wrote as bundled', async () => {
+    const bundle = path.join(tmp, 'bundle');
+    const source = path.join(bundle, 'fixture-default');
+    fs.mkdirSync(source, { recursive: true });
+    writeFixturePlugin(source, { id: 'fixture-default', name: 'Fixture default', version: '1.0.0', description: 'Fixture' }, { fs, path });
+    await installPlugin(source, { projectRoot: projA });
+    const record = () => readStoreRecord(discoverPlugins(projA).find((plugin) => plugin.id === 'fixture-default'));
+    expect(record().source.kind).toBe('local');
+
+    expect(await reconcileBundledDefaultRecords({ sourceDir: bundle, ids: ['fixture-default'] })).toEqual(['fixture-default']);
+    expect(record()).toMatchObject({ source: { kind: 'bundled', ref: 'fixture-default' }, version: '1.0.0' });
+    expect(await reconcileBundledDefaultRecords({ sourceDir: bundle, ids: ['fixture-default'] })).toEqual([]);
+  });
+
+  it('never blesses a default whose tree differs from the bundle, or a link', async () => {
+    const bundle = path.join(tmp, 'bundle-2');
+    for (const id of ['fixture-edited', 'fixture-linked']) {
+      fs.mkdirSync(path.join(bundle, id), { recursive: true });
+      writeFixturePlugin(path.join(bundle, id), { id, name: id, version: '1.0.0', description: 'Fixture' }, { fs, path });
+    }
+    await installPlugin(path.join(bundle, 'fixture-edited'), { projectRoot: projA });
+    fs.writeFileSync(path.join(globalPluginsDir(), 'fixture-edited', 'local-change.txt'), 'edited here');
+    await installPlugin(path.join(bundle, 'fixture-linked'), { projectRoot: projA, link: true });
+
+    expect(await reconcileBundledDefaultRecords({ sourceDir: bundle, ids: ['fixture-edited', 'fixture-linked'] })).toEqual([]);
+    const find = (id) => readStoreRecord(discoverPlugins(projA).find((plugin) => plugin.id === id));
+    expect(find('fixture-edited').source.kind).toBe('local');
+    expect(find('fixture-linked').source.kind).toBe('link');
   });
 
   it('keeps the record of a bundled scaffold plugin out of the shipped package', async () => {

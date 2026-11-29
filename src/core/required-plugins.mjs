@@ -170,7 +170,7 @@ export function ensureRequiredPlugins(brainDir, { sourceDir = BUNDLED_PLUGIN_DIR
   for (const { id, hook } of hooks) {
     if (hook.inspectSource()?.ok !== true) throw new Error('Required bundled ' + id + ' payload is incomplete');
   }
-  installDefaultsInto(shared, sourceDir);
+  const refreshed = installDefaultsInto(shared, sourceDir);
   for (const target of new Set([shared, selected])) {
     for (const { id, hook } of loadInstalledRequiredInstallationHooks(target, shared)) {
       if (hook.ensureInstallation({ brainDir: target, sharedBrainDir: shared })?.ok !== true) {
@@ -178,24 +178,30 @@ export function ensureRequiredPlugins(brainDir, { sourceDir = BUNDLED_PLUGIN_DIR
       }
     }
   }
-  return inspectRequired(selected, { sharedBrainDir: shared });
+  // The files changed without the plugin store: callers that can write records
+  // pass this to reconcileBundledDefaultRecords so no record goes stale.
+  return { ...inspectRequired(selected, { sharedBrainDir: shared }), refreshed };
 }
 
-/** Seed or refresh the default plugins inside one brain. */
+/** Seed or refresh the default plugins inside one brain. Returns the ids whose files changed. */
 function installDefaultsInto(brainDir, sourceDir) {
+  const refreshed = [];
   for (const id of DEFAULT_PLUGIN_IDS) {
     const target = path.join(brainDir, 'plugins', id);
     const source = path.join(sourceDir, id);
     if (!fs.existsSync(target)) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.cpSync(source, target, { recursive: true, force: false, errorOnExist: true });
+      refreshed.push(id);
     } else if (isStaleInstall(target, source)) {
       // Keep installed dependencies when refreshing the bundled plugin files.
       for (const entry of fs.readdirSync(target)) if (entry !== 'node_modules') fs.rmSync(path.join(target, entry), { recursive: true, force: true });
       for (const entry of fs.readdirSync(source)) if (entry !== 'node_modules') fs.cpSync(path.join(source, entry), path.join(target, entry), { recursive: true });
+      refreshed.push(id);
     }
     preparePluginDependencies(target);
   }
+  return refreshed;
 }
 
 /** Validate and fail loudly; provisioning must not report a brain it cannot serve. */
@@ -268,6 +274,10 @@ export function auditProjectPluginCopies(projectRoot, { sharedDir = globalPlugin
 }
 
 /** Compare two plugin trees, ignoring installed dependencies and generated state. */
+export function samePluginTree(left, right) {
+  return sameTree(left, right);
+}
+
 function sameTree(left, right) {
   const ignore = new Set(['node_modules', '.git', 'test', 'vitest.config.mjs', 'package-lock.json']);
   // A shared install runs in place, so its tree also carries compiled surfaces

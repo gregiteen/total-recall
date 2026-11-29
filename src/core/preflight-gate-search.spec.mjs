@@ -1,0 +1,105 @@
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { decide, isBlockedGrep, searchEquivalent, shellCommands } from './preflight-gate.mjs';
+
+// The gate refused `grep`, `rg` and `ag`, but matched them after blanking every
+// quoted string, so a search written as a quoted program went straight
+// through. On 2026-11-29 an agent did exactly that right after `grep` was
+// refused: the first four cases below are the commands it ran.
+const tmp = (name) => path.join(os.tmpdir(), name);
+
+describe('shellCommands', () => {
+  it('reads each command with its literal words and heredoc body', () => {
+    expect(shellCommands(`cd /repo && awk '/x/{print}' f | head -3; echo "a b"`).map((c) => c.words)).toEqual([
+      ['cd', '/repo'], ['awk', '/x/{print}', 'f'], ['head', '-3'], ['echo', 'a b'],
+    ]);
+    const [command] = shellCommands("python3 - <<'EOF'\nprint(1)\nEOF\n");
+    expect(command).toEqual({ words: ['python3', '-'], heredoc: 'print(1)\n' });
+  });
+});
+
+describe('searchEquivalent: refused', () => {
+  it.each([
+    ["node -e \"const s=require('fs').readFileSync('src/x.mjs','utf8').split('\\n');s.forEach((l,i)=>{if(/function writeRecord/.test(l))console.log(i+1, l)})\""],
+    ["awk '/validator/{print FILENAME\":\"FNR\": \"$0}' scripts/record.mjs"],
+    ["sed -n '/^ℹ tests/,/^ℹ fail/p' baseline.log"],
+    ['total-recall git -C /repo log -S "ensureRequiredPlugins(" --name-only'],
+    ['ls src/core | sed -n \'/preflight/p\''],
+    ["git log -G'pattern' --oneline"],
+    ['git diff --pickaxe-regex -S"x"'],
+    ["perl -ne 'print if /needle/' file.txt"],
+    ["python3 -c \"import re,sys; [print(l) for l in open('f') if re.search('x', l)]\""],
+    ["python3 - <<'EOF'\nfor line in open('f'):\n    if 'needle' in line: print(line)\nEOF\n"],
+    ["sh -c 'awk \"/x/\" file'"],
+    ["bash -c \"grep -rn needle .\""],
+    ["find . -name '*.mjs' -exec sed -n '/needle/p' {} +"],
+    ["find src -type f | xargs awk '/needle/'"],
+    ['ack needle src'],
+    ['zgrep needle logs.gz'],
+    ['ugrep -r needle .'],
+    ["env LC_ALL=C awk '$0 ~ /x/' f"],
+    ["cat f | node -e \"process.stdin.on('data',d=>{for(const l of String(d).split('\\n'))if(l.includes('x'))console.log(l)})\""],
+    ["sed -n 's/^version: //p' SKILL.md"],
+  ])('%s', (command) => {
+    expect(searchEquivalent(command)).not.toBeNull();
+    expect(isBlockedGrep(command)).toBe(true);
+  });
+
+  it('reads a script written to a temporary directory before running it', () => {
+    const file = tmp('tr-search-fixture.mjs');
+    const readFile = (target) => (target === file
+      ? "import fs from 'node:fs'; for (const l of fs.readFileSync(process.argv[2],'utf8').split('\\n')) if (l.includes(process.argv[3])) console.log(l);"
+      : null);
+    expect(searchEquivalent(`node ${file} src/a.mjs needle`, { readFile })).toContain('temporary');
+  });
+});
+
+describe('searchEquivalent: allowed', () => {
+  it.each([
+    ["awk '{print $2}' file"],
+    ["awk -F, 'NR==5' data.csv"],
+    ['sed -n \'1,40p\' notes.md'],
+    ["sed 's/old/new/' file > out"],
+    ["sed -i '' 's/^- \\[ \\] NR-1:/- [x] NR-1:/' tracker.md"],
+    ['git log --oneline -12'],
+    ['git commit -S -m "signed"'],
+    ['git log --graph --stat'],
+    ['node --check src/cli/mesh.mjs'],
+    ['node scripts/check-audit.mjs docs/projects'],
+    ["node -e \"console.log(require('./package.json').version)\""],
+    ["cat package.json | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))\""],
+    ["python3 - \"$F\" <<'EOF'\nimport sys\np = sys.argv[1]\ns = open(p).read()\nassert 'anchor' in s\nopen(p, 'w').write(s.replace('a', 'b'))\nEOF\n"],
+    ["perl -pi -e 's/a/b/' file"],
+    ['tail -5 build.log'],
+    ['npm test'],
+    ["echo 'grep is only a word here'"],
+  ])('%s', (command) => {
+    expect(searchEquivalent(command)).toBeNull();
+  });
+
+  it('never inspects a script outside a temporary directory', () => {
+    const readFile = () => "for (const l of require('fs').readFileSync('x','utf8').split('\\n')) if (l.includes('y')) console.log(l)";
+    expect(searchEquivalent('node scripts/report.mjs', { readFile })).toBeNull();
+  });
+});
+
+describe('decide: search equivalents', () => {
+  const fresh = { check: () => ({ ok: true, problems: [] }) };
+
+  it('denies an equivalent and names what it does', () => {
+    const answer = decide({ tool: 'shell', command: "awk '/needle/' src/a.mjs", cwd: '/repo' }, fresh);
+    expect(answer).toMatchObject({ decision: 'deny', rule: 'grep' });
+    expect(answer.reason).toContain('searches text the way `grep` does');
+    expect(answer.reason).toContain('`awk` matches a pattern');
+  });
+
+  it('keeps the original message for grep itself', () => {
+    const answer = decide({ tool: 'shell', command: 'grep -rn needle .', cwd: '/repo' }, fresh);
+    expect(answer.reason).toContain('`grep`/`rg`/`ag` is blocked');
+  });
+
+  it('allows ordinary work', () => {
+    expect(decide({ tool: 'shell', command: "sed -i '' 's/a/b/' f", cwd: '/repo' }, fresh).decision).toBe('allow');
+  });
+});

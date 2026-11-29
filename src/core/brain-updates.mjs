@@ -266,6 +266,16 @@ export async function updateAllBrains(opts = {}) {
     const required = inspectRequiredPlugins(brain);
     if (required.status !== 'ready') errors.push({ root, status: 'failed', error: required.errors.join('; ') });
   }
+  // ensureRequiredPlugins writes default plugin files without the plugin store,
+  // so their records are made true here (a tree that differs from the bundle is left alone).
+  if (!dryRun && opts.ensureDefaults === true) {
+    try {
+      const reconcile = opts.reconcileRecords || (await import('./plugin-store.mjs')).reconcileBundledDefaultRecords;
+      await reconcile();
+    } catch (error) {
+      errors.push({ root: 'default plugin records', status: 'failed', error: error.message });
+    }
+  }
   const requested = [...(opts.roots || []), ...rootsFromEnv(),
     ...resolveRegistryFiles(opts).flatMap(file => readRegistryEntries(file).map(row => row.path)).filter(Boolean)];
   for (const root of new Set(requested.map(root => path.resolve(root)))) {

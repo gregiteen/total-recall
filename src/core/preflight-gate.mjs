@@ -151,11 +151,271 @@ export function ackDirectory(command, cwd) {
   return target ? path.resolve(cwd || process.cwd(), target.replace(/^(["'])([\s\S]*)\1$/, '$2')) : cwd;
 }
 
-export function isBlockedGrep(command) {
+export function isBlockedGrep(command, options = {}) {
   const text = runnableText(command);
   if (/(^|[\s;&|(])(grep|egrep|fgrep|rg|ripgrep|ag)(\s|$)/.test(text)) return true;
   if (/(^|[\s;&|(])git\s+grep(\s|$)/.test(text)) return true;
-  return false;
+  return searchEquivalent(command, options) !== null;
+}
+
+/**
+ * The commands a shell line would run, each as its words' literal values plus
+ * any heredoc body it reads. A reader rather than a regex: the programs that
+ * search (an awk script, a `node -e` body) sit inside the quotes that the
+ * matchers above blank on purpose. Approximate where the shell is subtle
+ * (redirections split on `&`); it only has to find commands, not run them.
+ * @returns {{ words: string[], heredoc: string }[]}
+ */
+export function shellCommands(command) {
+  const text = String(command || '');
+  const commands = [];
+  let current = { words: [], heredoc: '' };
+  let word = null;
+  const pending = [];
+  const endWord = () => { if (word !== null) { current.words.push(word); word = null; } };
+  const endCommand = () => {
+    endWord();
+    if (current.words.length) commands.push(current);
+    current = { words: [], heredoc: '' };
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) { word = (word ?? '') + text[i + 1]; i += 1; continue; }
+    if (ch === "'") {
+      const end = text.indexOf("'", i + 1);
+      const stop = end === -1 ? text.length : end;
+      word = (word ?? '') + text.slice(i + 1, stop);
+      i = stop;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let value = '';
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\' && j + 1 < text.length) { value += text[j + 1]; j += 2; } else { value += text[j]; j += 1; }
+      }
+      word = (word ?? '') + value;
+      i = j;
+      continue;
+    }
+    if (ch === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+      const heredoc = /^<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/.exec(text.slice(i));
+      if (heredoc) { endWord(); pending.push(heredoc[2]); i += heredoc[0].length - 1; continue; }
+    }
+    if (ch === '\n') {
+      endWord();
+      let at = i + 1;
+      for (const delimiter of pending.splice(0)) {
+        const body = [];
+        while (at < text.length) {
+          const next = text.indexOf('\n', at);
+          const line = text.slice(at, next === -1 ? text.length : next);
+          at = next === -1 ? text.length : next + 1;
+          if (line.trim() === delimiter) break;
+          body.push(line);
+        }
+        current.heredoc += `${body.join('\n')}\n`;
+      }
+      i = at - 1;
+      endCommand();
+      continue;
+    }
+    if (ch === '$' && text[i + 1] === '(') { endCommand(); i += 1; continue; }
+    if (';&|()`'.includes(ch)) { endCommand(); continue; }
+    if (/\s/.test(ch)) { endWord(); continue; }
+    word = (word ?? '') + ch;
+  }
+  endCommand();
+  return commands;
+}
+
+const SEARCH_TOOLS = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'zegrep', 'zfgrep', 'bzgrep', 'xzgrep', 'lzgrep', 'zstdgrep',
+  'pcregrep', 'pcre2grep', 'rg', 'ripgrep', 'ag', 'ack', 'ack-grep', 'ugrep', 'ug', 'pt', 'sift', 'findstr', 'select-string', 'git-grep']);
+const WRAPPERS = new Set(['sudo', 'doas', 'env', 'time', 'nice', 'ionice', 'nohup', 'command', 'builtin', 'exec', 'stdbuf', 'caffeinate', 'timeout', 'gtimeout', 'npx']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk', 'busybox-awk']);
+const INLINE_FLAGS = {
+  node: ['-e', '--eval', '-p', '--print'], nodejs: ['-e', '--eval', '-p', '--print'], bun: ['-e', '--eval', '-p', '--print'],
+  deno: ['eval'], python: ['-c'], python2: ['-c'], python3: ['-c'], pypy: ['-c'], pypy3: ['-c'],
+  ruby: ['-e'], php: ['-r'], osascript: ['-e'], lua: ['-e'], tclsh: [],
+};
+// What makes an inline script a search: it reads files or input, matches text
+// in what it read, and writes nothing (a script that writes is editing).
+const READS = /readFileSync|readFile\(|createReadStream|readdirSync|readdir\(|opendirSync|globSync|\bglob\(|process\.stdin|\bopen\(|\.read_text\(|\.read_bytes\(|\.readlines?\(|\.read\(\)|os\.walk|os\.scandir|os\.listdir|\.r?glob\(|sys\.stdin|fileinput|File\.(read|foreach|readlines)|IO\.(read|readlines|foreach)|Dir\[|Dir\.glob|ARGF|\$stdin|STDIN|file_get_contents|\bfopen\(|scandir\(/;
+const MATCHES = /\.test\(|\.match(All)?\(|\.search\(|\.includes\(|\.indexOf\(|\.startsWith\(|\.endsWith\(|\bre\.(search|match|fullmatch|findall|finditer|compile)\b|=~|\.scan\(|\bpreg_match|\bstrpos\(|\bstr_contains\(|\.find\(|\.contains\(|\bin\s+[A-Za-z_]\w*\s*[:)]|\bif\b[^\n]*\bin\b/;
+const WRITES = /writeFileSync|writeFile\(|appendFileSync|createWriteStream|\.write\(|write_text\(|write_bytes\(|open\([^)]*['"][wax]\+?['"]|File\.write|IO\.write|file_put_contents|\bfwrite\(|\brmSync\(|unlinkSync|renameSync|copyFileSync|cpSync\(|mkdirSync\(|os\.(remove|rename|replace)|shutil\./;
+const TEMP_DIRS = () => [...new Set([os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders', process.env.TMPDIR].filter(Boolean).map((dir) => path.resolve(dir)))];
+
+const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time']);
+
+function unwrap(words) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (KEYWORDS.has(word) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { i += 1; continue; }
+    const name = path.basename(word);
+    if (!WRAPPERS.has(name)) break;
+    i += 1;
+    while (i < words.length && words[i].startsWith('-')) i += 1;
+    if (name === 'timeout' || name === 'gtimeout') i += 1;
+  }
+  return words.slice(i);
+}
+
+function looksLikeSearchScript(code) {
+  return READS.test(code) && MATCHES.test(code) && !WRITES.test(code);
+}
+
+function gitSearch(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) i += ['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(args[i]) ? 2 : 1;
+  const sub = args[i];
+  if (sub === 'grep') return '`git grep` searches text';
+  if (['log', 'show', 'diff', 'rev-list', 'whatchanged', 'format-patch'].includes(sub)
+    && args.slice(i + 1).some((arg) => /^-[SG]/.test(arg) || /^--(pickaxe-regex|grep)(=|$)/.test(arg))) {
+    return `\`git ${sub} -S/-G\` searches the history's text`;
+  }
+  return null;
+}
+
+function awkSearch(words) {
+  const args = words.slice(1);
+  let program = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '-f' || arg.startsWith('--file')) return null;
+    if (arg === '-F' || arg === '-v') { i += 1; continue; }
+    if (arg.startsWith('-')) continue;
+    program = arg;
+    break;
+  }
+  if (program === null) return null;
+  return /(^|[\s(!&|,;{])\/[^/\n]+\//.test(program) || /!?~/.test(program) || /\b(match|index)\s*\(/.test(program)
+    ? `\`${path.basename(words[0])}\` matches a pattern` : null;
+}
+
+function sedSearch(words) {
+  const args = words.slice(1);
+  let quiet = false;
+  const scripts = [];
+  let explicit = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    // Editing a file in place is a change, not a search.
+    if (/^-[A-Za-z]*i/.test(arg) || arg.startsWith('--in-place')) return null;
+    if (arg === '-n' || arg === '--quiet' || arg === '--silent' || /^-[A-Za-z]*n/.test(arg)) quiet = true;
+    if (arg === '-e' || arg === '--expression') { scripts.push(args[i + 1] || ''); explicit = true; i += 1; continue; }
+    if (arg.startsWith('--expression=')) { scripts.push(arg.slice(13)); explicit = true; continue; }
+    if (arg.startsWith('-')) continue;
+    if (!explicit && !scripts.length) scripts.push(arg);
+  }
+  const script = scripts.join('\n');
+  const addressed = /(^|[;\n{,])\s*\\?\/[^/\n]*\/[IM]*\s*(,\s*(\\?\/[^/\n]*\/[IM]*|\$|\d+)\s*)?!?\s*[pdqQ]/.test(script);
+  const printsMatches = quiet && /s(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gIi0-9]*p/.test(script);
+  return addressed || printsMatches ? '`sed` selects lines by pattern' : null;
+}
+
+function perlSearch(words, heredoc) {
+  const flags = words.slice(1).filter((arg) => /^-[A-Za-z]/.test(arg)).join('');
+  if (/i/.test(flags.replace(/-I\S*/g, ''))) return null;
+  const code = [...words.slice(1).filter((arg, index, all) => /^-[A-Za-z]*e$/.test(all[index - 1] || '')), heredoc].join('\n');
+  const regex = /m?\/[^/\n]+\/|=~|\bgrep\s*[({]|\bindex\s*\(/.test(code);
+  if (!regex) return null;
+  if (/[np]/.test(flags) || READS.test(code) || /<\w*>|<\$\w+>/.test(code)) return '`perl` matches a pattern';
+  return null;
+}
+
+function scriptSearch(name, words, heredoc, readFile) {
+  const flags = INLINE_FLAGS[name] || [];
+  const args = words.slice(1);
+  const inline = [];
+  let file = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const flag = flags.find((f) => arg === f || arg.startsWith(`${f}=`));
+    if (flag) { inline.push(arg === flag ? (args[i + 1] || '') : arg.slice(flag.length + 1)); i += 1; continue; }
+    if (arg === '-' || arg.startsWith('-')) continue;
+    file = file || arg;
+  }
+  const code = [...inline, heredoc].join('\n');
+  if (code.trim() && looksLikeSearchScript(code)) return `an inline \`${name}\` script reads and matches text`;
+  if (!inline.length && file && readFile) {
+    const full = path.resolve(file);
+    if (TEMP_DIRS().some((dir) => full === dir || full.startsWith(`${dir}${path.sep}`))) {
+      const source = readFile(full);
+      if (source && looksLikeSearchScript(source)) return `a temporary \`${name}\` script reads and matches text`;
+    }
+  }
+  return null;
+}
+
+function classify(words, heredoc, ctx, depth) {
+  words = unwrap(words);
+  if (!words.length || depth > 4) return null;
+  const name = path.basename(words[0]).toLowerCase();
+  if (SEARCH_TOOLS.has(name)) return `\`${name}\` searches text`;
+  if (name === 'git') return gitSearch(words.slice(1));
+  if (name === 'total-recall' && words[1] === 'git') return gitSearch(words.slice(2));
+  if (SHELLS.has(name) || name === 'eval') {
+    const at = name === 'eval' ? 1 : words.indexOf('-c') + 1;
+    if (at > 0 && words[at] !== undefined) return searchEquivalentAt(words.slice(at).join(' '), ctx, depth + 1);
+    if (heredoc) return searchEquivalentAt(heredoc, ctx, depth + 1);
+    const file = words.slice(1).find((word) => !word.startsWith('-'));
+    const full = file ? path.resolve(file) : null;
+    if (full && ctx.readFile && TEMP_DIRS().some((dir) => full.startsWith(`${dir}${path.sep}`))) {
+      const source = ctx.readFile(full);
+      if (source) return searchEquivalentAt(source, ctx, depth + 1);
+    }
+    return null;
+  }
+  if (name === 'xargs' || name === 'parallel') {
+    const at = words.findIndex((word, index) => index > 0 && !word.startsWith('-') && classify([word], '', ctx, depth + 1) !== null
+      || index > 0 && [...SEARCH_TOOLS, ...AWKS, 'sed', 'perl', 'git', ...Object.keys(INLINE_FLAGS)].includes(path.basename(word)));
+    return at > 0 ? classify(words.slice(at), '', ctx, depth + 1) : null;
+  }
+  if (name === 'find') {
+    for (let i = 1; i < words.length; i += 1) {
+      if (!['-exec', '-execdir', '-ok', '-okdir'].includes(words[i])) continue;
+      const end = words.findIndex((word, index) => index > i && (word === ';' || word === '+'));
+      const found = classify(words.slice(i + 1, end === -1 ? undefined : end), '', ctx, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (AWKS.has(name)) return awkSearch(words);
+  if (name === 'sed' || name === 'gsed') return sedSearch(words);
+  if (name === 'perl') return perlSearch(words, heredoc);
+  if (Object.hasOwn(INLINE_FLAGS, name) || /^python3(\.\d+)?$/.test(name)) return scriptSearch(name.replace(/^python3\.\d+$/, 'python3'), words, heredoc, ctx.readFile);
+  return null;
+}
+
+function searchEquivalentAt(command, ctx, depth) {
+  for (const { words, heredoc } of shellCommands(command)) {
+    const found = classify(words, heredoc, ctx, depth);
+    if (found) return found;
+  }
+  return null;
+}
+
+function readSmallFile(file) {
+  try {
+    const stat = fs.statSync(file);
+    return stat.isFile() && stat.size <= 512 * 1024 ? fs.readFileSync(file, 'utf8') : null;
+  } catch { return null; }
+}
+
+/**
+ * Why this command searches text the way `grep` does, or null. The gate refuses
+ * `grep` itself; without this, the same search ran through `node -e`, `awk`,
+ * `sed -n '/re/p'`, `perl -ne`, `git log -S` or a script written to a temporary
+ * directory, which an agent did on 2026-11-29 right after `grep` was refused.
+ * Repository scripts are not inspected, and a script that writes files is an
+ * edit, not a search.
+ * @param {string} command
+ * @param {{ readFile?: (file: string) => string|null }} [options]
+ */
+export function searchEquivalent(command, options = {}) {
+  return searchEquivalentAt(command, { readFile: options.readFile || readSmallFile }, 0);
 }
 
 /** A repository-wide search used to answer a question, as the DSH `tr-first.sh` rule defined it. */
@@ -319,8 +579,12 @@ export function decide(call, deps) {
     if (tool !== 'agent' && deps.promptPending && deps.promptPending()) {
       return deny('receipt:prompt', `TR-PREFLIGHT gate: the user sent a new instruction after this session's acknowledgement, which was for earlier work (directory: ${call.cwd || 'unknown'}). Acknowledge for the new task before any tool call. ${nextStep(call)}`);
     }
-    if (tool === 'shell' && isBlockedGrep(call.command)) {
-      return deny('grep', 'TR-PREFLIGHT gate: `grep`/`rg`/`ag` is blocked. Use Total Recall OpenWiki (`total-recall openwiki` / `openwiki/`) or `total-recall recall "<topic>" --local` instead.',
+    if (tool === 'shell' && isBlockedGrep(call.command, deps.readFile ? { readFile: deps.readFile } : {})) {
+      const equivalent = searchEquivalent(call.command, deps.readFile ? { readFile: deps.readFile } : {});
+      const literal = !equivalent || /^`(grep|egrep|fgrep|rg|ripgrep|ag|git grep)` /.test(equivalent);
+      return deny('grep', literal
+        ? 'TR-PREFLIGHT gate: `grep`/`rg`/`ag` is blocked. Use Total Recall OpenWiki (`total-recall openwiki` / `openwiki/`) or `total-recall recall "<topic>" --local` instead.'
+        : `TR-PREFLIGHT gate: this command searches text the way \`grep\` does (${equivalent}), and is blocked like \`grep\`. Read the file itself, or use Total Recall OpenWiki (\`total-recall openwiki context "<question>"\`) or \`total-recall recall "<topic>" --local\`.`,
         'total-recall openwiki hubs --json');
     }
     if ((tool === 'search' || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {

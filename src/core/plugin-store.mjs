@@ -168,6 +168,41 @@ export async function syncAllPluginRecords(projectRoot = process.cwd()) {
   }
 }
 
+/**
+ * Make the records of default plugins the bundled package wrote true again.
+ *
+ * `ensureRequiredPlugins` seeds and refreshes the defaults straight from the
+ * bundled copies, outside this store, so their records kept an earlier source
+ * and hash and `plugin info` called them changed. A default whose tree equals
+ * the bundled source is that bundled release, and is recorded so. A tree that
+ * differs from the bundle, or a link, is left alone: a hand-edited plugin is
+ * never blessed.
+ *
+ * @param {{ pluginsDir?: string, sourceDir?: string, ids?: string[] }} [options]
+ * @returns {Promise<string[]>} the ids whose records were rewritten
+ */
+export async function reconcileBundledDefaultRecords({ pluginsDir = globalPluginsDir(), sourceDir, ids } = {}) {
+  const { BUNDLED_PLUGIN_DIR, samePluginTree } = await import('./required-plugins.mjs');
+  const bundleDir = sourceDir || BUNDLED_PLUGIN_DIR;
+  const vaultRoot = vaultForPluginsDir(pluginsDir);
+  const updated = [];
+  for (const id of ids || DEFAULT_PLUGIN_IDS) {
+    const dir = path.join(pluginsDir, id);
+    const source = path.join(bundleDir, id);
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !fs.existsSync(path.join(source, 'plugin.json'))) continue;
+    if (!samePluginTree(dir, source)) continue;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')); } catch { continue; }
+    const sha256 = hashPluginDir(dir).sha256;
+    const previous = findVfsDocumentByPath(recordPath(id), vaultRoot);
+    if (previous?.source?.kind === 'bundled' && previous?.sha256 === sha256 && previous?.version === manifest.version) continue;
+    await writeRecord({ id, manifest, scope: 'global', pluginsDir, source: { kind: 'bundled', ref: id }, sha256, shared: previous?.shared || false });
+    updated.push(id);
+  }
+  return updated;
+}
+
 export async function patchPluginRecord(plugin, patches) {
   await ensurePluginRecord(plugin);
   return patchVfsDocument(recordPath(plugin.id), { ...patches, timestamp: new Date().toISOString() }, {
@@ -492,8 +527,11 @@ export function pruneReplacementArchives(archiveDir, { id, keep = 1, apply = tru
   for (const name of fs.readdirSync(archiveDir)) {
     const m = REPLACEMENT_NAME.exec(name);
     const full = path.join(archiveDir, name);
-    if (!m || (id && m[1] !== id) || !fs.statSync(full).isDirectory()) continue;
-    (byId.get(m[1]) || byId.set(m[1], []).get(m[1])).push({ name, full, mtime: fs.statSync(full).mtimeMs });
+    // lstat: replacing a linked install archives the link itself. Following it
+    // reached the linked checkout, whose own node_modules the strip below deleted.
+    const stat = m ? fs.lstatSync(full) : null;
+    if (!m || (id && m[1] !== id) || !(stat.isDirectory() || stat.isSymbolicLink())) continue;
+    (byId.get(m[1]) || byId.set(m[1], []).get(m[1])).push({ name, full, mtime: stat.mtimeMs, link: stat.isSymbolicLink() });
   }
   const kept = [], removed = [], stripped = [];
   let bytesFreed = 0;
@@ -501,12 +539,17 @@ export function pruneReplacementArchives(archiveDir, { id, keep = 1, apply = tru
     copies.sort((a, b) => (b.name === prefer) - (a.name === prefer) || b.mtime - a.mtime);
     copies.forEach((copy, index) => {
       if (index >= keep) {
-        bytesFreed += directoryBytes(copy.full);
-        if (apply) fs.rmSync(copy.full, { recursive: true, force: true });
+        // A link holds nothing of its own: removing it leaves its target alone.
+        if (!copy.link) bytesFreed += directoryBytes(copy.full);
+        if (apply) {
+          if (copy.link) fs.unlinkSync(copy.full);
+          else fs.rmSync(copy.full, { recursive: true, force: true });
+        }
         removed.push(copy.name);
         return;
       }
       kept.push(copy.name);
+      if (copy.link) return;
       const modules = path.join(copy.full, 'node_modules');
       if (fs.existsSync(modules)) {
         bytesFreed += directoryBytes(modules);
