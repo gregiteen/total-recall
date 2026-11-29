@@ -1,4 +1,4 @@
-## Unreleased
+## 3.52.2 — 2026-11-29
 
 - `edit <slug> --superseded-by <successor>` links a rule to the rule that replaces it and takes it out of force (deprecated unless `--status archived` is given; it cannot stay active). The successor must exist in the project or global vault; `--superseded-by none` clears the link. Before this, no command could set `superseded_by`, so a corrected rule could only be deprecated without naming its correction.
 - `rules prune --apply --json` and `rules prune --archive --json` now do the work. With `--json`, prune printed its report and stopped, so stale curation stayed in place, preflight kept failing on it, and candidates were never archived, with nothing to say so. The JSON report now gives `dropped` and `archived`, and a failed write exits non-zero.
