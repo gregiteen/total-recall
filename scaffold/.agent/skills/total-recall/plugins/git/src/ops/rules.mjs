@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { collectAudit, collectIdentity, isPassthrough } from '../../cli.mjs';
 import { checkSecrets } from './secret-firewall.mjs';
-import { failure, gitText, helpOnly, invocation, outgoingCommits, output, prospectiveCommit, repoId, stateStore } from './_support.mjs';
+import { failure, gitText, helpOnly, invocation, outgoingPush, output, prospectiveCommit, repoId, stateStore } from './_support.mjs';
+
+const isWorkflow = file => file === '.github/workflows' || file.startsWith('.github/workflows/');
 
 export const machineEmail = address => {
   const domain = address.split('@')[1]?.toLowerCase();
@@ -46,6 +48,9 @@ export async function checkRules(args, ctx) {
   let prospective;
   try {
     const paths = new Set();
+    // GitHub reads workflows only from the commit a ref points to, so a push is checked on
+    // its tips; history may carry an upstream's workflows that a later merge deleted.
+    const workflowPaths = new Set();
     const checkIdentity = text => {
       const emails = [...text.matchAll(/<([^<>\s]+)>/g)].map(m => m[1]);
       if (!emails.length || emails.some(machineEmail)) throw new Error('Refusing a machine-derived identity');
@@ -63,14 +68,27 @@ export async function checkRules(args, ctx) {
         const reuse = reuseAt >= 0 ? call.args[reuseAt + 1] : call.args.find(a => /^--(reuse|reedit)-message=/.test(a))?.split('=').slice(1).join('=');
         if (reuse || call.args.includes('--amend')) checkIdentity(gitText(call.ctx, ['show', '-s', '--format=%an <%ae>', reuse || 'HEAD']));
       }
-      for (const file of gitText(call.ctx, ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z', '--']).split('\0').filter(Boolean)) paths.add(file);
+      for (const file of gitText(call.ctx, ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z', '--']).split('\0').filter(Boolean)) {
+        paths.add(file);
+        workflowPaths.add(file);
+      }
     } else {
-      for (const commit of outgoingCommits(call.ctx, call.args)) {
+      const { commits, tips } = outgoingPush(call.ctx, call.args);
+      const tipSet = new Set(tips || commits);
+      for (const commit of commits) {
         checkIdentity(gitText(call.ctx, ['show', '-s', '--format=%an <%ae>%n%cn <%ce>', commit]));
-        for (const file of gitText(call.ctx, ['ls-tree', '-r', '--name-only', '-z', commit]).split('\0').filter(Boolean)) paths.add(file);
+        for (const file of gitText(call.ctx, ['ls-tree', '-r', '--name-only', '-z', commit]).split('\0').filter(Boolean)) {
+          paths.add(file);
+          if (tipSet.has(commit)) workflowPaths.add(file);
+        }
+      }
+      // A tip the remote already has sends no commits but still moves a ref.
+      for (const tip of tipSet) {
+        if (commits.includes(tip)) continue;
+        for (const file of gitText(call.ctx, ['ls-tree', '-r', '--name-only', '-z', tip]).split('\0').filter(Boolean)) workflowPaths.add(file);
       }
     }
-    if ([...paths].some(file => file === '.github/workflows' || file.startsWith('.github/workflows/'))) return { refuse: 'Workflow files are prohibited (.github/workflows)' };
+    if ([...workflowPaths].some(isWorkflow)) return { refuse: 'Workflow files are prohibited (.github/workflows)' };
     if ([...paths].some(file => file.startsWith('docs/projects/')) && await visibility(call.ctx) === 'PUBLIC') {
       return { refuse: 'Internal project records cannot enter a public repository (docs/projects)' };
     }

@@ -40,36 +40,97 @@ export function publishedPatchText(patch) {
   return String(patch).split('\n').filter((line) => !(line.startsWith('-') && !line.startsWith('---'))).join('\n');
 }
 
+/**
+ * Blob ids that a `--raw -z` diff adds or changes. A submodule entry (mode 160000) names a commit
+ * in another repository, so this one has no content to scan: reading it as a blob failed every
+ * push of a history that once added a submodule (2026-11-29).
+ */
+export function changedBlobs(rawZ) {
+  return changedEntries(rawZ).map((entry) => entry.blob);
+}
+
+/** `{ blob, path }` for each added or changed blob in a `--raw -z` diff (the path is the new one for a rename or copy). */
+export function changedEntries(rawZ) {
+  const parts = String(rawZ).split('\0');
+  const entries = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const m = parts[i].match(/^:\d+ (\d+) [a-f0-9]+ ([a-f0-9]+) ([ACMRTDUX])\d*/);
+    if (!m) continue;
+    const paths = /[RC]/.test(m[3]) ? 2 : 1;
+    const path = parts[i + paths] || '';
+    i += paths;
+    if ('ACMRT'.includes(m[3]) && m[1] !== '160000' && !/^0+$/.test(m[2])) entries.push({ blob: m[2], path });
+  }
+  return entries;
+}
+
+// Locating a match costs extra scans only after one is found; this bounds them for a huge commit.
+const MAX_LOCATE_SCANS = 400;
+
+/**
+ * Where the matched values are: each file scanned alone, then its lines halved until each match
+ * is pinned to a line. Only key names come back from auth, so the value never enters this process.
+ */
+function locateMatches(ctx, items) {
+  let budget = MAX_LOCATE_SCANS;
+  const scan = (text) => { budget -= 1; return budget >= 0 ? scanText(ctx, text) : []; };
+  const places = [];
+  const located = new Set();
+  // Files first; a commit's patch text is reported only for keys no file accounts for (its message).
+  const ordered = [...items.filter((item) => !item.patch), ...items.filter((item) => item.patch)];
+  for (const { label, text, patch } of ordered) {
+    if (budget <= 0) break;
+    const keys = scan(text).filter((key) => !patch || !located.has(key));
+    if (!keys.length) continue;
+    for (const key of keys) located.add(key);
+    const lines = String(text).split('\n');
+    const found = [];
+    const halve = (lo, hi) => {
+      if (budget <= 0 || found.length >= 10) return;
+      if (hi - lo === 1) { found.push(lo + 1); return; }
+      const mid = Math.floor((lo + hi) / 2);
+      for (const [a, b] of [[lo, mid], [mid, hi]]) if (scan(lines.slice(a, b).join('\n')).length) halve(a, b);
+    };
+    halve(0, lines.length);
+    places.push(`${[...keys].sort().join(', ')} in ${label}${found.length ? `:${found.join(',')}` : ''}`);
+  }
+  return places;
+}
+
 export function checkSecrets(args, ctx) {
   const call = invocation(args, ctx);
   if (!['commit', 'push'].includes(call.command) || helpOnly(args)) return;
   let prospective;
   try {
     if (call.command === 'commit') { prospective = prospectiveCommit(call.ctx, call.args); call.ctx = prospective.ctx; }
-    // Collect what would be published, then scan it in one auth call.
+    // Collect what would be published, then scan it in one auth call. Each blob keeps its path so a
+    // match can be located; the patch text (headers, message) is labelled by what it is.
     const chunks = [];
-    const add = value => chunks.push(Buffer.isBuffer(value) ? value.toString('utf8') : value);
+    const items = [];
+    const add = (value, label = null, patch = false) => {
+      const text = Buffer.isBuffer(value) ? value.toString('utf8') : value;
+      chunks.push(text);
+      if (label) items.push({ label, text, patch });
+    };
     if (call.command === 'commit') {
       add(publishedPatchText(gitText(call.ctx, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--binary', '--'])));
-      const paths = gitText(call.ctx, ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z', '--']).split('\0').filter(Boolean);
-      for (const file of paths) {
-        const row = call.ctx.git(['show', `:${file}`], { encoding: null });
+      for (const { blob, path } of changedEntries(gitText(call.ctx, ['diff', '--cached', '--raw', '--no-abbrev', '--diff-filter=ACMRT', '-z', '--']))) {
+        const row = call.ctx.git(['cat-file', 'blob', blob], { encoding: null });
         if (row.error || row.status !== 0) throw new Error('Cannot scan a staged object');
-        add(row.stdout);
+        add(row.stdout, path);
       }
     } else {
       const scanned = new Set();
       for (const commit of outgoingCommits(call.ctx, call.args)) {
-        add(publishedPatchText(gitText(call.ctx, ['show', '--format=fuller', '--root', '--no-ext-diff', '--no-textconv', '--binary', commit, '--'])));
+        const short = commit.slice(0, 8);
+        add(publishedPatchText(gitText(call.ctx, ['show', '--format=fuller', '--root', '--no-ext-diff', '--no-textconv', '--binary', commit, '--'])), `commit ${short}`, true);
         // Raw blobs of the files this commit changed: a binary patch does not contain the original bytes.
-        const changed = gitText(call.ctx, ['diff-tree', '-r', '-z', '--root', '--no-commit-id', commit]).split('\0').filter(Boolean);
-        for (const entry of changed) {
-          const m = entry.match(/^:\d+ \d+ [a-f0-9]+ ([a-f0-9]+) [ACMRT]/);
-          if (!m || /^0+$/.test(m[1]) || scanned.has(m[1])) continue;
-          scanned.add(m[1]);
-          const row = call.ctx.git(['cat-file', 'blob', m[1]], { encoding: null });
+        for (const { blob, path } of changedEntries(gitText(call.ctx, ['diff-tree', '-r', '-z', '--root', '--no-commit-id', commit]))) {
+          if (scanned.has(blob)) continue;
+          scanned.add(blob);
+          const row = call.ctx.git(['cat-file', 'blob', blob], { encoding: null });
           if (row.error || row.status !== 0) throw new Error('Cannot scan an outgoing object');
-          add(row.stdout);
+          add(row.stdout, `${path}@${short}`);
         }
       }
     }
@@ -82,7 +143,11 @@ export function checkSecrets(args, ctx) {
       batch.push(chunk); size += chunk.length + 1;
     }
     flush();
-    if (matches.size) return { refuse: `Auth secret match: ${[...matches].sort().join(', ')}` };
+    if (matches.size) {
+      // Say where, so the value can be redacted without searching for it (2026-11-29).
+      const places = locateMatches(call.ctx, items);
+      return { refuse: `Auth secret match: ${places.length ? places.join('; ') : [...matches].sort().join(', ')}` };
+    }
   } catch (error) {
     // Our own messages only: git failures and scanFailure never carry file or secret content.
     return { refuse: `Secret firewall could not complete: ${error.message}. Check auth store and repository access.` };

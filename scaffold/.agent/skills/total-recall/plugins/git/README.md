@@ -15,6 +15,26 @@ total-recall git commit --help      # one plugin operation's help (-h is git's u
 
 The native Home opens with an audit and registered worktrees. It reads diff statistics on request and confirms the exact destination or target before a worktree change. Its [design](DESIGN.md) and SSSS blocks under `ui/chunks/` ship with the plugin.
 
+## Quick start
+
+Run these commands with the installed Total Recall CLI. Review worktree and staged changes before a commit.
+
+### First workflow
+
+```sh
+total-recall git diff --cached --json
+```
+
+Check `cached: true` and `diffStat` for the local staged diff. An empty `diffStat` means no staged changes were reported.
+
+[Local CLI screenshot](docs/projects/in-progress/GIT_PLUGIN_QUICKSTART/quickstart.png) · [Project tracker](docs/projects/in-progress/GIT_PLUGIN_QUICKSTART/GIT_PLUGIN_QUICKSTART_PROJECT_TRACKER.md)
+
+### Practical workflow
+
+Run `total-recall git audit --json` in the repository you intend to review, then `total-recall git diff --cached --json --patch` if you need staged patch text. Review the returned branch and worktree state and patch locally before authorizing a commit or push.
+
+The diff requires a local Git checkout and Git executable. Patch output can contain source or sensitive content. Commit, push, undo, and worktree changes have distinct effects and were outside this walkthrough.
+
 ## Install
 
 ```bash

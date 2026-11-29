@@ -128,8 +128,14 @@ export function prospectiveCommit(ctx, args) {
  * Local branches the push does not send are never counted.
  */
 export function outgoingCommits(ctx, args = []) {
+  return outgoingPush(ctx, args).commits;
+}
+
+// The commits a push sends, and the tips its refs will point to. `tips` is null when the
+// push could not be resolved (fallback); callers must then treat every commit as a tip.
+export function outgoingPush(ctx, args = []) {
   const dry = ctx.git(['push', '--dry-run', '--porcelain', ...args.filter(a => a !== '--porcelain' && a !== '--dry-run')]);
-  if (dry.error || ![0, 1].includes(dry.status)) return allUnpushedCommits(ctx, args);
+  if (dry.error || ![0, 1].includes(dry.status)) return { commits: allUnpushedCommits(ctx, args), tips: null };
   const tips = [];
   let remote = null;
   for (const line of String(dry.stdout || '').split('\n')) {
@@ -139,11 +145,12 @@ export function outgoingCommits(ctx, args = []) {
     const resolved = ctx.git(['rev-parse', '--verify', '--end-of-options', `${m[2]}^{commit}`]);
     if (resolved.status === 0) tips.push(resolved.stdout.trim());
   }
-  if (!tips.length) return [];
+  if (!tips.length) return { commits: [], tips: [] };
   const advertised = remote ? ctx.git(['ls-remote', '--', remote]) : { status: 1, stdout: '' };
   const excluded = [...new Set(String(advertised.stdout || '').split('\n').map(line => line.split(/\s+/)[0]).filter(oid => /^[a-f0-9]{40,64}$/.test(oid)))]
     .filter(oid => ctx.git(['cat-file', '-e', `${oid}^{commit}`]).status === 0);
-  return gitText(ctx, ['rev-list', ...new Set(tips), ...(excluded.length ? ['--not', ...excluded] : []), '--']).trim().split('\n').filter(Boolean);
+  const commits = gitText(ctx, ['rev-list', ...new Set(tips), ...(excluded.length ? ['--not', ...excluded] : []), '--']).trim().split('\n').filter(Boolean);
+  return { commits, tips: [...new Set(tips)] };
 }
 
 /** Every unpushed local commit: the conservative superset used when git cannot say what a push sends. */
