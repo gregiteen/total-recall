@@ -21,4 +21,7 @@ export const setMeshNodeAccess = owner.setMeshNodeAccess;
 export const ensureMeshNodeEntities = owner.ensureMeshNodeEntities;
 export const patchOwnMeshNode = owner.patchOwnMeshNode;
 export const execMeshCommand = owner.execMeshCommand;
+// Mesh 0.3.6 and later: work that outlives one exec runs as a job; older owners have none.
+export const startMeshJob = owner.startMeshJob;
+export const readMeshJob = owner.readMeshJob;
 export const resolveMeshControlUrl = owner.resolveMeshControlUrl;

@@ -262,8 +262,13 @@ function unwrap(words) {
   return words.slice(i);
 }
 
+// A search selects lines or items by a pattern. Slicing or parsing one value out
+// of structured output also calls indexOf or includes, and is not a search
+// (3.52.4 refused `JSON.parse(t.slice(t.indexOf('{')))`).
+const SELECTS = /\.split\(\s*(?:(['"`])\\r?\\n\1|\/\\r?\\n\/|os\.EOL)|\.forEach\(|\.filter\(|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+of\b|\bfor\s+\w+\s+in\b|readline|createInterface|\.lines\(|readlines|splitlines|each_line|\.each\b|\bgrep\s*[({]/;
+
 function looksLikeSearchScript(code) {
-  return READS.test(code) && MATCHES.test(code) && !WRITES.test(code);
+  return READS.test(code) && MATCHES.test(code) && SELECTS.test(code) && !WRITES.test(code);
 }
 
 function gitSearch(args) {

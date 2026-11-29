@@ -5,7 +5,8 @@ const version = '9.9.9';
 const versions = { 'total-recall-brain': version };
 const self = { ip: '100.64.0.10', hostname: 'build-box', os: 'macOS', online: true, self: true, access: { ssh_user: 'admin' } };
 const linux = (over = {}) => ({ ip: '100.64.0.11', hostname: 'server', os: 'linux', online: true, access: { ssh_user: 'admin' }, ...over });
-const run = (nodes, exec = vi.fn()) => updateMeshBrainPackages({ version, versions, listNodes: () => nodes, exec, now: () => 1000 });
+const job = () => vi.fn().mockResolvedValue({ job: '20261129190000-0a1b2c3d', log: '~/.local/state/total-recall/mesh-jobs/20261129190000-0a1b2c3d.log' });
+const run = (nodes, exec = vi.fn(), startJob = job()) => updateMeshBrainPackages({ version, versions, listNodes: () => nodes, exec, startJob, now: () => 1000 });
 
 describe('updateMeshBrainPackages', () => {
   it('does not count a stored record that is not on the mesh as a failure', async () => {
@@ -67,15 +68,13 @@ describe('updateMeshBrainPackages', () => {
     { checkedAt: 0, local_failed: 0, versions: { 'total-recall-brain': '1.0.0' } },
     { checkedAt: 900, local_failed: 2, versions },
   ])('reuses a capable installed CLI when its maintenance report needs work: %j', async (last) => {
-    const exec = vi.fn()
-      .mockResolvedValueOnce({ success: true, stdout: JSON.stringify({ capabilities: { automaticLocalUpdate: true }, last }) })
-      .mockResolvedValueOnce({ success: true });
-    const report = await run([self, linux()], exec);
-    const command = exec.mock.calls[1][1];
-    expect(command).toContain('nohup total-recall update --automatic --local-only --json');
-    expect(command).not.toContain('npm exec');
-    expect(command).toContain('</dev/null >/tmp/total-recall-automatic-update.log 2>&1 &');
-    expect(report.results[0].status).toBe('dispatched');
+    const exec = vi.fn().mockResolvedValueOnce({ success: true, stdout: JSON.stringify({ capabilities: { automaticLocalUpdate: true }, last }) });
+    const startJob = job();
+    const report = await run([self, linux()], exec, startJob);
+    // A mesh job: no hand-made `nohup … &`, which mesh exec refuses.
+    expect(startJob).toHaveBeenCalledWith('100.64.0.11', 'cd "$HOME" && total-recall update --automatic --local-only --json');
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(report.results[0]).toMatchObject({ status: 'dispatched', job: '20261129190000-0a1b2c3d' });
     expect(report.failed).toBe(1);
     if (last?.local_failed) expect(report.results[0].error).toContain('2 local maintenance failure(s)');
   });
@@ -88,9 +87,10 @@ describe('updateMeshBrainPackages', () => {
     { success: true, stdout: JSON.stringify({ last: null }) },
     { success: true, stdout: JSON.stringify({ capabilities: { automaticLocalUpdate: 'true' } }) },
   ])('retains the pinned bootstrap when a successful capability probe is unavailable: %j', async (observed) => {
-    const exec = vi.fn().mockResolvedValueOnce(observed).mockResolvedValueOnce({ success: true });
-    const report = await run([self, linux()], exec);
-    expect(exec.mock.calls[1][1]).toContain(`nohup npm exec --yes --package=total-recall-brain@${version} -- total-recall update --automatic --local-only --json`);
+    const exec = vi.fn().mockResolvedValueOnce(observed);
+    const startJob = job();
+    const report = await run([self, linux()], exec, startJob);
+    expect(startJob).toHaveBeenCalledWith('100.64.0.11', `cd "$HOME" && npm exec --yes --package=total-recall-brain@${version} -- total-recall update --automatic --local-only --json`);
     expect(report.results[0].status).toBe('dispatched');
     expect(report.failed).toBe(1);
   });
@@ -115,10 +115,9 @@ describe('updateMeshBrainPackages', () => {
 
   it.each([true, false])('reports a failed maintenance dispatch for either command path (capable %s)', async (capable) => {
     const exec = vi.fn()
-      .mockResolvedValueOnce({ success: true, stdout: JSON.stringify({ capabilities: { automaticLocalUpdate: capable }, last: null }) })
-      .mockResolvedValueOnce({ success: false, stderr: 'transport refused' });
-    const report = await run([self, linux()], exec);
-    expect(report.results[0]).toMatchObject({ status: 'failed', error: 'transport refused' });
+      .mockResolvedValueOnce({ success: true, stdout: JSON.stringify({ capabilities: { automaticLocalUpdate: capable }, last: null }) });
+    const report = await run([self, linux()], exec, vi.fn().mockRejectedValue(new Error('The job could not be started on "100.64.0.11": transport refused')));
+    expect(report.results[0]).toMatchObject({ status: 'failed', error: 'The job could not be started on "100.64.0.11": transport refused' });
     expect(report.failed).toBe(1);
   });
 

@@ -4,12 +4,15 @@ const NO_RUNTIME_OS=new Set(['ios','android','tvos']);
 // Rows that are not machines this release can reach. They stay in the report and never count as failed.
 const NOT_APPLICABLE=new Set(['not-enrolled','unsupported']);
 
-export async function updateMeshBrainPackages({version,versions,listNodes,exec,now=Date.now}={}) {
+export async function updateMeshBrainPackages({version,versions,listNodes,exec,startJob,now=Date.now}={}) {
   if(!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version || ''))throw new Error('A verified published TR version is required');
-  if(!listNodes || !exec){
+  if(!listNodes || !exec || !startJob){
     const mesh=await import('./mesh.mjs');
     listNodes ||= ()=>mesh.listEnrichedMeshNodes();
     exec ||= mesh.execMeshCommand;
+    // Maintenance outlives one exec, so it runs as a mesh job. A mesh plugin without jobs
+    // refuses here rather than falling back to a hand-made `nohup … &`, which exec refuses too.
+    startJob ||= mesh.startMeshJob || (async()=>{throw new Error('The installed mesh plugin cannot start jobs; it needs mesh 0.3.6 or later');});
   }
   const results=[];
   const nodes=await listNodes();
@@ -39,11 +42,10 @@ export async function updateMeshBrainPackages({version,versions,listNodes,exec,n
       const maintenance=observed.success && status?.capabilities?.automaticLocalUpdate===true
         ? 'total-recall update --automatic --local-only --json'
         : `npm exec --yes --package=total-recall-brain@${version} -- total-recall update --automatic --local-only --json`;
-      const command=`cd "$HOME" && nohup ${maintenance} </dev/null >/tmp/total-recall-automatic-update.log 2>&1 &`;
-      const launched=await exec(node.ip,command,{timeoutMs:20000});
-      row.status=launched.success?'dispatched':'failed';
-      row.error=!launched.success?launched.stderr || 'Mesh maintenance dispatch failed'
-        :localFailed?`Peer reports ${localFailed} local maintenance failure(s); re-dispatched`
+      // A mesh job, not `nohup … &`: it outlives this session and records its own log and exit status.
+      const job=await startJob(node.ip,`cd "$HOME" && ${maintenance}`);
+      row.status='dispatched';row.job=job.job;row.log=job.log;
+      row.error=localFailed?`Peer reports ${localFailed} local maintenance failure(s); re-dispatched`
         :'Awaiting independently verified remote report';
     }catch(error){row.status='failed';row.error=error.message;}
   }

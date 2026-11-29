@@ -31,17 +31,18 @@ describe('automatic global and mesh package updates',()=>{
  });
  it('reports unreachable and unconfigured peers and checks both package versions',async()=>{
   const nodes=[{self:true,ip:'self'},{ip:'phone',online:true},{hostname:'no-address',online:true,access:{ssh_user:'alice'}},{ip:'offline',online:false,access:{ssh_user:'alice'}},{ip:'old',online:true,access:{ssh_user:'alice'}},{ip:'current',online:true,access:{ssh_user:'alice'}}];
-  const exec=vi.fn(async(node,command)=>{
-   if(command.includes('nohup'))return {success:true};
-   return {success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions:node==='old'?{...versions,'@gregiteen/ssss-cli':'0.10.0'}:versions}})};
-  });
-  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,now:()=>2000});
+  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions:node==='old'?{...versions,'@gregiteen/ssss-cli':'0.10.0'}:versions}})}));
+  const startJob=vi.fn(async()=>({job:'20261129190000-0a1b2c3d',log:'job.log'}));
+  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,startJob,now:()=>2000});
   expect(report.failed).toBe(4);
   expect(report.results.map(row=>[row.node,row.status])).toEqual([['phone','failed'],['no-address','failed'],['offline','failed'],['old','dispatched'],['current','verified']]);
   expect(report.results[0].error).toContain('no configured update transport');
   expect(report.results[1].error).toContain('no configured update transport');
   expect(report.results[2].error).toContain('offline');
-  expect(exec.mock.calls.find(([node,cmd])=>node==='old' && cmd.includes('nohup'))[1]).toContain('--local-only');
+  expect(startJob).toHaveBeenCalledTimes(1);
+  expect(startJob.mock.calls[0][0]).toBe('old');
+  expect(startJob.mock.calls[0][1]).toContain('--local-only');
+  expect(startJob.mock.calls[0][1]).not.toContain('nohup');
   expect(exec.mock.calls.some(([node])=>['phone','no-address','self','offline'].includes(node))).toBe(false);
  });
  it('judges a peer by its own maintenance, not by its view of other peers',async()=>{
@@ -53,8 +54,9 @@ describe('automatic global and mesh package updates',()=>{
    legacy:{failed:1,mesh:{failed:1},checkedAt:1000,versions},
    broken:{failed:5,local_failed:3,mesh:{failed:2},checkedAt:1000,versions},
   };
-  const exec=vi.fn(async(node,command)=>command.includes('nohup')?{success:true}:{success:true,stdout:JSON.stringify({last:reports[node]})});
-  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,now:()=>2000});
+  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:reports[node]})}));
+  const startJob=vi.fn(async()=>({job:'20261129190000-0a1b2c3d',log:'job.log'}));
+  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,startJob,now:()=>2000});
   expect(report.results.map(row=>row.status)).toEqual(['verified','verified','dispatched']);
   expect(report.results[2].error).toContain('3 local maintenance failure');
   expect(report.failed).toBe(1);

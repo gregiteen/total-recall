@@ -71,6 +71,9 @@ describe('searchEquivalent: allowed', () => {
     ["cat package.json | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))\""],
     ["python3 - \"$F\" <<'EOF'\nimport sys\np = sys.argv[1]\ns = open(p).read()\nassert 'anchor' in s\nopen(p, 'w').write(s.replace('a', 'b'))\nEOF\n"],
     ["perl -pi -e 's/a/b/' file"],
+    // One value out of structured output is not a search (refused by 3.52.4).
+    ["total-recall mesh job box 1-a --json | node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const t=JSON.parse(s).log_tail;console.log(JSON.parse(t.slice(t.indexOf('{'))).failed)})\""],
+    ["node -e \"const p=require('./package.json');console.log(p.name.startsWith('@')?p.name.split('/')[1]:p.name)\""],
     ['tail -5 build.log'],
     ['npm test'],
     ["echo 'grep is only a word here'"],
