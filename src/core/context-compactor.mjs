@@ -1,9 +1,7 @@
 /** Budgeted task capsules: rank rules, keep verbatim text, and account for every rule left out. */
 
 import { estimateTokens } from './context-policy.mjs';
-import { cosineSimilarity } from './embeddings.mjs';
 
-const DUPLICATE_SIMILARITY = 0.92;
 const REFERENCE_SHARE = 0.4;
 const TOP_FULL_SHARE = 0.3;
 const SUMMARY_MAX_CHARS = 200;
@@ -35,16 +33,31 @@ function rank(items) {
     a.slug.localeCompare(b.slug));
 }
 
-function findDuplicates(ranked) {
+const normalizeRuleText = text => String(text ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * The one test for "these two rules say the same thing": identical text once case and
+ * whitespace are normalized, with no stated difference in modality. Embedding similarity is
+ * never enough: opposite rules score as high as paraphrases, so the capsule folds nothing else.
+ */
+export function isDuplicateRule(a, b) {
+  const left = normalizeRuleText(a.body), right = normalizeRuleText(b.body);
+  if (!left || left !== right) return false;
+  return !a.modality || !b.modality || a.modality === b.modality;
+}
+
+/**
+ * Map each duplicate to the earlier item it repeats. `items` must already be in keep order:
+ * the first of every duplicate group is the one that stays. An `absolute` rule is never
+ * treated as a duplicate.
+ */
+export function findDuplicates(ranked) {
   const duplicateOf = new Map();
-  const normalize = text => String(text).toLowerCase().replace(/\s+/g, ' ').trim();
   ranked.forEach((item, i) => {
     if (item.priority === 'absolute') return;
     for (const earlier of ranked.slice(0, i)) {
       if (duplicateOf.has(earlier.slug)) continue;
-      const same = normalize(item.body) === normalize(earlier.body) ||
-        (item.vector && earlier.vector && cosineSimilarity(item.vector, earlier.vector) >= DUPLICATE_SIMILARITY);
-      if (same) { duplicateOf.set(item.slug, earlier.slug); return; }
+      if (isDuplicateRule(item, earlier)) { duplicateOf.set(item.slug, earlier.slug); return; }
     }
   });
   return duplicateOf;
