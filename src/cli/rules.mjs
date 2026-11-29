@@ -302,26 +302,46 @@ async function prune(args) {
   const expired = active.filter(n => n.expires_at && Date.parse(n.expires_at) <= now);
   const superseded = active.filter(n => n.superseded_by);
   const candidates = [...new Set([...expired, ...superseded, ...dup])].filter(n => n._layer !== 'global');
-  if (flags.json) {
-    console.log(JSON.stringify({
-      stale: state.stale,
-      orphan: state.orphan,
-      candidates: candidates.map(n => ({ slug: n.slug, category: n.category })),
-      counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: dup.length },
-    }, null, 1));
-    return;
+  const report = {
+    stale: state.stale,
+    orphan: state.orphan,
+    candidates: candidates.map(n => ({ slug: n.slug, category: n.category })),
+    counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: dup.length },
+    dropped: 0,
+    archived: [],
+  };
+  if (!flags.json) {
+    console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
+    console.log(`Archive candidates (project rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.length})`);
+    for (const n of candidates) console.log(`  ${n.slug}`);
+    if (!flags.apply && !flags.archive) { console.log('Dry run. --apply drops stale/orphan policy entries; --archive archives the candidates.'); return; }
   }
-  console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
-  console.log(`Archive candidates (project rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.length})`);
-  for (const n of candidates) console.log(`  ${n.slug}`);
-  if (!flags.apply && !flags.archive) { console.log('Dry run. --apply drops stale/orphan policy entries; --archive archives the candidates.'); return; }
-  if (flags.apply && (state.stale.length || state.orphan.length) && state.node) {
-    const drop = new Set([...state.stale, ...state.orphan]);
-    const rules = Object.fromEntries(Object.entries(state.policy.rules).filter(([id]) => !drop.has(id)));
-    await edit([state.node.slug, JSON.stringify({ rules }), '--project']);
-    console.log(`Dropped ${drop.size} stale/orphan policy entries.`);
+  // JSON mode performs the same writes; the edit command's own progress lines go to stderr so stdout stays one JSON report.
+  const log = console.log;
+  const write = async (editArgs, failure) => {
+    const prior = process.exitCode;
+    process.exitCode = undefined;
+    await edit(editArgs);
+    if (process.exitCode) throw new Error(failure);
+    process.exitCode = prior;
+  };
+  if (flags.json) console.log = (...line) => console.error(...line);
+  try {
+    if (flags.apply && (state.stale.length || state.orphan.length) && state.node) {
+      const drop = new Set([...state.stale, ...state.orphan]);
+      const rules = Object.fromEntries(Object.entries(state.policy.rules).filter(([id]) => !drop.has(id)));
+      await write([state.node.slug, JSON.stringify({ rules }), '--project'], 'Could not write the policy node; nothing was dropped.');
+      report.dropped = drop.size;
+      if (!flags.json) log(`Dropped ${drop.size} stale/orphan policy entries.`);
+    }
+    if (flags.archive) for (const n of candidates) {
+      await write([n.slug, '--status', 'archived', '--project'], `Could not archive ${n.slug}.`);
+      report.archived.push(n.slug);
+    }
+  } finally {
+    console.log = log;
   }
-  if (flags.archive) for (const n of candidates) await edit([n.slug, '--status', 'archived', '--project']);
+  if (flags.json) console.log(JSON.stringify(report, null, 1));
 }
 
 export default async function rules(args = []) {

@@ -210,4 +210,12 @@ describe('rules CLI', () => {
     expect(report.counts.duplicate).toBe(1);
     expect(writes).toEqual([]);
   });
+
+  it('prune --archive --json archives the candidates and reports them as one JSON document', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await rules(['prune', '--archive', '--json']);
+    expect(writes).toContainEqual(['edit', ['dup-rule', '--status', 'archived', '--project']]);
+    const report = JSON.parse(log.mock.calls.flat().join('\n'));
+    expect(report.archived).toContain('dup-rule');
+  });
 });
