@@ -9,6 +9,8 @@ export const CLI_COMMANDS = {
   deploy:   'deploy.mjs',
   doctor:   'doctor.mjs',
   backup:   'backup.mjs',
+  prune:    'prune.mjs',
+  flag:     'flag.mjs',
   dream:    'dream.mjs',
   lessons:  'lessons.mjs',
   lint:     'lint.mjs',

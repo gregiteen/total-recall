@@ -27,6 +27,8 @@ Classification for the portable-memory product focus. Commands remain available 
 | `brain` | Inspect or register project brains and relocate the global skills tree |
 | `status` | Health / brain connection summary |
 | `doctor` | Environment diagnostics |
+| `flag` | Queue a fix for a problem found mid-task (`--fix`) |
+| `prune` | Run the brain cache policies now (`--dry-run`, `--all-brains`) |
 | `help` | Offline help topics |
 
 ## Optional

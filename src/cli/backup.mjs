@@ -138,10 +138,40 @@ function excludeFromParentRepo(skillDir) {
   } catch { /* best effort: never fail a backup over the parent's exclude file */ }
 }
 
-function defaultOutput(encrypt) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const suffix = encrypt ? '.tar.gz.gpg' : '.tar.gz';
-  return path.join(os.homedir(), `total-recall-backup-${stamp}${suffix}`);
+/** The configured backup folder (`total-recall config set backup_dir <path> --global`), or null. */
+export async function configuredBackupDir(env = process.env) {
+  if (env.TR_BACKUP_DIR) return path.resolve(env.TR_BACKUP_DIR);
+  try {
+    const { readConfigValue } = await import('./config.mjs');
+    const value = readConfigValue('backup_dir', 'global');
+    return typeof value === 'string' && value.trim() ? path.resolve(value.replace(/^~(?=$|\/)/, os.homedir())) : null;
+  } catch { return null; }
+}
+
+/** The device of a path, or of its nearest existing parent for a file not yet written. */
+function deviceOf(target) {
+  let dir = path.resolve(target);
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  return fs.statSync(dir).dev;
+}
+
+/**
+ * Where a tarball goes. With a backup folder configured, backups never land on the drive that
+ * holds the home folder: a backup on the disk it protects fails with that disk, and filled it
+ * (two 1.1 GB brain backups on a Mac mini with 4 GB free, 2026-11-29). Without one configured,
+ * the home folder stays the default, so a machine with a single disk still backs up.
+ */
+export function resolveBackupOutput({ output, encrypt, backupDir, home = os.homedir(), now = new Date(), deviceFn = deviceOf }) {
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const target = output ? path.resolve(output)
+    : path.join(backupDir || home, `total-recall-backup-${stamp}${encrypt ? '.tar.gz.gpg' : '.tar.gz'}`);
+  if (backupDir) {
+    if (!fs.existsSync(backupDir)) throw new Error(`The backup folder ${backupDir} is not available (is its drive connected?). Nothing was written.`);
+    if (deviceFn(target) === deviceFn(home)) {
+      throw new Error(`Backups go to ${backupDir}, not the drive that holds ${home}. Choose a destination there, or change backup_dir.`);
+    }
+  }
+  return target;
 }
 
 function shellDoubleQuote(value) {
@@ -155,7 +185,9 @@ function printHelp() {
   Usage: total-recall backup [options]
 
   Options:
-    --output, -o <path>    Destination archive path (tarball mode)
+    --output, -o <path>    Destination archive path (tarball mode). Default: backup_dir, else home.
+                           With backup_dir set (config set backup_dir <path> --global, or
+                           TR_BACKUP_DIR), a destination on the home folder's drive is refused.
     --no-encrypt           Write a plain .tar.gz archive (default: gpg-encrypted)
     --push-git <remote>    Commit brain to a git remote (persistent, diff-based)
                            e.g. git@github.com:you/total-recall-brain.git
@@ -575,7 +607,9 @@ export default async function backup(args) {
   }
 
   // Tarball mode: back up the meta-skill folder
-  const output = opts.output || defaultOutput(opts.encrypt);
+  let output;
+  try { output = resolveBackupOutput({ output: opts.output, encrypt: opts.encrypt, backupDir: await configuredBackupDir() }); }
+  catch (error) { console.error(`  ❌ ${error.message}`); process.exit(1); }
   fs.mkdirSync(path.dirname(output), { recursive: true });
 
   const parentDir = path.dirname(SKILL_DIR);

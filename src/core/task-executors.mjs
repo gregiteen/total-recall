@@ -7,6 +7,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
@@ -580,8 +582,39 @@ async function runLessonReview(task, ctx) {
   return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations`, executor: 'lesson-review' };
 }
 
+/** The brief a lesson-dispatched fix runs on (LESSON-FIX-01 and LESSON-FIX-03). */
+export function lessonFixPrompt({ problem, evidence, fix }) {
+  return [
+    'A lesson review found a problem a session in this repository hit or noticed and left unresolved. Fix it.',
+    `Problem: ${problem}`,
+    `Evidence from the session: "${evidence}"`,
+    ...(fix ? [`Suggested fix: ${fix}`] : []),
+    'Before changing anything, read this repository\'s active project documents (docs/projects/in-progress/: AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN, PROJECT_TRACKER), record the problem there, and append your work to the tracker\'s action log.',
+    'Fix it at the source, with a test that fails before the fix. When the repository\'s gate passes, commit, push and publish through this repository\'s own push and release protocol. Never leave the work on an unmerged branch.',
+    'If the problem is already fixed or is not real, change nothing and say so with the evidence.',
+  ].join('\n');
+}
+
+/** Hand an unresolved problem to Metaharness. Its own admission checks and circuit breakers decide whether it runs. */
+export async function runLessonFix(task, ctx, { spawn = spawnSync } = {}) {
+  const { problem, evidence, cwd } = task.payload || {};
+  if (!problem || !evidence || !cwd || !path.isAbsolute(cwd)) return { success: false, error: 'Lesson fix requires a problem, evidence and an absolute working folder', executor: 'lesson-fix' };
+  if (!fs.existsSync(cwd)) return { success: false, error: `Lesson fix folder is gone: ${cwd}`, executor: 'lesson-fix' };
+  const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
+  const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
+  const run = spawn(process.execPath, [bin, 'meta-harness', 'route', lessonFixPrompt(task.payload), '--execute', '--json', '--cwd', cwd],
+    { cwd, encoding: 'utf8', timeout: 120000, env: process.env });
+  let reply = null;
+  try { reply = JSON.parse(String(run.stdout || '').trim().split('\n').pop()); } catch { /* not JSON */ }
+  if (run.status !== 0 || !reply) {
+    return { success: false, error: `Metaharness did not accept the fix: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'lesson-fix' };
+  }
+  return { success: true, output: `Lesson fix dispatched${reply.job ? ` as job ${reply.job}` : ''}`, job: reply.job || reply.jobId || null, executor: 'lesson-fix' };
+}
+
 const EXECUTORS = {
   'lesson-review': { id: 'lesson-review', run: runLessonReview },
+  'lesson-fix': { id: 'lesson-fix', run: runLessonFix },
   'skill-manager': { id: 'skill-manager', run: runSkillGap },
   dream: { id: 'dream', run: runDream },
   custom: { id: 'custom', run: runCustom },
@@ -597,6 +630,7 @@ export function resolveExecutor(task) {
 
   if (t.category === 'skill-engineering') return EXECUTORS['skill-manager'];
   if (t.category === 'lesson-review' || t.category === 'self-evaluation') return EXECUTORS['lesson-review'];
+  if (t.category === 'lesson-fix') return EXECUTORS['lesson-fix'];
 
   // An explicit unsupported executor must never fall through to kind/category.
   if (t.executor) return typeof t.executor === 'string' && Object.hasOwn(EXECUTORS, t.executor) ? EXECUTORS[t.executor] : null;

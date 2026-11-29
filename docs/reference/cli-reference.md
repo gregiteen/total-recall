@@ -13,6 +13,28 @@ Comprehensive reference manual for all `npx total-recall` commands, parameters, 
 
 ## 🛠️ CLI Command Catalog
 
+### `flag`
+
+Hand a problem you found mid-task to the lesson reviewer's fix queue instead of derailing the task.
+
+```bash
+total-recall flag "<problem>" [--fix "<how>"] [--json]
+```
+
+- Queues a `lesson-fix` task for the current repository. The daemon dispatches it with `meta-harness route --execute`; the fix reads the project docs, logs to the tracker and commits, pushes and publishes through the repository's protocol.
+- Lesson reviews queue the same fixes for problems a session left unresolved; a problem already queued is not queued again.
+
+### `prune`
+
+Run the brain cache policies now. The daemon runs the same policies at most every six hours; `system-monitor cleanup` calls this on its hourly run.
+
+```bash
+total-recall prune [--dry-run] [--json] [--global | --all-brains]
+```
+
+- Removes only policy caches: logs over their limit, old snapshots, session logs whose entries are in the vault, and lesson review windows no review still needs.
+- `--dry-run` reports what would be freed; `--all-brains` covers the global brain and every registered project brain that exists.
+
 ### `init`
 Configure and provision the initial local virtual file system schemas.
 - **What it does**: Prompts for model preferences, issues authorized Bearer PAT tokens, builds setup configs, and copies master control skills into place.

@@ -81,6 +81,29 @@ function check(args) {
   console.log(`  task: ${result.receipt.task || '(unspecified)'}`);
 }
 
+/**
+ * The CLI verbs that match the task, from the same semantic index as `total-recall help "<query>"`.
+ * Every ack prints them, so the existing command is in front of the agent before it decides one is
+ * missing and builds it (2026-11-29: an agent began adding a prune command while
+ * `system-monitor cleanup` already existed). Bounded so a slow embedding provider cannot stall the ack.
+ */
+export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query } = {}) {
+  if (!task || !task.trim()) return [];
+  try {
+    const search = query || (await import('../core/cli-semantic-index.mjs')).queryCliSemanticIndex;
+    let timer;
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve([]), timeoutMs); });
+    const matches = await Promise.race([search(task, { limit, minScore: 0.25 }), timeout]).finally(() => clearTimeout(timer));
+    return (Array.isArray(matches) ? matches : []).map(m => ({ verb: m.verb, description: m.description, usage: m.usage }));
+  } catch { return []; }
+}
+
+function printTaskCommands(commands) {
+  if (!commands.length) return;
+  console.log('  Commands for this task (CLI index; use these before building or hand-rolling anything):');
+  for (const c of commands) console.log(`    ${c.verb} — ${String(c.description || '').split('\n')[0].slice(0, 160)}`);
+}
+
 async function ack(args) {
   const root = findRoot();
   const task = flag(args, '--task') || '';
@@ -89,8 +112,9 @@ async function ack(args) {
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
   const ok = result.ok && dependencies?.ok !== false;
+  const commands = result.ok ? await taskCommands(task) : [];
   if (args.includes('--json')) {
-    console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies }));
+    console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
     return;
   }
@@ -107,6 +131,7 @@ async function ack(args) {
     const age = result.unchanged.ageMs < 60000 ? 'less than a minute ago' : `${Math.round(result.unchanged.ageMs / 60000)} minutes ago`;
     console.log(`✔ tr-preflight recorded: rules and skills are unchanged since this session received the capsule ${age}, so there is nothing new to read. If your task is new, or you no longer have the capsule, run: total-recall context "<task>" --action ${actions}`);
     for (const note of result.notes || []) console.log(`  note: ${note}`);
+    printTaskCommands(commands);
     return;
   }
   if (!task) console.log('note: no --task given; receipt records an unspecified task');
@@ -116,6 +141,7 @@ async function ack(args) {
   console.log(`  receipt: ${result.file}`);
   const router = readGateDeclarations().router;
   if (router) console.log(`  next: ${router.use}`);
+  printTaskCommands(commands);
   console.log('Your context capsule follows. Read all of it before any other tool call.');
   console.log(result.capsule);
 }

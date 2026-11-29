@@ -1,3 +1,11 @@
+## Unreleased
+
+- Lesson reviews fix what a session left unresolved. The review now lists `unresolved` problems with an exact quote as evidence; each (at most three per window, once per problem and repository) becomes a `lesson-fix` task that the daemon hands to `meta-harness route --execute` in that repository. The brief requires reading the project docs, logging to the tracker, a failing test first, and committing, pushing and publishing through the repository's own protocol. Lesson pauses and holds apply to these tasks.
+- `total-recall flag "<problem>" [--fix "<how>"]` queues the same fix from the current repository, so an agent can hand off a problem it found mid-task instead of derailing.
+- `backup` writes to the configured `backup_dir` (`config set backup_dir <path> --global`, or `TR_BACKUP_DIR`) and, once one is set, refuses any destination on the drive that holds the home folder, and refuses outright when the backup drive is not connected. Without `backup_dir`, the home folder stays the default.
+- `total-recall prune [--dry-run] [--json] [--global | --all-brains]` runs the brain cache policies on demand instead of waiting for the daemon's six-hourly pass.
+- Every `preflight ack` lists the CLI commands that match its task, from the same semantic index as `total-recall help "<query>"`, including when the rules are unchanged and the capsule is not reprinted. An agent sees the existing command before it decides one is missing (`--json` adds `commands`). The lookup is capped at four seconds.
+
 ## 3.52.6 — 2026-11-29
 
 - Fleet maintenance reaches peers again. It started each peer's `update --automatic --local-only` with a hand-made `nohup … &` through `mesh exec`, which Mesh 0.3.6 refuses, so every peer dispatch failed. It now starts that maintenance as a mesh job (`mesh exec --detach`), with its own log and exit status. A mesh plugin without jobs is reported as such, never worked around.
