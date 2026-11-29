@@ -1,4 +1,4 @@
-## Unreleased
+## 3.52.3 — 2026-11-29
 
 - Automatic maintenance fast-forwards a linked plugin checkout that has fallen behind. A plugin linked to a git checkout was reported `linked` and never pulled, so on a host where those checkouts are install clones they drifted: on one node, seven had not moved in two weeks, still pinned an older SSSS release exactly, and broke brain provisioning when the host's SSSS moved on. Now a linked checkout that is clean, on its upstream's default branch, with nothing unpushed and only behind is moved with `git merge --ff-only` and reported `linked-updated` (`linked-behind` with `--check`). Any other linked checkout is left exactly as it is and reported `linked` with the reason: uncommitted changes, unpushed commits, another branch, no upstream, or an unreachable upstream. A linked checkout is still never replaced, reset or stashed.
 
