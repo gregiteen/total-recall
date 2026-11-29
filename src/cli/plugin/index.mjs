@@ -64,7 +64,9 @@ Commands:
                             a repository switches it with 'plugin on|off <id>'.
   update [--check] [--json]  Reinstall every plugin whose git repo, mesh peer or source
                             directory moved ahead (--check only reports; also runs hourly
-                            in 'update --automatic')
+                            in 'update --automatic'). A linked git checkout is never
+                            replaced: it is fast-forwarded only when it is clean, on its
+                            upstream's default branch, has nothing unpushed and is behind
    share <id>                Offer an installed plugin by direct link and mesh
   unshare <id>              Stop offering it
   publish <id>              Publish plugin to the Store and lock release (--no-lock)
@@ -266,8 +268,8 @@ export async function run(argv = []) {
     if (report.updated > 0) await recompileAfterPluginMutation(process.cwd(), true);
     if (rest.includes('--json')) console.log(JSON.stringify(report, null, 2));
     else {
-      const mark = { updated: '⬆️ ', current: '✅', behind: '⏳', failed: '❌', linked: '🔗', pinned: '📌', package: '📦', unmanaged: '⚠️ ' };
-      for (const row of report.results) console.log(`${mark[row.status] || '•'} ${row.id || row.root} ${row.status}${row.version ? ` v${row.version}` : ''}${row.error ? ` — ${row.error}` : ''}`);
+      const mark = { updated: '⬆️ ', 'linked-updated': '⬆️ ', current: '✅', behind: '⏳', 'linked-behind': '⏳', failed: '❌', linked: '🔗', pinned: '📌', package: '📦', unmanaged: '⚠️ ' };
+      for (const row of report.results) console.log(`${mark[row.status] || '•'} ${row.id || row.root} ${row.status}${row.version ? ` v${row.version}` : ''}${row.behind ? ` (${row.behind} commit${row.behind === 1 ? '' : 's'})` : ''}${row.reason && row.reason !== 'up to date' ? ` — ${row.reason}` : ''}${row.error ? ` — ${row.error}` : ''}`);
       console.log(`\n${report.updated} updated, ${report.failed} failed, ${report.unmanaged} with no install source`);
     }
     if (report.failed) process.exitCode = 1;

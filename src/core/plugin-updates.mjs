@@ -29,15 +29,55 @@ async function peerSha({ id, ref }) {
   return offered.sha256;
 }
 
+async function gitOut(dir, args, timeout = 30_000) {
+  const { stdout } = await execFileAsync('git', ['-C', dir, ...args], { timeout });
+  return stdout.trim();
+}
+
+/**
+ * Whether a linked plugin's checkout can be fast-forwarded safely. Only a work tree whose root is
+ * the plugin, on its upstream's default branch, with no uncommitted tracked changes and nothing
+ * unpushed qualifies; anything else is left to its owner. Fetches the upstream; changes nothing else.
+ */
+export async function inspectLinkedCheckout(dir, { run = gitOut } = {}) {
+  let root;
+  try { root = await run(dir, ['rev-parse', '--show-toplevel']); } catch { return { reason: 'not a git checkout' }; }
+  if (fs.realpathSync(root) !== fs.realpathSync(dir)) return { reason: 'not a git checkout' };
+  let branch;
+  try { branch = await run(dir, ['symbolic-ref', '--short', '-q', 'HEAD']); } catch { return { reason: 'detached HEAD' }; }
+  let upstream;
+  try { upstream = await run(dir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']); } catch { return { reason: 'no upstream' }; }
+  const remote = upstream.slice(0, upstream.indexOf('/'));
+  if (!remote || upstream.slice(remote.length + 1) !== branch) return { reason: 'not on the default branch' };
+  try {
+    const advertised = await run(dir, ['ls-remote', '--symref', remote, 'HEAD'], 60_000);
+    const defaultBranch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(advertised)?.[1];
+    if (defaultBranch && defaultBranch !== branch) return { reason: 'not on the default branch' };
+    await run(dir, ['fetch', '-q', remote, branch], 60_000);
+  } catch {
+    return { reason: 'upstream unreachable' };
+  }
+  if (await run(dir, ['status', '--porcelain', '--untracked-files=no'])) return { reason: 'uncommitted changes' };
+  const [ahead, behind] = (await run(dir, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])).split(/\s+/).map(Number);
+  if (ahead > 0) return { reason: 'unpushed commits' };
+  if (!behind) return { reason: 'up to date' };
+  return { behind, from: await run(dir, ['rev-parse', 'HEAD']), to: await run(dir, ['rev-parse', '@{upstream}']) };
+}
+
 /**
  * Decide whether one installed plugin is behind its source.
  * Returns { status, install? } where install is the source to reinstall from.
  */
-export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins } = {}) {
+export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins, linkedCheckout = inspectLinkedCheckout } = {}) {
   const { id, source } = plugin;
-  // The filesystem decides, not the record: a linked plugin is its owner's
-  // checkout (often recorded long ago as a copy) and is as current as that checkout.
-  if (plugin.linked || source?.kind === 'link') return { status: 'linked', ref: source?.ref || plugin.dir };
+  // The filesystem decides, not the record: a linked plugin is its owner's checkout (often
+  // recorded long ago as a copy). It is never replaced; a clean checkout that is only behind its
+  // upstream is fast-forwarded, so install clones nobody develops in do not drift.
+  if (plugin.linked || source?.kind === 'link') {
+    const ref = source?.ref || plugin.dir;
+    const state = await linkedCheckout(plugin.dir);
+    return state.behind ? { status: 'linked-behind', ref, behind: state.behind, from: state.from, to: state.to } : { status: 'linked', ref, reason: state.reason };
+  }
   // Default plugins are refreshed in every brain by ensureRequiredPlugins with the package.
   if (DEFAULT_PLUGIN_IDS.includes(id)) return { status: 'package' };
   // A copy that records itself (or nothing) as its source has no upstream to follow.
@@ -96,6 +136,13 @@ export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun =
         const verdict = await check(plugin);
         Object.assign(row, verdict);
         delete row.install;
+        if (verdict.status === 'linked-behind' && !dryRun) {
+          await gitOut(found.dir, ['merge', '--ff-only', '-q', '@{upstream}'], 120_000);
+          row.status = 'linked-updated';
+          row.previous_version = plugin.version;
+          row.version = JSON.parse(fs.readFileSync(path.join(found.dir, 'plugin.json'), 'utf8')).version;
+          continue;
+        }
         if (verdict.status !== 'behind' || dryRun) continue;
         const result = await install(verdict.install, { projectRoot: root, global: found.scope === 'global', replace: true, recompile: false });
         row.status = 'updated';
@@ -109,7 +156,7 @@ export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun =
     }
   }
   return {
-    updated: results.filter(row => row.status === 'updated').length,
+    updated: results.filter(row => row.status === 'updated' || row.status === 'linked-updated').length,
     failed: results.filter(row => row.status === 'failed').length,
     unmanaged: results.filter(row => row.status === 'unmanaged').length,
     results

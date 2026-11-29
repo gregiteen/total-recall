@@ -152,4 +152,89 @@ describe('automatic plugin updates', () => {
     expect(report.results.find(r => r.id === 'maps').status).toBe('failed');
     expect(fs.existsSync(path.join(globalPluginsDir(), 'maps', 'plugin.json'))).toBe(true);
   });
+
+  describe('linked git checkouts', () => {
+    // The linked folder is a clone that follows the bare remote; `work` publishes new versions to it.
+    async function linkedClone(id) {
+      const { work, remote } = gitPlugin(id, '0.1.0');
+      git(work, 'push', '-q', '-u', 'origin', 'main');
+      const clone = path.join(tmp, `${id}-clone`);
+      git(tmp, 'clone', '-q', remote, clone);
+      await installPlugin(clone, { projectRoot: proj, link: true, recompile: false });
+      return { work, remote, clone };
+    }
+    const head = dir => git(dir, 'rev-parse', 'HEAD');
+    const row = (report, id) => report.results.find(r => r.id === id);
+
+    it('fast-forwards a clean checkout that is only behind its upstream', async () => {
+      const { work, clone } = await linkedClone('ff-one');
+      const from = head(clone);
+      const to = release(work, 'ff-one', '0.2.0');
+      const report = await updateInstalledPlugins({ roots: [proj] });
+      expect(row(report, 'ff-one')).toMatchObject({ status: 'linked-updated', from, to, behind: 1, version: '0.2.0', previous_version: '0.1.0' });
+      expect(head(clone)).toBe(to);
+      expect(fs.lstatSync(path.join(globalPluginsDir(), 'ff-one')).isSymbolicLink()).toBe(true);
+      expect(report.failed).toBe(0);
+      expect(report.updated).toBe(1);
+    });
+
+    it('reports a behind checkout on a dry run and moves nothing', async () => {
+      const { work, clone } = await linkedClone('ff-dry');
+      const from = head(clone);
+      release(work, 'ff-dry', '0.2.0');
+      const report = await updateInstalledPlugins({ roots: [proj], dryRun: true });
+      expect(row(report, 'ff-dry')).toMatchObject({ status: 'linked-behind', behind: 1 });
+      expect(head(clone)).toBe(from);
+    });
+
+    it('reports an up-to-date checkout as linked', async () => {
+      await linkedClone('ff-current');
+      expect(row(await updateInstalledPlugins({ roots: [proj] }), 'ff-current')).toMatchObject({ status: 'linked', reason: 'up to date' });
+    });
+
+    it('leaves a checkout with uncommitted changes alone', async () => {
+      const { work, clone } = await linkedClone('ff-dirty');
+      const from = head(clone);
+      release(work, 'ff-dirty', '0.2.0');
+      fs.appendFileSync(path.join(clone, 'plugin.json'), '\n');
+      const report = await updateInstalledPlugins({ roots: [proj] });
+      expect(row(report, 'ff-dirty')).toMatchObject({ status: 'linked', reason: 'uncommitted changes' });
+      expect(head(clone)).toBe(from);
+      expect(git(clone, 'status', '--porcelain')).toContain('plugin.json');
+    });
+
+    it('leaves a checkout with unpushed commits alone, even when it is also behind', async () => {
+      const { work, clone } = await linkedClone('ff-ahead');
+      release(work, 'ff-ahead', '0.2.0');
+      fs.writeFileSync(path.join(clone, 'local.txt'), 'mine');
+      git(clone, 'add', 'local.txt');
+      git(clone, 'commit', '-q', '-m', 'local work');
+      const mine = head(clone);
+      const report = await updateInstalledPlugins({ roots: [proj] });
+      expect(row(report, 'ff-ahead')).toMatchObject({ status: 'linked', reason: 'unpushed commits' });
+      expect(head(clone)).toBe(mine);
+    });
+
+    it('leaves a checkout on another branch alone', async () => {
+      const { work, clone } = await linkedClone('ff-branch');
+      git(clone, 'checkout', '-q', '-b', 'feature');
+      git(clone, 'push', '-q', '-u', 'origin', 'feature');
+      const mine = head(clone);
+      release(work, 'ff-branch', '0.2.0');
+      const report = await updateInstalledPlugins({ roots: [proj] });
+      expect(row(report, 'ff-branch')).toMatchObject({ status: 'linked', reason: 'not on the default branch' });
+      expect(head(clone)).toBe(mine);
+    });
+
+    it('leaves a checkout with no upstream alone', async () => {
+      const src = path.join(tmp, 'no-upstream');
+      fs.mkdirSync(src);
+      writeFixturePlugin(src, { id: 'ff-none', name: 'None', version: '0.1.0', description: 'Fixture' }, { fs, path });
+      git(src, 'init', '-q');
+      git(src, 'add', '-A');
+      git(src, 'commit', '-q', '-m', 'one');
+      await installPlugin(src, { projectRoot: proj, link: true, recompile: false });
+      expect(row(await updateInstalledPlugins({ roots: [proj] }), 'ff-none')).toMatchObject({ status: 'linked', reason: 'no upstream' });
+    });
+  });
 });
