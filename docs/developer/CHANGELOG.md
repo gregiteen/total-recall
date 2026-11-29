@@ -1,5 +1,6 @@
 ## Unreleased
 
+- A server's `/health` no longer reports `degraded` just because nobody asked for a while. It refreshed the daemon placement and the leader's health only when a request arrived, and an observation older than 30 s counted as stale, so any monitor polling less often than every 30 s only ever saw `daemon-placement-stale` or `leader-observation-stale`. The server now keeps both refreshing in the background for 10 minutes after the last `/health` request, with one refresh chain each. One-shot checks such as `startup check` are unchanged.
 - Lesson review windows are deleted once they are not needed. Each queued review copies up to 32,000 characters of a transcript into `lesson-reviews/`, and nothing removed the copy afterwards: one brain held 9,752 of them (415 MB). A successful review now deletes its own window when it writes the range's `.done` marker, and a new cache policy (`lesson-review-windows`) removes any window whose range is done, whose task is completed or cancelled, or that has had no task for a week. Pending, running and failed reviews keep theirs. `.done` markers and cursors are never removed, so a range is never queued twice.
 
 ## 3.52.4 — 2026-11-29
