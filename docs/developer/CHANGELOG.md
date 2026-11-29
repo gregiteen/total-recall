@@ -1,3 +1,7 @@
+## 3.52.4 — 2026-11-29
+
+- Bundles Mesh 0.3.7. `mesh exec <node>` keeps each word of a multi-word command whole: `mesh exec box sh -lc 'a; b'` runs `a; b` on the node. The words were joined with spaces and split again by the node's shell, so only `a`'s first word ran and a word such as `it's` broke the line. One argument still runs as a shell line, and a shell operator given as its own word (`&&`, `|`, `;`) stays an operator. Also brings `mesh exec --detach` jobs and `mesh job` from Mesh 0.3.6.
+
 ## 3.52.3 — 2026-11-29
 
 - Automatic maintenance fast-forwards a linked plugin checkout that has fallen behind. A plugin linked to a git checkout was reported `linked` and never pulled, so on a host where those checkouts are install clones they drifted: on one node, seven had not moved in two weeks, still pinned an older SSSS release exactly, and broke brain provisioning when the host's SSSS moved on. Now a linked checkout that is clean, on its upstream's default branch, with nothing unpushed and only behind is moved with `git merge --ff-only` and reported `linked-updated` (`linked-behind` with `--check`). Any other linked checkout is left exactly as it is and reported `linked` with the reason: uncommitted changes, unpushed commits, another branch, no upstream, or an unreachable upstream. A linked checkout is still never replaced, reset or stashed.

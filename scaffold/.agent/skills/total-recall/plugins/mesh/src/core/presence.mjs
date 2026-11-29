@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { getLocalPresence, resolveActiveDevice } from './mesh-activity.mjs';
-import { getMeshPeers, listEnrichedMeshNodes, meshVaultRoot, execMeshCommand } from './mesh.mjs';
+import { listEnrichedMeshNodes, meshVaultRoot, execMeshCommand, resolveMeshNode, isSelfNode } from './mesh.mjs';
 import { getMeshSyncAuthorization } from './mesh-auth.mjs';
 
 function validRecord(record, peer) {
@@ -45,9 +45,11 @@ export async function dispatchMesh(input = {}, dependencies = {}) {
   const presence = await (dependencies.getPresence || getMeshPresence)();
   const target = input.target || presence.active_device?.node_id;
   if (!target) throw new Error('No fresh active device is available; select a target');
-  const local = target === presence.local.node_id || target === 'local';
-  const registered = getMeshPeers({ includeSelf: true }).find(peer => peer.hostname === target || peer.ip === target);
-  if (!local && !registered) throw new Error('Unknown mesh target');
+  // The same resolver every mesh command uses: any name `mesh nodes` prints is
+  // accepted, a name two machines share is refused, and this machine runs locally.
+  const named = target === 'local' || target === presence.local.node_id;
+  const node = named ? null : await (dependencies.resolveNode || resolveMeshNode)(target);
+  const local = named || (dependencies.isSelf || isSelfNode)(node);
   const result = local ? await (dependencies.executeLocal || executeLocal)(input.command) : await (dependencies.executeRemote || execMeshCommand)(target, input.command);
   const success = result.success === true || result.exitCode === 0 || result.code === 0;
   return { success, dispatched: success, target_node: target, is_local: local, command_result: result, timestamp: new Date().toISOString() };

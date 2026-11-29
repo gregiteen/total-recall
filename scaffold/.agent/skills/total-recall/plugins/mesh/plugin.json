@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "mesh",
   "name": "Headscale",
-  "version": "0.3.4",
+  "version": "0.3.7",
   "description": "Control-server mesh administration, Tailscale SSH, and peer node discovery.",
   "license": "MIT",
   "reuse": {
@@ -91,6 +91,7 @@
         "description": "Transfer a file through authenticated mesh access and verify its destination hash",
         "effect": "write",
         "output": "json",
+        "timeout_ms": 60000,
         "args": [
           {
             "name": "operation",
@@ -162,7 +163,8 @@
       {
         "name": "doctor",
         "description": "Mesh doctor operation",
-        "effect": "read"
+        "effect": "read",
+        "timeout_ms": 60000
       },
       {
         "name": "ssh",
@@ -172,8 +174,16 @@
       },
       {
         "name": "exec",
-        "description": "Mesh exec operation",
-        "effect": "write"
+        "description": "Run a command on a mesh node and return its output (--timeout <seconds> before the command, default 60), or start it as a job with --detach",
+        "effect": "write",
+        "timeout_ms": 600000
+      },
+      {
+        "name": "job",
+        "description": "Read a job started with exec --detach: state, exit code and log tail (--wait, --tail, --remove, --json)",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 600000
       },
       {
         "name": "access",
@@ -184,7 +194,8 @@
       {
         "name": "ping",
         "description": "Mesh ping operation",
-        "effect": "read"
+        "effect": "read",
+        "timeout_ms": 120000
       },
       {
         "name": "leader",
@@ -253,7 +264,8 @@
       {
         "name": "dispatch",
         "description": "Mesh dispatch operation",
-        "effect": "send"
+        "effect": "send",
+        "timeout_ms": 120000
       },
       {
         "name": "server",
@@ -411,6 +423,12 @@
         "operation": "exec",
         "runtime": "mesh",
         "observation": "doctor"
+      },
+      {
+        "id": "remote-jobs",
+        "operation": "job",
+        "runtime": "mesh",
+        "observation": null
       },
       {
         "id": "path-probe",

@@ -860,8 +860,100 @@ export function isSelfNode(node, selfOverride) {
   });
 }
 
+/**
+ * Does this remote command start work meant to outlive the ssh session?
+ *
+ * `nohup`, `setsid`, `disown`, a background `&`, `screen -d…` and `tmux … -d` are
+ * the hand-made detach that `startMeshJob` replaces, with its own log, exit status
+ * and job id. `&&` and redirections such as `2>&1` are not backgrounding, and
+ * neither is anything the remote shell keeps literal inside quotes.
+ */
+export function backgroundsItself(command) {
+  const text = String(command || '').replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''");
+  if (/(^|[\s;&|(`])(nohup|setsid|disown)(\s|;|\)|$)/.test(text)) return true;
+  if (/(^|[\s;&|(`])screen\s+[^;&|]*-\S*d/.test(text)) return true;
+  if (/(^|[\s;&|(`])tmux\s+(new|new-session)\b[^;&|]*\s-d\b/.test(text)) return true;
+  const unredirected = text.replace(/\d*>&\d*|&>>?|<&\d*/g, ' ');
+  return /(^|[^&])&(?!&)/.test(unredirected);
+}
+
+// Only the job launcher may hand execMeshCommand a backgrounding command. A
+// module-private symbol, so no caller outside this file can switch the check off.
+const LAUNCH = Symbol('mesh-job-launch');
+const JOB_DIR = '$HOME/.local/state/total-recall/mesh-jobs';
+const JOB_ID = /^[A-Za-z0-9-]{1,80}$/;
+
+/**
+ * Run a command on a node as a job that survives the ssh session.
+ *
+ * The command is written to `<id>.sh` and run in its own session (`setsid`, or
+ * `nohup` where the system has none), with output in `<id>.log` and its exit
+ * status in `<id>.exit`. This is the one sanctioned detach: `execMeshCommand`
+ * refuses commands that background themselves.
+ *
+ * @returns {Promise<{ node: string, hostname: string, job: string, state: 'started', log: string }>}
+ */
+export async function startMeshJob(target, command, options = {}) {
+  if (!String(command || '').trim()) throw new Error('A job needs a command.');
+  const id = `${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${crypto.randomBytes(4).toString('hex')}`;
+  const script = Buffer.from(String(command), 'utf8').toString('base64');
+  const launcher = [
+    `d="${JOB_DIR}"`,
+    'mkdir -p "$d"',
+    `printf %s '${script}' | base64 -d > "$d/${id}.sh"`,
+    'run=nohup; command -v setsid >/dev/null 2>&1 && run=setsid',
+    `( $run /bin/sh -c '/bin/sh "$1" > "$2" 2>&1 < /dev/null; echo $? > "$3"' job "$d/${id}.sh" "$d/${id}.log" "$d/${id}.exit" > /dev/null 2>&1 < /dev/null & )`,
+    `echo "${id}"`,
+  ].join('; ');
+  const res = await execMeshCommand(target, launcher, { ...options, timeoutMs: 30_000, [LAUNCH]: true });
+  if (!res.success || res.stdout.split('\n').pop() !== id) {
+    throw new Error(`The job could not be started on "${target}": ${res.stderr || res.stdout || `exit ${res.exitCode}`}`);
+  }
+  return { node: target, hostname: res.hostname, job: id, state: 'started', log: `${JOB_DIR.replace('$HOME', '~')}/${id}.log` };
+}
+
+/**
+ * Read a job's state, exit code and log tail. With `waitSeconds`, poll every
+ * `pollMs` until it is done or the wait ends; `remove` deletes a finished job's files.
+ *
+ * @returns {Promise<{ node: string, job: string, state: 'running'|'done', exit_code: number|null, log_tail: string, removed: boolean }>}
+ */
+export async function readMeshJob(target, id, options = {}) {
+  if (!JOB_ID.test(String(id || ''))) throw new Error('A job id has only letters, digits and hyphens.');
+  const tail = Number.isInteger(options.tail) && options.tail > 0 && options.tail <= 2000 ? options.tail : 50;
+  const waitMs = Math.max(0, Number(options.waitSeconds) || 0) * 1000;
+  const pollMs = options.pollMs ?? 5000;
+  const exec = options.exec || execMeshCommand;
+  const probe = `d="${JOB_DIR}"; if [ ! -f "$d/${id}.sh" ]; then echo state=missing; exit 0; fi; `
+    + `if [ -f "$d/${id}.exit" ]; then echo "state=done exit=$(cat "$d/${id}.exit")"; else echo state=running; fi; `
+    + `echo ---; tail -n ${tail} "$d/${id}.log" 2>/dev/null`;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const res = await exec(target, probe, { ...options, timeoutMs: 30_000 });
+    if (!res.success) throw new Error(`The job could not be read on "${target}": ${res.stderr || res.stdout || `exit ${res.exitCode}`}`);
+    const [head = '', , ...log] = String(res.stdout).split('\n');
+    if (head === 'state=missing') throw new Error(`No job "${id}" on "${target}".`);
+    const done = /^state=done exit=(\d+)/.exec(head);
+    if (done || Date.now() + pollMs > deadline) {
+      let removed = false;
+      if (done && options.remove) {
+        const rm = await exec(target, `rm -f "${JOB_DIR}/${id}".sh "${JOB_DIR}/${id}".log "${JOB_DIR}/${id}".exit`, { ...options, timeoutMs: 30_000 });
+        removed = rm.success;
+      }
+      return { node: target, job: id, state: done ? 'done' : 'running', exit_code: done ? Number(done[1]) : null, log_tail: log.join('\n'), removed };
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 export async function execMeshCommand(target, command, options = {}) {
   const { vaultRoot = meshVaultRoot(), timeoutMs = 60_000, loginShell = true } = options;
+  if (options[LAUNCH] !== true && backgroundsItself(command)) {
+    throw new Error(
+      'This command backgrounds itself (nohup, setsid, disown, a background &, screen or tmux -d), and mesh exec runs commands to completion. '
+      + `Run it as a job instead: total-recall mesh exec ${target} --detach <command>, then total-recall mesh job ${target} <id> --wait <seconds>.`,
+    );
+  }
   const node = await resolveMeshNode(target, { vaultRoot, brainDir: options.brainDir });
   if (isSelfNode(node)) {
     throw new Error(
