@@ -571,6 +571,10 @@ async function runLessonReview(task, ctx) {
     const dir = path.join(ctx.brainDir, 'lesson-reviews');
     fs.mkdirSync(dir, { recursive: true });
     atomicWrite(path.join(dir, `${task.slug}.done`), new Date().toISOString());
+    // The window was a copy made for this review only; `.done` now keeps the range from being queued again.
+    if (task.payload?.sessionPath && path.resolve(path.dirname(task.payload.sessionPath)) === path.resolve(dir)) {
+      fs.rmSync(task.payload.sessionPath, { force: true });
+    }
   }
   if (result.skipped === 'internal-job') return { success: true, output: 'Lesson review skipped: internal Total Recall job', executor: 'lesson-review' };
   return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations`, executor: 'lesson-review' };

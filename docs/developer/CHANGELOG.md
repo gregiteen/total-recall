@@ -1,3 +1,7 @@
+## Unreleased
+
+- Lesson review windows are deleted once they are not needed. Each queued review copies up to 32,000 characters of a transcript into `lesson-reviews/`, and nothing removed the copy afterwards: one brain held 9,752 of them (415 MB). A successful review now deletes its own window when it writes the range's `.done` marker, and a new cache policy (`lesson-review-windows`) removes any window whose range is done, whose task is completed or cancelled, or that has had no task for a week. Pending, running and failed reviews keep theirs. `.done` markers and cursors are never removed, so a range is never queued twice.
+
 ## 3.52.4 — 2026-11-29
 
 - Bundles Mesh 0.3.7. `mesh exec <node>` keeps each word of a multi-word command whole: `mesh exec box sh -lc 'a; b'` runs `a; b` on the node. The words were joined with spaces and split again by the node's shell, so only `a`'s first word ran and a word such as `it's` broke the line. One argument still runs as a shell line, and a shell operator given as its own word (`&&`, `|`, `;`) stays an operator. Also brings `mesh exec --detach` jobs and `mesh job` from Mesh 0.3.6.

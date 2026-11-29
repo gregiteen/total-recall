@@ -166,7 +166,7 @@ describe('safety', () => {
 describe('default policies', () => {
   it('cover every cache that actually grew, and nothing else', () => {
     expect(DEFAULT_POLICIES.map((p) => p.id).sort()).toEqual(
-      ['daemon-log', 'sessions', 'snapshots', 'system-logs'],
+      ['daemon-log', 'lesson-review-windows', 'sessions', 'snapshots', 'system-logs'],
     );
     for (const p of DEFAULT_POLICIES) {
       expect(PROTECTED).not.toContain(p.dir);

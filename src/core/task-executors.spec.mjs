@@ -4,6 +4,10 @@ vi.mock('./logger.mjs', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 vi.mock('./dream.mjs', () => ({ runDreamCycle: vi.fn(async () => ({ status: 'failed', errors: ['compile failed'] })) }));
+vi.mock('./post-mortem.mjs', () => ({ runPostMortem: vi.fn(async () => ({ patterns: [], facts: [] })) }));
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { resolveExecutor, dispatchTask, listExecutorIds } from './task-executors.mjs';
 
 describe('task-executors.mjs', () => {
@@ -51,6 +55,27 @@ describe('task-executors.mjs', () => {
       .toMatchObject({ success: false, error: 'unsupported' });
     expect(await dispatchTask({ slug: 'research-acquisition-empty', executor: 'research' }, { brainDir: '/fixture' }))
       .toMatchObject({ success: false, error: 'unsupported' });
+  });
+  it('a finished lesson review marks its range done and deletes only its own review window', async () => {
+    const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-exec-'));
+    try {
+      const dir = path.join(brainDir, 'lesson-reviews');
+      fs.mkdirSync(dir, { recursive: true });
+      const slug = 'lesson-review-abc-1-3';
+      const window = path.join(dir, `${slug}.jsonl`);
+      fs.writeFileSync(window, '{"role":"user","content":"x"}\n');
+      const outside = path.join(brainDir, 'transcript.jsonl');
+      fs.writeFileSync(outside, '{"role":"user","content":"x"}\n');
+      const ctx = { brainDir, vaultDir: path.join(brainDir, 'memory-vault'), sessionsDir: path.join(brainDir, 'sessions'), runtimeConfig: {} };
+      const result = await dispatchTask({ slug, executor: 'lesson-review',
+        payload: { sessionPath: window, fromTurn: 1, toTurn: 3, sessionId: 'abc' } }, ctx);
+      expect(result.success).toBe(true);
+      expect(fs.existsSync(path.join(dir, `${slug}.done`))).toBe(true);
+      expect(fs.existsSync(window)).toBe(false);
+      await dispatchTask({ slug: 'lesson-review-abc-4-6', executor: 'lesson-review',
+        payload: { sessionPath: outside, fromTurn: 4, toTurn: 6, sessionId: 'abc' } }, ctx);
+      expect(fs.existsSync(outside)).toBe(true);
+    } finally { fs.rmSync(brainDir, { recursive: true, force: true }); }
   });
   it('propagates a failed dream phase instead of completing the task', async () => {
     expect(await dispatchTask({ slug: 'dream-fixture', executor: 'dream' }, {}))

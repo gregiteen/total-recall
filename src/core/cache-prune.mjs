@@ -27,6 +27,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { lessonSnapshotGuard } from './lessons.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -142,6 +143,16 @@ export const DEFAULT_POLICIES = [
     mode: 'age',
     limit: 30,
     guard: sessionIngestedGuard,
+  },
+  {
+    // Review windows are copies made for one queued review; the guard keeps any a review
+    // may still read. Limit 0: age never protects a window whose review is finished.
+    id: 'lesson-review-windows',
+    dir: 'lesson-reviews',
+    match: /^lesson-review-.+\.jsonl$/,
+    mode: 'age',
+    limit: 0,
+    guard: lessonSnapshotGuard,
   },
   {
     // Snapshots come in pairs (.tar.gz + .json); keeping "10 files" would keep

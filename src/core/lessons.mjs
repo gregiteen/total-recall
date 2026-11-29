@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { atomicWrite } from './vault.mjs';
-import { addTask, getTask, resolveQueueDir } from './task-envelope.mjs';
+import { addTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson-sessions.mjs';
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
 import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
@@ -112,6 +112,32 @@ export function tickLessons({ brainDir, sessionId, transcriptPath, event = 'Stop
     try { if (fs.statSync(lock).ino === fs.fstatSync(lockFd).ino) fs.unlinkSync(lock); }
     finally { fs.closeSync(lockFd); }
   }
+}
+
+export const LESSON_SNAPSHOT_ORPHAN_MS = 7 * 86_400_000;
+const KEEP_FOR_STATUS = new Set(['pending', 'in-progress', 'in_progress', 'failed']);
+
+/**
+ * Cache-prune guard for review windows. A window copies up to 32,000 characters of a transcript
+ * for one queued review, and nothing deleted it afterwards: the folder held 9,752 of them
+ * (415 MB, 2026-11-29). A window may go once its `.done` marker exists, its task is completed
+ * or cancelled, or it has had no task for a week. `.done` markers and cursors are never
+ * candidates: they stop a range from being queued again.
+ */
+export function lessonSnapshotGuard(brainDir, { orphanMs = LESSON_SNAPSHOT_ORPHAN_MS, now = () => Date.now() } = {}) {
+  const root = path.join(brainDir, 'lesson-reviews');
+  // One queue read per prune: getTask scans the whole queue for every slug it cannot find.
+  let tasks = null;
+  return file => {
+    const slug = path.basename(file.abs, '.jsonl');
+    if (fs.existsSync(path.join(root, `${slug}.done`))) return true;
+    if (!tasks) {
+      try { tasks = new Map(listTasks(resolveQueueDir(brainDir), { status: 'all' }).map(task => [task.slug, task.status])); }
+      catch { return false; }
+    }
+    const status = tasks.get(slug);
+    return status ? !KEEP_FOR_STATUS.has(status) : now() - file.mtime >= orphanMs;
+  };
 }
 
 /** Session-ingest fallback for harnesses without a lifecycle hook. Every node calls this. */

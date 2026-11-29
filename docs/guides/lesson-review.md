@@ -67,3 +67,5 @@ runs suppress the same target and day. `TR_IDLE_TASKS` no longer fills a queue.
 Compaction generates memory-cleanup proposals. It uses the existing duplicate
 suppression and proposal gate. It does not rewrite or archive canonical nodes.
 Proposal application remains a separate reviewed operation.
+
+Each queued review reads a copy of its turns in `lesson-reviews/lesson-review-<session>-<from>-<to>.jsonl`. The copy is deleted when the review succeeds, and the daemon's cache prune removes any copy whose range is done, whose task is completed or cancelled, or that has had no task for a week. The `.done` markers and per-session cursors stay.
