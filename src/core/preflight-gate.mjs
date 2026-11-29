@@ -362,7 +362,7 @@ const MESH_VALUE_FLAGS = new Set(['--timeout', '--user', '--port', '--identity',
 
 /**
  * The words a remote command runner sends to a node's shell, or null. A search
- * sent to a node (this host included, through `mesh exec macmini`) is still a
+ * sent to a node (this host included, when it is the node named) is still a
  * search (WA-05), so the classifier reads it like a local command line.
  */
 function remoteCommand(name, words) {
