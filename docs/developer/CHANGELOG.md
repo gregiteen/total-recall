@@ -1,3 +1,7 @@
+## Unreleased
+
+- `total-recall task retry <slug>` puts a failed daemon task back in the queue with a fresh retry count, keeping its last error; `task retry --failed [--executor <id>] [--limit N]` does so for failed tasks oldest first, five per run by default, so a backlog cannot flood the daemon.
+
 ## 3.52.7 — 2026-11-29
 
 - Lesson reviews fix what a session left unresolved. The review now lists `unresolved` problems with an exact quote as evidence; each (at most three per window, once per problem and repository) becomes a `lesson-fix` task that the daemon hands to `meta-harness route --execute` in that repository. The brief requires reading the project docs, logging to the tracker, a failing test first, and committing, pushing and publishing through the repository's own protocol. Lesson pauses and holds apply to these tasks.

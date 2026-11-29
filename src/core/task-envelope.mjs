@@ -337,6 +337,18 @@ export async function transitionTaskStatus(queueDir, task, status, { expectedSta
   return { success: true, task: normalizeTask({ ...data, slug: data.slug || task.slug, body: content, _filepath: filepath }) };
 }
 
+/**
+ * Put a failed task back in the queue with a fresh retry count. A task that failed its retries
+ * stayed failed for good: after the skill-manager handoff was fixed (2026-11-29), 38 lesson skill
+ * gaps had no way to run again. Only a failed task can be retried; its last error is kept.
+ */
+export async function retryTask(queueDir, slug) {
+  const task = getTask(queueDir, slug);
+  if (!task) return { success: false, error: `Task not found: ${slug}` };
+  if (task.status !== 'failed') return { success: false, error: `Task is ${task.status}, not failed: ${slug}` };
+  return transitionTaskStatus(queueDir, { ...task, retry_count: 0 }, 'pending', { expectedStatus: 'failed' });
+}
+
 /** Mark cancellation, optionally requiring the pending state at the VFS commit. */
 export async function cancelTask(queueDir, slug, { expectedStatus } = {}) {
   const task = getTask(queueDir, slug);

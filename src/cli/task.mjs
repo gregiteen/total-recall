@@ -17,8 +17,12 @@ import {
   listTasks,
   getTask,
   cancelTask,
+  retryTask,
   resolveQueueDir,
 } from '../core/task-envelope.mjs';
+
+/** Default batch for `task retry --failed`, so a backlog cannot flood the daemon at once. */
+export const RETRY_BATCH = 5;
 import { listExecutorIds } from '../core/task-executors.mjs';
 import { resolveBrainDir, parseLayerFlag } from './agent-dir.mjs';
 
@@ -33,6 +37,9 @@ function printHelp() {
     list               List tasks (default: pending + in-progress)
     show <slug>        Show one task
     cancel <slug>      Cancel a task, optionally with --expected-status pending
+    retry <slug>       Put a failed task back in the queue with a fresh retry count
+    retry --failed [--executor <id>] [--limit N]
+                       Retry failed tasks, oldest first, at most N (default 5) per run
     executors          List registered executor ids
     idle               Enqueue leader maintenance from an automations manifest task
 
@@ -93,7 +100,7 @@ function parseArgs(args) {
   if (out.command === 'add' && args[i] && !args[i].startsWith('--')) {
     out.intent = args[i++];
   } else if (
-    (out.command === 'show' || out.command === 'cancel') &&
+    (out.command === 'show' || out.command === 'cancel' || out.command === 'retry') &&
     args[i] &&
     !args[i].startsWith('--')
   ) {
@@ -141,6 +148,12 @@ function parseArgs(args) {
         break;
       case '--expected-status':
         out.expectedStatus = args[++i] || '';
+        break;
+      case '--failed':
+        out.failed = true;
+        break;
+      case '--limit':
+        out.limit = Number(args[++i]);
         break;
       default:
         if (!a.startsWith('--') && !out.intent && out.command === 'add') {
@@ -237,6 +250,37 @@ export default async function taskCli(argv) {
       return;
     }
     console.log(`  Cancelled: ${opts.slug}`);
+    return;
+  }
+
+  if (opts.command === 'retry') {
+    if (Boolean(opts.slug) === Boolean(opts.failed)) {
+      console.error('  Error: retry takes <slug> or --failed');
+      process.exitCode = 1;
+      return;
+    }
+    const limit = opts.limit === undefined ? RETRY_BATCH : opts.limit;
+    if (!Number.isInteger(limit) || limit < 1) {
+      console.error('  Error: --limit must be a positive whole number');
+      process.exitCode = 1;
+      return;
+    }
+    const slugs = opts.slug ? [opts.slug] : listTasks(queueDir, { status: 'failed' })
+      .filter(t => !opts.executor || t.executor === opts.executor || t.category === opts.executor)
+      .sort((a, b) => String(a.updated_at || a.created_at || '').localeCompare(String(b.updated_at || b.created_at || '')))
+      .slice(0, limit).map(t => t.slug);
+    let failures = 0;
+    for (const slug of slugs) {
+      const result = await retryTask(queueDir, slug);
+      if (result.success) console.log(`  Requeued: ${slug}`);
+      else { failures++; console.error(`  ${result.error}`); }
+    }
+    if (!slugs.length) console.log('  No failed tasks to retry.');
+    if (opts.failed) {
+      const left = listTasks(queueDir, { status: 'failed' }).filter(t => !opts.executor || t.executor === opts.executor || t.category === opts.executor).length;
+      if (left) console.log(`  ${left} failed task(s) left; run again for the next batch.`);
+    }
+    if (failures) process.exitCode = 1;
     return;
   }
 
