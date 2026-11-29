@@ -1,4 +1,4 @@
-## Unreleased
+## 3.52.8 — 2026-11-29
 
 - `total-recall task retry <slug>` puts a failed daemon task back in the queue with a fresh retry count, keeping its last error; `task retry --failed [--executor <id>] [--limit N]` does so for failed tasks oldest first, five per run by default, so a backlog cannot flood the daemon.
 
