@@ -1,4 +1,4 @@
-## Unreleased
+## 3.52.7 — 2026-11-29
 
 - Lesson reviews fix what a session left unresolved. The review now lists `unresolved` problems with an exact quote as evidence; each (at most three per window, once per problem and repository) becomes a `lesson-fix` task that the daemon hands to `meta-harness route --execute` in that repository. The brief requires reading the project docs, logging to the tracker, a failing test first, and committing, pushing and publishing through the repository's own protocol. Lesson pauses and holds apply to these tasks.
 - `total-recall flag "<problem>" [--fix "<how>"]` queues the same fix from the current repository, so an agent can hand off a problem it found mid-task instead of derailing.
