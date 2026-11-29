@@ -1,4 +1,4 @@
-## Unreleased
+## 3.52.1 — 2026-11-29
 
 - `release verify` agrees with `update` about a checkout with nothing installed. `update` changes only the pin of a checkout that has no `node_modules`; verify then failed that checkout as `not-installed` although nothing there runs a stale copy. It now passes it as `pin-only` when the pin names the release, and fails it as `pin-behind-not-installed` when the pin lags. A checkout that has `node_modules` but no copy of the package still fails.
 
