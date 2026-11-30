@@ -2,6 +2,9 @@ import { meshAutomationInventory, filterInventory } from './inventory.mjs';
 import { cancelAutomation, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
+import { manageBinding } from './bindings.mjs';
+
+const bindingCommands = ['schedule', 'run', 'unschedule'];
 
 export const HELP = `Usage: total-recall automations <command> [options]
 
@@ -11,6 +14,10 @@ Commands:
   show <id>            Inspect one source-owned automation record
   cancel <id>          Cancel a pending local durable task through its owner
   dream --all-brains   Run dream, including decay, for every brain on this node
+  schedule <command> --cron "<five fields>" [-- <command arguments>]
+                                              Schedule a registered command in this workspace
+  run <command|binding-id>                    Run a scheduled command now
+  unschedule <command|binding-id>             Remove a schedule and keep its command
   place <plugin> (--node <hostname|self> | --off) [--task "<command>"]
                        Choose the mesh node that runs a plugin's selected-node tasks
                        (all of them, or one with --task); --off leaves them unplaced
@@ -31,8 +38,21 @@ Unsupported or failed sources are reported explicitly; they are never empty succ
 
 export function parseArgs(argv) {
   const args = argv[2] === 'automations' ? argv.slice(3) : [...argv];
-  if (!args.length || args.includes('--help') || args.includes('-h')) return { help: true };
+  const separator = args.indexOf('--');
+  const flags = separator < 0 ? args : args.slice(0, separator);
+  if (!args.length || flags.includes('--help') || flags.includes('-h')) return { help: true };
   const command = args.shift();
+  if (bindingCommands.includes(command)) {
+    const name = args.shift();
+    if (!name || !/^[a-z][a-z0-9-]{0,63}$/.test(name)) throw new Error('A valid command or binding id is required');
+    const boundary = args.indexOf('--');
+    const options = (boundary < 0 ? args : args.slice(0, boundary)).filter(arg => arg !== '--json');
+    if (command === 'schedule' && (options.length !== 2 || options[0] !== '--cron' || !options[1])) {
+      throw new Error('schedule requires --cron "<five fields>"');
+    }
+    if (command !== 'schedule' && (options.length || boundary >= 0)) throw new Error(command + ' accepts only a name or binding id and --json');
+    return { command, name, schedule: options[1], ...(boundary >= 0 ? { args: args.slice(boundary + 1) } : {}) };
+  }
   if (!['list', 'status', 'show', 'cancel', 'dream', 'place'].includes(command)) throw new Error(`Unknown command: ${command}`);
   if (command === 'place') {
     const plugin = args.shift();
@@ -130,6 +150,12 @@ export async function run(argv = [], dependencies = {}) {
   if (parsed.receipt && !process.stdin.isTTY) throw new Error('--receipt requires a local terminal');
   const root = dependencies.packageRoot || process.env.TR_PACKAGE_ROOT;
   if (!root) throw new Error('TR_PACKAGE_ROOT is required');
+  if (bindingCommands.includes(parsed.command)) {
+    const result = await (dependencies.binding || manageBinding)(root, parsed);
+    write(`${JSON.stringify(result)}\n`);
+    if (!result.ok) (dependencies.setExitCode || (code => { process.exitCode = code; }))(result.exit_code || 1);
+    return result;
+  }
   if (parsed.command === 'place') {
     const result = await (dependencies.place || placeTasks)(root, parsed);
     write(`${JSON.stringify(result)}\n`); return result;

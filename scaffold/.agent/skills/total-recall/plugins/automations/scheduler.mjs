@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseCron, cronMatches } from './cron.mjs';
+import { asTasks, readBindings } from './bindings.mjs';
 
 export { parseCron, cronMatches } from './cron.mjs';
 
@@ -146,7 +147,12 @@ export async function runDuePluginTasks(options) {
     const runs = { ...(record?.task_runs || {}) };
     let changed = false;
 
-    for (const task of plugin.manifest.tasks) {
+    let tasks = plugin.manifest.tasks;
+    if (plugin.id === 'automations') {
+      try { tasks = [...tasks, ...asTasks((options.bindings || readBindings)())]; }
+      catch (error) { core.logger.warn('plugin-tasks', `Cannot read composed schedules: ${error.message}`); }
+    }
+    for (const task of tasks) {
       if (!taskRunsOnNode(task, record, selfNode, core.meshNodeKey)) continue;
       let cron;
       try {
@@ -156,14 +162,17 @@ export async function runDuePluginTasks(options) {
         continue;
       }
 
-      if (!runs[task.command]) {
+      const boundary = task.not_before ? minuteSlot(new Date(task.not_before)) : null;
+      if (!runs[task.command] && !boundary) {
         // First sighting: mark the present so the first run is the next real slot.
         runs[task.command] = minuteSlot(now);
         changed = true;
         continue;
       }
 
-      const slot = latestDueSlot(cron, runs[task.command], now);
+      const previous = runs[task.command];
+      const last = boundary && (!previous || boundary > previous) ? boundary : previous;
+      const slot = latestDueSlot(cron, last, now);
       if (!slot) continue;
 
       const { subcommand, args } = splitTaskCommand(task.command);

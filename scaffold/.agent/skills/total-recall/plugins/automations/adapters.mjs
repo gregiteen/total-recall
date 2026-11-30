@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { collectSources } from './capability/index.mjs';
+import { asTasks, readBindings } from './bindings.mjs';
 
 const exec = promisify(execFile);
 export const SOURCES = Object.freeze(['plugin-tasks', 'task-queue', 'research-queue', 'daemon', 'workflows', 'composed-commands', 'operating-system', 'agent-platforms']);
@@ -48,6 +49,7 @@ export function scheduledTasks(plugins = [], ctx = { node_id: 'local' }) {
       runner_available: placement_state === 'unplaced' ? false : null,
       valid: plugin.valid, last_handled_slot: task.last_run || null,
       last_handled_outcome: task.last_run ? { slot: task.last_run, state: 'unknown' } : null,
+      ...(task.binding_id ? { binding_id: task.binding_id, composed_command: task.composed_command } : {}),
     });
   }));
 }
@@ -141,6 +143,14 @@ export async function sourceAdapters(ctx) {
           if (source) plugin.task_nodes = store.readPluginRecord(source)?.task_nodes || {};
         }
       }
+      const automationOwner = plugins.find(plugin => plugin.id === 'automations');
+      const bindings = automationOwner ? readBindings(ctx.home) : [];
+      if (bindings.length) {
+        const storeOwner = (await load('plugin-loader')).getPlugin('automations', ctx.projectRoot);
+        const lastSlots = storeOwner ? store.readPluginRecord(storeOwner)?.task_runs || {} : {};
+        automationOwner.tasks = [...(automationOwner.tasks || []), ...asTasks(bindings)
+          .map(task => ({ ...task, last_run: lastSlots[task.command] ?? null }))];
+      }
       const records = scheduledTasks(plugins, ctx);
       const events = await load('ssss-operation-service');
       const payloads = [];
@@ -215,7 +225,18 @@ export async function sourceAdapters(ctx) {
     'composed-commands': async () => {
       const commands = await load('command-surface');
       const dirs = commands.commandScopeDirectories(ctx.projectRoot, ctx.config.globalAgentDir);
-      return commands.listSurfaceCommands(dirs).map(command => automation(ctx, 'composed-commands', `${command.scope}:${command.name}`, { name: command.name, origin: `composable-cli:${command.scope}:${command.name}`, trigger: { kind: 'manual', summary: 'Reusable command; requires explicit automation binding' }, state: 'definition', enabled: null }));
+      const workspace = fs.realpathSync(ctx.projectRoot);
+      const bindings = new Map(readBindings(ctx.home).filter(binding => binding.cwd === workspace)
+        .map(binding => [binding.name, binding]));
+      return commands.listSurfaceCommands(dirs).map(command => {
+        const binding = bindings.get(command.name);
+        return automation(ctx, 'composed-commands', `${command.scope}:${command.name}`, {
+          name: command.name, origin: `composable-cli:${command.scope}:${command.name}`,
+          trigger: binding ? { kind: 'cron', summary: binding.schedule } : { kind: 'manual', summary: 'Reusable command available on demand' },
+          state: binding ? 'bound' : 'definition', enabled: null,
+          ...(binding ? { binding_id: binding.id, automation_id: recordId(ctx.node_id, 'plugin-tasks', `automations:run ${binding.id}`) } : {}),
+        });
+      });
     },
     'operating-system': () => operatingSystem(ctx),
     'agent-platforms': async () => ({ status: 'unsupported', records: [], error: 'No authenticated agent-platform inventory contract is configured; provider automations cannot be inferred from local command definitions.' }),

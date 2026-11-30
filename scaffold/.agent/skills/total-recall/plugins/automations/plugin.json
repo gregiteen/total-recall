@@ -2,13 +2,14 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "automations",
   "name": "Automations",
-  "version": "1.3.1",
+  "version": "1.4.1",
   "description": "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh.",
   "author": "Total Recall",
   "license": "MIT",
   "reuse": {
     "commands": [
-      "total-recall mesh nodes"
+      "total-recall mesh nodes",
+      "total-recall composable-cli show"
     ],
     "owned": "Collects automation sources, triggers, outcomes and node coverage, and delegates confirmed local task cancellation to its owner."
   },
@@ -20,7 +21,8 @@
     "tasks": [
       "List scheduled tasks and automations across the mesh",
       "Check an automation's real outcome",
-      "Cancel a pending local task"
+      "Cancel a pending local task",
+      "Schedule or run a composed Total Recall command"
     ],
     "owned_commands": [
       {
@@ -79,6 +81,31 @@
         "effect": "write",
         "output": "json",
         "args": []
+      },
+      {
+        "name": "schedule",
+        "description": "Schedule a registered composed command in its current workspace",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "command", "label": "Composed command", "type": "string", "positional": true, "required": true },
+          { "name": "cron", "flag": "--cron", "label": "Local five-field cron", "type": "string", "required": true }
+        ]
+      },
+      {
+        "name": "run",
+        "description": "Run a bound composed command on demand",
+        "timeout_ms": 125000,
+        "effect": "write",
+        "output": "json",
+        "args": [{ "name": "binding", "label": "Command or binding ID", "type": "string", "positional": true, "required": true }]
+      },
+      {
+        "name": "unschedule",
+        "description": "Remove a local schedule while retaining its command",
+        "effect": "write",
+        "output": "json",
+        "args": [{ "name": "binding", "label": "Command or binding ID", "type": "string", "positional": true, "required": true }]
       },
       {
         "name": "place",

@@ -10,6 +10,7 @@ const FIELD_RANGES = [
 function parseField(field, [min, max], isDow) {
   const values = new Set();
   for (const part of field.split(',')) {
+    if (!/^(?:\*|\d+(?:-\d+)?)(?:\/\d+)?$/.test(part)) throw new Error(`Invalid cron field '${field}'`);
     const [rangePart, stepPart] = part.split('/');
     const step = stepPart === undefined ? 1 : Number(stepPart);
     if (!Number.isInteger(step) || step < 1) throw new Error(`Invalid step in '${field}'`);

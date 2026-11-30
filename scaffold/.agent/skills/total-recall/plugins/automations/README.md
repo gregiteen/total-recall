@@ -1,7 +1,5 @@
 # Automations
 
-[Quick start and local verification](docs/QUICKSTART.md)
-
 Inspect automation sources, triggers, observed outcomes and source coverage across the Total Recall mesh. Composable CLI remains the owner of reusable commands; a command definition is labelled as a manual definition until an explicit automation binding exists.
 
 ```
@@ -12,6 +10,9 @@ total-recall automations status --node <node>
 total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
 total-recall automations dream --all-brains --json
+total-recall automations schedule <command> --cron "0 9 * * 1"
+total-recall automations run <command-or-binding-id>
+total-recall automations unschedule <command-or-binding-id>
 total-recall automations place <plugin> --node <hostname|self> [--task "<command>"]
 total-recall automations place <plugin> --off [--task "<command>"]
 ```
@@ -37,6 +38,22 @@ This plugin runs the `tasks` every plugin declares in its manifest. Total Recall
 - Scheduling runs against the global brain in the home folder, so run records and `plugin.task_run` events are where `list` reads them.
 - A failed run logs its reason and the end of its output, and alerts the operator through operator-alerts once per task per day.
 - A plugin switched off runs no tasks; a missed slot within the last day runs once; the first run is the first matching slot after the task is first seen.
+
+## Schedule a Composable CLI command
+
+Register the command through `total-recall composable-cli create`. Run `automations
+schedule` from the workspace that resolves it. Cron uses the scheduling node's
+local timezone. Add `--` and any command arguments after the cron expression.
+Running the same schedule request again keeps the binding and its run history.
+
+`automations run` invokes the binding in its original workspace. The command
+also remains directly callable as `total-recall <command>`. `unschedule`
+removes the timer and keeps the command. The `composed-commands` inventory links
+bound commands to their local schedule and its observed outcomes.
+
+The scheduler accepts registered `read` and `write` commands. A changed
+registered digest requires running `automations schedule` again. Review the
+digest, scope and arguments before approving an updated binding.
 
 ## Installation and ownership
 

@@ -1,7 +1,7 @@
 ---
 name: automations
 description: "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh."
-version: 1.2.0
+version: 1.4.1
 repo_scoped: false
 ---
 
@@ -22,7 +22,15 @@ total-recall automations status  # Report observed automation states and source 
 total-recall automations show  # Inspect one automation by its stable id
 total-recall automations dream  # Run dream, including decay, for every brain on this node
 total-recall automations cancel  # Cancel one pending local durable task through its owner
+total-recall automations schedule <command> --cron "0 9 * * 1"
+total-recall automations run <command-or-binding-id>
+total-recall automations unschedule <command-or-binding-id>
 ```
+
+Register reusable procedures through `total-recall composable-cli create`. Bind
+the registered command from its workspace, and use `automations show` to check
+the execution receipt. To run an existing manifest task manually, invoke its
+owning plugin's CLI and the task's declared `command` arguments.
 
 ## Owned Raw Commands
 
