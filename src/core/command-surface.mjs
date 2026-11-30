@@ -122,14 +122,15 @@ export function listSurfaceCommands(dirs = []) {
 }
 
 export function buildCommandsSection(entries = []) {
+  const registration = 'Register reusable procedures with `total-recall composable-cli create <name> "<code>" --description "<when to use>"`. Use `total-recall automations schedule` for recurring execution.';
   if (!entries.length) {
-    return `\n\n## Composable Commands\n\nNo custom commands yet. When you run the same steps twice, make them a verb: \`npx total-recall command create <name> "<js>" --description "<when to use it>"\` (add \`--global\` for every project).`;
+    return `\n\n## Composable Commands\n\n${registration}`;
   }
   const lines = entries.map((c) => {
     const flags = [c.scope, c.risk ? `risk: ${c.risk}` : null, c.shadows.length ? `shadows ${c.shadows.join(', ')}` : null].filter(Boolean).join('; ');
     return `- \`npx total-recall ${c.name}\` (${flags})${c.description ? ` — ${c.description}` : ''}`;
   });
-  return `\n\n## Composable Commands\n\nVerbs built on this CLI with \`command create\`. Use them instead of re-doing their steps by hand; run \`npx total-recall <name> --help\` first. Add a new one when you repeat a sequence (\`command create <name> "<js>" --description "…" [--global]\`); this list is rebuilt from the command files on every compile.\n\n${lines.join('\n')}`;
+  return `\n\n## Composable Commands\n\nRun \`total-recall <name> --help\` to inspect a command's usage. ${registration}\n\n${lines.join('\n')}`;
 }
 
 /** Hash of every file that feeds the surface besides the vault (commands, skills). */

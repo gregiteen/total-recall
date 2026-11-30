@@ -43,6 +43,15 @@ become `skill-engineering` tasks with session evidence. Their executor calls
 `total-recall skill-manager gap "<topic>" --evidence <ref>`. It fails clearly
 until the installed owner declares that operation.
 
+Lesson reviews also look for scripts and repeated CLI sequences that should
+be reusable commands. A candidate needs exact evidence from the reviewed
+turns and an unambiguous workspace. The review queues a deduplicated
+registration task for Metaharness. The registration agent verifies the
+procedure and checks for an existing command before using Composable CLI
+to register it at workspace scope. Held reviews skip command registration.
+Use Automations to schedule a registered command when recurring execution is
+authorized.
+
 Optional settings live at `<brain>/config/lessons.json`:
 
 ```json

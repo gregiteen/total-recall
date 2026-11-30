@@ -78,7 +78,8 @@ describe('listSurfaceCommands / buildCommandsSection', () => {
   });
 
   it('explains how to add a command when none exist', () => {
-    expect(buildCommandsSection([])).toContain('command create <name>');
+    expect(buildCommandsSection([])).toContain('total-recall composable-cli create <name>');
+    expect(buildCommandsSection([])).toContain('total-recall automations schedule');
   });
 });
 

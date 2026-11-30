@@ -81,6 +81,9 @@ describe('instruction artifact integrity', () => {
       await compileSurface(options);
       const entry = fs.readFileSync(path.join(surface, 'AGENTS.md'), 'utf8');
       expect(entry).toContain('Total Recall: start here');
+      expect(entry).toMatch(/Total Recall: start here\n\n\*\*CLI-first execution\.\*\*/);
+      expect(entry).toContain('total-recall composable-cli create');
+      expect(entry).toContain('total-recall automations');
       expect(entry).toContain('tr-preflight --ack');
       for (const copied of ['PROBE-RULE-BODY', 'Built-in commands', 'Mandatory Plugin Enforcement', 'Composable Commands']) expect(entry).not.toContain(copied);
       expect(Buffer.byteLength(entry)).toBeLessThan(2048);

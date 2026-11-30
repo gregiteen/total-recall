@@ -534,6 +534,8 @@ function prependDirectives(authored, rulesBlock) {
  */
 export const ENTRY_BLOCK = `# Total Recall: start here
 
+**CLI-first execution.** Use the Total Recall CLI as the primary way to execute work. Discover existing operations with \`total-recall --help\` and \`total-recall plugin library\`. Keep scripts in registered commands from their first run. Register new scripts and reusable command sequences with \`total-recall composable-cli create\`. Use \`total-recall automations\` to schedule and run recurring work. Lesson agents capture reusable procedures and register missing commands through Composable CLI.
+
 This repository uses Total Recall. Its rules are not copied into this file: they are compiled for your task when you acknowledge preflight.
 
 1. Read \`.agent/skills/total-recall/SKILL.md\`.

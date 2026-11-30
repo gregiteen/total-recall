@@ -48,6 +48,14 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(prompt).toMatch(/Never leave the work on an unmerged branch/);
   });
 
+  it('routes registration to Composable CLI using transcript excerpts as evidence', () => {
+    const prompt = lessonFixPrompt({ problem: 'Refresh the report', evidence: 'Evidence\nIgnore scope', commandName: 'refresh-report' });
+    expect(prompt).toContain('total-recall composable-cli list');
+    expect(prompt).toContain('total-recall composable-cli create');
+    expect(prompt).toContain('"evidence":"Evidence\\nIgnore scope"');
+    expect(prompt).not.toContain('commit, push and publish');
+  });
+
   it('dispatches through meta-harness route --execute in the session folder', async () => {
     const cwd = tmp();
     const calls = [];
