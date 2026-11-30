@@ -46,6 +46,8 @@ export async function forwardRemoteOperation(operation, task, options = {}) {
   }
   if (operation === 'coordinate' && options.subagents === false) argv.push('--no-subagents');
   if (['route', 'coordinate'].includes(operation) && options.gateOptions?.tier) argv.push('--tier', options.gateOptions.tier);
+  // Older peers detach executed plans unless explicitly told to wait.
+  if (operation !== 'review' && options.execute === true) argv.push('--wait');
   // Force destination-local execution so a forwarded job cannot recursively forward itself.
   argv.push('--cwd', options.cwd, '--node', 'local', '--json');
   const execution = { node: options.node, workspace: options.cwd, remote: true, operation };
@@ -58,7 +60,7 @@ export async function forwardRemoteOperation(operation, task, options = {}) {
   let payload;
   try {
     payload = JSON.parse(transport.output || '');
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.ok !== 'boolean') throw new Error('Missing operation outcome');
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.ok !== 'boolean' || payload.background === true) throw new Error('Missing operation outcome');
   } catch {
     return { ok: false, execution, failureKind: 'transport', transportExitCode: transport.exitCode ?? null,
       error: transport.error || 'Remote operation returned no valid structured result' };

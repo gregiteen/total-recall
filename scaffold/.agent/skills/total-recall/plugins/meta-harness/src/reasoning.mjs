@@ -168,8 +168,17 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   const policy = await (dependencies.readPolicy || readIncludedPolicy)();
   const bound = id => Object.hasOwn(policy?.openRouter ?? {}, id);
   const candidates = agents.filter(agent => pool.ready.some(ready => ready.id === agent.name) || bound(agent.name));
-  if (!candidates.length) throw new Error(`No configured CLI agent is ready: ${(pool.excluded || []).map(item => `${item.harness}: ${item.reason}`).join('; ') || 'no verified runtime'}`);
-  const failures = [], held = [];
+  const failures = [], held = [], delays = [];
+  const hold = (message, resetsAt) => {
+    held.push(message);
+    const reset = Date.parse(resetsAt);
+    delays.push(Number.isFinite(reset) && reset > Date.now() ? Math.max(60_000, reset - Date.now()) : REASONING_HOLD_MS);
+  };
+  const excluded = (pool.excluded || []).filter(item => agents.some(agent => agent.name === item.harness));
+  for (const item of excluded) {
+    if (item.failureKind === 'quota' && !bound(item.harness)) hold(`${item.harness}: ${item.reason}`, item.resetsAt);
+  }
+  if (!candidates.length && !held.length) throw new Error(`No configured CLI agent is ready: ${excluded.map(item => `${item.harness}: ${item.reason}`).join('; ') || 'no verified runtime'}`);
   for (const agent of candidates) {
     if (agent.name === 'codex' && config.maxUsagePercent) {
       const limits = (dependencies.readCodexRateLimits || readCodexRateLimits)();
@@ -177,7 +186,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
       // No live reading means no measured usage; the Codex wall still stops a run at 100%.
       const used = windows.length ? Math.max(...windows.map(window => window.used_percent)) : null;
       if (used !== null && used >= config.maxUsagePercent) {
-        held.push(`codex usage is ${used}%, at or above the ${config.maxUsagePercent}% background reasoning threshold`);
+        hold(`codex usage is ${used}%, at or above the ${config.maxUsagePercent}% background reasoning threshold`);
         continue;
       }
     }
@@ -187,6 +196,10 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
       internalReasoning: true, maxTurns: 1, maxTokens: config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS,
     });
     if (result.ok === true || result.success === true) return result.response || '';
+    if (result.failureKind === 'quota' || result.failureKind === 'circuit-breaker') {
+      hold(`${agent.name}: ${result.error || result.failureKind}`, result.resetsAt);
+      continue;
+    }
     if (result.queued || result.queueError || result.failureKind === 'billing-policy') {
       const error = new Error(result.queued ? `Included usage exhausted. Queued as ${result.queueId}.` : result.queueError || result.error);
       error.queueId = result.queueId;
@@ -195,8 +208,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
     failures.push(`${agent.name}: ${result.error || 'dispatch failed'}`);
   }
   if (held.length && !failures.length) {
-    // Nothing ran. Callers treat this as "try later", not as a failed task.
-    throw Object.assign(new Error(`Background reasoning held: ${held.join('; ')}`), { code: 'REASONING_DEFERRED', retryAfterMs: REASONING_HOLD_MS });
+    throw Object.assign(new Error(`Background reasoning held: ${held.join('; ')}`), { code: 'REASONING_DEFERRED', retryAfterMs: Math.min(...delays) });
   }
   throw new Error(`All CLI agents failed (${[...held, ...failures].join('; ')})`);
 }

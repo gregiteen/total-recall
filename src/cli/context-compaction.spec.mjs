@@ -12,16 +12,18 @@ vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: () => true }));
 vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixture' }));
 vi.mock('./config.mjs', () => ({ readConfigValue: () => 20000 }));
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
+vi.mock('../core/context-telemetry.mjs', () => ({ recordCapsule: vi.fn() }));
 vi.mock('../core/cli-semantic-index.mjs', () => ({ queryCliSemanticIndex: async () => [{
   verb: 'total-recall context', description: 'Check task context.', usage: 'OVERSIZED_USAGE_FIXTURE', vectorScore: null,
 }] }));
 import context, { CAPSULE_LIMIT } from './context.mjs';
 import { estimateTokens } from '../core/context-policy.mjs';
+import { recordCapsule } from '../core/context-telemetry.mjs';
 
 const originalExitCode = process.exitCode;
 // R-37: no embedding kill switch. The spec mocks cli-semantic-index.mjs above,
 // so no provider is ever reached without an environment override.
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; });
+afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); process.exitCode = originalExitCode; });
 const run = async (...args) => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   await context(args);
@@ -33,6 +35,9 @@ describe('context automatic compaction', () => {
     const output = await run('rule 7', '--budget', '2000');
     expect(output).toMatch(/^ready:true compacted:true tokens:\d+ budget:2000 version:[0-9a-f]+ rules:40 /);
     expect(estimateTokens(`${output}\n`)).toBeLessThanOrEqual(2000);
+    expect(recordCapsule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ overflow_tokens: expect.any(Number) }), expect.objectContaining({ delivery: {
+      ready: true, compacted: true, budget: 2000, outputTokens: estimateTokens(`${output}\n`), outputBytes: Buffer.byteLength(`${output}\n`),
+    } }));
     for (let i = 0; i < 5; i++) expect(output).toContain(`Rule ${i} must hold.`);
     for (let i = 0; i < 40; i++) expect(output).toContain(`rule-${i}`);
     expect(process.exitCode).toBe(originalExitCode);
@@ -43,6 +48,7 @@ describe('context automatic compaction', () => {
     const full = await run('rule 7', '--budget', '60000');
     expect(full).toMatch(/^ready:true tokens:/);
     expect(full).not.toContain('compacted:true');
+    expect(recordCapsule.mock.lastCall[1].delivery).toMatchObject({ ready: true, compacted: false, budget: 60000 });
   });
   it('stays within budget in JSON and reports what it kept', async () => {
     const output = await run('rule 7', '--budget', '2000', '--format', 'json');
@@ -54,12 +60,14 @@ describe('context automatic compaction', () => {
     expect(parsed.context).not.toContain('OVERSIZED_USAGE_FIXTURE');
     expect(parsed.stats.retrieval.commandReferences).toEqual({ count: 1, mode: 'lexical' });
     expect(parsed.stats.total_tokens).toBe(estimateTokens(`${output}\n`));
+    expect(recordCapsule.mock.lastCall[1].delivery).toMatchObject({ ready: true, outputTokens: parsed.stats.total_tokens, outputBytes: Buffer.byteLength(`${output}\n`) });
     expect(estimateTokens(`${output}\n`)).toBeLessThanOrEqual(2000);
   });
   it('exits 2 with a required budget that then succeeds', async () => {
     for (const format of ['text', 'json']) {
       const failed = await run('rule 7', '--budget', '100', '--format', format);
       expect(process.exitCode).toBe(2);
+      expect(recordCapsule.mock.lastCall[1].delivery).toMatchObject({ ready: false, budget: 100, outputBytes: Buffer.byteLength(`${failed}\n`) });
       process.exitCode = originalExitCode;
       const required = format === 'json' ? JSON.parse(failed).stats.required_budget : Number(failed.match(/required_budget:(\d+)/)[1]);
       expect(required).toBeGreaterThan(100);

@@ -80,7 +80,8 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   if (result.execution?.remote && (result.queued || result.launchPrevented)) return { ...result, durationMs };
   if (billingMode === 'included' && result.failureKind === 'quota') {
     if (retryId) result = { ...result, needsReview: !launchPrevented && request.permissions?.write === true };
-    else {
+    // Internal reasoning is an attempt within the caller's durable task.
+    else if (!request.internalReasoning) {
       try {
         const job = await queueIncludedJob(request, result, { role, replay, launchPrevented });
         result = { ...result, queued: true, queueId: job.id, needsReview: job.needsReview };

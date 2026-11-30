@@ -1,3 +1,11 @@
+## 3.52.9 — 2026-11-30
+
+- `total-recall context-stats` reports final CLI readiness, compaction and encoded response size alongside raw compiler pressure. Older CLI records show an unknown delivery outcome.
+- Bundles Metaharness 0.5.14. Executed tasks return final output and exit status to the calling harness's background task. Cline and OpenHands use their documented headless commands and completion output.
+- Native plugin CLI commands can declare a longer deadline for jobs that take more than ten minutes.
+- The bundled Metaharness runtime can load its SSSS lease dependency before a separate plugin installation.
+- Dream avoids comparing text for rules with the same polarity and reuses analyzed rule bodies across conflict candidates.
+
 ## 3.52.8 — 2026-11-29
 
 - `total-recall task retry <slug>` puts a failed daemon task back in the queue with a fresh retry count, keeping its last error; `task retry --failed [--executor <id>] [--limit N]` does so for failed tasks oldest first, five per run by default, so a backlog cannot flood the daemon.

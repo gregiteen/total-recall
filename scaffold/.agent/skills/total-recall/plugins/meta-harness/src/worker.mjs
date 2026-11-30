@@ -138,8 +138,8 @@ export const EXTENDED_ADAPTERS = [
   { id: 'openclaw', name: 'OpenClaw', binary: 'openclaw', args: ['agent', '--message'], input: 'argument', docs: 'https://openclaw.ai/docs' },
   { id: 'aider', name: 'Aider', binary: 'aider', args: ['--yes', '--message'], input: 'argument', docs: 'https://aider.chat/docs' },
   { id: 'goose', name: 'Goose', binary: 'goose', args: ['run', '--text'], input: 'argument', docs: 'https://goose-docs.ai/' },
-  { id: 'openhands', name: 'OpenHands', binary: 'openhands', args: ['run'], input: 'argument', docs: 'https://docs.openhands.dev/' },
-  { id: 'cline', name: 'Cline', binary: 'cline', args: ['task', '--json'], input: 'argument', docs: 'https://cline.bot/docs' }
+  { id: 'openhands', name: 'OpenHands', binary: 'openhands', args: ['--headless', '--json', '--task'], input: 'argument', docs: 'https://docs.openhands.dev/openhands/usage/cli/command-reference' },
+  { id: 'cline', name: 'Cline', binary: 'cline', args: ['--json'], input: 'argument', docs: 'https://docs.cline.bot/cli/cli-reference' }
 ];
 
 export function getCustomAdaptersDirs() {
@@ -607,7 +607,8 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const matches = Array.isArray(found?.matches) ? found.matches.slice(0, 12) : [];
   const references = `${matches.length ? `Commands that match this task (Total Recall semantic command search):\n${matches.map(m => `- ${m.verb} — ${m.description}`).join('\n')}\n` : ''}For anything else, run total-recall help "<what you need>" to find the command, then total-recall <namespace> --help for its arguments. Do not load whole command inventories.`;
   const operatingContext = hasEvidence ? capsule.context.slice(0, evidenceStart).trimEnd() : capsule.context;
-  const prompt = `Requester: the operator of this Total Recall workspace.\nThe Total Recall preflight is already acknowledged for this checkout, so do not run it again; a sandboxed session cannot write its receipt.\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. Official documentation is cached at ${docs.directory}; read applicable references before changing an integration.\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
+  const projectWorkflow = request.internalReasoning === true ? '' : '\nFor project work, load the project-management skill and work from the owning project\'s audit, requirements, architecture, development plan and tracker. Record changes and verification in its tracker.';
+  const prompt = `Requester: the operator of this Total Recall workspace.\nThe Total Recall preflight is already acknowledged for this checkout, so do not run it again; a sandboxed session cannot write its receipt.\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. Official documentation is cached at ${docs.directory}; read applicable references before changing an integration.${projectWorkflow}\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
   const requestedTask = `\n\nRequested task:\n${request.prompt}`;
   if (!hasEvidence) return prompt + requestedTask;
 

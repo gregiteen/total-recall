@@ -333,9 +333,10 @@ export function collectRemCandidates({ brainDirPath, sessionsDir }) {
 export function evaluateCandidates(candidates, existingNodes, conflictsDir) {
   const promoted = [];
   const allConflicts = [];
+  const tokens = new WeakMap();
 
   for (const candidate of candidates) {
-    const conflicts = detectConflicts(candidate, existingNodes);
+    const conflicts = detectConflicts(candidate, existingNodes, tokens);
 
     if (conflicts.length > 0) {
       for (const c of conflicts) {

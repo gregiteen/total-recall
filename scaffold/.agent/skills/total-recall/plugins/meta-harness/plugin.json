@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.9",
+  "version": "0.5.14",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "gate": {
     "tasks": [
@@ -718,6 +718,20 @@
         "args": []
       },
       {
+        "name": "usage-reconcile",
+        "description": "Preview or archive expired legacy reasoning records with no replay request",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "apply",
+            "type": "boolean",
+            "label": "Archive matching records",
+            "flag": "--apply"
+          }
+        ]
+      },
+      {
         "name": "usage-retry",
         "description": "Retry a waiting job after checking included usage",
         "effect": "write",
@@ -957,6 +971,7 @@
       {
         "name": "route",
         "description": "Choose the harness for a task; with --execute, run it on its own branch and escalate on failure",
+        "cli_timeout_ms": 5400000,
         "effect": "write",
         "output": "json",
         "timeout_ms": 600000,
@@ -1089,6 +1104,7 @@
         "description": "Coordinate multi-agent specialized execution pipelines (pipeline, council, race)",
         "effect": "write",
         "output": "json",
+        "cli_timeout_ms": 5400000,
         "args": [
           {
             "name": "goal",
@@ -1297,9 +1313,10 @@
       },
       {
         "name": "orchestrate",
-        "description": "Orchestrate multi-step tasks using subagent fan-out, one-way valve context compression, and cross-model verification",
+        "description": "Run multi-step work in the calling harness's background task and return the final outcome",
         "effect": "write",
         "output": "json",
+        "cli_timeout_ms": 5400000,
         "args": [
           {
             "name": "task",
@@ -1318,7 +1335,13 @@
             "name": "execute",
             "flag": "--execute",
             "type": "boolean",
-            "label": "Execute live stages"
+            "label": "Execute live stages and return their final outcome"
+          },
+          {
+            "name": "background",
+            "flag": "--background",
+            "type": "boolean",
+            "label": "Detach explicitly and return a job ID instead of waiting"
           },
           {
             "name": "autoReview",

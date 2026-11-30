@@ -7,6 +7,7 @@ export async function maintainIntegrations(options = {}, owners = {}) {
     setup: owners.setup || (() => setupIntegrations()),
     gates: owners.gates || (async () => (await import('./gate-adapters/index.mjs')).installAll()),
     docs: owners.docs || (() => maintainDocumentation(options)),
+    jobs: owners.jobs || (async () => (await import('./jobs.mjs')).pruneJobs()),
   };
   const result = {};
   for (const [name, execute] of Object.entries(steps)) {

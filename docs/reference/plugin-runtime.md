@@ -43,3 +43,7 @@ HTTP binding attaches the same dispatcher. The memory-only server is unchanged.
 Unknown upgrade paths use a short-lived denial index. Owner module loads have a
 deadline and a cap on concurrent pending loads. Socket authentication, protocol
 timeouts and established connection lifetime remain the owner's responsibility.
+
+## Native CLI completion
+
+A manifest subcommand can set `cli_timeout_ms` up to 5,400,000 milliseconds for a direct CLI command, including a command run by a harness's native background function without a terminal. The caller gets the completed result and exit status. Server and composable calls use the normal `timeout_ms` deadline, capped at 600,000 milliseconds.

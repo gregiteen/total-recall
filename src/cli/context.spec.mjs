@@ -13,8 +13,10 @@ vi.mock('../core/surface.mjs', () => ({ mergeGlobalRuleNodes: nodes => nodes, le
 vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: () => true }));
 vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixture' }));
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
+vi.mock('../core/context-telemetry.mjs', () => ({ recordCapsule: vi.fn() }));
 vi.mock('../core/embeddings.mjs', async original => ({ ...await original(), getEmbedding: async () => { throw new Error('fixture provider unavailable'); } }));
 import context from './context.mjs';
+import { recordCapsule } from '../core/context-telemetry.mjs';
 const originalExitCode = process.exitCode;
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; });
 describe('context CLI', () => {
@@ -54,6 +56,9 @@ describe('context CLI', () => {
       await context(['deployment', '--format', format]);
       const text = log.mock.calls.at(-1)[0];
       expect(text.slice(0, 40)).toContain(format === 'json' ? '"ready":true' : 'ready:true');
+      const budget = format === 'json' ? JSON.parse(text).stats.budget : Number(text.match(/budget:(\d+)/)[1]);
+      expect(budget).toBeGreaterThan(7000);
+      expect(recordCapsule.mock.lastCall[1].delivery).toMatchObject({ ready: true, compacted: true, budget });
       for (const i of [0, 199, 399]) expect(text).toContain(`absolute-rule-${i}`);
       expect(process.exitCode).toBe(originalExitCode);
     }

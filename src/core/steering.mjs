@@ -5,15 +5,17 @@ import natural from 'natural';
 import { atomicWrite } from './vault.mjs';
 
 const JACCARD_THRESHOLD = 0.75;
+const tokenizer = new natural.WordTokenizer();
 
 /**
  * Jaccard similarity for two sets of tokens.
  */
 function jaccard(setA, setB) {
-  const intersection = new Set([...setA].filter(x => setB.has(x)));
-  const union = new Set([...setA, ...setB]);
-  if (union.size === 0) return 0;
-  return intersection.size / union.size;
+  const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+  if (larger.size === 0 || smaller.size / larger.size < JACCARD_THRESHOLD) return 0;
+  let intersection = 0;
+  for (const token of smaller) if (larger.has(token)) intersection++;
+  return intersection / (smaller.size + larger.size - intersection);
 }
 
 /**
@@ -41,22 +43,15 @@ export function checkLayer1(candidate, existing) {
 /**
  * Layer 2: Jaccard + Cosine collision check on node body.
  */
-export function checkLayer2(candidate, existing) {
-  const tokenizer = new natural.WordTokenizer();
-  const tokensA = new Set(tokenizer.tokenize((candidate.body || '').toLowerCase()));
-  const tokensB = new Set(tokenizer.tokenize((existing.body || '').toLowerCase()));
-  
-  const score = jaccard(tokensA, tokensB);
-  
+export function checkLayer2(candidate, existing, tokensFor = node => new Set(tokenizer.tokenize((node.body || '').toLowerCase()))) {
+  if (candidate.sentiment_polarity === existing.sentiment_polarity) return { collision: false };
+  const score = jaccard(tokensFor(candidate), tokensFor(existing));
   if (score >= JACCARD_THRESHOLD) {
-    const polarityFlip = candidate.sentiment_polarity !== existing.sentiment_polarity;
-    if (polarityFlip) {
-      return {
-        collision: true,
-        similarity: score,
-        reason: `Layer 2: Jaccard similarity ${score.toFixed(2)} >= ${JACCARD_THRESHOLD} with polarity flip`
-      };
-    }
+    return {
+      collision: true,
+      similarity: score,
+      reason: `Layer 2: Jaccard similarity ${score.toFixed(2)} >= ${JACCARD_THRESHOLD} with polarity flip`
+    };
   }
   return { collision: false };
 }
@@ -64,8 +59,14 @@ export function checkLayer2(candidate, existing) {
 /**
  * Run all collision checks for a candidate against the vault.
  */
-export function detectConflicts(candidate, existingNodes) {
+export function detectConflicts(candidate, existingNodes, tokenCache = new WeakMap()) {
   const conflicts = [];
+  let candidateTokens;
+  const tokensFor = (node) => {
+    if (node === candidate) return candidateTokens ??= new Set(tokenizer.tokenize((node.body || '').toLowerCase()));
+    if (!tokenCache.has(node)) tokenCache.set(node, new Set(tokenizer.tokenize((node.body || '').toLowerCase())));
+    return tokenCache.get(node);
+  };
   
   for (const existing of existingNodes) {
     if (existing.status !== 'active') continue;
@@ -88,7 +89,7 @@ export function detectConflicts(candidate, existingNodes) {
       continue;
     }
     
-    const l2 = checkLayer2(candidate, existing);
+    const l2 = checkLayer2(candidate, existing, tokensFor);
     if (l2.collision) {
       conflicts.push({
         type: 'conflict',

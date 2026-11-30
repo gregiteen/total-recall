@@ -135,6 +135,16 @@ describe('plugin-runner', () => {
     expect(res.ok).toBe(false);
   });
 
+  it('honors the declared CLI deadline for a noninteractive command only', async () => {
+    const plugin = makePlugin(root, 'long-task', 'export async function run() { await new Promise(resolve => setTimeout(resolve, 300)); console.log(JSON.stringify({ completed: true })); }');
+    plugin.manifest.cli.subcommands = [{ name: 'run', timeout_ms: 100, cli_timeout_ms: 5_400_000 }];
+    const cli = await runPluginCommand(plugin, { subcommand: 'run', stdin: 'inherit', tty: false });
+    expect(cli).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
+    expect(JSON.parse(cli.stdout)).toEqual({ completed: true });
+    await expect(runPluginCommand(plugin, { subcommand: 'run' })).resolves.toMatchObject({ ok: false, timedOut: true });
+    await expect(runPluginCommand(plugin, { subcommand: 'run', stdin: 'inherit', composable: true })).resolves.toMatchObject({ ok: false, timedOut: true });
+  });
+
   describe('interactive subcommands', () => {
     // The child records which files its stdin, stdout and stderr are, sleeps past the declared
     // timeout, then exits 4. Identity (device and inode) shows whether it was handed this

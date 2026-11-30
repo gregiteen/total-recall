@@ -2,11 +2,14 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { FileLeaseStore } from '@gregiteen/ssss-cli/leases';
 import { readReceipts, activeQuotaWalls } from './learner.mjs';
 import { readSessionUsageAnalytics } from './telemetry.mjs';
 import { configDir } from './paths.mjs';
 
 const SEVERITY = { info: 'info', warning: 'high', high: 'high', critical: 'critical' };
+const RECOVERY_WINDOW_MS = 15 * 60_000;
 
 function velocityAlertEventId(now = Date.now()) {
   return `meta-harness-runaway-${Math.floor(now / (15 * 60_000))}`;
@@ -99,6 +102,39 @@ export async function notifyAlert({ title = 'Metaharness', message = '', severit
   }
 }
 
+/** One alert across the admission guard and monitor while an incident stays open. */
+export async function observeVelocityIncident(tripped, alert, { store, leases, notify = notifyAlert, now = Date.now(), dryRun = false } = {}) {
+  if (dryRun) return tripped ? notify({ ...alert, eventId: velocityAlertEventId(now), dryRun: true }) : null;
+  if (!store) {
+    const { PluginStateStore } = await import('./ssss-store.mjs');
+    store = new PluginStateStore(path.join(configDir(), 'velocity-incident.json'), 'meta-harness');
+  }
+  if (!tripped && !store.read(null)) return null;
+  leases ||= new FileLeaseStore(path.join(configDir(), 'incident-leases'));
+  const lease = await leases.acquire({ workspace_id: 'local', target: 'velocity', principal_id: 'meta-harness', operation_id: 'alert' }, 60_000)
+    .catch(error => { if (error.message === 'Lease conflict.') return null; throw error; });
+  if (!lease) return null;
+  try {
+    let active = store.read(null);
+    if (!tripped) {
+      if (active && active.quietSince === undefined) store.write({ ...active, quietSince: now });
+      else if (active && now - active.quietSince >= RECOVERY_WINDOW_MS) store.write(null);
+      return null;
+    }
+    if (!active || active.quietSince !== undefined) {
+      active = active ? { eventId: active.eventId, notified: active.notified }
+        : { eventId: `meta-harness-runaway-${randomUUID()}`, notified: false };
+      store.write(active);
+    }
+    if (active.notified) return null;
+    const result = await notify({ ...alert, eventId: active.eventId });
+    if (result?.ok) store.write({ ...active, notified: true });
+    return result;
+  } finally {
+    await leases.release(lease);
+  }
+}
+
 /**
  * The breakers limit background work only: Metaharness jobs, marker-tagged internal sessions and their
  * subagents. The operator's interactive sessions are reported in the metrics and never trip a limit.
@@ -140,18 +176,23 @@ export function evaluateRunawayBreakers({ analytics = readBreakerUsage(), limits
 
 /**
  * Enforce runaway velocity circuit breaker before starting a dispatch or background reasoning run.
- * Sends an immediate critical operator-alert (deduped per 15-minute window) and throws when tripped.
+ * Sends an immediate critical operator alert for a new incident and throws when tripped.
  */
 export async function enforceVelocityCircuitBreaker({ kind = 'dispatch', analytics, limits, notify = notifyAlert } = {}) {
   if (process.env.TR_DISABLE_CIRCUIT_BREAKER === '1') return { ok: true, skipped: true };
   const check = evaluateRunawayBreakers({ analytics: analytics ?? await readBreakerUsage(), limits });
   if (!check.tripped) return { ok: true, ...check };
-  await notify({
+  const alert = {
     title: `Metaharness Circuit Breaker Tripped (${kind})`,
     message: `Blocked ${kind}: ${check.reasons.join('; ')}.`,
     severity: 'critical',
-    eventId: velocityAlertEventId(),
-  });
+  };
+  try { await observeVelocityIncident(true, alert, { notify }); }
+  catch (error) {
+    // State errors must never bypass enforcement or the first critical notification.
+    try { await notify({ ...alert, eventId: velocityAlertEventId() }); } catch { /* the guard still blocks */ }
+    check.notificationError = error.message;
+  }
   throw Object.assign(new Error(`Metaharness circuit breaker tripped: ${check.reasons.join('; ')}`), {
     code: 'CIRCUIT_BREAKER_TRIPPED',
     failureKind: 'circuit-breaker',
@@ -174,16 +215,13 @@ export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false,
     });
   }
   const breaker = evaluateRunawayBreakers({ analytics: analytics ?? await readBreakerUsage() });
-  if (breaker.tripped) {
-    breaker.eventId = velocityAlertEventId();
-    candidates.push({
-      title: 'Metaharness: Runaway usage spike detected',
-      message: breaker.reasons.join('; '),
-      severity: 'critical',
-      eventId: breaker.eventId,
-    });
-  }
   const sent = [];
   for (const alert of candidates) sent.push(await notifyAlert({ ...alert, dryRun }));
+  const velocity = await observeVelocityIncident(breaker.tripped, {
+    title: 'Metaharness: Runaway usage spike detected',
+    message: breaker.reasons.join('; '),
+    severity: 'critical',
+  }, { dryRun });
+  if (velocity) sent.push(velocity);
   return { ok: sent.every(row => row.ok), threshold, walls, breaker, alerts: sent };
 }

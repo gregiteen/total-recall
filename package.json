@@ -1,6 +1,6 @@
 {
   "name": "total-recall-brain",
-  "version": "3.52.8",
+  "version": "3.52.9",
   "description": "The Vibe Coding Brain & Autonomous Software Factory: memory, rules, secrets, and 33 visual plugins automatically managed across all your devices.",
   "type": "module",
   "bin": {
@@ -80,6 +80,7 @@
   },
   "homepage": "https://github.com/gregiteen/total-recall#readme",
   "dependencies": {
+    "@gregiteen/ssss-cli": "0.14.6",
     "@simplewebauthn/server": "^13.3.2",
     "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.6",
     "bcrypt": "^6.0.0",

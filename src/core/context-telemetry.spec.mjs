@@ -112,6 +112,20 @@ describe('context telemetry', () => {
     expect(edit.overflow_rate).toBe(0);
   });
 
+  it('keeps raw overflow, observed delivery and legacy outcomes distinct', () => {
+    const overflowing = stats({ overflow_tokens: 400 });
+    const options = { derivedDir: derived, action: ['read'] };
+    recordCapsule(overflowing, options);
+    recordCapsule(overflowing, { ...options, delivery: { ready: true, compacted: true, budget: 200, outputTokens: 150, outputBytes: 600 } });
+    recordCapsule(overflowing, { ...options, delivery: { ready: false, compacted: false, budget: 5, outputTokens: 20, outputBytes: 80 } });
+    const records = readLedger(derived);
+    expect(records[0].delivery).toBeUndefined();
+    expect(records[1]).toMatchObject({ overflow_tokens: 400, delivery: { ready: true, compacted: true, budget: 200, output_tokens: 150, output_bytes: 600 } });
+    expect(summariseLedger(records).actions[0]).toMatchObject({
+      overflow: 3, delivery: { ready: 1, refused: 1, unknown: 1, compacted: 1, output_tokens_max: 150, output_bytes_max: 600 },
+    });
+  });
+
   it('ranks the rules included most often, the input to action-scoping', () => {
     recordCapsule(stats({ required_ids: ['a', 'b'] }), { derivedDir: derived, action: ['read'] });
     recordCapsule(stats({ required_ids: ['a'] }), { derivedDir: derived, action: ['edit'] });

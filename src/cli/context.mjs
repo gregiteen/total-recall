@@ -48,11 +48,8 @@ function noteDelivery(query, rulesHash) {
   } catch { /* the only cost is one more printed capsule */ }
 }
 
-/**
- * Compact the over-budget capsule, or explain the budget it needs. `fullRequired` is what the uncompacted capsule would take.
- * @returns {Promise<boolean>} whether a ready capsule was printed
- */
-async function printCompacted({ query, actions, budget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget }) {
+/** Render the compacted capsule or the diagnostic for a budget that cannot hold it. */
+async function renderCompacted({ query, actions, budget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget }) {
   const { compactNodes } = await import('./compact.mjs');
   const header = compactedHeader(version, budget, rulesHash);
   const compact = target => compactNodes({ task: query, actions, budget: target, complete: true, nodes, projectRoot, skillsDir, derivedDirs, header,
@@ -92,7 +89,7 @@ async function printCompacted({ query, actions, budget, format, version, rulesHa
       const projected = Math.floor(target * budget / measured);
       target = projected >= low && projected <= high ? projected : Math.floor((low + high) / 2);
     }
-    if (best !== null) { console.log(best); return true; }
+    if (best !== null) return { output: best, ready: true, compacted: true, budget };
     if (floor) throw floor;
     throw new Error('Context wire accounting did not converge');
   } catch (error) {
@@ -102,17 +99,16 @@ async function printCompacted({ query, actions, budget, format, version, rulesHa
     const requiredBudget = estimateTokens(`${output(floor)}\n`) + 16;
     // Without a budget from the caller, the rules decide the size: refusing would stop the agent, and dropping one is never allowed.
     if (!explicitBudget) {
-      return printCompacted({ query, actions, budget: requiredBudget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget: true });
+      return renderCompacted({ query, actions, budget: requiredBudget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget: true });
     }
     const requiredIds = Array.isArray(error.requiredIds) ? error.requiredIds : [];
     const requiredPreview = requiredIds.length
       ? ` required_set:${requiredIds.slice(0, 6).join(',')}${requiredIds.length > 6 ? `,+${requiredIds.length - 6}` : ''}`
       : '';
-    console.log(format === 'json'
+    const diagnostic = format === 'json'
       ? JSON.stringify({ ready: false, reason: 'budget-overflow', context: '', stats: { version, budget, required_budget: requiredBudget, overage: requiredBudget - budget, rules: error.ruleCount, required_ids: requiredIds, token_measurement: 'estimated_chars_divided_by_four' } })
-      : `ready:false reason:budget-overflow budget:${budget} required_budget:${requiredBudget} overage:${requiredBudget - budget} rules:${error.ruleCount}${requiredPreview} version:${version}\nThis budget cannot hold all ${error.ruleCount} applicable rules even compacted; \`total-recall rules audit\` lists them by size. Retry with --budget ${requiredBudget}; do not act until ready:true.`);
-    process.exitCode = 2;
-    return false;
+      : `ready:false reason:budget-overflow budget:${budget} required_budget:${requiredBudget} overage:${requiredBudget - budget} rules:${error.ruleCount}${requiredPreview} version:${version}\nThis budget cannot hold all ${error.ruleCount} applicable rules even compacted; \`total-recall rules audit\` lists them by size. Retry with --budget ${requiredBudget}; do not act until ready:true.`;
+    return { output: diagnostic, ready: false, compacted: false, budget };
   }
 }
 
@@ -149,19 +145,14 @@ export default async function context(args = []) {
     derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }) });
   if (debug && format === 'text') throw new Error('--debug requires --format json');
   const response = capsuleResponse(result, { total: budget, debug, format });
-  // Measured before the admission branch, so a capsule that failed to fit is
-  // recorded too. Those refusals are the samples the budget decision needs, and
-  // a measurement that only counts successes would hide the exact case it
-  // exists to explain.
-  recordCapsule({ ...result.stats, total_tokens: result.stats.total_tokens }, {
-    derivedDir, action: actions, query, consumer: 'cli',
-  });
-  if (!response.ready && !debug) {
-    const printed = await printCompacted({ query, actions, budget, format, version: response.stats.version, rulesHash: result.stats.rules_hash, nodes, projectRoot, skillsDir, derivedDirs, knowledge: result.taskKnowledge, explicitBudget });
-    if (printed) noteDelivery(query, result.stats.rules_hash);
-    return;
-  }
-  console.log(renderCapsule(response, format));
-  if (response.ready) noteDelivery(query, result.stats.rules_hash);
+  const { output, ready, compacted, budget: effectiveBudget } = !response.ready && !debug
+    ? await renderCompacted({ query, actions, budget, format, version: response.stats.version, rulesHash: result.stats.rules_hash, nodes, projectRoot, skillsDir, derivedDirs, knowledge: result.taskKnowledge, explicitBudget })
+    : { output: renderCapsule(response, format), ready: response.ready, compacted: false, budget };
+  console.log(output);
+  const wire = `${output}\n`;
+  recordCapsule(result.stats, { derivedDir, action: actions, query, consumer: 'cli', delivery: {
+    ready, compacted, budget: effectiveBudget, outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
+  } });
+  if (ready) noteDelivery(query, result.stats.rules_hash);
   else process.exitCode = 2;
 }

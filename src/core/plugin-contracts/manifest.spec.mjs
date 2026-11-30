@@ -76,6 +76,16 @@ describe('plugin manifest contract', () => {
       expect(validateManifestContract(m).errors.join('\n')).toMatch(/interactive must be a boolean/);
     }
   });
+  it('validates a separate CLI timeout', () => {
+    const manifest = base();
+    const command = manifest.cli.subcommands[1];
+    command.cli_timeout_ms = 5_400_000;
+    expect(validatePluginManifest(manifest).valid).toBe(true);
+    for (const value of [0, 5_400_001, 1.5, '5400000']) {
+      command.cli_timeout_ms = value;
+      expect(validateManifestContract(manifest).errors.join('\n')).toMatch(/cli_timeout_ms must be an integer/);
+    }
+  });
   it('keeps secret arguments off the command line', () => {
     const m = base();
     m.cli.subcommands[1].args.push({ name: 'apiKey', flag: '--key', label: 'Key', type: 'string', secret: true });

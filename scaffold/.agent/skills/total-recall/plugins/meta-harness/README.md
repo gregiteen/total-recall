@@ -1,5 +1,27 @@
 # Metaharness
 
+## Quick start
+
+Run these commands with the installed Total Recall CLI. Check candidate retrieval and routing on the local checkout.
+
+### First workflow
+
+```sh
+total-recall meta-harness catalog --json
+```
+
+Read supported adapter IDs and the available permission categories from the catalog.
+
+[Local CLI screenshot](docs/projects/in-progress/METAHARNESS_QUICKSTART/quickstart.png) · [Project tracker](docs/projects/in-progress/METAHARNESS_QUICKSTART/METAHARNESS_QUICKSTART_PROJECT_TRACKER.md)
+
+### Practical workflow
+
+Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The tracked command exits with the completed orchestration result. Executed routes and coordination runs also return the final result by default. Use `--background` to explicitly detach and get a job ID. `watch <job-id> --json` is available for an on-demand status check.
+
+Run `total-recall meta-harness router-benchmark --json` from a Total Recall source checkout, or use `--core-root /path/to/total-recall` when running from another repository. Read the retrieval metrics, labels and readiness scenarios in the result. Omit `--save` to avoid creating a report record. This benchmark does not execute an agent or call a provider.
+
+Catalog entries describe adapters. Local binaries, authentication, quotas, and a completed run are separate evidence. Dispatch or route with `--execute` can create worktrees, invoke metered coding agents, and affect the destination repository.
+
 When Metaharness runs as root on Linux, Claude runs as a dedicated non-root Unix
 account with `--permission-mode bypassPermissions`. The operator must provision
 that account with a readable, writable home, install the Linux `acl` package, and

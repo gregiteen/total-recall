@@ -28,9 +28,14 @@ function renderSummary(summary, { budget, ledger }) {
   if (budget) lines.push(`Configured budget: ${budget}`);
   lines.push('');
   lines.push('By action:');
-  lines.push('  action        samples  overflow    required(avg/max)  excluded');
+  lines.push('  action        samples  raw overflow  raw required(avg/max)  excluded');
   for (const a of summary.actions) {
-    lines.push(`  ${String(a.action).padEnd(12)}  ${String(a.samples).padStart(7)}  ${pct(a.overflow_rate).padStart(8)}  ${String(a.required_avg).padStart(8)}/${String(a.required_max).padEnd(8)}  ${a.excluded_total}`);
+    lines.push(`  ${String(a.action).padEnd(12)}  ${String(a.samples).padStart(7)}  ${pct(a.overflow_rate).padStart(12)}  ${String(a.required_avg).padStart(8)}/${String(a.required_max).padEnd(8)}  ${a.excluded_total}`);
+    const { ready, refused, unknown, compacted, output_tokens_max: tokens, output_bytes_max: bytes } = a.delivery;
+    if (ready || refused || unknown) {
+      const size = bytes === null ? '' : `, largest response ${bytes} bytes / ${tokens} estimated tokens`;
+      lines.push(`    CLI delivery: ${ready} ready, ${refused} refused, ${unknown} unknown, ${compacted} compacted${size}`);
+    }
   }
   if (budget) {
     const worst = summary.actions[0];
@@ -38,8 +43,8 @@ function renderSummary(summary, { budget, ledger }) {
       lines.push('');
       const head = worst.required_max - budget;
       lines.push(head > 0
-        ? `Headroom: NEGATIVE on '${worst.action}' by ${head} tokens at its largest sample.`
-        : `Headroom: ${budget - worst.required_max} tokens at the largest required set ('${worst.action}').`);
+        ? `Raw headroom at configured budget: -${head} tokens on '${worst.action}'.`
+        : `Raw headroom at configured budget: ${budget - worst.required_max} tokens on '${worst.action}'.`);
     }
   }
   if (summary.most_required.length) {
@@ -57,7 +62,7 @@ function renderSummary(summary, { budget, ledger }) {
 
 export default async function contextStats(args = []) {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: total-recall context-stats [--json] [--limit N] [--project|--global]\n\nRead-only summary of capsule measurements recorded by `total-recall context`.\nReports overflow rate per action, required-token headroom, and which rules are\nincluded most often (the input to action-scoping a rule).\n\nEnvironment: TR_CONTEXT_TELEMETRY=off stops recording (this command then reports\nno samples). TR_CONTEXT_LEDGER_MAX_BYTES caps the ledger (default 8 MiB).');
+    console.log('Usage: total-recall context-stats [--json] [--limit N] [--project|--global]\n\nSummarizes raw compiler pressure, observed CLI delivery and rule inclusion by action.\nOlder samples without delivery telemetry have unknown delivery outcomes.\n\nEnvironment: TR_CONTEXT_TELEMETRY=off stops recording.\nTR_CONTEXT_LEDGER_MAX_BYTES caps the ledger (default 8 MiB).');
     return;
   }
   // parseLayerFlag consumes --global/--project and returns what is left, so the

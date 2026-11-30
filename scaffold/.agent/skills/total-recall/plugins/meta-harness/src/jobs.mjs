@@ -60,6 +60,56 @@ export function resolveJob(target) {
   return { id: path.basename(log, '.log'), log, ...readJob(log) };
 }
 
+const JOB_FILE = /^(.+?)\.(log|pid|events\.jsonl|status\.json|session\.json|inbox\.jsonl)$/;
+export const JOB_RETENTION_DAYS = 30;
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+function jobRunning(directory, id, files, isAlive) {
+  const pids = [];
+  if (files.includes(`${id}.pid`)) {
+    try { pids.push(Number(fs.readFileSync(path.join(directory, `${id}.pid`), 'utf8').trim())); } catch { /* removed meanwhile */ }
+  }
+  if (files.includes(`${id}.status.json`)) {
+    try { pids.push(JSON.parse(fs.readFileSync(path.join(directory, `${id}.status.json`), 'utf8')).pid); } catch { /* unreadable status */ }
+  }
+  return pids.some(pid => Number.isSafeInteger(pid) && pid > 1 && isAlive(pid));
+}
+
+/**
+ * Remove each job whose files are all older than the retention period. Job records were never
+ * deleted, so the folder grew without limit (13,299 files on 2026-11-29). A job whose recorded
+ * process is alive is kept at any age, and files that are not job records are never touched.
+ */
+export function pruneJobs({ retentionDays = JOB_RETENTION_DAYS, now = Date.now(), directory = jobsDir(), isAlive = pidAlive } = {}) {
+  if (!(retentionDays > 0)) throw new Error('Job retention must be a positive number of days.');
+  if (!fs.existsSync(directory)) return { ok: true, removed: 0, kept: 0, freedBytes: 0 };
+  const cutoff = now - retentionDays * 86_400_000;
+  const groups = new Map();
+  for (const name of fs.readdirSync(directory)) {
+    const match = name.match(JOB_FILE);
+    if (!match) continue;
+    let stat;
+    try { stat = fs.statSync(path.join(directory, name)); } catch { continue; }
+    if (!stat.isFile()) continue;
+    const group = groups.get(match[1]) || { files: [], newest: 0, bytes: 0 };
+    group.files.push(name);
+    group.newest = Math.max(group.newest, stat.mtimeMs);
+    group.bytes += stat.size;
+    groups.set(match[1], group);
+  }
+  let removed = 0, kept = 0, freedBytes = 0;
+  for (const [id, group] of groups) {
+    if (group.newest >= cutoff || jobRunning(directory, id, group.files, isAlive)) { kept += 1; continue; }
+    for (const name of group.files) fs.rmSync(path.join(directory, name), { force: true });
+    removed += 1;
+    freedBytes += group.bytes;
+  }
+  return { ok: true, removed, kept, freedBytes };
+}
+
 export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100 } = {}) {
   const job = resolveJob(target);
   if (job.result) throw new Error(`Job ${job.id} has finished${job.result.cancelled ? ' (cancelled)' : ''}.`);

@@ -5,9 +5,9 @@ import { configDir } from './paths.mjs';
 import { destinationDispatchRequest } from './dispatch-request.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 
-async function queueStore() {
+async function queueStore(file = 'usage-queue.json') {
   const { PluginStateStore } = await import('./ssss-store.mjs');
-  return new PluginStateStore(path.join(configDir(), 'usage-queue.json'), 'meta-harness');
+  return new PluginStateStore(path.join(configDir(), file), 'meta-harness');
 }
 
 function readRows(store) {
@@ -19,9 +19,9 @@ function readRows(store) {
   return jobs;
 }
 
-async function mutateQueue(change) {
+async function mutateQueue(change, file) {
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const store = await queueStore();
+    const store = await queueStore(file);
     const jobs = readRows(store);
     const result = change(jobs);
     try { store.write(jobs); return result; }
@@ -59,6 +59,33 @@ export async function queueIncludedJob(request, result, { role, replay, launchPr
 export async function listIncludedJobs() {
   const jobs = readRows(await queueStore());
   return jobs.map(publicJob);
+}
+
+/** Preserve legacy, non-replayable attempts before removing them from the waiting count. */
+export async function archiveUnreplayableReasoning({ apply = false, now = Date.now() } = {}) {
+  const eligible = job => job.status === 'waiting' && job.role === 'Reasoning' && job.reason === 'included-usage-exhausted'
+    && job.needsReview && !job.replay && job.attempts === 0 && Date.parse(job.resetsAt) <= now;
+  const candidates = readRows(await queueStore()).filter(eligible);
+  if (!apply || !candidates.length) return { ok: true, eligible: candidates.length, archived: 0 };
+
+  const ids = new Set(candidates.map(job => job.id));
+  const archivedAt = new Date(now).toISOString();
+  await mutateQueue(rows => {
+    const archived = new Set(rows.map(job => job.id));
+    rows.push(...candidates.filter(job => !archived.has(job.id)).map(job => ({ ...job, archivedAt })));
+  }, 'unreplayable-reasoning.json');
+
+  const archived = await mutateQueue(rows => {
+    let count = 0;
+    for (const job of rows) {
+      if (!ids.has(job.id) || !eligible(job)) continue;
+      Object.assign(job, { status: 'failed', needsReview: false, finishedAt: archivedAt,
+        lastError: 'Legacy internal reasoning has no replay request. The original record is archived.' });
+      count += 1;
+    }
+    return count;
+  });
+  return { ok: true, eligible: candidates.length, archived };
 }
 
 function updateJob(jobs, id, change) {

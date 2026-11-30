@@ -60,6 +60,8 @@ describe('context-stats', () => {
     await contextStats([]);
     expect(out()).toMatch(/Capsule measurements: 1 sample/);
     expect(out()).toMatch(/By action:/);
+    expect(out()).toContain('raw overflow');
+    expect(out()).toContain('CLI delivery: 0 ready, 0 refused, 1 unknown');
     expect(out()).toMatch(/Identifiers and counts only/);
   });
 

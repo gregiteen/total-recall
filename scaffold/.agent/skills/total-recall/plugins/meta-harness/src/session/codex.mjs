@@ -11,6 +11,28 @@ const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/
 const questionMethods = new Set(['tool/requestUserInput', 'item/tool/requestUserInput']);
 const featureForMethod = { 'turn/steer': 'reply', 'turn/interrupt': 'interrupt', 'thread/fork': 'fork', 'thread/goal/set': 'goal' };
 const textInput = text => [{ type: 'text', text }];
+
+/**
+ * Codex sends outputSchema to OpenAI as a strict structured-output schema, which is
+ * refused unless every object lists all its properties in `required` and forbids
+ * others (400 invalid_json_schema). Send that strict copy; the result is still
+ * validated against the caller's schema, which a strict reply always satisfies.
+ */
+export function strictOutputSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(strictOutputSchema);
+  const copy = {};
+  for (const [key, value] of Object.entries(schema)) {
+    copy[key] = ['properties', '$defs', 'definitions'].includes(key) && value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, strictOutputSchema(entry)]))
+      : ['items', 'prefixItems', 'anyOf', 'allOf', 'oneOf', 'not', 'additionalProperties'].includes(key) ? strictOutputSchema(value) : value;
+  }
+  if (copy.properties && typeof copy.properties === 'object') {
+    copy.required = Object.keys(copy.properties);
+    copy.additionalProperties = false;
+  }
+  return copy;
+}
 const errorText = error => error?.message || String(error);
 
 function answerPayload(request, value) {
@@ -145,7 +167,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
     messages.clear();
     const result = await rpc('turn/start', { threadId: sessionId, input: textInput(text),
       ...(options.effort ? { effort: options.effort } : {}),
-      ...(options.resultSchema !== undefined ? { outputSchema: options.resultSchema } : {}) });
+      ...(options.resultSchema !== undefined ? { outputSchema: strictOutputSchema(options.resultSchema) } : {}) });
     if (!result?.turn?.id) throw new Error('Codex turn/start returned no turn ID.');
     if (!completedTurns.has(result.turn.id)) activeTurn = result.turn.id;
   }

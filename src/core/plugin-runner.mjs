@@ -13,6 +13,7 @@ import { PACKAGE_ROOT, projectPluginsDir, resolvePluginFile } from './plugin-loa
 import { readPluginRecord, recordPluginsDir } from './plugin-store.mjs';
 import { pluginExecutionEnabled } from './plugin-state.mjs';
 import { activatePluginOnUse, setPluginActive } from './plugin-activation.mjs';
+import { MAX_PLUGIN_TIMEOUT_MS, MAX_PLUGIN_CLI_TIMEOUT_MS } from './plugin-contracts/manifest.mjs';
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plugin-runner-child.mjs');
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -86,8 +87,10 @@ export function runPluginCommand(plugin, options = {}) {
     return Promise.reject(new Error(`Plugin ${plugin.id} is inactive; run total-recall plugin on ${plugin.id}`));
   }
   const declaredTimeout = declaration?.timeout_ms ?? declaration?.timeoutMs;
-  const timeoutMs = requestedTimeoutMs ?? declaredTimeout ?? DEFAULT_TIMEOUT_MS;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) return Promise.reject(new Error('Plugin timeout must be 1..600000 ms'));
+  const cliTimeout = stdin === 'inherit' && stdinPayload === undefined && !composable ? declaration?.cli_timeout_ms : undefined;
+  const timeoutMs = requestedTimeoutMs ?? cliTimeout ?? declaredTimeout ?? DEFAULT_TIMEOUT_MS;
+  const maxTimeout = cliTimeout === undefined ? MAX_PLUGIN_TIMEOUT_MS : MAX_PLUGIN_CLI_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeout) return Promise.reject(new Error(`Plugin timeout must be 1..${maxTimeout} ms`));
   const handlerRel = plugin?.manifest?.cli?.handler;
   if (!handlerRel) return Promise.reject(new Error(`Plugin ${plugin?.id} does not declare a CLI handler`));
 
@@ -128,13 +131,22 @@ export function runPluginCommand(plugin, options = {}) {
     let truncated = false;
     let timedOut = false;
     let settled = false;
+    let timeoutCleanup;
 
     const child = spawn(process.execPath, childArgv, {
       cwd,
-      detached: process.platform !== 'win32',
+      detached: cliTimeout === undefined && process.platform !== 'win32',
       env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' },
       stdio: [stdinPayload !== undefined ? 'pipe' : stdin === 'inherit' ? 'inherit' : 'ignore', 'pipe', 'pipe']
     });
+
+    const stopCli = signal => { try { child.kill(signal); } catch { /* process exited */ } };
+    const relayInterrupt = () => stopCli('SIGINT');
+    const relayTermination = () => stopCli('SIGTERM');
+    if (cliTimeout !== undefined) {
+      process.on('SIGINT', relayInterrupt);
+      process.on('SIGTERM', relayTermination);
+    }
 
     const collect = (buf,stream) => {
       // Even a faulty owner that echoes stdin cannot return credential material.
@@ -160,13 +172,23 @@ export function runPluginCommand(plugin, options = {}) {
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { /* process already exited */ }
+      if (cliTimeout !== undefined) {
+        stopCli('SIGTERM');
+        timeoutCleanup = setTimeout(() => stopCli('SIGKILL'), 5_000);
+      } else {
+        try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { /* process already exited */ }
+      }
     }, timeoutMs);
 
     const finish = (exitCode, signal, spawnError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(timeoutCleanup);
+      if (cliTimeout !== undefined) {
+        process.off('SIGINT', relayInterrupt);
+        process.off('SIGTERM', relayTermination);
+      }
       let output = Buffer.concat(chunks).toString('utf8');
       if (spawnError) output += `${output ? '\n' : ''}[runner] ${spawnError.message}`;
       if (truncated) output += `\n[runner] output truncated at ${maxOutputBytes} bytes`;

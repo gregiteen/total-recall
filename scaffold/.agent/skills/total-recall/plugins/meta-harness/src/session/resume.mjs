@@ -19,12 +19,12 @@ const COMMANDS = {
   openclaw: ['agent', '--message'],
   aider: ['--yes', '--message'],
   goose: ['run', '--text'],
-  openhands: ['run'],
-  cline: ['task', '--json'],
+  openhands: ['--headless', '--json', '--task'],
+  cline: ['--json'],
   ollama: ['run'],
 };
 const STDIN = new Set(['dsh', 'pi', 'hermes', 'ollama']);
-const PLAIN = new Set(['ollama', 'aider', 'goose', 'openhands', 'cline']);
+const PLAIN = new Set(['ollama', 'aider', 'goose']);
 // Verified 2026-11-09. No "latest" selectors: parallel jobs must not share state.
 // antigravity.google/docs/cli/reference/; cursor.com/docs/cli/reference/parameters
 // docs.x.ai/build/cli/reference; dev.meta.ai/docs/muse-code/extending
@@ -239,7 +239,7 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     // The worker supplies an unfilled prompt option. Keep its operand next to
     // it even when provider or model options were appended to the command.
     const promptOption = ['agy', 'grok'].includes(id) ? '-p'
-      : ['openclaw', 'aider'].includes(id) ? '--message' : id === 'goose' ? '--text' : null;
+      : ['openclaw', 'aider'].includes(id) ? '--message' : id === 'goose' ? '--text' : id === 'openhands' ? '--task' : null;
     if (promptOption) argv = argv.filter(arg => arg !== promptOption);
     argv.push(...extra);
     const prompt = [text, ...pendingMessages.splice(0).map(item => item.text)].join('\n\n');
@@ -284,14 +284,24 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       if (['replace', 'interrupt'].includes(run.stopReason)) return;
       if (run.stopReason === 'close') { finish({ ok: false, error: 'Session closed.', failureKind: 'cancelled' }); return; }
       const frames = run.frames, last = frames.at(-1);
+      const clineResult = id === 'cline' && !harness?.custom ? frames.findLast(event => event.type === 'run_result') : null;
+      const openHands = id === 'openhands' && !harness?.custom;
+      const openHandsMessage = openHands ? frames.findLast(event => event.kind === 'MessageEvent' &&
+        event.source === 'agent' && event.llm_message?.role === 'assistant') : null;
+      if (openHands) setSession(run.stdout.match(/^Conversation ID: ([\da-f]{32})\s*$/im)?.[1]);
       const agentError = run.error || (last?.exit_code ? `Agent exited ${last.exit_code}` : null) ||
         (['FAILED', 'ERROR', 'CANCELED', 'WAITING'].includes(last?.status) ? last.status : null) ||
-        (last?.messages?.some(m => ['error', 'aborted'].includes(m.stopReason)) ? 'Agent turn failed' : null);
+        (last?.messages?.some(m => ['error', 'aborted'].includes(m.stopReason)) ? 'Agent turn failed' : null) ||
+        (clineResult && clineResult.finishReason !== 'completed' ? `Cline run ended: ${clineResult.finishReason || 'unknown'}` : null);
       let response = last?.result ?? last?.response ?? last?.text;
+      if (id === 'cline' && !harness?.custom) response = clineResult?.text;
+      // The installed OpenHands CLI mixes SDK events with display text. It writes
+      // this marker after conversation.run() returns, even when stdout is piped.
+      if (openHands) response = /^Agent finished\r?$/m.test(run.stdout) ? textOf(openHandsMessage?.llm_message.content) : null;
       if (id === 'pi') response = frames.filter(f => f.type === 'agent_end').flatMap(f => f.messages || [])
         .filter(m => m.role === 'assistant').map(m => textOf(m.content)).join('\n');
       if (id === 'openclaw') response = (last?.result?.payloads || last?.payload?.payloads || last?.payloads || []).map(p => p.text || '').join('\n') || response;
-      if (PLAIN.has(id) || id === 'muse' || !COMMANDS[id]) response ||= run.stdout.trim();
+      if (PLAIN.has(id) || id === 'muse' || !COMMANDS[id] || harness?.custom) response ||= run.stdout.trim();
       const error = run.spawnError || agentError || (run.stopReason ? `Agent stopped: ${run.stopReason}` : null) ||
         (code !== 0 ? run.stderr.trim() || `Agent process exited ${code ?? signalName}` : null) ||
         (typeof response !== 'string' || !response.trim() ? 'Agent returned no completed result.' : null);

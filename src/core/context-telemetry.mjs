@@ -94,7 +94,7 @@ function enforceBound(file, cap, fsImpl = fs) {
  * Returns the record written, or null when telemetry is off or the write
  * failed. Never throws: measurement must never be able to break a session.
  */
-export function recordCapsule(stats, { derivedDir, action = [], query, consumer = 'cli', now = Date.now(), fsImpl = fs } = {}) {
+export function recordCapsule(stats, { derivedDir, action = [], query, consumer = 'cli', delivery, now = Date.now(), fsImpl = fs } = {}) {
   if (!telemetryEnabled() || !stats || !derivedDir) return null;
   try {
     const file = ledgerPath(derivedDir);
@@ -104,12 +104,10 @@ export function recordCapsule(stats, { derivedDir, action = [], query, consumer 
     const record = {
       at: new Date(now).toISOString(),
       consumer,
-      // Actions and the query are what make a measurement interpretable; the
-      // query is truncated because it is free text, not an identifier.
+      // Record the query length without retaining free text.
       actions: Array.isArray(action) ? action : [action].filter(Boolean),
       query_chars: typeof query === 'string' ? query.length : 0,
       total_tokens: stats.total_tokens ?? null,
-      // `budget` is added by the caller's capsuleResponse wrapper; absent here.
       required_tokens: stats.required_tokens ?? null,
       overflow_tokens: stats.overflow_tokens ?? null,
       ready: typeof stats.overflow_tokens === 'number' ? stats.overflow_tokens === 0 : null,
@@ -119,6 +117,13 @@ export function recordCapsule(stats, { derivedDir, action = [], query, consumer 
       required_ids: Array.isArray(stats.required_ids) ? stats.required_ids : [],
       excluded_ids: Array.isArray(stats.excluded_ids) ? stats.excluded_ids.slice(0, 40) : [],
       version: stats.version || null,
+    };
+    if (delivery) record.delivery = {
+      ready: delivery.ready,
+      compacted: delivery.compacted,
+      budget: delivery.budget,
+      output_tokens: delivery.outputTokens,
+      output_bytes: delivery.outputBytes,
     };
     // A torn final line — an interrupted write, a full disk — would otherwise
     // have the next record appended onto it, corrupting both. Repair the tail
@@ -183,13 +188,26 @@ export function summariseLedger(records = []) {
   for (const r of records) {
     const actions = r.actions?.length ? r.actions : ['(none)'];
     for (const action of actions) {
-      const entry = byAction.get(action) || { action, samples: 0, overflow: 0, required_max: 0, required_sum: 0, total_max: 0, excluded_total: 0 };
+      const entry = byAction.get(action) || {
+        action, samples: 0, overflow: 0, required_max: 0, required_sum: 0, total_max: 0, excluded_total: 0,
+        delivery: { ready: 0, refused: 0, unknown: 0, compacted: 0, output_tokens_max: null, output_bytes_max: null },
+      };
       entry.samples++;
       if (r.overflow_tokens > 0) entry.overflow++;
       entry.required_sum += r.required_tokens || 0;
       entry.required_max = Math.max(entry.required_max, r.required_tokens || 0);
       entry.total_max = Math.max(entry.total_max, r.total_tokens || 0);
       entry.excluded_total += r.excluded_count || 0;
+      if (!r.consumer || r.consumer === 'cli') {
+        const observed = r.delivery;
+        if (typeof observed?.ready !== 'boolean') entry.delivery.unknown++;
+        else {
+          entry.delivery[observed.ready ? 'ready' : 'refused']++;
+          if (observed.compacted) entry.delivery.compacted++;
+          entry.delivery.output_tokens_max = Math.max(entry.delivery.output_tokens_max ?? 0, observed.output_tokens);
+          entry.delivery.output_bytes_max = Math.max(entry.delivery.output_bytes_max ?? 0, observed.output_bytes);
+        }
+      }
       byAction.set(action, entry);
     }
     for (const id of r.required_ids || []) {
