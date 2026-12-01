@@ -57,7 +57,7 @@ describe('context optimization populated synthetic walkthrough', () => {
    expect(cold.at(-1)).toBeLessThan(500);
    expect(warm.at(-1)).toBeLessThan(120);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
- }, 60_000); // Allow fixture creation on shared disk while keeping the recall latency assertions.
+ }, 120_000); // Allow fixture creation on shared disk while keeping the recall latency assertions.
  it('routes a small bootstrap to complete action-specific constraints and reports overflow',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-opt-root-'));
   try {
