@@ -230,7 +230,7 @@ export default async function configCommand(args) {
     rules_invariants_budget_chars    Characters for the invariants section of CLAUDE.md/AGENTS.md (number; default 9000)
     rules_preferences_budget_chars   Same for preferences (default 4000)
     rules_corrections_budget_chars   Same for corrections (default 8000)
-    context_budget               Token budget for the context instruction capsule (number; default 4000)
+    context_budget               Reporting target for the context instruction capsule (number; default 4000)
     allowed_origins              CORS origins (e.g. "http://localhost:5173,http://localhost:3000")
 
   Examples:

@@ -17,7 +17,7 @@ describe('curation fingerprint (R-RB6)', () => {
     expect(curationMatches(entry, { ...node, body: 'Changed.' })).toBe(false);
     expect(curationMatches({}, node)).toBe(false);
     const policy = { slug: 'p', category: 'decisions', status: 'active', tags: ['context:policy'], body: JSON.stringify({ rules: { 'project:r': entry } }) };
-    expect(curatedRules([node, policy]).find(n => n.slug === 'r')._directive).toBe('Short.');
+    expect(curatedRules([node, policy]).find(n => n.slug === 'r')._contextTags).toEqual(['a', 'context:universal']);
   });
 });
 describe('explicit context policy', () => {

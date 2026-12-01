@@ -33,10 +33,14 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   try {
     let effective = request;
     const policy = await usagePolicy();
-    if (policy.enabled && node === 'local') {
-      const openRouter = Object.hasOwn(policy.openRouter ?? {}, request.agent);
+    const openRouter = Object.hasOwn(policy.openRouter ?? {}, request.agent);
+    const planOnly = request.includedPlanOnly === true;
+    if (planOnly && (!policy.enabled || node !== 'local' || openRouter)) {
+      result = { ok: false, failureKind: 'billing-policy', error: 'This reasoning task requires a verified local included plan.' };
+      launchPrevented = true;
+    } else if (policy.enabled && node === 'local') {
       billingMode = openRouter ? 'openrouter' : 'included';
-      const admission = openRouter ? await admitOpenRouter(request.agent, policy) : await admit(request.agent, request.cwd, policy);
+      const admission = openRouter ? await admitOpenRouter(request.agent, policy) : await admit(request.agent, request.cwd, planOnly ? { ...policy, claude: undefined } : policy);
       if (!admission.ok) {
         result = { ...admission, agent: request.agent, exitCode: null };
         launchPrevented = true;

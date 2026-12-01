@@ -2,10 +2,49 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
+import { atomicWrite } from './vault-files.mjs';
 
 const MARKER = '<!-- total-recall:skill-router:v1 -->';
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
 const normative = /\b(must|required|never|always|only|do not|mandatory|invariant|permission|authorization)\b/i;
+
+const LEGACY_BEGIN = /^<!-- BEGIN INJECTED MEMORY(?::[^\n]*)? -->$/;
+const LEGACY_END = '<!-- END INJECTED MEMORY -->';
+
+export function replaceFirstManagedInjectionBlock(raw, replacement, { strict = false } = {}) {
+  const lines = raw.match(/[^\n]*\n|[^\n]+$/g) || [];
+  let fence = null;
+  let offset = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trimEnd();
+    const marker = line.trimStart().match(/^(`{3,}|~{3,})(.*)$/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2]) fence = null;
+    }
+    if (!fence && LEGACY_BEGIN.test(line)) {
+      let stop = offset + lines[index].length;
+      for (const next of lines.slice(index + 1)) {
+        stop += next.length;
+        if (next.trimEnd() === LEGACY_END) return raw.slice(0, offset) + (replacement ? replacement + '\n' : '') + raw.slice(stop);
+      }
+      if (strict) throw new Error('Malformed legacy injected memory block');
+      return null;
+    }
+    offset += lines[index].length;
+  }
+  return null;
+}
+
+export function stripLegacySkillInjection(source, { strict = true } = {}) {
+  if (!source.includes('<!-- BEGIN INJECTED MEMORY')) return source;
+  let cleaned = source;
+  for (;;) {
+    const next = replaceFirstManagedInjectionBlock(cleaned, '', { strict });
+    if (next === null) return cleaned;
+    cleaned = next;
+  }
+}
 
 // Headings inside examples are content, not routing boundaries.
 export function splitSkill(text) {
@@ -59,15 +98,14 @@ function referenceText(text) {
 export function planSkillOptimization(source, { maxTokens = 900, summary, metadata } = {}) {
   if (!Number.isInteger(maxTokens) || maxTokens < 100 || maxTokens > 10000) throw new Error('Budget must be an integer from 100 to 10000');
   const before = Math.ceil(source.length / 4);
+  const sourceHash = hash(source);
+  source = stripLegacySkillInjection(source);
   const parsed = splitSkill(source);
   if (source.includes(MARKER)) return { status: before > maxTokens ? 'review' : 'current', reason: before > maxTokens ? 'optimized-entrypoint-grew' : 'already-optimized', before, after: before, files: [] };
   if (before <= maxTokens && summary === undefined) return { status: 'current', reason: 'within-budget', before, after: before, files: [] };
   if (parsed.sections.length < 2 && summary === undefined) return { status: 'review', reason: 'no-task-boundaries', before, after: before, files: [] };
-  // Managed content is preserved exactly in the entrypoint, never edited or hidden.
-  const blocks = source.match(/<!-- BEGIN INJECTED[^\n]*-->[\s\S]*?<!-- END INJECTED[^\n]*-->/g) || [];
-  if ((source.match(/<!-- BEGIN INJECTED/g) || []).length !== blocks.length) throw new Error('Malformed managed block');
-  const cleanBody = blocks.reduce((body, block) => body.replace(block, ''), parsed.body);
-  const overview = splitSkill(parsed.frontmatter + cleanBody).sections[0]?.text || '';
+  const cleanBody = parsed.body;
+  const overview = parsed.sections[0]?.text || '';
   const guidance = summary === undefined ? `${overview.trim()}\n\n${criticalParagraphs(cleanBody).replace(overview.trim(), '').trim()}` : summary.trim();
   if (!guidance) throw new Error('Routing summary cannot be empty');
   const files = parsed.sections.map((section, i) => ({
@@ -78,12 +116,79 @@ export function planSkillOptimization(source, { maxTokens = 900, summary, metada
   files.push({ path: 'references/optimized/index.md', text: `# Task references\n\nRead only sections needed for the operation, including their prerequisites and constraints. Commands and plain paths assume the skill root. This index selects documentation, not permission or rule applicability.\n\n${index}\n` });
   files.push({ path: 'references/optimized/original.md', text: source });
   const frontmatter = metadata ? `---\n${YAML.stringify({ ...skillMetadata(source), ...metadata })}---` : parsed.frontmatter.trimEnd();
-  const entrypoint = `${frontmatter}\n\n${MARKER}\n\n${guidance}\n\nBefore an operation, read its [task references](references/optimized/index.md), including prerequisites and constraints. If the applicable procedure is unclear, read the preserved original instead of guessing. Commands assume the skill root.\n${blocks.length ? '\n' + blocks.join('\n\n') + '\n' : ''}`;
+  const entrypoint = `${frontmatter}\n\n${MARKER}\n\n${guidance}\n\nBefore an operation, read its [task references](references/optimized/index.md), including prerequisites and constraints. If the applicable procedure is unclear, read the preserved original instead of guessing. Commands assume the skill root.\n`;
   const after = Math.ceil(entrypoint.length / 4);
   try { splitSkill(entrypoint); } catch { return { status: 'review', reason: 'summary-needs-structural-review', before, after, files: [] }; }
   if (after > maxTokens || after >= before) return { status: 'review', reason: 'requirements-exceed-budget', before, after, files: [] };
   files.push({ path: 'references/optimized/manifest.json', text: JSON.stringify({ version: 1, source_sha256: hash(source), entrypoint_sha256: hash(entrypoint), sections: files.map(f => ({ path: f.path, sha256: hash(f.text) })) }, null, 2) + '\n' });
-  return { status: 'candidate', before, after, saved: before - after, sourceHash: hash(source), entrypoint, files };
+  return { status: 'candidate', before, after, saved: before - after, sourceHash, entrypoint, files };
+}
+
+function readOptimizerManifest(dir) {
+  const file = path.join(dir, 'references/optimized/manifest.json');
+  if (fs.realpathSync(file) !== file) throw new Error('Optimizer manifest escaped package');
+  const raw = fs.readFileSync(file, 'utf8');
+  const manifest = JSON.parse(raw);
+  if (manifest.version !== 1 || !Array.isArray(manifest.sections)) throw new Error('Invalid optimizer manifest');
+  const supports = manifest.sections.map(support => {
+    if (!/^references\/optimized\/(?:section-\d+\.md|index\.md|original\.md)$/.test(support.path)) throw new Error('Unsafe manifest path');
+    const target = path.join(dir, support.path);
+    if (fs.realpathSync(target) !== target) throw new Error('Reference escaped package');
+    const source = fs.readFileSync(target, 'utf8');
+    if (hash(source) !== support.sha256) throw new Error(`Reference drift: ${support.path}`);
+    return { support, target, source };
+  });
+  return { file, raw, manifest, supports };
+}
+
+/** Remove retired derived text from an authorized package without reauthoring any guidance. */
+export function cleanupLegacySkillInjection(skillDir) {
+  const dir = fs.realpathSync(skillDir);
+  if (dir.split(path.sep).some(part => /^(memory-vault|memory-derived|node_modules|\.git)$/.test(part))) throw new Error('Not an editable skill package');
+  const file = path.join(dir, 'SKILL.md');
+  if (!fs.lstatSync(file).isFile()) throw new Error('Entrypoint must be a regular file');
+  const source = fs.readFileSync(file, 'utf8');
+  const entrypoint = stripLegacySkillInjection(source);
+  if (source === entrypoint) return null;
+  splitSkill(entrypoint);
+
+  const writes = [];
+  let previousEntrypointDrift = false;
+  if (source.includes(MARKER)) {
+    const { file: manifestFile, raw, manifest, supports } = readOptimizerManifest(dir);
+    previousEntrypointDrift = hash(source) !== manifest.entrypoint_sha256 && hash(entrypoint) !== manifest.entrypoint_sha256;
+    manifest.entrypoint_sha256 = hash(entrypoint);
+    for (const { support, target, source: original } of supports) {
+      const cleaned = stripLegacySkillInjection(original);
+      if (cleaned === original) continue;
+      const previous = support.sha256;
+      support.sha256 = hash(cleaned);
+      if (support.path.endsWith('/original.md') && manifest.source_sha256 === previous) manifest.source_sha256 = support.sha256;
+      writes.push({ file: target, original, content: cleaned });
+    }
+    writes.push({ file: manifestFile, original: raw, content: JSON.stringify(manifest, null, 2) + '\n' });
+  }
+  writes.push({ file, original: source, content: entrypoint });
+
+  const lock = path.join(dir, '.skill-optimizer.lock');
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  const applied = [];
+  try {
+    for (const write of writes) {
+      if (fs.readFileSync(write.file, 'utf8') !== write.original) throw new Error('Skill changed during legacy cleanup');
+    }
+    for (const write of writes) {
+      atomicWrite(write.file, write.content);
+      applied.push(write);
+    }
+    return { previousEntrypointDrift, files: writes.map(write => path.relative(dir, write.file)) };
+  } catch (error) {
+    for (const write of applied.reverse()) atomicWrite(write.file, write.original);
+    throw error;
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+  }
 }
 
 export function optimizeSkill(skillDir, options = {}) {
@@ -106,15 +211,7 @@ export function optimizeSkill(skillDir, options = {}) {
   const ownership = auditSkillOwnership(physical, { ...effective, proposedMetadata: effective.metadata });
   if (!ownership.valid) return { path: dir, status: 'review', reason: ownership.reason, ownership, before: Math.ceil(source.length / 4), after: Math.ceil(source.length / 4), saved: 0 };
   if (source.includes(MARKER)) {
-    const manifestFile = path.join(physical, 'references/optimized/manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-    if (manifest.version !== 1 || !Array.isArray(manifest.sections)) throw new Error('Invalid optimizer manifest');
-    for (const support of manifest.sections) {
-      if (!/^references\/optimized\/(?:section-\d+\.md|index\.md|original\.md)$/.test(support.path)) throw new Error('Unsafe manifest path');
-      const target = path.join(physical, support.path);
-      if (fs.realpathSync(target) !== target) throw new Error('Reference escaped package');
-      if (hash(fs.readFileSync(target, 'utf8')) !== support.sha256) throw new Error(`Reference drift: ${support.path}`);
-    }
+    const { manifest } = readOptimizerManifest(physical);
     if (hash(source) !== manifest.entrypoint_sha256) return { path: dir, status: 'review', reason: 'entrypoint-changed-since-optimization', before: Math.ceil(source.length / 4), after: Math.ceil(source.length / 4), saved: 0 };
   }
   const plan = planSkillOptimization(source, effective);
@@ -172,9 +269,15 @@ export function auditSkillOwnership(skillDir, { repoRoot, globalRoot, proposedMe
   return { valid: true, role: brain ? 'brain-entrypoint' : global ? 'global-method' : meta.repo_scoped ? 'repository' : 'shared-method', owner, repository_id: meta.repository_id };
 }
 
-export function skillDirectories(root) {
-  return fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.'))
+export function skillDirectories(root, { includeBundled = false } = {}) {
+  const dirs = fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.'))
     .map(e => path.join(root, e.name)).filter(dir => fs.existsSync(path.join(dir, 'SKILL.md')));
+  const brain = path.join(root, 'total-recall');
+  const bundled = path.join(brain, 'skills');
+  if (includeBundled && dirs.includes(brain) && fs.lstatSync(bundled, { throwIfNoEntry: false })?.isDirectory()) {
+    dirs.push(...skillDirectories(bundled));
+  }
+  return dirs;
 }
 
 export function optimizeSkills(dirs, options = {}) {

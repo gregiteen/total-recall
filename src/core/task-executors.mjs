@@ -621,6 +621,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync } = {}) {
 }
 
 const EXECUTORS = {
+  'rule-concise': { id: 'rule-concise', run: async task => (await import('./rule-concise.mjs')).runQueuedConciseRules(task) },
   'lesson-review': { id: 'lesson-review', run: runLessonReview },
   'lesson-fix': { id: 'lesson-fix', run: runLessonFix },
   'skill-manager': { id: 'skill-manager', run: runSkillGap },

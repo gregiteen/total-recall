@@ -148,12 +148,13 @@ describe('progressive disclosure', () => {
     expect(context).toContain('Write to a temp file and rename');
   });
 
-  it('respects a total token budget', async () => {
+  it('reports required text beyond a small budget', async () => {
     const { stats } = await compileContext({
       query: 'deployment', vaultDir, derivedDir, budget: { total: 400 },
     });
     const used = Object.values(stats.slots).reduce((sum, s) => sum + (s.tokens || 0), 0);
-    expect(used).toBeLessThanOrEqual(400);
+    expect(used).toBeGreaterThan(0);
+    expect(stats.overflow_tokens).toBe(Math.max(0, used - 400));
   });
 
   it('previewContext reports slot structure without compiling', () => {

@@ -45,7 +45,7 @@ describe('context response contract (auth exercised by separate auth suites)', (
   });
   it('preserves required instructions and reports complete-payload overflow', async () => {
     const res = await request(app).post('/api/context').send({ budget: { total: 1 } });
-    expect(res.body.ready).toBe(false);
+    expect(res.body.ready).toBe(true);
     expect(res.body.context).toContain('Keep records.');
     expect(res.body.stats.overflow_tokens).toBeGreaterThan(0);
   });

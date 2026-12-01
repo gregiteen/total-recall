@@ -560,7 +560,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   // Rules come from the operator's project, even when the agent itself works in a temporary worktree.
   const cwd = request.contextCwd || request.cwd;
   const invoke = async (args, at = cwd) => {
-    const result = await probe(binary, args, { cwd: at, timeoutMs: 120000, maxBytes: 4 * 1024 * 1024, env: agentEnvironment(env) });
+    const result = await probe(binary, args, { cwd: at, timeoutMs: 120000, maxBytes: args[0] === 'context' || args[0] === 'preflight' ? Infinity : 4 * 1024 * 1024, env: agentEnvironment(env) });
     if (result.reason || result.exitCode !== 0) {
       // Structured log lines share stderr and would push the reason out of view.
       let detail = result.reason || String(result.stderr || '').split('\n').filter(line => !line.startsWith('{"timestamp"')).join('\n').trim();
@@ -576,7 +576,8 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   };
   const actions = request.permissions?.write ? 'read,edit,test' : 'read';
   const task = String(request.contextTask || request.prompt).slice(0, 2000);
-  const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json']));
+  const ruleArgs = request.includedPlanOnly === true ? ['--rules-only'] : [];
+  const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs]));
   if (capsule.ready !== true || typeof capsule.context !== 'string') throw notReady('Required Total Recall context is not ready');
   const evidenceStart = capsule.evidence_start;
   const hasEvidence = evidenceStart !== undefined;
@@ -587,7 +588,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   }
   const acknowledge = async directory => {
     let receipt;
-    try { receipt = JSON.parse(await invoke(['preflight', 'ack', '--task', task, '--action', actions, '--json'], directory)); }
+    try { receipt = JSON.parse(await invoke(['preflight', 'ack', '--task', task, '--action', actions, '--json', ...ruleArgs], directory)); }
     catch (error) {
       if (error.code === 'NOT_READY') throw error;
       throw notReady('Total Recall preflight returned no valid acknowledgement');
@@ -604,7 +605,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   // Node built-ins only here (this file ships to remote nodes): the result is the pretty-printed JSON after any log lines.
   let found = null;
   try {
-    const res = await probe(binary, ['help', task, '--json'], { cwd, timeoutMs: 30000, maxBytes: 1024 * 1024, env: agentEnvironment(env) });
+    const res = request.includedPlanOnly === true ? { stdout: '' } : await probe(binary, ['help', task, '--json'], { cwd, timeoutMs: 30000, maxBytes: 1024 * 1024, env: agentEnvironment(env) });
     const out = String(res.stdout || '');
     const at = out.indexOf('{\n');
     if (at >= 0 || out.trim().startsWith('{')) found = JSON.parse(at >= 0 ? out.slice(at) : out);

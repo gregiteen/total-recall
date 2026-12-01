@@ -102,10 +102,10 @@ describe('checkReceipt', () => {
 });
 
 describe('acknowledge', () => {
-  it('refuses without ready:true and explains an overflow', () => {
+  it('refuses without a successful ready capsule', () => {
     const r = acknowledge({ root, run: run({ context: { ok: false, out: 'ready:false reason:budget-overflow', err: '', code: 2 } }), home });
     expect(r.ok).toBe(false);
-    expect(r.problems.join(' ')).toContain('capsule overflow');
+    expect(r.problems.join(' ')).toContain('context exit=2');
     expect(readReceipt(root, home)).toBeNull();
   });
   it('acknowledges through a stale curation, because the rule already falls back to its full text', () => {

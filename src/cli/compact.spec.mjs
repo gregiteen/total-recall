@@ -28,18 +28,18 @@ const run = async args => {
 };
 
 describe('compact CLI', () => {
-  it('ranks rules semantically and labels the output as partial', async () => {
+  it('ranks rules semantically and retains every rule', async () => {
     const output = await run(['ship it', '--format', 'json', '--budget', '60']);
     const parsed = JSON.parse(output);
     expect(parsed.ranking).toBe('semantic');
-    expect(parsed.compacted).toBe(true);
-    expect(parsed.tokens).toBeLessThanOrEqual(60);
+    expect(parsed.ready).toBe(true);
+    expect(parsed.tokens).toBeGreaterThan(60);
     expect(parsed.counts.rules).toBe(2);
     expect(Object.keys(parsed.tiers)).not.toContain('a-fact');
     const text = await run(['ship it']);
     expect(text.indexOf('deploy-rule')).toBeLessThan(text.indexOf('mail-rule'));
-    expect(text).toMatch(/^compacted:true tokens:\d+ budget:4000 rules:2 /);
-    expect(text.split('\n')[1]).toMatch(/^PARTIAL: .*--expand.*total-recall context/);
+    expect(text).toMatch(/^ready:true tokens:\d+ budget:4000 rules:2 /);
+    expect(text.split('\n')[1]).toMatch(/--expand.*original wording/);
   });
   it('falls back to lexical ranking and says so', async () => {
     embedding.value = null;
@@ -48,10 +48,10 @@ describe('compact CLI', () => {
     expect(text.indexOf('mail-rule')).toBeLessThan(text.indexOf('deploy-rule'));
     expect(process.exitCode).toBe(originalExitCode);
   });
-  it('exits 2 with the minimum when the budget cannot hold the header', async () => {
+  it('keeps both originals when the target is smaller than the header', async () => {
     const text = await run(['task', '--budget', '3']);
-    expect(text).toMatch(/^compacted:false reason:budget-too-small budget:3 required_budget:\d+/);
-    expect(process.exitCode).toBe(2);
+    expect(text).toMatch(/^ready:true tokens:\d+ budget:3 rules:2 full:2/);
+    expect(process.exitCode).toBe(originalExitCode);
   });
   it('exits 2 on an expansion that is not in the capsule', async () => {
     expect(await run(['task', '--expand', 'nope'])).toContain('nope');

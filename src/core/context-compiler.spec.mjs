@@ -8,7 +8,7 @@ describe('context compiler required coverage', () => {
   it('keeps all required categories and reports a complete-render overflow', async () => {
     const nodes = ['invariants', 'preferences', 'anti-patterns'].map((category, i) => ({ slug: `n${i}`, category, status: 'active', body: 'constraint '.repeat(100), modality: 'must' }));
     const result = await compileContext({ nodes, budget: { total: 10 } });
-    expect(result.ready).toBe(false);
+    expect(result.ready).toBe(true);
     expect(result.stats.required_ids).toHaveLength(3);
     expect(result.context.match(/constraint/g)).toHaveLength(300);
     expect(result.stats.total_tokens).toBe(Math.ceil(result.context.length / 4));
@@ -32,9 +32,9 @@ describe('context compiler required coverage', () => {
     const policy = { slug: 'routing', category: 'decisions', status: 'active', tags: ['context:policy'],
       body: JSON.stringify({ rules: { 'global:release': { source_hash: ruleFingerprint(rule), actions: ['publish'], directive: 'Release constraint.' } } }) };
     expect((await compileContext({ nodes: [rule, policy], actions: ['read'] })).context).toBe('');
-    expect((await compileContext({ nodes: [rule, policy], actions: ['publish'] })).context).toContain('Release constraint.');
+    expect((await compileContext({ nodes: [rule, policy], actions: ['publish'] })).context).toContain('Full release constraint.');
     expect((await compileContext({ nodes: [{ ...rule, body: 'Changed release constraint.' }, policy], actions: ['read'] })).context).toContain('Changed release constraint.');
-    expect((await compileContext({ nodes: [rule, policy], actions: ['unknown'] })).context).toContain('Release constraint.');
+    expect((await compileContext({ nodes: [rule, policy], actions: ['unknown'] })).context).toContain('Full release constraint.');
   });
   it('rejects invalid, conflicting and expired curation conservatively', async () => {
     const rule = { slug: 'r', category: 'invariants', status: 'active', body: 'Never lose this.' };
@@ -61,7 +61,7 @@ describe('context compiler required coverage', () => {
     expect(compact.stats.excluded_ids).toBeUndefined();
     expect(compact.stats.total_tokens).toBe(Math.ceil((JSON.stringify(compact).length + 1) / 4));
     const debug = capsuleResponse(result, { total: 300, debug: true });
-    expect(debug.ready).toBe(false);
+    expect(debug.ready).toBe(true);
     expect(debug.context).toBe(result.context);
     expect(debug.stats.overflow_tokens).toBeGreaterThan(0);
   });

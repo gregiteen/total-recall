@@ -113,66 +113,54 @@ Autonomously learn and save a new memory node to the vault.
 ---
 
 ### `compact`
-Fit the applicable rules into a token budget you choose, ranked against the task.
+
+Rank applicable rules by task relevance. Ranking uses vault embeddings with a
+lexical fallback. Each rule appears as its independently verified concise wording
+or its full original. The default reporting target is 4,000 estimated tokens.
 
 ```sh
 total-recall compact "task description" --budget 2000 --action edit,test
 total-recall compact "task description" --expand some-rule-slug
 ```
 
-The default budget is 4,000 estimated tokens and counts everything printed.
-Ranking uses vault embeddings through the local or mesh provider and falls back to
-lexical matching, reported as `ranking:`. Rules keep their own words: full text, a
-leading excerpt, or a slug under `Referenced`. Near-duplicates become references
-and absolute-priority rules are named first. The header counts every tier, so nothing
-disappears silently. Output is partial by design; `context` prints the complete
-capsule. Exit 2 means the budget cannot hold the header or the expanded rules.
-
 ### `context`
-Assemble applicable required rules for the current task before action.
-
-Over its budget, `context` compacts automatically and reports `ready:true compacted:true`: every absolute rule keeps at least a verbatim summary and every other rule keeps at least its slug. Configured budgets are capped at 7000 tokens so the capsule prints inline; pass a larger `--budget` to print the full capsule. Exit 2 means the budget cannot hold every rule, and the output names the budget that can.
 
 ```sh
 total-recall context "task description" --action edit,test
 ```
 
-CLI and API default to 4,000 estimated tokens. The CLI defaults to compact text;
-`--format json` returns a compact machine-readable response. Supporting documents
-are opt-in (`--knowledge`; API `include_knowledge: true`). Diagnostic inventories
-require `--debug --format json` (API `debug: true`), within the same budget.
-Unknown applicability remains required. `ready: false` and exit 2 mean the full
-complete output exceeds the budget; never act from a truncated capsule. Default
-CLI failures emit a compact diagnostic and explicit `required_budget`, without
-rule bodies. Re-run with that budget or curate applicability before acting.
-Successful capsules remain complete; explicit debug and API output preserve the
-full diagnostic contract. Status,
-metadata, JSON escaping, headings and separators all count. Refresh on task/action/project/rule/skill changes.
-Validated memory tags `context:universal` and `context:action:<action>` curate
-activation separately from modality. Unknown actions activate rules conservatively.
-Supported actions: read, edit, test, build, publish, deploy, secrets, network,
-memory, skills and project. The local CLI works without a server.
+Context, preflight and harness capsules serve the same required rules. Budgets
+report size. A capsule stays ready and keeps every applicable rule when it exceeds
+its target. The CLI reports rule coverage and estimated wire size, including
+headings, separators and JSON encoding. Task evidence is included by default.
+Use `--rules-only` (API `include_knowledge: false`) for rules alone and
+`--debug --format json` (API `debug: true`) for diagnostic inventories.
 
-For explicit local curation, save one project `decision` through the CLI with
-tag `context:policy`. Its JSON body contains `rules`, keyed by `project:<slug>`
-or `global:<slug>`. Each entry has `source_hash` (from debug `curation_sources`),
-`actions` (supported actions or `universal`) and a manually verified `directive`.
-Keep every operative constraint; move history and examples to the original,
-retrievable rule. A deliberate local exclusion uses `enabled: false` and a
-nonempty `reason`. Original bodies and global rules remain intact.
-Malformed, conflicting, expired or source-mismatched curation falls back to the
-canonical rule. Never generate applicability from semantic ranking. Curation
-is private runtime state and must not be included in scaffolds or releases.
+Validated tags `context:universal` and `context:action:<action>` govern
+applicability. Unknown actions activate rules conservatively. Supported actions
+are read, edit, test, build, publish, deploy, secrets, network, memory, skills and
+project. Refresh on task, action, project, rule or skill changes.
 
-Shorten rules per repo with `total-recall rules`: `audit` shows capsule tokens per
-action and the largest rules; `draft --out policy.json` scaffolds the policy with
-each rule's original text; shorten the directives by hand (keep every operative
-constraint), narrow `actions`, or exclude locally with `enabled:false` plus a
-`reason`; `apply policy.json` validates hashes and merges into the single
-`context:policy` decision; `verify [--json]` exits 1 on stale or orphan curation or
-an action capsule over budget; `prune [--apply] [--archive] [--json]` drops stale
-entries and
-lists expired, superseded or duplicate rules. Originals are never modified.
+### `rules`
+
+```sh
+total-recall rules concise --status --global
+total-recall rules concise --run --project
+```
+
+The worker asks the configured included-plan harness to rewrite each rule and
+then makes a separate call to verify that every operative constraint remains.
+The review is stored on the source rule with its fingerprint. Pending, stale
+and rejected reviews deliver the original. The daemon picks up writes and
+backfills active rules. Use `--brain NAME` to select a registered brain.
+
+`audit` reports rule sizes and policy health. `draft --out policy.json` and
+`apply policy.json` manage explicit local applicability. A project policy maps a
+`project:<slug>` or `global:<slug>` to its `source_hash` and `actions`. An
+explicit exclusion requires `enabled: false`, a reason and `--allow-exclude`.
+Older hand-written directives have no effect on capsule wording.
+`verify` checks policy integrity and warns about growth. With an explicit
+`--budget` it also checks size. `prune` lists maintenance candidates.
 
 ### `recall`
 Search local metadata and indexed full text across enabled memory layers.

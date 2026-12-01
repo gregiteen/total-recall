@@ -43,6 +43,12 @@ export async function callLocalRuntime(prompt, system, config) {
   checkBudgetSafety();
   return (await loadPluginModule('meta-harness', 'reasoning-runtime', { activeRequired: true })).callLocalRuntime(prompt, system, config);
 }
+export async function callIncludedPlanRuntime(prompt, system, config) {
+  checkBudgetSafety();
+  const owner = await loadPluginModule('meta-harness', 'reasoning-runtime', { activeRequired: true });
+  if (!owner.callIncludedPlanRuntime) throw new Error('Update Metaharness to enable included-plan rule reasoning');
+  return owner.callIncludedPlanRuntime(prompt, system, config);
+}
 export async function callLocalRuntimeRaw(messages, config, tools) {
   checkBudgetSafety();
   return (await loadPluginModule('meta-harness', 'reasoning-runtime', { activeRequired: true })).callLocalRuntimeRaw(messages, config, tools);

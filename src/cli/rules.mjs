@@ -3,9 +3,10 @@ import path from 'node:path';
 import { getBothBrains } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes } from '../core/surface.mjs';
-import { isBrainEnabled } from '../core/brain-registry.mjs';
+import { isBrainEnabled, listLocalBrains, findLocalBrain } from '../core/brain-registry.mjs';
+import { conciseCoverage, runConciseRules } from '../core/rule-concise.mjs';
 import {
-  CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo,
+  CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo, originalRuleText, renderRule, currentConciseReview,
 } from '../core/context-policy.mjs';
 import remember from './remember.mjs';
 import edit from './edit.mjs';
@@ -20,11 +21,6 @@ const explicitBudget = (flags) => {
   return Number.isFinite(explicit) && explicit > 0 ? explicit : undefined;
 };
 
-/** Budget for capsule checks: --budget, else the context_budget setting, else 4000. */
-function resolveBudget(flags) {
-  return explicitBudget(flags) ?? configuredBudget() ?? DEFAULT_BUDGET;
-}
-
 function configuredBudget() {
   for (const layer of ['project', 'global']) {
     try {
@@ -35,33 +31,11 @@ function configuredBudget() {
   return undefined;
 }
 
-/** The budget `context` applies when none is given. */
-async function effectiveBudget() {
-  const { CAPSULE_LIMIT } = await import('./context.mjs');
-  return Math.min(configuredBudget() ?? CAPSULE_LIMIT, CAPSULE_LIMIT);
-}
-
-/**
- * Whether `context` can really serve each capsule: it compacts automatically, so raw size alone is not a failure (CAPSULE-R15).
- * Without a budget from the caller, `context` also grows past the budget to hold every rule, so a capsule that needs more
- * is served, not refused. That is a warning to shorten rules, never a failure: failing here stopped every agent's
- * preflight while `context` itself answered ready:true (R-RB1, 2026-12-01).
- */
-async function checkCompactable(capsules, budget, warnings) {
-  const { loadContextNodes, compactedHeader } = await import('./context.mjs');
-  const { compactNodes } = await import('./compact.mjs');
-  const { nodes, skillsDir, derivedDirs } = loadContextNodes();
-  const header = compactedHeader('0'.repeat(64), budget, '0'.repeat(16));
+function noteGrowth(capsules, budget, warnings) {
   for (const capsule of capsules) {
-    capsule.compacted = capsule.tokens > budget;
-    capsule.withinBudget = true;
-    try {
-      await compactNodes({ task: '', actions: capsule.actions.split(','), budget, complete: true, rank: false, nodes, skillsDir, derivedDirs, header });
-    } catch (error) {
-      if (!error.requiredBudget) throw error;
-      capsule.grows = error.requiredBudget;
-      warnings.push(`capsule for ${capsule.actions} grows to ${error.requiredBudget} tokens (budget ${budget}); context serves it with every rule, so shorten the largest rules (rules audit)`);
-    }
+    if (capsule.tokens <= budget) continue;
+    capsule.grows = capsule.tokens;
+    warnings.push(`rules for ${capsule.actions} use ${capsule.tokens} tokens (target ${budget}); context serves every rule`);
   }
 }
 
@@ -72,16 +46,17 @@ function help() {
   Usage: total-recall rules <command> [options]
 
     audit   [--budget N] [--top N] [--json]   Capsule size per action, largest rules, curation health
-    draft   [--all] [--actions a,b] [--out F]  Write a policy scaffold (original text as directives) to shorten
+    draft   [--all] [--actions a,b] [--out F]  Write an applicability policy scaffold
     apply   <file> [--dry-run] [--allow-exclude]  Validate a policy file and merge it into this repo's policy node
-    verify  [--budget N] [--json]              Exit 1 on stale/orphan curation or a capsule context cannot serve even compacted; --budget checks raw size
+    verify  [--budget N] [--json]              Check applicability policy; an explicit --budget checks rule text size
     prune   [--apply] [--archive] [--json]     Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
 
-  Workflow: audit -> draft -> shorten each directive by hand (keep every operative
-  constraint; history and quotes stay in the original rule) -> apply -> verify.
-  Originals are never changed. Curation lives in one project decision tagged
-  context:policy and is private runtime state, never shipped in scaffolds.
-  A rule edited after curation reverts to its full text until re-applied (verify shows it).
+    concise [--status|--run] [--global|--project|--brain NAME] [--json]
+             Report coverage or run model generation and independent verification now.
+
+  Each applicable rule is delivered as verified concise wording or its full original.
+  draft/apply manage explicit local applicability. Older hand-written wording is ignored.
+  Concise reviews are stored with their source rule and refreshed after a source change.
 `);
 }
 
@@ -125,12 +100,10 @@ function loadState({ allowGlobal = false } = {}) {
   return { own, projectRoot, nodes: live, all, node, policy, health, ids, stale, orphan };
 }
 
-const rawText = n => `## ${n.title || n.slug} [${n.slug}]\n\n${(n.body || n.content || '').trim()}`;
-const renderOf = n => (n._directive ? `[${n.slug}] ${n._directive}` : rawText(n));
 
 function capsuleTokens(nodes, actions, projectRoot) {
   const rules = selectRules(curatedRules(nodes), { actions, projectRoot });
-  return { tokens: estimateTokens(rules.map(renderOf).join('\n\n---\n\n')), count: rules.length };
+  return { tokens: estimateTokens(rules.map(n => renderRule(n)).join('\n\n---\n\n')), count: rules.length };
 }
 
 function sizes(state) {
@@ -153,22 +126,20 @@ function parseFlags(args, valued = []) {
 async function audit(args) {
   const { flags } = parseFlags(args, ['budget', 'top']);
   const explicit = explicitBudget(flags);
-  const budget = explicit ?? await effectiveBudget();
+  const budget = explicit ?? configuredBudget() ?? DEFAULT_BUDGET;
   const state = loadState();
   const curated = curatedRules(state.nodes);
   const rows = curated.filter(n => RULE_CATEGORIES.has(n.category) && n.status === 'active').map(n => {
     const id = `${n._layer || 'project'}:${n.slug}`;
-    const original = estimateTokens(rawText(n));
-    const current = estimateTokens(renderOf(n));
-    return { id, original, current, curated: Boolean(n._directive), excluded: Boolean(n._contextExcluded) };
+    const original = estimateTokens(originalRuleText(n));
+    const current = estimateTokens(renderRule(n));
+    return { id, original, current, curated: currentConciseReview(n)?.verdict === 'verified', excluded: Boolean(n._contextExcluded) };
   });
   const sz = sizes(state);
   const capsules = sz.filter(s => s.actions !== '(none)');
-  // Without --budget, `over` means what it means to `context`: not servable even compacted, which never happens
-  // because `context` grows to fit; a capsule that grows is listed as a warning.
   const warnings = [];
-  if (explicit) for (const s of capsules) s.withinBudget = s.tokens <= budget;
-  else await checkCompactable(capsules, budget, warnings);
+  for (const s of capsules) s.withinBudget = s.tokens <= budget;
+  noteGrowth(capsules, budget, warnings);
   const over = capsules.filter(s => !s.withinBudget);
   const report = {
     policy: state.health, rules: rows.length, curated: rows.filter(r => r.curated).length,
@@ -181,13 +152,11 @@ async function audit(args) {
   if (state.stale.length) console.log(`Stale curation (rule edited since; full text in use): ${state.stale.join(', ')}`);
   if (state.orphan.length) console.log(`Orphan curation (rule gone): ${state.orphan.join(', ')}`);
   console.log(`\nCapsule tokens by action (budget ${budget}):`);
-  for (const s of sz) console.log(`  ${s.withinBudget === false ? 'OVER' : s.grows ? 'grow' : s.compacted ? 'comp' : 'ok  '} ${String(s.tokens).padStart(6)}  ${s.actions} (${s.count} rules)`);
-  if (sz.some(s => s.compacted)) console.log('  comp = larger than the budget; `context` compacts it automatically and every rule still applies');
-  if (sz.some(s => s.grows)) console.log('  grow = even compacted it needs more than the budget; `context` grows to fit, so shorten rules to bring it back');
+  for (const s of sz) console.log(`  ${s.grows ? 'grow' : 'ok  '} ${String(s.tokens).padStart(6)}  ${s.actions} (${s.count} rules)`);
   console.log('\nLargest rules (current/original tokens):');
   for (const r of report.largest) console.log(`  ${String(r.current).padStart(5)}/${String(r.original).padEnd(5)} ${r.id}${r.curated ? ' (curated)' : ''}`);
   for (const w of warnings) console.log(`\n⚠ ${w}`);
-  if (over.length || warnings.length) console.log('\nOver budget: run `total-recall rules draft --out policy.json`, shorten the directives, then `rules apply policy.json`.');
+  if (over.length) console.log('\nCoverage: total-recall rules concise --status');
 }
 
 function draft(args) {
@@ -205,30 +174,16 @@ function draft(args) {
     if (!RULE_CATEGORIES.has(n.category) || n.status !== 'active') continue;
     const id = `${n._layer || 'project'}:${n.slug}`;
     if (!flags.all && keep[id]) continue;
-    const body = (n.body || n.content || '').trim();
-    todo.push([id, { source_hash: ruleFingerprint(n), actions, directive: body, original_tokens: estimateTokens(rawText(n)), title: n.title || n.slug }]);
+    todo.push([id, { source_hash: ruleFingerprint(n), actions, original_tokens: estimateTokens(originalRuleText(n)), title: n.title || n.slug }]);
   }
   todo.sort((a, b) => b[1].original_tokens - a[1].original_tokens);
   for (const [id, e] of todo) rules[id] = e;
   const text = JSON.stringify({ rules }, null, 1);
   if (flags.out) { fs.writeFileSync(flags.out, text + '\n'); console.log(`Wrote ${todo.length} scaffold entries to ${flags.out} (largest first).`); }
   else console.log(text);
-  console.error('Edit each entry: shorten "directive" keeping every operative constraint, narrow "actions", or replace it with {"enabled": false, "reason": "..."} to exclude locally. Then: total-recall rules apply <file>.');
+  console.error('Edit each entry to set "actions" or replace it with {"enabled": false, "reason": "..."} to exclude locally. Then: total-recall rules apply <file>.');
 }
 
-
-// Facts an agent would act on: numbers, paths, URLs, identifiers, quoted strings. A shorter directive must keep them.
-export function operativeFacts(text) {
-  const t = String(text || '');
-  const found = new Set([
-    ...(t.match(/\$?\d[\d,.]*[kKM%]?/g) || []),
-    ...(t.match(/https?:\/\/\S+/g) || []),
-    ...(t.match(/[\w~.-]+(?:\/[\w.-]+)+/g) || []),
-    ...(t.match(/\b[A-Z][A-Z0-9_]{3,}\b/g) || []),
-    ...(t.match(/\b[a-z]+_[a-z_]+\b/g) || []),
-  ].map(x => x.replace(/[.,;:)(]+$/, '')).filter(x => x.length > 2 && !/^(19|20)\d\d(-\d\d)*$/.test(x) && !/^\d{1,2}$/.test(x)));
-  return [...found];
-}
 
 export function validatePolicyFile(file, state, { allowExclude = false } = {}) {
   let parsed;
@@ -247,12 +202,8 @@ export function validatePolicyFile(file, state, { allowExclude = false } = {}) {
     }
     const acts = entry.actions;
     if (!Array.isArray(acts) || !acts.length || acts.some(a => a !== 'universal' && !CONTEXT_ACTIONS.has(a))) { errors.push(`${id}: actions must be supported actions or "universal"`); continue; }
-    if (typeof entry.directive !== 'string' || !entry.directive.trim()) { errors.push(`${id}: directive must be non-empty`); continue; }
-    const body = (n.body || n.content || '').trim();
-    if (entry.directive.trim().length > body.length) warnings.push(`${id}: directive is longer than the original`);
-    const lost = operativeFacts(body).filter(f => !entry.directive.toLowerCase().includes(f.toLowerCase()));
-    if (lost.length) warnings.push(`${id}: directive drops ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ', ...' : ''} - keep what an agent must act on`);
-    clean[id] = { source_hash: entry.source_hash, actions: acts, directive: entry.directive.trim() };
+    if (entry.directive !== undefined) warnings.push(`${id}: hand-written wording is ignored; use rules concise --run`);
+    clean[id] = { source_hash: entry.source_hash, actions: acts };
   }
   return { clean, errors, warnings };
 }
@@ -280,7 +231,7 @@ async function apply(args) {
 async function verify(args) {
   const { flags } = parseFlags(args, ['budget']);
   const explicit = explicitBudget(flags);
-  const budget = explicit ?? await effectiveBudget();
+  const budget = explicit ?? configuredBudget() ?? DEFAULT_BUDGET;
   const state = loadState({ allowGlobal: true });
   const problems = [];
   if (state.health === 'ambiguous' || state.health === 'malformed') problems.push(`policy is ${state.health}; curation is ignored`);
@@ -291,13 +242,13 @@ async function verify(args) {
   // Growth is a warning (preflight shows it as a note), never a problem: `context` serves it.
   const warnings = [];
   if (explicit) for (const s of capsules) { if (!s.withinBudget) problems.push(`capsule for ${s.actions} is ${s.tokens} tokens > ${budget}`); }
-  else await checkCompactable(capsules, budget, warnings);
+  else noteGrowth(capsules, budget, warnings);
   const ok = problems.length === 0;
   if (flags.json) { console.log(JSON.stringify({ ok, health: state.health, budget, capsules, problems, warnings, stale: state.stale, orphan: state.orphan }, null, 1)); if (!ok) process.exitCode = 1; return; }
   for (const w of warnings) console.log(`⚠ ${w}`);
   if (inert) console.log(`ℹ ${inert} short rule version(s) are out of date and ignored; the full rule is served. Drop them with: total-recall rules prune --apply`);
   if (!ok) { for (const p of problems) console.log(`✖ ${p}`); process.exitCode = 1; return; }
-  console.log(`✔ policy ${state.health}; ${warnings.length ? `every action capsule served (${warnings.length} grow past ${budget} tokens)` : `every action capsule within ${budget} tokens${explicit ? '' : ' (compacted where needed)'}`}`);
+  console.log(`✔ policy ${state.health}; ${warnings.length ? `every action capsule served (${warnings.length} grow past ${budget} tokens)` : `every action capsule within ${budget} tokens`}`);
 }
 
 async function prune(args) {
@@ -357,9 +308,34 @@ async function prune(args) {
   if (flags.json) console.log(JSON.stringify(report, null, 1));
 }
 
+async function concise(args) {
+  const { flags, rest } = parseFlags(args, ['brain']);
+  if (flags.help) {
+    console.log('Usage: total-recall rules concise [--status|--run] [--global|--project|--brain NAME] [--json]');
+    return;
+  }
+  if (rest.length || Object.keys(flags).some(flag => !['run', 'status', 'global', 'project', 'brain', 'json'].includes(flag)) ||
+      (flags.status && flags.run) || [flags.global, flags.project, flags.brain].filter(Boolean).length > 1 ||
+      (Object.hasOwn(flags, 'brain') && !flags.brain)) throw new Error('Use rules concise --help for scope and operation options');
+  const brains = getBothBrains();
+  const selected = flags.brain
+    ? findLocalBrain(listLocalBrains({ activeProject: brains.project }), flags.brain)
+    : flags.global ? brains.global : flags.project ? brains.project : brains.project || brains.global;
+  if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) {
+    throw new Error('No enabled brain in selected scope');
+  }
+  const result = flags.run
+    ? await runConciseRules(selected.brainDir, { onProgress: flags.json ? undefined : ({ processed }) => console.error(`Reviewed ${processed} rules`) })
+    : conciseCoverage(getNodes(path.join(selected.brainDir, 'memory-vault')));
+  if (flags.json) console.log(JSON.stringify(result));
+  else console.log(`${result.total} active rules, ${result.verified} concise verified, ${result.fallback} full-text fallback (${result.rejected} rejected, ${result.pending} pending)`);
+  if (result.missing) process.exitCode = 1;
+}
+
 export default async function rules(args = []) {
   const [cmd, ...rest] = args;
   if (!cmd || cmd === '--help' || cmd === 'help') return help();
+  if (cmd === 'concise') return concise(rest);
   if (cmd === 'audit') return audit(rest);
   if (cmd === 'draft') return draft(rest);
   if (cmd === 'apply') return apply(rest);

@@ -2,8 +2,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import path from 'node:path';
-import { splitSkill, planSkillOptimization, optimizeSkill, optimizeSkills, skillDirectories, auditSkillOwnership } from './skill-optimizer.mjs';
+import { splitSkill, planSkillOptimization, optimizeSkill, optimizeSkills, skillDirectories, auditSkillOwnership, cleanupLegacySkillInjection, stripLegacySkillInjection } from './skill-optimizer.mjs';
 
 const source = `---\nname: demo\ndescription: Deploy demo services.\nrepo_scoped: true\n---\n\n# Demo\n\nNever expose credentials.\n\n## Deploy\n\nRead [config](references/config.md).\n\n\`\`\`sh\n## Example, not a section\necho '# sample'\n\`\`\`\n\n${'Deployment details. '.repeat(220)}\n\n## Undo\n\nOnly restore the selected service.\n\n${'Recovery details. '.repeat(200)}\n`;
 describe('skill optimization', () => {
@@ -33,10 +34,61 @@ describe('skill optimization', () => {
     expect(fs.readFileSync(path.join(dir, 'references/optimized/original.md'), 'utf8')).toBe(source);
     expect(fs.existsSync(path.join(dir, '.skill-optimizer.lock'))).toBe(false);
   });
-  it('preserves managed blocks verbatim and fails closed on malformed blocks', () => {
-    const block = '<!-- BEGIN INJECTED MEMORY: managed -->\nNever discard this rule.\n<!-- END INJECTED MEMORY -->';
-    expect(planSkillOptimization(source + block).entrypoint).toContain(block);
+  it('drops legacy generated blocks from new optimization output and preserves fenced examples', () => {
+    const block = '<!-- BEGIN INJECTED MEMORY: managed -->\nNever preserve this stale test rule.\n<!-- END INJECTED MEMORY -->\n';
+    const example = '```markdown\n' + block.replace('stale test rule', 'authored example') + '```\n';
+    const mixed = source + '\n' + block + example + block;
+    const plan = planSkillOptimization(mixed);
+    expect(plan.status).toBe('candidate');
+    expect(plan.entrypoint).not.toContain('stale test rule');
+    expect(plan.files.every(file => !file.text.includes('stale test rule'))).toBe(true);
+    expect(plan.files.find(file => file.path.endsWith('original.md')).text).toContain(example);
+    expect(stripLegacySkillInjection(mixed)).toBe(source + '\n' + example);
     expect(() => planSkillOptimization(source + '<!-- BEGIN INJECTED MEMORY -->')).toThrow('Malformed');
+  });
+
+  it('cleans an existing routed skill and its references with consistent manifest hashes', () => {
+    const block = '<!-- BEGIN INJECTED MEMORY: managed -->\nOld injected lesson.\n<!-- END INJECTED MEMORY -->\n';
+    const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+    expect(optimizeSkill(dir, { apply: true }).status).toBe('applied');
+    const entry = path.join(dir, 'SKILL.md');
+    const manifestPath = path.join(dir, 'references/optimized/manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const authored = fs.readFileSync(entry, 'utf8') + '\nAuthored addition.\n';
+    const original = manifest.sections.find(section => section.path.endsWith('/original.md'));
+    fs.appendFileSync(entry, '\nAuthored addition.\n' + block);
+    fs.appendFileSync(path.join(dir, original.path), block);
+    original.sha256 = hash(source + block);
+    manifest.source_sha256 = original.sha256;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(cleanupLegacySkillInjection(dir)).toMatchObject({
+      previousEntrypointDrift: true,
+      files: ['references/optimized/original.md', 'references/optimized/manifest.json', 'SKILL.md'],
+    });
+    expect(fs.readFileSync(entry, 'utf8')).toBe(authored);
+    const cleaned = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    expect(cleaned.entrypoint_sha256).toBe(hash(authored));
+    expect(cleaned.source_sha256).toBe(hash(source));
+    expect(optimizeSkill(dir).status).toBe('current');
+    expect(cleanupLegacySkillInjection(dir)).toBeNull();
+  });
+
+  it('cleans a standalone legacy package without adding an optimization manifest', () => {
+    const entry = path.join(dir, 'SKILL.md');
+    fs.appendFileSync(entry, '<!-- BEGIN INJECTED MEMORY -->\nold\n<!-- END INJECTED MEMORY -->\n');
+    expect(cleanupLegacySkillInjection(dir)).toMatchObject({ files: ['SKILL.md'] });
+    expect(fs.readFileSync(entry, 'utf8')).toBe(source);
+    expect(fs.existsSync(path.join(dir, 'references/optimized/manifest.json'))).toBe(false);
+  });
+
+  it('discovers bundled nested skills only under a global brain package', () => {
+    const brain = path.join(dir, 'total-recall');
+    const nested = path.join(brain, 'skills', 'bundle');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(brain, 'SKILL.md'), source);
+    fs.writeFileSync(path.join(nested, 'SKILL.md'), source);
+    expect(skillDirectories(dir)).toEqual([brain]);
+    expect(skillDirectories(dir, { includeBundled: true })).toEqual([brain, nested]);
   });
   it('refuses unsafe reductions rather than truncating requirements', () => {
     const p = planSkillOptimization(source + '\n\nNever omit this: ' + 'constraint '.repeat(800));

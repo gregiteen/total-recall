@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { replaceFirstManagedInjectionBlock, heuristicCompact, buildRulesBlock, extractWikilinks, mergeGlobalRuleNodes, isSurfaceCodeStale, compileSurface, selectTier1Rules } from './surface.mjs';
-import { ruleFingerprint } from './context-policy.mjs';
+import { ruleFingerprint, conciseSourceHash } from './context-policy.mjs';
 
 const coreSrcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -257,10 +257,11 @@ describe('compileSurface writes the surface where the harness reads it', () => {
   });
 });
 
-it('renders the same curated operative directive in bootstrap and task surfaces', async () => {
+it('renders the same verified concise directive in bootstrap and task surfaces', async () => {
   const rule = { slug: 'short', category: 'invariants', status: 'active', body: 'Historical detail '.repeat(400) };
   const policy = { slug: 'routing', category: 'decisions', status: 'active', tags: ['context:policy'],
     body: JSON.stringify({ rules: { 'project:short': { source_hash: ruleFingerprint(rule), actions: ['universal'], directive: 'Preserve data.' } } }) };
+  rule.x_context_concise = { source_hash: conciseSourceHash(rule), verdict: 'verified', directive: 'Preserve data.' };
   const block = await buildRulesBlock(null, [rule, policy], { bootstrap: true });
   expect(block).toContain('Preserve data.');
   expect(block).not.toContain('Historical detail');

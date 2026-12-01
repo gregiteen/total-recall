@@ -17,9 +17,28 @@ export const ruleFingerprint = node => sha(Object.fromEntries(FINGERPRINT_FIELDS
   .filter(key => node[key] !== undefined && node[key] !== null).map(key => [key, node[key]])));
 /** The whole-node hash stored by releases before 3.52.14; still honoured while it matches. */
 export const legacyRuleFingerprint = node => sha(
-  Object.fromEntries(Object.entries(node).filter(([key]) => !key.startsWith('_')).sort(([a], [b]) => a.localeCompare(b))));
+  Object.fromEntries(Object.entries(node).filter(([key]) => !key.startsWith('_') && key !== 'x_context_concise').sort(([a], [b]) => a.localeCompare(b))));
 export const curationMatches = (entry, node) => Boolean(entry?.source_hash) &&
   (entry.source_hash === ruleFingerprint(node) || entry.source_hash === legacyRuleFingerprint(node));
+
+export const ruleBody = node => String(node.body || node.content || '').trim();
+export const originalRuleText = (node, heading = '##') => `${heading} ${node.title || node.slug} [${node.slug}]\n\n${ruleBody(node)}`;
+
+export const conciseSourceHash = node => sha([ruleFingerprint(node), node.modality || 'descriptive', node.immutable === true]);
+
+export function currentConciseReview(node) {
+  const review = node.x_context_concise;
+  if (!review || review.source_hash !== conciseSourceHash(node)) return null;
+  if (review.verdict === 'rejected') return review;
+  if (review.verdict === 'verified' && typeof review.directive === 'string' && review.directive.trim() &&
+      !/(?:…|\.\.\.)\s*$/.test(review.directive)) return review;
+  return null;
+}
+
+export function renderRule(node, heading = '##') {
+  const review = currentConciseReview(node);
+  return review?.verdict === 'verified' ? `[${node.slug}] ${review.directive.trim()}` : originalRuleText(node, heading);
+}
 
 export function curatedRules(nodes, now = Date.now()) {
   const policies = nodes.filter(n => n._layer !== 'global' && n.category === 'decisions' && n.status === 'active' &&
@@ -36,10 +55,9 @@ export function curatedRules(nodes, now = Date.now()) {
     if (entry.enabled !== undefined && entry.enabled !== true) return node;
     if (
       !Array.isArray(entry.actions) || !entry.actions.length || entry.actions.some(a => a !== 'universal' && !CONTEXT_ACTIONS.has(a)) ||
-      typeof entry.directive !== 'string' || !entry.directive.trim()) return node;
+      (entry.directive !== undefined && typeof entry.directive !== 'string')) return node;
     const tags = (node.tags || []).filter(t => !t.startsWith('context:action:') && t !== 'context:universal');
-    return { ...node, tags: [...tags, ...entry.actions.map(a => a === 'universal' ? 'context:universal' : `context:action:${a}`)],
-      _directive: entry.directive.trim() };
+    return { ...node, _contextTags: [...tags, ...entry.actions.map(a => a === 'universal' ? 'context:universal' : `context:action:${a}`)] };
   });
 }
 
@@ -59,7 +77,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
-    const tags = Array.isArray(node.tags) ? node.tags : [];
+    const tags = node._contextTags ?? (Array.isArray(node.tags) ? node.tags : []);
     if (tags.includes('context:universal')) return true;
     const triggers = tags.flatMap(t => {
       if (typeof t !== 'string') return [];
@@ -85,7 +103,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
 }
 
 /** Pack whole contributions; required text is never truncated. Overflow blocks action. */
-export function assembleContext(contributions, { total = 4000 } = {}) {
+export function assembleContext(contributions, { total = 4000, allowRequiredOverflow = false } = {}) {
   if (!Number.isFinite(total) || total < 1) throw new Error('Context total must be a positive finite token estimate');
   const seen = new Set();
   contributions = contributions.filter(item => {
@@ -99,7 +117,7 @@ export function assembleContext(contributions, { total = 4000 } = {}) {
   const render = list => list.map(c => c.text.trim()).filter(Boolean).join('\n\n---\n\n');
   const requiredTokens = estimateTokens(render(required));
   for (const item of contributions.filter(c => !c.required && c.text)) {
-    if (estimateTokens(render([...selected, item])) <= total) selected.push(item);
+    if (item.retain || estimateTokens(render([...selected, item])) <= total) selected.push(item);
     else excluded.push(item.id);
   }
   const isEvidence = item => item.taskEvidence && !item.required;
@@ -108,7 +126,7 @@ export function assembleContext(contributions, { total = 4000 } = {}) {
   const context = render(ordered);
   const evidenceText = render(evidence);
   const totalTokens = estimateTokens(context);
-  return { context, ...(evidenceText && { evidenceStart: context.length - evidenceText.length }), ready: requiredTokens <= total, stats: {
+  return { context, ...(evidenceText && { evidenceStart: context.length - evidenceText.length }), ready: allowRequiredOverflow || requiredTokens <= total, stats: {
     token_measurement: 'estimated_chars_divided_by_four', total_tokens: totalTokens,
     budget_used: totalTokens, budget_remaining: Math.max(0, total - totalTokens),
     required_tokens: requiredTokens, overflow_tokens: Math.max(0, requiredTokens - total),

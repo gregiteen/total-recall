@@ -5,7 +5,7 @@ import { getNodes } from './vault-cache.mjs';
 import { recordAccess } from './access-ledger.mjs';
 import { brainDir as globalBrainDir } from './local-config.mjs';
 import crypto from 'node:crypto';
-import { selectRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES } from './context-policy.mjs';
+import { selectRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash } from './context-policy.mjs';
 import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 
@@ -72,17 +72,17 @@ export async function compileContext({
   knowledgeOptions = {},
 } = {}) {
   const startTime = Date.now();
-  const b = { ...DEFAULT_BUDGET, total: 4000, ...budget };
+  const b = { ...DEFAULT_BUDGET, ...budget };
   const allNodes = (nodes || getNodes(vaultDir)).map(n => ({ ...n }));
   const rules = selectRules(curatedRules(allNodes), { actions, projectRoot });
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
-    text: n._directive ? `[${n.slug}] ${n._directive}` : `## ${n.title || n.slug} [${n.slug}]\n\n${(n.body || n.content || '').trim()}` }));
+    text: renderRule(n) }));
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
     projectRoot, actions, semantic, ...knowledgeOptions }) : { contributions: [], summary: { mode: 'disabled', selected: 0 }, queryVector: null };
 
   // CLI Semantic Index recommendations: top task-matched runnable CLI verbs
   let cliVerbContribution = null;
-  if (query && String(query).trim()) {
+  if (includeKnowledge && query && String(query).trim()) {
     try {
       const { queryCliSemanticIndex } = await import('./cli-semantic-index.mjs');
       const matchedVerbs = await queryCliSemanticIndex(query, {
@@ -116,17 +116,17 @@ export async function compileContext({
     ? knowledge.contributions.map(item => ({ ...item, taskEvidence: true }))
     : knowledge.contributions;
   const supporting = [...evidence, ...cliContributions];
-  const result = assembleContext([...required, ...supporting, ...contributions], { total: b.total });
-  const evidenceMissing = supporting.some(item => !result.stats.contributions.some(placed => placed.id === item.id));
-  // Compaction may reclaim rule explanation space; never claim readiness after losing selected task evidence.
-  result.ready = result.ready && !evidenceMissing;
-  result.stats.evidence_overflow = evidenceMissing;
-  // The compaction path consumes the same retrieved evidence, never a second rules-only reconstruction.
-  result.taskKnowledge = { ...knowledge, contributions: supporting };
+  // Selected task evidence has its own retrieval budget. Keep it when rules grow.
+  const result = assembleContext([...required, ...supporting.map(item => ({ ...item, retain: true })), ...contributions], {
+    total: b.total, allowRequiredOverflow: true,
+  });
+  const concise = rules.filter(node => currentConciseReview(node)?.verdict === 'verified').length;
+  const count = required.length + contributions.filter(item => item.required && item.text).length;
+  result.counts = { rules: count, concise, full: count - concise, referenced: 0 };
   // Which rules apply, in their exact words. Task text and the rest of the vault stay out, so an
   // unchanged rule set can be told apart from a changed one (`version` varies with both).
   result.stats.rules_hash = crypto.createHash('sha256')
-    .update(JSON.stringify([...required, ...contributions.filter(item => item.required)].map(item => [item.id, item.text]).sort()))
+    .update(JSON.stringify([...required, ...contributions.filter(item => item.required)].map(item => [item.id, item.text]).sort().concat(rules.map(node => conciseSourceHash(node)).sort())))
     .digest('hex').slice(0, 16);
   result.stats.retrieval = knowledge.summary;
   result.stats.total_nodes = allNodes.length;
@@ -139,7 +139,7 @@ export async function compileContext({
   result.stats.unresolved_contradictions = rules.flatMap(node => (node.contradicts || [])
     .filter(slug => rules.some(other => other.slug === slug)).map(slug => [node.slug, slug]));
   result.stats.version = crypto.createHash('sha256').update(JSON.stringify({
-    policy: 2, projectRoot, actions, includeKnowledge, versionInputs, nodes: allNodes, capsule: result.stats.version,
+    policy: 3, projectRoot, actions, includeKnowledge, versionInputs, nodes: allNodes, capsule: result.stats.version,
   })).digest('hex');
   result.stats.mode = knowledge.summary.mode;
   result.stats.slots = { invariants: { nodes: rules.filter(n => n.category === 'invariants').length,
@@ -173,7 +173,7 @@ export function recordCapsuleAccess(derivedDir, rules = [], contributions = [], 
 export const PREFLIGHT_NOTICE = 'PREFLIGHT: before any other tool call, read this whole capsule (never pipe or truncate it), then run this on its own, with nothing piped, chained or redirected: total-recall tr-preflight --ack --task "<task>" --action read,edit,test';
 
 export function renderCapsule(result, format = 'json') {
-  return format === 'text' ? `ready:${result.ready} tokens:${result.stats.total_tokens} version:${result.stats.version} rules_hash:${result.stats.rules_hash}\n${PREFLIGHT_NOTICE}\n${result.context}` : JSON.stringify(result);
+  return format === 'text' ? `ready:${result.ready} tokens:${result.stats.total_tokens} budget:${result.stats.budget} rules:${result.counts.rules} concise:${result.counts.concise} full:${result.counts.full} referenced:0 version:${result.stats.version} rules_hash:${result.stats.rules_hash}\n${PREFLIGHT_NOTICE}\n${result.context}` : JSON.stringify(result);
 }
 
 /** Budget the actual wire representation, including metadata, escaping and status. */
@@ -185,7 +185,7 @@ export function capsuleResponse(result, { total = 4000, debug = false, format = 
     required_count: result.stats.required_ids.length, body_tokens: estimateTokens(result.context),
     retrieval: summarizeRetrieval(result.stats.retrieval),
   };
-  const response = { ready: result.ready, context: result.context, stats };
+  const response = { ready: result.ready, compacted: result.counts.concise > 0, context: result.context, counts: result.counts, stats };
   // This offset refers to the decoded context string, not the escaped JSON bytes.
   if (result.evidenceStart !== undefined) response.evidence_start = result.evidenceStart;
   stats.budget = total;
@@ -198,7 +198,6 @@ export function capsuleResponse(result, { total = 4000, debug = false, format = 
       stats.budget_remaining = Math.max(0, total - stats.total_tokens);
     }
     stats.overflow_tokens = Math.max(0, stats.total_tokens - total);
-    response.ready = result.ready && stats.overflow_tokens === 0;
     if (renderCapsule(response, format) === previous) return response;
   }
   throw new Error('Context output accounting did not converge');

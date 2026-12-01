@@ -1,6 +1,6 @@
 import { parseLayerFlag } from './agent-dir.mjs';
 import { loadContextNodes } from './context.mjs';
-import { curatedRules, selectRules } from '../core/context-policy.mjs';
+import { curatedRules, selectRules, originalRuleText, renderRule, currentConciseReview, ruleBody } from '../core/context-policy.mjs';
 import { compactRules } from '../core/context-compactor.mjs';
 import { cosineSimilarity, getEmbedding, loadEmbeddingsIndex } from '../core/embeddings.mjs';
 import { legacyRuleContributions } from '../core/surface.mjs';
@@ -9,7 +9,7 @@ const DEFAULT_BUDGET = 4000;
 const EMBED_TIMEOUT_MS = 8000;
 
 const USAGE = `Usage: total-recall compact "task" [--budget 4000] [--action edit,test] [--expand slug,slug] [--format text|json] [--project|--global]
-Fits the applicable rules into --budget estimated tokens, ranked against the task. Rules keep their own words: full text, a leading excerpt, or a slug under Referenced. Read any of them in full with --expand. The output is partial by design; \`total-recall context\` prints the complete capsule.`;
+Ranks all applicable rules and delivers verified concise wording or full original text for each. --expand <slug> forces original text. --budget sets a reporting target.`;
 
 function parseArgs(args) {
   const options = { budget: DEFAULT_BUDGET, actions: [], expand: [], format: 'text' };
@@ -54,8 +54,8 @@ function lexicalScore(terms, text) {
   return terms.filter(term => haystack.includes(term)).length / terms.length;
 }
 
-/** Rank the applicable rules against the task and fit them into `budget`. Shared by `compact` and `context`. */
-export async function compactNodes({ task, actions = [], budget, expand = [], complete = false, rank = true, nodes, projectRoot = process.cwd(), skillsDir, derivedDirs, header, supplemental = [], taskVector: suppliedVector }) {
+/** Rank the applicable rules against the task with full rule coverage. */
+export async function compactNodes({ task, actions = [], budget, expand = [], rank = true, nodes, projectRoot = process.cwd(), skillsDir, derivedDirs, header, taskVector: suppliedVector }) {
   const rules = selectRules(curatedRules(nodes), { actions, projectRoot });
   const vectors = loadVectors(derivedDirs);
   const taskVector = suppliedVector !== undefined ? suppliedVector : rank ? await embedTask(task) : null;
@@ -65,24 +65,24 @@ export async function compactNodes({ task, actions = [], budget, expand = [], co
   const score = (slug, text, node) => {
     const lex = lexicalScore(terms, text);
     const base = semantic && vectors[slug] ? cosineSimilarity(taskVector, vectors[slug]) * 0.75 + lex * 0.25 : lex;
-    const curatedBoost = node?._directive ? 0.15 : 0;
     const invariantBoost = node?.category === 'invariants' ? 0.05 : 0;
-    return base + curatedBoost + invariantBoost;
+    return base + invariantBoost;
   };
   const items = rules.map(node => {
-    const body = (node._directive || node.body || node.content || '').trim();
+    const body = ruleBody(node);
     return {
-      slug: node.slug, body, priority: node.priority, importance: node.importance,
-      text: node._directive ? `[${node.slug}] ${node._directive}` : `## ${node.title || node.slug} [${node.slug}]\n\n${body}`,
-      vector: vectors[node.slug], score: score(node.slug, `${node.title || ''} ${body}`, node),
+      slug: node.slug, importance: node.importance,
+      original: originalRuleText(node), text: renderRule(node),
+      concise: currentConciseReview(node)?.verdict === 'verified',
+      score: score(node.slug, `${node.title || ''} ${body}`, node),
     };
   });
   for (const { id, text } of legacyRuleContributions(skillsDir)) {
-    items.push({ slug: id, body: text, text, score: lexicalScore(terms, text) });
+    items.push({ slug: id, text, score: lexicalScore(terms, text) });
   }
 
   const ranking = semantic ? 'semantic' : 'lexical';
-  return { ranking, ...compactRules(items, { budget, expand, complete, supplemental, header: (counts, tokens) => header(counts, tokens, ranking) }) };
+  return { ranking, ...compactRules(items, { budget, expand, header: (counts, tokens) => header(counts, tokens, ranking) }) };
 }
 
 export default async function compact(args = []) {
@@ -95,20 +95,20 @@ export default async function compact(args = []) {
   const { budget, actions, expand, format } = parseArgs(remainingArgs);
   const { nodes, projectRoot, skillsDir, derivedDirs } = loadContextNodes(layer);
   const header = (counts, tokens, ranking) => [
-    `compacted:true tokens:${tokens} budget:${budget} rules:${counts.rules} full:${counts.full} summarized:${counts.summarized} referenced:${counts.referenced} duplicate:${counts.duplicate} omitted:${counts.omitted} ranking:${ranking}`,
-    'PARTIAL: read any rule in full with --expand <slug>; total-recall context prints the complete capsule.',
+    `ready:true tokens:${tokens} budget:${budget} rules:${counts.rules} full:${counts.full} concise:${counts.concise} referenced:0 ranking:${ranking}`,
+    'Use --expand <slug> to print a rule in its original wording.',
   ].join('\n');
 
   let result;
   try {
     result = await compactNodes({ task, actions, budget, expand, nodes, projectRoot, skillsDir, derivedDirs, header });
   } catch (error) {
-    console.log(error.requiredBudget ? `compacted:false reason:budget-too-small budget:${budget} required_budget:${error.requiredBudget}` : `compacted:false reason:${error.message}`);
+    console.log(`ready:false reason:${error.message}`);
     process.exitCode = 2;
     return;
   }
   const { context, counts, tokens, tiers, ranking } = result;
   console.log(format === 'json'
-    ? JSON.stringify({ compacted: true, ranking, budget, tokens, counts, tiers, context })
+    ? JSON.stringify({ ready: true, compacted: counts.concise > 0, ranking, budget, tokens, counts, tiers, context })
     : context);
 }

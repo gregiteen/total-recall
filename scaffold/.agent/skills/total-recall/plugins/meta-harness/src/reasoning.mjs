@@ -167,7 +167,10 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   // An operator OpenRouter binding admits a metered harness explicitly; dispatch bills it through that binding.
   const policy = await (dependencies.readPolicy || readIncludedPolicy)();
   const bound = id => Object.hasOwn(policy?.openRouter ?? {}, id);
-  const candidates = agents.filter(agent => pool.ready.some(ready => ready.id === agent.name) || bound(agent.name));
+  const includedPlanOnly = config.includedPlanOnly === true;
+  const candidates = agents.filter(agent => includedPlanOnly
+    ? !bound(agent.name) && pool.ready.some(ready => ready.id === agent.name)
+    : pool.ready.some(ready => ready.id === agent.name) || bound(agent.name));
   const failures = [], held = [], delays = [];
   const hold = (message, resetsAt) => {
     held.push(message);
@@ -193,7 +196,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
     const result = await (dependencies.dispatch || dispatchTask)(agent.name, text, {
       cwd: config.cwd || process.cwd(), node: config.node || 'local', timeoutMs: (config.timeout || 300) * 1000,
       model: agent.model || undefined, write: false, role: 'Reasoning', allowUnknownAuth: config.allowUnknownAuth === true,
-      internalReasoning: true, maxTurns: 1, maxTokens: config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS,
+      internalReasoning: true, includedPlanOnly, maxTurns: 1, maxTokens: config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS,
     });
     if (result.ok === true || result.success === true) return result.response || '';
     if (result.failureKind === 'quota' || result.failureKind === 'circuit-breaker') {
@@ -211,6 +214,13 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
     throw Object.assign(new Error(`Background reasoning held: ${held.join('; ')}`), { code: 'REASONING_DEFERRED', retryAfterMs: Math.min(...delays) });
   }
   throw new Error(`All CLI agents failed (${[...held, ...failures].join('; ')})`);
+}
+
+/** A caller that forbids paid API use must opt into this separate runtime operation. */
+export function callIncludedPlanRuntime(prompt, system, config, dependencies) {
+  return callLocalRuntime(prompt, system, {
+    ...(config || loadRuntimeConfig()), includedPlanOnly: true, node: 'local', allowUnknownAuth: false,
+  }, dependencies);
 }
 
 export async function callLocalRuntimeRaw(messages, config, _tools, dependencies) {

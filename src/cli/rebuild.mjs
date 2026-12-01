@@ -82,8 +82,7 @@ export async function runRebuild(options = {}) {
     const stats = await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, force: Boolean(options.force) });
     if (stats.reason === 'stale-surface-code') throw new Error('Compiler source changed; restart this process before rebuilding instruction surfaces.');
     console.log(`✅ Processed ${stats.nodesProcessed} canonical memory nodes.`);
-    console.log(`✅ Injected memory into ${stats.skillsInjected} skill files.`);
-    console.log(`✅ Rebuilt graph-index.jsonl, memory-layers.jsonl, and skill-routes.jsonl.`);
+    console.log(`✅ Rebuilt graph-index.jsonl and memory-layers.jsonl.`);
 
     // Report vector coverage explicitly. "Post-build verification passed: 0 drift"
     // checks the jsonl indexes only — it passed happily on a brain with 520 nodes

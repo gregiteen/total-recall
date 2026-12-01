@@ -4,6 +4,7 @@ import matter from '../core/frontmatter.mjs';
 import { resolveBrainDir, parseLayerFlag, getBothBrains } from './agent-dir.mjs';
 import { withTargetBrains } from './brain-target.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
+import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import { isSafeVaultName } from '../core/vault.mjs';
 
 const PRIORITIES = ['absolute', 'high', 'normal', 'low'];
@@ -220,6 +221,7 @@ async function editInBrain(args) {
   }
   console.log(`  ✅ Updated ${layerLabel} ${relPath} (${changed.join(', ')})`);
 
+  queueConciseRuleWrite(node, found.vaultDir);
   if (parsed.noCompile) return;
   const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
   const compiled = await autoCompileSurfaces({ layer: found.layer, force: true });

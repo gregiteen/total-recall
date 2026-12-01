@@ -5,6 +5,7 @@ import { withTargetBrains } from './brain-target.mjs';
 import { resolveAgentDir, resolveBrainDir, parseLayerFlag, getBothBrains, defaultLayerForCategory, resolveSurfaceDir } from './agent-dir.mjs';
 import { compileSurface } from '../core/surface.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
+import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import { defaultTitleFromBody } from '../core/memory-title.mjs';
 
 function printHelp() {
@@ -356,6 +357,8 @@ async function rememberInBrain(args) {
   }
   for (const warning of vaultResult.validation?.warnings || []) console.error(`  ⚠️  ${warning}`);
   console.log(`  ✅ Permanent SSSS memory node created ${layerLabel} in vault: memory-vault/${category}/${finalSlug}.md`);
+
+  queueConciseRuleWrite(node, vaultDir);
 
   // Automatically recompile surfaces and local indexes
   const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');

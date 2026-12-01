@@ -1,3 +1,10 @@
+## 3.52.15 — 2026-12-01
+
+- Context, preflight and harness capsules deliver every applicable rule in verified concise wording or its full original. Size targets report capsule pressure. Original wording is available through `compact --expand`.
+- `rules concise --status` reports coverage. `rules concise --run` uses two independent Metaharness passes on included plan usage. Rule writes enqueue generation and daemon maintenance backfills pending rules. Source changes invalidate the reviewed wording.
+
+- Skill Manager removes retired injected memory from authorized skill packages and refreshes their optimization manifests. Rebuild reports the indexes it actually writes.
+
 ## 3.52.14 — 2026-12-01
 
 - A short rule version goes stale only when the rule's text, tags, status or scope changes. The fingerprint no longer covers bookkeeping fields (`updated`, `last_accessed`, access counts, citations), which made entries stale in every brain without any edit. Entries stored with the earlier hash stay valid while it matches.

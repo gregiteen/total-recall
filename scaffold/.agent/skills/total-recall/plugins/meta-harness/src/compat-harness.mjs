@@ -84,6 +84,7 @@ export async function dispatchTask(id, prompt, options = {}, dependencies = {}) 
     allowUnknownAuth: options.allowUnknownAuth === true, timeoutMs: options.timeoutMs,
     tools: options.tools, settingSources: options.settingSources, model: options.model,
     ...(options.internalReasoning === true ? { internalReasoning: true } : {}),
+    ...(options.includedPlanOnly === true ? { includedPlanOnly: true } : {}),
     ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
   }, { node: options.node || 'local', role: options.role || 'Dispatch' });

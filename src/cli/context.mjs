@@ -2,17 +2,13 @@ import path from 'node:path';
 import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes, legacyRuleContributions } from '../core/surface.mjs';
-import { compileContext, capsuleResponse, renderCapsule, PREFLIGHT_NOTICE } from '../core/context-compiler.mjs';
+import { compileContext, capsuleResponse, renderCapsule } from '../core/context-compiler.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { surfaceInputsHash } from '../core/command-surface.mjs';
 import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { estimateTokens } from '../core/context-policy.mjs';
-import { summarizeRetrieval } from '../core/task-context.mjs';
 import { findRoot, recordCapsuleDelivery, skillHashes, takeCaller } from '../core/preflight-receipt.mjs';
-
-/** About 28 KB: harnesses save output over about 30 KB to a file instead of showing it, which agents then cannot read (audit C-005, F-019). */
-export const CAPSULE_LIMIT = 7000;
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
 export function loadContextNodes(layer) {
@@ -29,13 +25,6 @@ export function loadContextNodes(layer) {
       global && { layer: 'global', derivedDir: path.join(global, 'memory-derived') }].filter(Boolean) };
 }
 
-/** The first lines of an automatically compacted capsule. `rules verify` measures with it too, so both agree on what fits. */
-export const compactedHeader = (version, budget, rulesHash) => (counts, tokens, ranking) => [
-  `ready:true compacted:true tokens:${tokens} budget:${budget} version:${version} rules:${counts.rules} full:${counts.full} summarized:${counts.summarized} referenced:${counts.referenced} duplicate:${counts.duplicate} ranking:${ranking} rules_hash:${rulesHash}`,
-  PREFLIGHT_NOTICE,
-  `COMPACTED: every rule below still applies. Read a referenced rule with: total-recall compact "<task>" --expand <slug>`,
-].join('\n');
-
 /**
  * Tells a later `ack` that this session already received the capsule, so it does not print it
  * again. Only the gate knows the session, and only for a command that ran alone.
@@ -48,73 +37,10 @@ function noteDelivery(query, rulesHash) {
   } catch { /* the only cost is one more printed capsule */ }
 }
 
-/** Render the compacted capsule or the diagnostic for a budget that cannot hold it. */
-async function renderCompacted({ query, actions, budget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget }) {
-  const { compactNodes } = await import('./compact.mjs');
-  const header = compactedHeader(version, budget, rulesHash);
-  const compact = target => compactNodes({ task: query, actions, budget: target, complete: true, nodes, projectRoot, skillsDir, derivedDirs, header,
-    supplemental: knowledge?.contributions || [], taskVector: knowledge?.queryVector });
-  const output = result => {
-    if (format !== 'json') return result.context;
-    const payload = { ready: true, compacted: true, ranking: result.ranking, context: result.context, counts: result.counts,
-      stats: { version, rules_hash: rulesHash, budget, retrieval: summarizeRetrieval(knowledge?.summary), token_measurement: 'estimated_chars_divided_by_four' } };
-    if (result.evidenceStart !== undefined) payload.evidence_start = result.evidenceStart;
-    for (let index = 0; index < 10; index++) {
-      const tokens = estimateTokens(`${JSON.stringify(payload)}\n`);
-      if (tokens === payload.stats.total_tokens) break;
-      payload.stats.total_tokens = tokens;
-    }
-    return JSON.stringify(payload);
-  };
-  try {
-    // Encoding inflates the capsule by a varying share, so search for the compaction target that fits.
-    let target = budget, low = 1, high = budget, best = null, floor = null;
-    for (let attempt = 0; attempt < 12 && low <= high; attempt++) {
-      let result;
-      try { result = await compact(target); }
-      catch (error) {
-        if (!error.requiredBudget) throw error;
-        floor = error;
-        low = Math.max(target, error.requiredBudget > target ? error.requiredBudget : target + 1);
-        target = low;
-        continue;
-      }
-      const text = output(result), measured = estimateTokens(`${text}\n`);
-      if (measured <= budget) {
-        best = text;
-        if (budget - measured <= Math.max(16, budget * 0.02)) break;
-        low = target + 1;
-      // Any target above the text it actually produced yields the same text, so step below that.
-      } else high = Math.min(target, result.tokens ?? target) - 1;
-      const projected = Math.floor(target * budget / measured);
-      target = projected >= low && projected <= high ? projected : Math.floor((low + high) / 2);
-    }
-    if (best !== null) return { output: best, ready: true, compacted: true, budget };
-    if (floor) throw floor;
-    throw new Error('Context wire accounting did not converge');
-  } catch (error) {
-    if (!error.requiredBudget) throw error;
-    // Measure the actual floor through the same encoder; leave room for the changed budget digits on retry.
-    const floor = await compact(error.requiredBudget);
-    const requiredBudget = estimateTokens(`${output(floor)}\n`) + 16;
-    // Without a budget from the caller, the rules decide the size: refusing would stop the agent, and dropping one is never allowed.
-    if (!explicitBudget) {
-      return renderCompacted({ query, actions, budget: requiredBudget, format, version, rulesHash, nodes, projectRoot, skillsDir, derivedDirs, knowledge, explicitBudget: true });
-    }
-    const requiredIds = Array.isArray(error.requiredIds) ? error.requiredIds : [];
-    const requiredPreview = requiredIds.length
-      ? ` required_set:${requiredIds.slice(0, 6).join(',')}${requiredIds.length > 6 ? `,+${requiredIds.length - 6}` : ''}`
-      : '';
-    const diagnostic = format === 'json'
-      ? JSON.stringify({ ready: false, reason: 'budget-overflow', context: '', stats: { version, budget, required_budget: requiredBudget, overage: requiredBudget - budget, rules: error.ruleCount, required_ids: requiredIds, token_measurement: 'estimated_chars_divided_by_four' } })
-      : `ready:false reason:budget-overflow budget:${budget} required_budget:${requiredBudget} overage:${requiredBudget - budget} rules:${error.ruleCount}${requiredPreview} version:${version}\nThis budget cannot hold all ${error.ruleCount} applicable rules even compacted; \`total-recall rules audit\` lists them by size. Retry with --budget ${requiredBudget}; do not act until ready:true.`;
-    return { output: diagnostic, ready: false, compacted: false, budget };
-  }
-}
-
 export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
-    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget ${CAPSULE_LIMIT}] [--format text|json] [--knowledge] [--debug] [--project|--global]\nApplicable rules plus semantically retrieved task memory and active plugin evidence by default; unavailable vectors use a labelled lexical fallback. Unknown rule applicability is required. Over budget, compaction preserves selected task evidence and accounts for every rule: absolute rules keep at least a summary and every other rule keeps at least its slug. Configured budgets are capped at ${CAPSULE_LIMIT}; pass a larger --budget to print the full capsule. Without --budget, the capsule grows to the size its rules need. Exit 2 means an explicit --budget cannot hold them; do not act until ready:true. --knowledge remains accepted; --debug exposes retrieval inventories within the same budget. Refresh on task/action/project or policy changes.`);
+    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--project|--global]
+Delivers each applicable rule as verified concise wording or its full original, with task evidence. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
     return;
   }
   const { layer, remainingArgs } = parseLayerFlag(args);
@@ -128,16 +54,15 @@ export default async function context(args = []) {
     }
     return undefined;
   })();
-  // A configured budget above CAPSULE_LIMIT is capped on purpose: harnesses stop showing output past about 30 KB,
-  // and many brains carry a large saved value. The cap is soft, because without --budget the capsule grows to fit its rules.
-  let actions = [], budget = Math.min(configuredBudget ?? CAPSULE_LIMIT, CAPSULE_LIMIT), explicitBudget = false, format = 'text', includeKnowledge = true, debug = false;
+  let actions = [], budget = configuredBudget ?? 4000, format = 'text', includeKnowledge = true, debug = false;
   for (let i = 1; i < remainingArgs.length; i++) {
     const flag = remainingArgs[i];
+    if (flag === '--rules-only') { includeKnowledge = false; continue; }
     if (flag === '--knowledge') { includeKnowledge = true; continue; }
     if (flag === '--debug') { debug = true; continue; }
     const value = remainingArgs[++i];
     if (flag === '--action') actions = value?.split(',').filter(Boolean) || [];
-    else if (flag === '--budget') { budget = Number(value); explicitBudget = true; }
+    else if (flag === '--budget') budget = Number(value);
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
     else throw new Error(`Unknown context option: ${flag}`);
   }
@@ -147,14 +72,13 @@ export default async function context(args = []) {
     derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }) });
   if (debug && format === 'text') throw new Error('--debug requires --format json');
   const response = capsuleResponse(result, { total: budget, debug, format });
-  const { output, ready, compacted, budget: effectiveBudget } = !response.ready && !debug
-    ? await renderCompacted({ query, actions, budget, format, version: response.stats.version, rulesHash: result.stats.rules_hash, nodes, projectRoot, skillsDir, derivedDirs, knowledge: result.taskKnowledge, explicitBudget })
-    : { output: renderCapsule(response, format), ready: response.ready, compacted: false, budget };
+  const output = renderCapsule(response, format);
   console.log(output);
   const wire = `${output}\n`;
   recordCapsule(result.stats, { derivedDir, action: actions, query, consumer: 'cli', delivery: {
-    ready, compacted, budget: effectiveBudget, outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
+    ready: response.ready, compacted: response.counts.concise > 0, budget,
+    outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
   } });
-  if (ready) noteDelivery(query, result.stats.rules_hash);
+  if (response.ready) noteDelivery(query, result.stats.rules_hash);
   else process.exitCode = 2;
 }

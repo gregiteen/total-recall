@@ -193,7 +193,7 @@ export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) 
 
 /** Run this package's own CLI, so `ack` uses exactly the semantics every caller gets. */
 function runSelf(args, cwd) {
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', timeout: 60000, maxBuffer: Infinity });
   return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', code: r.status };
 }
 
@@ -205,13 +205,13 @@ function runSelf(args, cwd) {
  * the rules do not depend on it.
  * `run` is injectable so the specs need no child process.
  */
-export function acknowledge({ root, task = '', actions = 'read,edit,test', maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
+export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
-  const context = run(['context', task || '(no task given)', '--action', actions], root);
-  if (!/ready:true/.test(context.out)) {
+  const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root);
+  if (!context.ok || !/^ready:true(?:\s|$)/.test(context.out)) {
     return { ok: false, problems: ['total-recall context did not return ready:true',
-      context.code === 2 ? 'exit 2: capsule overflow; the budget cannot hold every rule even compacted, so retry with the required_budget it reports' : `context exit=${context.code ?? '?'}`] };
+      `context exit=${context.code ?? '?'}`] };
   }
   const version = (context.out.match(/version:([0-9a-f]+)/) || [])[1] || null;
   const rules = run(['rules', 'verify'], root);

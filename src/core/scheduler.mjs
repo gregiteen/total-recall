@@ -541,7 +541,7 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
      */
     next(opts = {}) {
       if (opts.localOnly) {
-        const local = queue._items.findIndex(({ task }) => ['lesson-review', 'skill-manager'].includes(task.executor) || ['lesson-review', 'self-evaluation', 'skill-engineering'].includes(task.category));
+        const local = queue._items.findIndex(({ task }) => ['lesson-review', 'skill-manager', 'rule-concise'].includes(task.executor) || ['lesson-review', 'self-evaluation', 'skill-engineering'].includes(task.category));
         return local < 0 ? { task: null, source: 'empty' } : { task: queue._items.splice(local, 1)[0].task, source: 'explicit' };
       }
       const explicit = queue.dequeue();

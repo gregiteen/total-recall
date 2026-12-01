@@ -251,6 +251,7 @@ let vaultWatcher = null;
 let shuttingDown = false;
 let schedulerProtocolActive = false;
 let lastLessonScan = 0;
+let lastConciseScan = 0;
 
 // Upper bound on a graceful stop. A loop iteration can be mid-task, so the
 // signal cannot exit instantly — but it must exit *eventually*.
@@ -580,6 +581,14 @@ async function main() {
           const { enqueueSessionReviews } = await import('./lessons.mjs');
           enqueueSessionReviews({ brainDir: BRAIN_DIR });
         } catch (error) { logger.warn('daemon-loop', `Local lesson ingest failed: ${error.message}`); }
+      }
+
+      if (Date.now() - lastConciseScan >= 5 * 60_000) {
+        lastConciseScan = Date.now();
+        try {
+          const { queueMissingConciseRules } = await import('./rule-concise.mjs');
+          queueMissingConciseRules({ activeProject: detectProjectBrain() });
+        } catch (error) { logger.warn('daemon-loop', `Rule rewrite maintenance failed: ${error.message}`); }
       }
 
       // Periodically recompile surfaces (LEADER ONLY)

@@ -34,21 +34,21 @@ afterEach(() => {
 });
 
 describe('rules CLI', () => {
-  it('drafts a scaffold with every rule, largest first, keeping the original text', async () => {
+  it('drafts a scaffold with every rule, largest first, without a hand-written directive', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const out = tmp();
     await rules(['draft', '--out', out]);
     const draft = JSON.parse(fs.readFileSync(out, 'utf8')).rules;
     expect(Object.keys(draft)[0]).toBe('project:long-rule');
     expect(draft['project:long-rule'].source_hash).toBe(ruleFingerprint(nodes[0]));
-    expect(draft['project:long-rule'].directive).toContain('Never deploy on Fridays.');
+    expect(draft['project:long-rule'].directive).toBeUndefined();
   });
 
-  it('rejects stale hashes, empty directives and reasonless exclusions without writing', async () => {
+  it('rejects stale hashes, unsupported actions and reasonless exclusions without writing', async () => {
     const f = tmp();
     fs.writeFileSync(f, JSON.stringify({ rules: {
       'project:long-rule': { source_hash: 'old', actions: ['edit'], directive: 'x' },
-      'project:short-rule': { source_hash: ruleFingerprint(nodes[1]), actions: ['edit'], directive: ' ' },
+      'project:short-rule': { source_hash: ruleFingerprint(nodes[1]), actions: ['unknown'] },
       'project:dup-rule': { source_hash: ruleFingerprint(nodes[2]), enabled: false },
     } }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -56,7 +56,7 @@ describe('rules CLI', () => {
     expect(writes).toEqual([]);
   });
 
-  it('refuses to exclude a rule and warns when a directive drops numbers or paths', async () => {
+  it('refuses to exclude a rule and informs the operator that manual directives are ignored', async () => {
     const f = tmp();
     fs.writeFileSync(f, JSON.stringify({ rules: {
       'project:dup-rule': { source_hash: ruleFingerprint(nodes[2]), enabled: false, reason: 'x' },
@@ -67,10 +67,10 @@ describe('rules CLI', () => {
     const changed = { ...nodes[0], body: 'Deploy only to 100.64.0.1 via scripts/ship.mjs, never before 9.' };
     fs.writeFileSync(f, JSON.stringify({ rules: { 'project:long-rule': { source_hash: ruleFingerprint(changed), actions: ['deploy'], directive: 'No Friday deploys.' } } }));
     const { warnings } = validatePolicyFile(f, { ids: new Map([['project:long-rule', changed]]) });
-    expect(warnings.join(' ')).toMatch(/100\.64\.0\.1/);
+    expect(warnings.join(' ')).toMatch(/hand-written wording is ignored/);
   });
 
-  it('applies a valid shortened policy by creating the single context:policy decision', async () => {
+  it('applies valid action scopes by creating the single context:policy decision', async () => {
     const f = tmp();
     fs.writeFileSync(f, JSON.stringify({ rules: {
       'project:long-rule': { source_hash: ruleFingerprint(nodes[0]), actions: ['deploy'], directive: 'No Friday deploys.', original_tokens: 250, title: 't' },
@@ -82,14 +82,14 @@ describe('rules CLI', () => {
     expect(kind).toBe('remember');
     expect(args).toContain('context:policy');
     const body = JSON.parse(args[1]);
-    expect(body.rules['project:long-rule']).toEqual({ source_hash: ruleFingerprint(nodes[0]), actions: ['deploy'], directive: 'No Friday deploys.' });
+    expect(body.rules['project:long-rule']).toEqual({ source_hash: ruleFingerprint(nodes[0]), actions: ['deploy'] });
   });
 
-  it('validatePolicyFile warns when a directive is longer than the original', () => {
+  it('validatePolicyFile reports ignored legacy wording', () => {
     const f = tmp();
     fs.writeFileSync(f, JSON.stringify({ rules: { 'project:short-rule': { source_hash: ruleFingerprint(nodes[1]), actions: ['edit'], directive: 'Keep copy plain, always, everywhere.' } } }));
     const state = { ids: new Map([['project:short-rule', nodes[1]]]) };
-    expect(validatePolicyFile(f, state).warnings[0]).toMatch(/longer/);
+    expect(validatePolicyFile(f, state).warnings[0]).toMatch(/hand-written wording is ignored/);
   });
 
   it('verify exits 1 when the capsule is over budget', async () => {
@@ -118,14 +118,14 @@ describe('rules CLI', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('verify without --budget passes a capsule that exceeds the budget but compacts, and says so', async () => {
+  it('verify without --budget passes a capsule that exceeds the budget and reports growth', async () => {
     const original = nodes.splice(0, nodes.length, ...Array.from({ length: 40 }, (_, i) => ({ slug: `big-${i}`, category: 'preferences', status: 'active', body: `Rule ${i} text. `.repeat(200), _layer: 'project' })));
     try {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       await rules(['verify', '--json']);
       const report = JSON.parse(log.mock.calls.flat().join('\n'));
-      expect(report.budget).toBeLessThanOrEqual(7000);
-      expect(report.capsules.some(c => c.tokens > report.budget && c.compacted && c.withinBudget)).toBe(true);
+      expect(report.budget).toBeGreaterThan(0);
+      expect(report.capsules.some(c => c.tokens > report.budget && c.grows && !c.withinBudget)).toBe(true);
       expect(report.ok).toBe(true);
       expect(process.exitCode).toBeUndefined();
     } finally { nodes.splice(0, nodes.length, ...original); }
@@ -140,7 +140,7 @@ describe('rules CLI', () => {
       const report = JSON.parse(log.mock.calls.flat().join('\n'));
       expect(report.ok).toBe(true);
       expect(report.problems).toEqual([]);
-      expect(report.warnings.join(' ')).toMatch(/grows to \d+ tokens \(budget \d+\); context serves it/);
+      expect(report.warnings.join(' ')).toMatch(/use \d+ tokens \(target \d+\); context serves every rule/);
       expect(process.exitCode).toBeUndefined();
     } finally { nodes.splice(0, nodes.length, ...original); }
   });
@@ -151,7 +151,7 @@ describe('rules CLI', () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       await rules(['verify']);
       const lines = log.mock.calls.flat().join('\n').split('\n');
-      expect(lines.some(l => l.startsWith('⚠ capsule for '))).toBe(true);
+      expect(lines.some(l => l.startsWith('⚠ rules for '))).toBe(true);
       expect(lines.some(l => l.startsWith('✖ '))).toBe(false);
       expect(lines.at(-1)).toMatch(/^✔ policy .*grow past \d+ tokens/);
       expect(process.exitCode).toBeUndefined();

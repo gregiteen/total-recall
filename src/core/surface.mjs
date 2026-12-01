@@ -17,12 +17,14 @@ import { listSurfaceCommands, buildCommandsSection, surfaceInputsHash, commandSc
 import { composedCommandDirectoriesWithProviders } from './composed-command-resolution.mjs';
 import { fileURLToPath } from 'url';
 import { buildLocalSearchIndex } from './fast-recall.mjs';
-import { selectRules, assembleContext, curatedRules } from './context-policy.mjs';
+import { selectRules, assembleContext, curatedRules, renderRule } from './context-policy.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
 import { buildPluginCatalogWithProviders, refreshPluginCatalog } from './plugin-catalog.mjs';
 import { syncPluginCapabilities } from './plugin-capability-store.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { CLI_QUICK_REFERENCE } from './cli-quick-reference.mjs';
+import { stripLegacySkillInjection } from './skill-optimizer.mjs';
+export { replaceFirstManagedInjectionBlock } from './skill-optimizer.mjs';
 
 // Long-lived processes (server, daemon, vault watcher) import this module once.
 // If the rule builder is edited or upgraded after they start, their in-memory
@@ -120,45 +122,6 @@ function generateCanvas(nodes, vaultDir) {
 
   const canvasPath = path.join(vaultDir, 'graph.canvas');
   atomicWrite(canvasPath, JSON.stringify({ nodes: canvasNodes, edges: canvasEdges }, null, 2));
-}
-
-// ─── Legacy injection markers (kept for cleanup of old files) ───
-const INJECTION_BEGIN = '<!-- BEGIN INJECTED MEMORY: do not edit by hand; rebuilt by total-recall surface -->';
-const INJECTION_END = '<!-- END INJECTED MEMORY -->';
-
-export function replaceFirstManagedInjectionBlock(raw, injectionBlock) {
-  const chunks = raw.match(/[^\n]*(?:\n|$)/g) || [];
-  let inFence = false;
-  let offset = 0;
-
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    if (chunk === '') continue;
-    const line = chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk;
-    const trimmed = line.trim();
-
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inFence = !inFence;
-      offset += chunk.length;
-      continue;
-    }
-
-    if (!inFence && line === INJECTION_BEGIN) {
-      let endOffset = offset + chunk.length;
-      for (let j = i + 1; j < chunks.length; j++) {
-        endOffset += chunks[j].length;
-        const endLine = chunks[j].endsWith('\n') ? chunks[j].slice(0, -1) : chunks[j];
-        if (endLine === INJECTION_END) {
-          return `${raw.slice(0, offset)}${injectionBlock}\n${raw.slice(endOffset)}`;
-        }
-      }
-      return null;
-    }
-
-    offset += chunk.length;
-  }
-
-  return null;
 }
 
 const DIRECTIVES_BEGIN = '<!-- BEGIN INJECTED ACTIVE DIRECTIVES: do not edit by hand; rebuilt by total-recall surface -->';
@@ -451,7 +414,7 @@ export async function buildRulesBlock(skillsDir, nodes = [], {
     contributions.push({
       id: `${node._layer || 'project'}:${node.slug}`,
       required: true,
-      text: node._directive ? `[${node.slug}] ${node._directive}` : `### ${node.title || node.slug} [${node.slug}]\n\n${node.body || node.content || ''}`
+      text: renderRule(node, '###')
     });
   }
 
@@ -464,7 +427,7 @@ Inspect all core capabilities, installed plugins, and commands.
 
 2. RUN TOTAL RECALL CONTEXT BEFORE ACTING:
 \`total-recall context "task description" --action <actions>\`
-Read the returned capsule and require ready:true. Rules of unknown applicability are required. Over budget it compacts; every listed rule still applies: expand one with \`total-recall compact "task" --expand <slug>\` before relying on it. If it exits 2, retry with the required_budget it reports.
+Read the returned capsule and require ready:true. Rules of unknown applicability are required. It delivers verified concise wording or the full original for each applicable rule. Use \`total-recall compact "task" --expand <slug>\` to see the original.
 
 Total Recall is the agent's working memory, toolset, and single source of truth across all decisions. Refresh at every changed task, action or project, and after a memory/skill edit. Do not infer applicability from semantic similarity. CLI retrieval is local and works without the server. Skills have compact entrypoints; load only relevant references. Canonical vault writes use the validated CLI.
 
@@ -484,7 +447,7 @@ DO NOT SKIP THIS. Run Total Recall CLI help and context first before doing anyth
     contributions.push({
       id: `${node._layer || 'project'}:${node.slug}`,
       required: true,
-      text: node._directive ? `[${node.slug}] ${node._directive}` : `### ${node.title || node.slug} [${node.slug}]\n\n${node.body || node.content || ''}`
+      text: renderRule(node, '###')
     });
   }
 
@@ -498,12 +461,11 @@ DO NOT SKIP THIS. Run Total Recall CLI help and context first before doing anyth
     const plugin = await assemblePluginContexts({ projectRoot: root, vaultDir, nodes, derivedDir });
     contributions.push({ id: 'plugins', text: plugin });
   }
-  const result = assembleContext(contributions, { total: tokenBudget });
+  const result = assembleContext(contributions, { total: tokenBudget, allowRequiredOverflow: true });
   if (derivedDir) {
     fs.mkdirSync(derivedDir, { recursive: true });
     atomicWrite(path.join(derivedDir, bootstrap ? 'bootstrap-accounting.json' : 'context-accounting.json'), JSON.stringify({ ready: result.ready, ...result.stats }, null, 2));
   }
-  if (!result.ready) throw new Error(`Required context exceeds budget by ${result.stats.overflow_tokens} estimated tokens; no instruction surface written. Raise total or explicitly curate context tags.`);
   return result.context;
 }
 
@@ -595,12 +557,7 @@ async function writeShim(shimPath, skillsDir, nodes = [], { vaultDir, derivedDir
         return true;
       } else {
         const raw = fs.readFileSync(shimPath, 'utf8');
-        let cleaned = raw;
-        if (raw.includes(INJECTION_BEGIN)) {
-          const replaced = replaceFirstManagedInjectionBlock(raw, '');
-          if (replaced !== null) cleaned = replaced;
-        }
-        
+        const cleaned = stripLegacySkillInjection(raw, { strict: false });
         const updated = injectDirectives(cleaned, rulesBlock);
         writeVerifiedSurface(shimPath, updated);
         return true;
