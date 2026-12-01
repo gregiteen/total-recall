@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { conciseCoverage, queueConciseRules, queueMissingConciseRules, runConciseRules } from './rule-concise.mjs';
+import { conciseCoverage, queueConciseRules, queueMissingConciseRules, runConciseRules, runQueuedConciseRules } from './rule-concise.mjs';
 import { conciseSourceHash, currentConciseReview, renderRule } from './context-policy.mjs';
 import { compileContext, capsuleResponse, renderCapsule } from './context-compiler.mjs';
 import { acknowledge, SKILLS } from './preflight-receipt.mjs';
@@ -35,6 +35,15 @@ async function seed(node = source) {
 }
 
 describe('verified concise rules', () => {
+  it('uses the reasoning owner retry time without reporting an attempt failure', async () => {
+    const run = vi.fn().mockRejectedValue(Object.assign(new Error('Included plan held'), {
+      code: 'REASONING_DEFERRED', retryAfterMs: 120_000,
+    }));
+    const now = () => Date.parse('2026-12-01T21:00:00Z');
+    await expect(runQueuedConciseRules({ payload: { brainDir: brain } }, { run, now })).resolves.toEqual({
+      success: false, error: 'Included plan held', retryAt: '2026-12-01T21:02:00.000Z',
+    });
+  });
   it('persists both-pass output on the source and regenerates only after a meaning-bearing edit', async () => {
     const original = await seed();
     const reason = model();

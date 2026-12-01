@@ -5,7 +5,7 @@ import os from 'node:os';
 vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => [1, 2, 3].map(n => ({ slug: `node-${n}`, title: `Node ${n}`, status: 'active', tags: ['shared'] }))) }));
 vi.mock('./inference-engine.mjs', () => ({ runInferenceTask: vi.fn(async () => ({ conclusions: ['fixture conclusion'] })) }));
 import { enqueueScheduledIdleTasks, createScheduler } from './scheduler.mjs';
-import { listTasks, addTask } from './task-envelope.mjs';
+import { listTasks, addTask, transitionTaskStatus } from './task-envelope.mjs';
 import { dispatchTask } from './task-executors.mjs';
 import { runDuePluginTasks } from '../../scaffold/.agent/skills/total-recall/plugins/automations/scheduler.mjs';
 let brain, queueDir, vaultDir;
@@ -32,6 +32,25 @@ it('followers select local lesson reviews and leave unrelated leader tasks pendi
   expect(scheduler.next({ localOnly: true }).task.slug).toBe('lesson-work');
   expect(scheduler.next({ localOnly: true }).task).toBeNull();
   expect(scheduler.next().task.slug).toBe('leader-work');
+});
+it('gives concise work a turn under load and honors durable reasoning deferrals', async () => {
+  addTask({ slug: 'lesson-work', intent: 'review', executor: 'lesson-review', priority: 40 }, queueDir);
+  const first = addTask({ slug: 'concise-first', intent: 'rewrite', executor: 'rule-concise', priority: 1 }, queueDir);
+  addTask({ slug: 'concise-second', intent: 'rewrite', executor: 'rule-concise', priority: 1 }, queueDir);
+  const now = Date.now();
+  const scheduler = (at = now) => createScheduler({ queueDir, vaultDir, localOnly: true, now: at });
+  expect(scheduler().next({ localOnly: true }).task.slug).toBe('lesson-work');
+  expect(scheduler().next({ localOnly: true, preferConcise: true }).task.slug).toBe(first.slug);
+
+  const deferred = await transitionTaskStatus(queueDir, first, 'pending', {
+    expectedStatus: 'pending', retryAt: new Date(now + 60_000).toISOString(), lastError: 'Included plan held',
+  });
+  expect(deferred.task.retry_count).toBeUndefined();
+  expect(deferred.task.last_error).toBe('Included plan held');
+  const held = scheduler();
+  expect(held.queue.all().some(task => task.slug === first.slug)).toBe(false);
+  expect(held.next({ localOnly: true, preferConcise: true }).task.slug).toBe('concise-second');
+  expect(scheduler(now + 60_000).queue.all().some(task => task.slug === first.slug)).toBe(true);
 });
 it('accepts enqueue through the automations existing manifest-task runner without waiting for an empty queue', async () => {
   addTask({ slug: 'explicit-work', intent: 'existing work' }, queueDir);

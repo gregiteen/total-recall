@@ -125,8 +125,8 @@ export function loadPendingTasks(queueDir) {
 /**
  * Update a task's status on disk.
  */
-export async function updateTaskStatus(task, newStatus, queueDir, lastError = null, { expectedStatus } = {}) {
-  const result = await transitionTaskStatus(queueDir, task, newStatus, { expectedStatus, lastError });
+export async function updateTaskStatus(task, newStatus, queueDir, lastError = null, { expectedStatus, retryAt } = {}) {
+  const result = await transitionTaskStatus(queueDir, task, newStatus, { expectedStatus, lastError, retryAt });
   if (result.success) Object.assign(task, result.task);
   return result;
 }
@@ -385,13 +385,14 @@ function makeFallbackTask(category, reason) {
  * @param {string} opts.sessionsDir  Path to .agent/skills/total-recall/sessions/
  * @returns {{ queue: TaskQueue, stats: object }}
  */
-export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = false }) {
+export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = false, now = Date.now() }) {
   const queue = new TaskQueue();
 
   // Load explicit tasks from disk
   // Paused or held lesson reviews are never selected, so the loop cannot spin returning them to pending.
-  const lessonsPaused = isLessonWorkBlocked(path.dirname(path.dirname(queueDir)));
-  const diskTasks = loadPendingTasks(queueDir).filter(task => !(lessonsPaused && isAutomaticLessonTask(task)));
+  const lessonsPaused = isLessonWorkBlocked(path.dirname(path.dirname(queueDir)), now);
+  const diskTasks = loadPendingTasks(queueDir).filter(task =>
+    !(Date.parse(task.retry_at) > now) && !(lessonsPaused && isAutomaticLessonTask(task)));
   for (const task of diskTasks) {
     queue.enqueue(task);
   }
@@ -536,10 +537,17 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
      * Default: only explicit (and research-queue) tasks — never invent work.
      * Automations is the only recurring maintenance trigger.
      *
-     * @param {{ allowIdle?: boolean }} [opts]
+     * @param {{ localOnly?: boolean, preferConcise?: boolean }} [opts]
      * @returns {{ task: object|null, source: 'explicit'|'idle'|'empty' }}
      */
     next(opts = {}) {
+      if (opts.preferConcise) {
+        // A brain that just had a slice goes behind the others waiting for their turn.
+        const oldest = queue._items
+          .filter(({ task }) => task.executor === 'rule-concise')
+          .sort((a, b) => String(a.task.updated_at || '').localeCompare(String(b.task.updated_at || '')))[0];
+        if (oldest) return { task: queue._items.splice(queue._items.indexOf(oldest), 1)[0].task, source: 'explicit' };
+      }
       if (opts.localOnly) {
         const local = queue._items.findIndex(({ task }) => ['lesson-review', 'skill-manager', 'rule-concise'].includes(task.executor) || ['lesson-review', 'self-evaluation', 'skill-engineering'].includes(task.category));
         return local < 0 ? { task: null, source: 'empty' } : { task: queue._items.splice(local, 1)[0].task, source: 'explicit' };

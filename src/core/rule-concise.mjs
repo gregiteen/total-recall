@@ -165,12 +165,19 @@ export function queueMissingConciseRules({ globalDir = globalBrainDirFor(), acti
   }
 }
 
-export async function runQueuedConciseRules(task) {
+export async function runQueuedConciseRules(task, { run = runConciseRules, now = Date.now } = {}) {
   const brainDir = task.payload?.brainDir;
   if (typeof brainDir !== 'string' || !isBrainEnabled(brainDir) || !fs.existsSync(path.join(brainDir, 'memory-vault'))) {
     return { success: true, output: 'Rule rewrite skipped for an unavailable or disabled brain' };
   }
-  const result = await runConciseRules(brainDir, { limit: BATCH });
+  let result;
+  try {
+    result = await run(brainDir, { limit: BATCH });
+  } catch (error) {
+    if (error.code !== 'REASONING_DEFERRED') throw error;
+    const delay = Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0 ? error.retryAfterMs : FAILURE_COOLDOWN_MS;
+    return { success: false, error: error.message, retryAt: new Date(now() + delay).toISOString() };
+  }
   if (result.missing) return { success: false, error: `Reasoning omitted ${result.missing} rule verdicts` };
   return { success: true, output: `Concise rules: ${result.verified}/${result.total} verified, ${result.fallback} originals` };
 }

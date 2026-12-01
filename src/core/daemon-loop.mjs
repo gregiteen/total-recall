@@ -60,10 +60,12 @@ const RECOMPILE_EVERY_N_TASKS = 20;
 // Empty-queue sleep (ms) — longer when idle so we don't spin
 const TASK_SLEEP_MS = 10000;
 const EMPTY_SLEEP_MS = 30000;
+const CONCISE_TASK_INTERVAL = 4;
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
-export async function nextDaemonTask(scheduler, { localOnly = false, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-  const next = scheduler.next({ localOnly });
+export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const preferConcise = taskCount % CONCISE_TASK_INTERVAL === 0;
+  const next = scheduler.next({ localOnly, ...(preferConcise && { preferConcise }) });
   if (!next.task) {
     const sleepMs = localOnly ? TASK_SLEEP_MS : EMPTY_SLEEP_MS;
     logger.info({ subsystem: 'daemon-loop', message: `Queue empty — sleeping ${sleepMs}ms` });
@@ -645,7 +647,7 @@ async function main() {
         localOnly,
       });
 
-      const { task, source } = await nextDaemonTask(scheduler, { localOnly });
+      const { task, source } = await nextDaemonTask(scheduler, { localOnly, taskCount });
       if (!task) {
         if (localOnly) taskCount++;
         continue;
@@ -688,10 +690,14 @@ async function main() {
 
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
         try {
-          if (result.skippedLLM) {
-            await updateTaskStatus(task, 'pending', QUEUE_DIR, null, { expectedStatus: 'in-progress' });
+          if (result.skippedLLM || result.retryAt) {
+            await updateTaskStatus(task, 'pending', QUEUE_DIR, result.error, {
+              expectedStatus: 'in-progress', retryAt: result.retryAt,
+            });
+            if (result.retryAt) logger.info('daemon-loop', `Task ${task.slug} deferred until ${result.retryAt}: ${result.error}`);
           } else if (result.success) {
             await updateTaskStatus(task, 'completed', QUEUE_DIR, null, { expectedStatus: 'in-progress' });
+            if (task.executor === 'rule-concise') logger.info('daemon-loop', `Task ${task.slug} completed: ${result.output}`);
           } else {
             task.retry_count = (task.retry_count || 0) + 1;
             task.last_error = result.error || 'Unknown error';
