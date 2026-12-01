@@ -12,6 +12,8 @@ Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --h
 
 Before designing, planning or briefing any build, including a Metaharness dispatch, run `total-recall plugin library` and `total-recall <plugin> --help` for every plugin that could own part of the work. Reuse the owning plugins and name them in the brief; never hand-roll what one owns. The `--help` plugin list and the preflight "Commands for this task" index are partial hints, not the inventory.
 
+For any fact about an agent harness (settings, hooks, CLI flags, memory, permissions), search the cached official documentation first: `total-recall meta-harness docs-search --agent <id> --query "<text>"`, then `docs-read`. `docs-status` shows freshness. Use the web only when the cache lacks the answer or is stale.
+
 Total Recall is working memory and the operation toolbox. Before decisions about credentials, nodes, agents, configuration or earlier user instructions, run `total-recall recall "topic"`. Canonical memory is SSSS Markdown; writes use validated CLI or kernel operations. Never search, edit or copy vault files directly. Derived indexes and compiled instruction surfaces are disposable.
 
 ## Route the work to its owner

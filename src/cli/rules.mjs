@@ -38,7 +38,7 @@ function configuredBudget() {
 /** The budget `context` applies when none is given. */
 async function effectiveBudget() {
   const { CAPSULE_LIMIT } = await import('./context.mjs');
-  return configuredBudget() ?? CAPSULE_LIMIT;
+  return Math.min(configuredBudget() ?? CAPSULE_LIMIT, CAPSULE_LIMIT);
 }
 
 /**

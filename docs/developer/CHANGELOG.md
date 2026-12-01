@@ -1,3 +1,8 @@
+## 3.52.12 — 2026-12-01
+
+- Restores the 7,000-token delivery cap on a configured `context_budget`. 3.52.11 honored larger saved values, and many brains carry 20,000, which tripled every capsule. The cap stays soft: without `--budget` the capsule still grows to hold every rule and preflight notes it, so the rules check cannot lock agents out.
+- The Total Recall skill tells agents to search the cached official harness documentation (`meta-harness docs-search`) before the web.
+
 ## 3.52.11 — 2026-12-01
 
 - `rules verify` and `rules audit` no longer fail when a capsule needs more than the default budget even compacted. `context` already grows to hold every rule, so verify now reports that as a ⚠ warning naming the size it grows to, and preflight shows it as a note instead of refusing every acknowledgement. An explicit `--budget` stays strict. (Before this, one long rule could lock every agent out of preflight.)
