@@ -6,10 +6,20 @@ export const CONTEXT_ACTIONS = new Set(['read', 'edit', 'test', 'build', 'publis
 const ACTION_ALIASES = Object.freeze({ compose: 'edit', create: 'edit', plan: 'project' });
 export const estimateTokens = text => Math.ceil(String(text || '').length / 4);
 
-/** Curation is local, explicit and invalidated by any canonical rule change. */
-export const ruleFingerprint = node => crypto.createHash('sha256').update(JSON.stringify(
-  Object.fromEntries(Object.entries(node).filter(([key]) => !key.startsWith('_')).sort(([a], [b]) => a.localeCompare(b))),
-)).digest('hex');
+/**
+ * What decides the text an agent is told. Bookkeeping (updated, last_accessed, decay, citations,
+ * confidence) changes without the rule changing, and must not invalidate a short version (R-RB6).
+ */
+export const FINGERPRINT_FIELDS = Object.freeze(['body', 'category', 'content', 'expires_at', 'priority', 'project', 'slug', 'status', 'superseded_by', 'tags', 'title']);
+const sha = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** Curation is local, explicit and invalidated by a change to what the rule says or where it applies. */
+export const ruleFingerprint = node => sha(Object.fromEntries(FINGERPRINT_FIELDS
+  .filter(key => node[key] !== undefined && node[key] !== null).map(key => [key, node[key]])));
+/** The whole-node hash stored by releases before 3.52.14; still honoured while it matches. */
+export const legacyRuleFingerprint = node => sha(
+  Object.fromEntries(Object.entries(node).filter(([key]) => !key.startsWith('_')).sort(([a], [b]) => a.localeCompare(b))));
+export const curationMatches = (entry, node) => Boolean(entry?.source_hash) &&
+  (entry.source_hash === ruleFingerprint(node) || entry.source_hash === legacyRuleFingerprint(node));
 
 export function curatedRules(nodes, now = Date.now()) {
   const policies = nodes.filter(n => n._layer !== 'global' && n.category === 'decisions' && n.status === 'active' &&
@@ -21,7 +31,7 @@ export function curatedRules(nodes, now = Date.now()) {
   if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return nodes;
   return nodes.map(node => {
     const entry = rules[`${node._layer || 'project'}:${node.slug}`];
-    if (!RULE_CATEGORIES.has(node.category) || !entry || entry.source_hash !== ruleFingerprint(node)) return node;
+    if (!RULE_CATEGORIES.has(node.category) || !entry || !curationMatches(entry, node)) return node;
     if (entry.enabled === false && typeof entry.reason === 'string' && entry.reason.trim()) return { ...node, _contextExcluded: true };
     if (entry.enabled !== undefined && entry.enabled !== true) return node;
     if (

@@ -216,13 +216,12 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', maxAg
   const version = (context.out.match(/version:([0-9a-f]+)/) || [])[1] || null;
   const rules = run(['rules', 'verify'], root);
   const ruleProblems = String(rules.out || '').split('\n').filter((line) => line.startsWith('✖ '));
-  // A rule edited after curation already reverts to its full text, so nothing is lost. One
-  // agent editing a rule must not stop every other agent from acknowledging.
-  const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => line.startsWith('✖ stale curation:'));
+  // A CLI before 3.52.14 reports an out-of-date short version as a problem. The rule already
+  // reverts to its full text, so it neither blocks the acknowledgement nor earns a note (R-RB6).
+  const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => /^✖ (stale|orphan) curation:/.test(line));
   if (!rules.ok && !onlyStale) return { ok: false, problems: ['total-recall rules verify failed', (rules.out || rules.err).trim().split('\n').slice(0, 5).join(' | ')] };
   // A capsule that grows past its budget is still served whole; the agent hears about it, and keeps working.
-  const notes = [...(onlyStale ? ruleProblems.map((line) => line.slice(2)) : []),
-    ...String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ')).map((line) => line.slice(2))];
+  const notes = String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ')).map((line) => line.slice(2));
   const rulesHash = (context.out.match(/\brules_hash:([0-9a-f]+)/) || [])[1] || null;
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
   const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) && now - last.at < CAPSULE_REFRESH_MS);

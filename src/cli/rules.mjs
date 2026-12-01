@@ -5,7 +5,7 @@ import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes } from '../core/surface.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
 import {
-  CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, estimateTokens, ruleAppliesToRepo,
+  CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo,
 } from '../core/context-policy.mjs';
 import remember from './remember.mjs';
 import edit from './edit.mjs';
@@ -114,12 +114,13 @@ function loadState({ allowGlobal = false } = {}) {
       else health = 'malformed';
     } catch { health = 'malformed'; }
   }
-  const ids = new Map(live.filter(n => RULE_CATEGORIES.has(n.category)).map(n => [`${n._layer || 'project'}:${n.slug}`, n]));
+  // An archived rule never reaches a capsule, so a short version of it is an orphan, not a stale entry.
+  const ids = new Map(live.filter(n => RULE_CATEGORIES.has(n.category) && n.status === 'active').map(n => [`${n._layer || 'project'}:${n.slug}`, n]));
   const stale = [], orphan = [];
   for (const [id, entry] of Object.entries(policy.rules)) {
     const n = ids.get(id);
     if (!n) orphan.push(id);
-    else if (entry.source_hash !== ruleFingerprint(n)) stale.push(id);
+    else if (!curationMatches(entry, n)) stale.push(id);
   }
   return { own, projectRoot, nodes: live, all, node, policy, health, ids, stale, orphan };
 }
@@ -237,7 +238,7 @@ export function validatePolicyFile(file, state, { allowExclude = false } = {}) {
   for (const [id, entry] of Object.entries(parsed.rules)) {
     const n = state.ids.get(id);
     if (!n) { errors.push(`${id}: no such rule (use layer:slug)`); continue; }
-    if (entry.source_hash !== ruleFingerprint(n)) { errors.push(`${id}: stale source_hash (rule changed; re-run draft)`); continue; }
+    if (!curationMatches(entry, n)) { errors.push(`${id}: stale source_hash (rule changed; re-run draft)`); continue; }
     if (entry.enabled === false) {
       if (!allowExclude) { errors.push(`${id}: excluding a rule drops it from context; shorten it instead (or pass --allow-exclude)`); continue; }
       if (typeof entry.reason !== 'string' || !entry.reason.trim()) { errors.push(`${id}: exclusion needs a non-empty reason`); continue; }
@@ -283,16 +284,18 @@ async function verify(args) {
   const state = loadState({ allowGlobal: true });
   const problems = [];
   if (state.health === 'ambiguous' || state.health === 'malformed') problems.push(`policy is ${state.health}; curation is ignored`);
-  for (const id of state.stale) problems.push(`stale curation: ${id} (rule edited; full text in use)`);
-  for (const id of state.orphan) problems.push(`orphan curation: ${id} (rule no longer exists)`);
+  // Out-of-date short versions are already ignored (the full rule is served), so they fail nothing
+  // and preflight stays quiet about them (R-RB6). `rules audit` lists them; `rules prune --apply` drops them.
+  const inert = state.stale.length + state.orphan.length;
   const capsules = sizes(state).filter(s => s.actions !== '(none)').map(s => ({ actions: s.actions, tokens: s.tokens, rules: s.count, withinBudget: s.tokens <= budget }));
   // Growth is a warning (preflight shows it as a note), never a problem: `context` serves it.
   const warnings = [];
   if (explicit) for (const s of capsules) { if (!s.withinBudget) problems.push(`capsule for ${s.actions} is ${s.tokens} tokens > ${budget}`); }
   else await checkCompactable(capsules, budget, warnings);
   const ok = problems.length === 0;
-  if (flags.json) { console.log(JSON.stringify({ ok, health: state.health, budget, capsules, problems, warnings }, null, 1)); if (!ok) process.exitCode = 1; return; }
+  if (flags.json) { console.log(JSON.stringify({ ok, health: state.health, budget, capsules, problems, warnings, stale: state.stale, orphan: state.orphan }, null, 1)); if (!ok) process.exitCode = 1; return; }
   for (const w of warnings) console.log(`⚠ ${w}`);
+  if (inert) console.log(`ℹ ${inert} short rule version(s) are out of date and ignored; the full rule is served. Drop them with: total-recall rules prune --apply`);
   if (!ok) { for (const p of problems) console.log(`✖ ${p}`); process.exitCode = 1; return; }
   console.log(`✔ policy ${state.health}; ${warnings.length ? `every action capsule served (${warnings.length} grow past ${budget} tokens)` : `every action capsule within ${budget} tokens${explicit ? '' : ' (compacted where needed)'}`}`);
 }

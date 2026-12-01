@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ruleFingerprint } from '../core/context-policy.mjs';
+import { ruleFingerprint, legacyRuleFingerprint } from '../core/context-policy.mjs';
 
 const nodes = [
   { slug: 'long-rule', category: 'invariants', status: 'active', body: 'Never deploy on Fridays. '.repeat(40), _layer: 'project' },
@@ -181,8 +181,36 @@ describe('rules CLI', () => {
       log.mockClear();
       brains = { project };
       await rules(['verify', '--budget', '100000', '--json']);
-      expect(JSON.parse(log.mock.calls.flat().join('\n')).problems).toContain('orphan curation: project:scoped-rule (rule no longer exists)');
+      const elsewhere = JSON.parse(log.mock.calls.flat().join('\n'));
+      expect(elsewhere.orphan).toEqual(['project:scoped-rule']);
+      expect(elsewhere.ok).toBe(true);
     } finally { nodes.splice(nodes.indexOf(scoped), 2); }
+  });
+
+  // R-RB6: an out-of-date short version is already ignored, so it fails nothing and is reported once.
+  it('verify passes with stale and archived-rule entries, keeps a legacy hash valid, and says so in one line', async () => {
+    const edited = { slug: 'edited-rule', category: 'invariants', status: 'active', body: 'New text.', updated: '2026-12-01', _layer: 'project' };
+    const legacy = { slug: 'legacy-rule', category: 'invariants', status: 'active', body: 'Same text.', last_accessed: '2026-01-01', _layer: 'project' };
+    const archived = { slug: 'archived-rule', category: 'invariants', status: 'archived', body: 'Gone.', _layer: 'project' };
+    const policy = { slug: 'policy', category: 'decisions', status: 'active', tags: ['context:policy'], _layer: 'project',
+      body: JSON.stringify({ rules: {
+        'project:edited-rule': { source_hash: ruleFingerprint({ ...edited, body: 'Old text.' }), actions: ['edit'], directive: 'Old.' },
+        'project:legacy-rule': { source_hash: legacyRuleFingerprint(legacy), actions: ['edit'], directive: 'Same.' },
+        'project:archived-rule': { source_hash: ruleFingerprint(archived), actions: ['edit'], directive: 'Gone.' },
+      } }) };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    nodes.push(edited, legacy, archived, policy);
+    try {
+      await rules(['verify', '--budget', '100000', '--json']);
+      const report = JSON.parse(log.mock.calls.flat().join('\n'));
+      expect(report).toMatchObject({ ok: true, problems: [], stale: ['project:edited-rule'], orphan: ['project:archived-rule'] });
+      expect(process.exitCode).toBeUndefined();
+      log.mockClear();
+      await rules(['verify', '--budget', '100000']);
+      const text = log.mock.calls.flat().join('\n');
+      expect(text).toContain('ℹ 2 short rule version(s) are out of date and ignored');
+      expect(text).not.toContain('✖');
+    } finally { nodes.splice(nodes.indexOf(edited), 4); }
   });
 
   it('verifies the shared rules in a repository with no brain of its own', async () => {

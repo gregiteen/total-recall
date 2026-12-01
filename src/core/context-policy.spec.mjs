@@ -1,6 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import { selectRules, assembleContext } from './context-policy.mjs';
+import { selectRules, assembleContext, ruleFingerprint, legacyRuleFingerprint, curationMatches, curatedRules } from './context-policy.mjs';
 const rule = (slug, tags = [], extra = {}) => ({ slug, category: 'invariants', status: 'active', tags, body: slug, ...extra });
+describe('curation fingerprint (R-RB6)', () => {
+  const node = { slug: 'r', category: 'invariants', status: 'active', title: 'T', body: 'Do the thing.', tags: ['a'], updated: '2026-11-01', last_accessed: '2026-01-01', decay: { access_count: 1 }, confidence: 1 };
+  it('ignores bookkeeping and changes with the text, tags, status or scope', () => {
+    const touched = { ...node, updated: '2026-12-01', last_accessed: '2026-12-01', decay: { access_count: 9 }, confidence: 0.9, x_citations: [{ source: 'x' }] };
+    expect(ruleFingerprint(touched)).toBe(ruleFingerprint(node));
+    expect(legacyRuleFingerprint(touched)).not.toBe(legacyRuleFingerprint(node));
+    for (const change of [{ body: 'Do another thing.' }, { tags: ['b'] }, { status: 'archived' }, { project: 'other' }, { title: 'U' }, { superseded_by: 'x' }]) {
+      expect(ruleFingerprint({ ...node, ...change })).not.toBe(ruleFingerprint(node));
+    }
+  });
+  it('honours an entry stored with the earlier whole-node hash until the node changes', () => {
+    const entry = { source_hash: legacyRuleFingerprint(node), actions: ['universal'], directive: 'Short.' };
+    expect(curationMatches(entry, node)).toBe(true);
+    expect(curationMatches(entry, { ...node, body: 'Changed.' })).toBe(false);
+    expect(curationMatches({}, node)).toBe(false);
+    const policy = { slug: 'p', category: 'decisions', status: 'active', tags: ['context:policy'], body: JSON.stringify({ rules: { 'project:r': entry } }) };
+    expect(curatedRules([node, policy]).find(n => n.slug === 'r')._directive).toBe('Short.');
+  });
+});
 describe('explicit context policy', () => {
   it('separates modality from activation and preserves unknown rules', () => {
     const nodes = [rule('unknown'), rule('universal', ['context:universal']), rule('publish', ['context:action:publish'], { modality: 'must' })];

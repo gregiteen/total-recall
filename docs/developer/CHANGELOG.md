@@ -1,3 +1,8 @@
+## 3.52.14 — 2026-12-01
+
+- A short rule version goes stale only when the rule's text, tags, status or scope changes. The fingerprint no longer covers bookkeeping fields (`updated`, `last_accessed`, access counts, citations), which made entries stale in every brain without any edit. Entries stored with the earlier hash stay valid while it matches.
+- `rules verify` passes with out-of-date or orphaned short versions and reports them in one line (`stale` and `orphan` in `--json`); preflight prints no note for them. A short version of an archived rule is an orphan.
+
 ## 3.52.13 — 2026-12-01
 
 - The lesson reviewer saves only standing directives. Every rule candidate carries a `scope`; `task` (an instruction for one deliverable, search or piece of work) and a missing scope are not saved, and the review log counts them. One-task instructions saved as global rules had grown the rule set from 74 to over 600.
