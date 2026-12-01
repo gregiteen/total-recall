@@ -4,16 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI_QUICK_REFERENCE, CLI_QUICK_REFERENCE_COMMANDS } from './cli-quick-reference.mjs';
 import { buildRulesBlock } from './surface.mjs';
-import { ruleFingerprint } from './context-policy.mjs';
+import { conciseSourceHash } from './context-policy.mjs';
 
 const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/total-recall.mjs');
 
 describe('CLI quick reference', () => {
   it('leads the bootstrap block, before any rule', async () => {
     const rule = { slug: 'short', category: 'invariants', status: 'active', body: 'Historical detail '.repeat(400) };
-    const policy = { slug: 'routing', category: 'decisions', status: 'active', tags: ['context:policy'],
-      body: JSON.stringify({ rules: { 'project:short': { source_hash: ruleFingerprint(rule), actions: ['universal'], directive: 'Preserve data.' } } }) };
-    const block = await buildRulesBlock(null, [rule, policy], { bootstrap: true });
+    rule.tags = ['context:universal'];
+    rule.x_context_concise = { source_hash: conciseSourceHash(rule), verdict: 'verified', directive: 'Preserve data.' };
+    const block = await buildRulesBlock(null, [rule], { bootstrap: true });
     const ref = block.indexOf('TOTAL RECALL CLI — USE IT FOR EVERYTHING');
     const first = block.indexOf('Preserve data.');
     expect(ref).toBeGreaterThan(-1);

@@ -58,7 +58,7 @@ describe('context optimization populated synthetic walkthrough', () => {
    expect(warm.at(-1)).toBeLessThan(120);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
  });
- it('routes a small bootstrap to complete action-specific constraints and rejects overflow',async()=>{
+ it('routes a small bootstrap to complete action-specific constraints and reports overflow',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-opt-root-'));
   try {
    const nodes=Array.from({length:100},(_,i)=>({slug:`rule-${i}`,title:`Rule ${i}`,category:'invariants',status:'active',body:`constraint ${i} `.repeat(30),tags:[`context:action:${i%2?'test':'publish'}`]}));
@@ -74,7 +74,9 @@ describe('context optimization populated synthetic walkthrough', () => {
    expect(capsule.ready).toBe(true);
    expect(capsule.stats.required_ids).toHaveLength(50);
    const small=await compileContext({nodes,actions:['test'],budget:{total:10}});
-   expect(small.ready).toBe(false);expect(small.stats.required_ids).toHaveLength(50);
+   expect(small.ready).toBe(true);expect(small.stats.required_ids).toHaveLength(50);
+   expect(small.stats.overflow_tokens).toBeGreaterThan(0);
+   expect(small.context).toBe(capsule.context);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
  });
  it('round-trips validated save, local recall, action capsule, refresh and rollback without a provider',async()=>{

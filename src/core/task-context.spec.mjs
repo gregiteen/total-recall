@@ -7,7 +7,6 @@ import { retrieveTaskKnowledge, extractTaskPassage } from './task-context.mjs';
 import { retrievePluginContext } from './context-providers.mjs';
 import { nodeToEmbedText } from './embeddings.mjs';
 import { compileContext } from './context-compiler.mjs';
-import { compactRules } from './context-compactor.mjs';
 vi.mock('./cli-semantic-index.mjs', () => ({ queryCliSemanticIndex: async () => [] }));
 
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -77,18 +76,21 @@ describe('TASK-CONTEXT-01 task evidence', () => {
     expect(result.summary).toMatchObject({ selected: 2, duplicatePassages: 1 });
   });
 
-  it('keeps selected evidence through complete rule compaction and refuses an insufficient budget', async () => {
-    const nodes = [fact('password', 'Password resets require an authenticated request.')];
-    const knowledge = await retrieveTaskKnowledge({ ...options, query: 'password reset', nodes, loadIndex: () => freshIndex(nodes) });
-    const rules = Array.from({ length: 20 }, (_, i) => ({ slug: `r-${i}`, body: `Rule ${i} must hold. ${'Additional explanation. '.repeat(100)}`,
-      text: `[r-${i}] Rule ${i} must hold. ${'Additional explanation. '.repeat(100)}`, priority: i < 2 ? 'absolute' : 'normal', score: i }));
-    const run = budget => compactRules(rules, { budget, complete: true, supplemental: knowledge.contributions, header: () => 'ready:true compacted:true' });
-    const result = run(1800);
-    expect(result.tokens).toBeLessThanOrEqual(1800);
-    expect(result.counts.omitted).toBe(0);
-    expect(result.context).toContain('Password resets require an authenticated request.');
-    for (const rule of rules) expect(result.context).toContain(rule.slug);
-    expect(() => run(30)).toThrow(/minimum/);
+  it('keeps selected evidence and every original over the reporting target', async () => {
+    const rules = Array.from({ length: 20 }, (_, i) => ({
+      slug: `r-${i}`, category: 'invariants', status: 'active',
+      body: `Rule ${i} must hold. ${'Additional explanation. '.repeat(100)}`,
+    }));
+    const nodes = [fact('password', 'Password resets require an authenticated request.'), ...rules];
+    const result = await compileContext({
+      query: 'password reset', nodes, budget: { total: 30 },
+      knowledgeOptions: { ...options, loadIndex: () => freshIndex(nodes) },
+    });
+    expect(result.ready).toBe(true);
+    expect(result.stats.overflow_tokens).toBeGreaterThan(0);
+    expect(result.counts).toEqual({ rules: 20, concise: 0, full: 20, referenced: 0 });
+    expect(result.context.slice(result.evidenceStart)).toContain('Password resets require an authenticated request.');
+    for (const rule of rules) expect(result.context).toContain(rule.body.trimEnd());
   });
 
   it('provides supporting memory by default and permits an explicit rules-only compiler consumer', async () => {
