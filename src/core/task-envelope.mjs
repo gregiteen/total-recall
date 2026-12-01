@@ -301,7 +301,7 @@ export function getTask(queueDir, slug) {
 }
 
 /** Compare the observed envelope and commit through the same VFS path for every status change. */
-export async function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError } = {}) {
+export async function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, cancellationReason = 'task-cancelled' } = {}) {
   if (!fs.existsSync(queueDir)) return { success: false, error: `Task not found: ${task.slug}` };
   const filepath = task._filepath || path.join(queueDir, `${task.slug}.md`);
   const relative = path.relative(path.resolve(queueDir), path.resolve(filepath));
@@ -321,7 +321,10 @@ export async function transitionTaskStatus(queueDir, task, status, { expectedSta
   }
   data.status = status;
   data.updated_at = new Date().toISOString();
-  if (status === 'cancelled') data.cancelled_at = data.updated_at;
+  if (status === 'cancelled') {
+    data.cancelled_at = data.updated_at;
+    data.cancellation_reason = cancellationReason;
+  }
   if (status === 'completed') data.completed_at = data.updated_at;
   // The daemon records the error on the task object, then hands it here; reading only
   // the argument dropped both fields from a failed task's envelope.
@@ -350,13 +353,13 @@ export async function retryTask(queueDir, slug) {
 }
 
 /** Mark cancellation, optionally requiring the pending state at the VFS commit. */
-export async function cancelTask(queueDir, slug, { expectedStatus } = {}) {
+export async function cancelTask(queueDir, slug, { expectedStatus, cancellationReason } = {}) {
   const task = getTask(queueDir, slug);
   if (!task) return { success: false, error: `Task not found: ${slug}` };
   if (expectedStatus === 'pending' && !supportsPendingTaskCancellation(queueDir)) {
     return { success: false, error: 'The running daemon does not support pending-only cancellation' };
   }
-  return transitionTaskStatus(queueDir, task, 'cancelled', { expectedStatus });
+  return transitionTaskStatus(queueDir, task, 'cancelled', { expectedStatus, cancellationReason });
 }
 
 /**

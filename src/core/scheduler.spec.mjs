@@ -277,6 +277,18 @@ describe('createScheduler', () => {
     expect(task.slug).toBe('urgent');
   });
 
+  it('lets a follower claim its generated lesson fix without claiming unrelated work', () => {
+    writeTask(queueDir, 'unrelated', { priority: 100, executor: 'custom' });
+    writeTask(queueDir, 'lesson-fix-repo', {
+      executor: 'lesson-fix', category: 'lesson-fix', created_by: 'post-mortem-engine',
+    });
+
+    const scheduler = createScheduler({ queueDir, vaultDir, sessionsDir, localOnly: true });
+    expect(scheduler.next({ localOnly: true })).toMatchObject({ source: 'explicit', task: { slug: 'lesson-fix-repo' } });
+    expect(scheduler.next({ localOnly: true })).toEqual({ task: null, source: 'empty' });
+    expect(scheduler.next().task.slug).toBe('unrelated');
+  });
+
   it('returns empty when queue is empty (idle fill off by default)', () => {
     const prev = process.env.TR_IDLE_TASKS;
     delete process.env.TR_IDLE_TASKS;

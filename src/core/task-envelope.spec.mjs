@@ -64,6 +64,7 @@ describe('task envelope', () => {
     const task = addTask({ intent: 'Cancel me' }, queueDir);
     const result = await cancelTask(queueDir, task.slug);
     expect(result.success).toBe(true);
+    expect(getTask(queueDir, task.slug).cancellation_reason).toBe('task-cancelled');
     expect(listTasks(queueDir, { status: 'pending' })).toHaveLength(0);
     expect(listTasks(queueDir, { status: 'cancelled' })).toHaveLength(1);
   });

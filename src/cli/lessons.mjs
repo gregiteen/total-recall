@@ -23,7 +23,10 @@ async function containLessonQueue(brainDir, { cancel = false } = {}) {
     failedCount: failedTasks.length, failedTasks, cancelled: 0, failed: [] };
   if (!cancel) return result;
   for (const task of tasks.filter(item => item.status === 'pending')) {
-    const outcome = await cancelTask(queueDir, task.slug, { expectedStatus: 'pending' });
+    const outcome = await cancelTask(queueDir, task.slug, {
+      expectedStatus: 'pending',
+      cancellationReason: 'automatic-lessons-paused',
+    });
     if (outcome.success) result.cancelled++;
     else result.failed.push({ slug: task.slug, error: outcome.error });
   }

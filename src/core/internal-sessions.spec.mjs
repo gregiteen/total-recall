@@ -122,8 +122,12 @@ describe('lessons pause --cancel-pending', () => {
     const paused = cli(['pause', '--cancel-pending']);
     expect(paused.status, paused.stderr).toBe(0);
     expect(JSON.parse(paused.stdout)).toMatchObject({ paused: true, queue: { pending: 2, cancelled: 2, failed: [] } });
-    expect(getTask(queueDir, 'lesson-review-a-1-10').status).toBe('cancelled');
-    expect(getTask(queueDir, 'skill-gap-0123456789abcdef').status).toBe('cancelled');
+    for (const slug of ['lesson-review-a-1-10', 'skill-gap-0123456789abcdef']) {
+      expect(getTask(queueDir, slug)).toMatchObject({
+        status: 'cancelled', cancellation_reason: 'automatic-lessons-paused',
+        cancelled_at: expect.any(String),
+      });
+    }
     expect(getTask(queueDir, 'skill-gap-human').status).toBe('pending');
     expect(getTask(queueDir, 'dream-unrelated').status).toBe('pending');
     expect(fs.readFileSync(path.join(brain, 'sessions', 'orig.jsonl'), 'utf8')).toContain('keep');
