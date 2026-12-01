@@ -114,6 +114,8 @@ export function runPluginCommand(plugin, options = {}) {
     ...(statePluginsDir ? { TR_PLUGIN_STATE_DIR: path.join(path.dirname(statePluginsDir), 'plugin-state', plugin.id) } : {}),
     ...(secretsBrainDir ? { TR_SECRETS_BRAIN: secretsBrainDir } : {}),
     TR_PLUGIN_COMMAND_MODE: composable ? 'composable' : 'cli',
+    // The handler sizes its own deadlines to the timer that will actually stop it.
+    TR_PLUGIN_TIMEOUT_MS: String(timeoutMs),
   };
 
   // An interactive subcommand (a remote shell, a sign-in) run by a person at a terminal is

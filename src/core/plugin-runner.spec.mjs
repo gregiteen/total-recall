@@ -46,6 +46,13 @@ describe('plugin-runner', () => {
     await expect(runPluginCommand(p, { subcommand: 'dispatch', stdinRequest: 'x', stdinText: 'y', cwd: root })).rejects.toThrow(/not both/);
   });
 
+  it('tells the handler the timer that will stop it', async () => {
+    const p = makePlugin(root, 'deadline', 'export async function run() { console.log(process.env.TR_PLUGIN_TIMEOUT_MS); }');
+    const res = await runPluginCommand(p, { subcommand: 'status', cwd: root, timeoutMs: 45000 });
+    expect(res.ok).toBe(true);
+    expect(res.output.trim()).toBe('45000');
+  });
+
   it('passes the documented argv shape and captures stdout', async () => {
     const p = makePlugin(root, 'echo', 'export async function run(argv) { console.log(JSON.stringify(argv.slice(2))); }');
     const res = await runPluginCommand(p, { subcommand: 'status', args: ['--json'], cwd: root });
