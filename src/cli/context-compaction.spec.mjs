@@ -42,9 +42,13 @@ describe('context automatic compaction', () => {
     for (let i = 0; i < 40; i++) expect(output).toContain(`rule-${i}`);
     expect(process.exitCode).toBe(originalExitCode);
   });
-  it('caps a larger configured budget, and an explicit one prints the full capsule', async () => {
+  // R-RB1: the operator's setting is a soft cap that is honored as set; 7000 is only the default.
+  it('honors a larger configured budget as set, and an explicit one prints the full capsule', async () => {
     expect(CAPSULE_LIMIT).toBe(7000);
-    expect(await run('rule 7')).toMatch(/budget:7000 /);
+    const configured = await run('rule 7');
+    expect(configured).toMatch(/^ready:true tokens:/);
+    expect(configured).not.toContain('compacted:true');
+    expect(recordCapsule.mock.lastCall[1].delivery).toMatchObject({ ready: true, compacted: false, budget: 20000 });
     const full = await run('rule 7', '--budget', '60000');
     expect(full).toMatch(/^ready:true tokens:/);
     expect(full).not.toContain('compacted:true');

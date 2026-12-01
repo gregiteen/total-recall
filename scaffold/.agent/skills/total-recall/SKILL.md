@@ -8,7 +8,9 @@ metadata:
 
 # Total Recall
 
-Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --help`). Run `total-recall context "task description" --action read,edit,test` before action; read the complete capsule and require `ready:true`. On exit 2, inspect overflow and raise the explicit budget or curate applicability. Refresh when the task, action, project, rules or skills change.
+Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --help`). Run `total-recall context "task description" --action read,edit,test` before action; read the complete capsule and require `ready:true`. A capsule may grow past its budget to hold every rule; preflight then notes it, and `total-recall rules audit` names the rules to shorten. Refresh when the task, action, project, rules or skills change.
+
+Before designing, planning or briefing any build, including a Metaharness dispatch, run `total-recall plugin library` and `total-recall <plugin> --help` for every plugin that could own part of the work. Reuse the owning plugins and name them in the brief; never hand-roll what one owns. The `--help` plugin list and the preflight "Commands for this task" index are partial hints, not the inventory.
 
 Total Recall is working memory and the operation toolbox. Before decisions about credentials, nodes, agents, configuration or earlier user instructions, run `total-recall recall "topic"`. Canonical memory is SSSS Markdown; writes use validated CLI or kernel operations. Never search, edit or copy vault files directly. Derived indexes and compiled instruction surfaces are disposable.
 

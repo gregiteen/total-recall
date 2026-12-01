@@ -114,7 +114,7 @@ async function renderCompacted({ query, actions, budget, format, version, rulesH
 
 export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
-    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget ${CAPSULE_LIMIT}] [--format text|json] [--knowledge] [--debug] [--project|--global]\nApplicable rules plus semantically retrieved task memory and active plugin evidence by default; unavailable vectors use a labelled lexical fallback. Unknown rule applicability is required. Over budget, compaction preserves selected task evidence and accounts for every rule: absolute rules keep at least a summary and every other rule keeps at least its slug. Configured budgets are capped at ${CAPSULE_LIMIT}; pass a larger --budget to print the full capsule. Without --budget, the capsule grows to the size its rules need. Exit 2 means an explicit --budget cannot hold them; do not act until ready:true. --knowledge remains accepted; --debug exposes retrieval inventories within the same budget. Refresh on task/action/project or policy changes.`);
+    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget ${CAPSULE_LIMIT}] [--format text|json] [--knowledge] [--debug] [--project|--global]\nApplicable rules plus semantically retrieved task memory and active plugin evidence by default; unavailable vectors use a labelled lexical fallback. Unknown rule applicability is required. Over budget, compaction preserves selected task evidence and accounts for every rule: absolute rules keep at least a summary and every other rule keeps at least its slug. The default budget is ${CAPSULE_LIMIT}; set another with \`total-recall config set context_budget <n>\`. Without --budget, the capsule grows to the size its rules need. Exit 2 means an explicit --budget cannot hold them; do not act until ready:true. --knowledge remains accepted; --debug exposes retrieval inventories within the same budget. Refresh on task/action/project or policy changes.`);
     return;
   }
   const { layer, remainingArgs } = parseLayerFlag(args);
@@ -128,7 +128,8 @@ export default async function context(args = []) {
     }
     return undefined;
   })();
-  let actions = [], budget = Math.min(configuredBudget ?? CAPSULE_LIMIT, CAPSULE_LIMIT), explicitBudget = false, format = 'text', includeKnowledge = true, debug = false;
+  // The operator's context_budget is honored as set: capping it at CAPSULE_LIMIT made the setting do nothing (R-RB1).
+  let actions = [], budget = configuredBudget ?? CAPSULE_LIMIT, explicitBudget = false, format = 'text', includeKnowledge = true, debug = false;
   for (let i = 1; i < remainingArgs.length; i++) {
     const flag = remainingArgs[i];
     if (flag === '--knowledge') { includeKnowledge = true; continue; }

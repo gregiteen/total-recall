@@ -1,3 +1,11 @@
+## 3.52.11 — 2026-12-01
+
+- `rules verify` and `rules audit` no longer fail when a capsule needs more than the default budget even compacted. `context` already grows to hold every rule, so verify now reports that as a ⚠ warning naming the size it grows to, and preflight shows it as a note instead of refusing every acknowledgement. An explicit `--budget` stays strict. (Before this, one long rule could lock every agent out of preflight.)
+- `context_budget` is honored as set. It was silently capped at 7,000, so a larger setting did nothing; 7,000 is now only the default, and the budget is a soft cap that grows with a note when the rules need more.
+- Gate denials and the prompt reminder name every command that runs before acknowledgement, including `rules`, `compact` and `help`, so a failing rules check can be repaired from inside a session.
+- The Total Recall skill tells agents to run `plugin library` and the owning plugins' `--help` before designing or briefing work, and to reuse those plugins.
+- `npm audit fix` for new cross-spawn, minimatch and frontend advisories.
+
 ## 3.52.10 — 2026-12-01
 
 - Plugins can provide composed-command directories: a plugin declares `cli.command_directories: "<module>#<export>"` and core resolves its commands ahead of the legacy folders within each scope (project, group, global), honoring per-entry name allowlists, for CLI dispatch, invoke, instruction projection, the plugin catalog, the semantic index and scheduled command validation. Invalid or throwing providers are ignored with one warning.

@@ -114,6 +114,18 @@ describe('acknowledge', () => {
     expect(r.ok).toBe(true);
     expect(r.notes).toEqual(['stale curation: global:some-rule (rule edited; full text in use)']);
   });
+  it('acknowledges a capsule that grows past its budget and carries the growth as a note (R-RB1)', () => {
+    const rules = { ok: true, out: '⚠ capsule for edit,publish grows to 7050 tokens (budget 7000); context serves it with every rule, so shorten the largest rules (rules audit)\n✔ policy ok; every action capsule served (1 grow past 7000 tokens)\n', err: '', code: 0 };
+    const r = acknowledge({ root, run: run({ rules }), home });
+    expect(r.ok).toBe(true);
+    expect(r.notes).toEqual(['capsule for edit,publish grows to 7050 tokens (budget 7000); context serves it with every rule, so shorten the largest rules (rules audit)']);
+  });
+  it('keeps stale-curation and growth notes together', () => {
+    const rules = { ok: false, out: '⚠ capsule for edit grows to 7100 tokens (budget 7000); context serves it\n✖ stale curation: global:some-rule (rule edited; full text in use)\n', err: '', code: 1 };
+    const r = acknowledge({ root, run: run({ rules }), home });
+    expect(r.ok).toBe(true);
+    expect(r.notes).toEqual(['stale curation: global:some-rule (rule edited; full text in use)', 'capsule for edit grows to 7100 tokens (budget 7000); context serves it']);
+  });
   it('still refuses when a stale curation comes with a real rules problem', () => {
     const rules = { ok: false, out: '✖ stale curation: global:some-rule (rule edited; full text in use)\n✖ orphan curation: gone (rule no longer exists)\n', err: '', code: 1 };
     expect(acknowledge({ root, run: run({ rules }), home }).ok).toBe(false);

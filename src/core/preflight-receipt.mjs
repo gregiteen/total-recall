@@ -220,6 +220,9 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', maxAg
   // agent editing a rule must not stop every other agent from acknowledging.
   const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => line.startsWith('✖ stale curation:'));
   if (!rules.ok && !onlyStale) return { ok: false, problems: ['total-recall rules verify failed', (rules.out || rules.err).trim().split('\n').slice(0, 5).join(' | ')] };
+  // A capsule that grows past its budget is still served whole; the agent hears about it, and keeps working.
+  const notes = [...(onlyStale ? ruleProblems.map((line) => line.slice(2)) : []),
+    ...String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ')).map((line) => line.slice(2))];
   const rulesHash = (context.out.match(/\brules_hash:([0-9a-f]+)/) || [])[1] || null;
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
   const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) && now - last.at < CAPSULE_REFRESH_MS);
@@ -234,7 +237,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', maxAg
     // The notice tells a reader of `context` to go and run this command, which has just happened.
     capsule: unchanged ? null : context.out.replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
     unchanged: unchanged ? { ageMs: now - last.at } : null,
-    ...(onlyStale ? { notes: ruleProblems.map((line) => line.slice(2)) } : {}) };
+    ...(notes.length ? { notes } : {}) };
 }
 
 const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`caller-${verb}`, root));

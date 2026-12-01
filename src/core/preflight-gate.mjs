@@ -502,6 +502,8 @@ const allow = (rule) => ({ decision: 'allow', rule });
 const deny = (rule, reason, fix = ACK_COMMAND) => ({ decision: 'deny', rule, reason, fix });
 
 const GATE_VERB = /(?:^|[\s;&|(])(?:npx[ \t]+)?(?:total-recall|\S*bin\/total-recall\.mjs)[ \t]+(tr-preflight|preflight|context|compact|recall|rules|help)\b/;
+/** Say what stays open, from GATE_VERB itself: a message naming fewer verbs hid the `rules` repair path (R-RB1). */
+export const OPEN_COMMANDS = `Until then only these Total Recall commands run, each on its own: ${GATE_VERB.source.match(/\(tr-preflight[^)]*\)/)[0].slice(1, -1).split('|').join(', ')}; \`rules audit|draft|apply|prune\` repairs a failing rules check.`;
 const CD_PREFIX = /^cd[ \t]+[^\s;&|`<>$()]+[ \t]*&&\s*/;
 const SHELL_CONSTRUCT = /\|\||&&|[;&|`\n<>()]|\$\(|\$\{|\$/;
 const minutes = (ms) => Math.round(ms / 60000);
@@ -606,7 +608,7 @@ export function decide(call, deps) {
     const receipt = deps.check();
     if (!receipt.ok) {
       return deny('receipt', `TR-PREFLIGHT gate: ${receipt.problems[0] || 'check failed'} (directory: ${call.cwd || 'unknown'}).${staleness(receipt)} `
-        + `No work may start until it passes. ${nextStep(call)}`);
+        + `No work may start until it passes. ${OPEN_COMMANDS} ${nextStep(call)}`);
     }
     if (tool !== 'agent' && deps.sessionAcknowledged && !deps.sessionAcknowledged(receipt)) {
       const lapsed = deps.sessionLapsed ? deps.sessionLapsed() : false;

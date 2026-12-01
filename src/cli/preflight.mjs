@@ -7,7 +7,7 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, noteCaller, recordDecision, sessionHasStanding, sessionKey, readDecisions, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
@@ -547,7 +547,7 @@ function remind(args) {
         : 'this session has not acknowledged, and a receipt from another agent does not count'];
     }
     const text = !result.ok
-      ? `TR-PREFLIGHT FAILED for ${root}: ${result.problems[0]}. Every tool call except the preflight, context and recall commands will be denied until it passes. Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${ACK_COMMAND}`
+      ? `TR-PREFLIGHT FAILED for ${root}: ${result.problems[0]}. Tool calls are denied until it passes. ${OPEN_COMMANDS} Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${ACK_COMMAND}`
       : (before && !before.voided
         ? `TR-PREFLIGHT: this is a new instruction, and the earlier acknowledgement was for earlier work. If answering it needs any tool, first run this on its own, naming the new task, and read everything it prints: ${ACK_COMMAND}`
         : null);

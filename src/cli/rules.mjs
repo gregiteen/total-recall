@@ -38,24 +38,29 @@ function configuredBudget() {
 /** The budget `context` applies when none is given. */
 async function effectiveBudget() {
   const { CAPSULE_LIMIT } = await import('./context.mjs');
-  return Math.min(configuredBudget() ?? CAPSULE_LIMIT, CAPSULE_LIMIT);
+  return configuredBudget() ?? CAPSULE_LIMIT;
 }
 
-/** Whether `context` can really serve each capsule: it compacts automatically, so raw size alone is not a failure (CAPSULE-R15). */
-async function checkCompactable(capsules, budget, problems) {
+/**
+ * Whether `context` can really serve each capsule: it compacts automatically, so raw size alone is not a failure (CAPSULE-R15).
+ * Without a budget from the caller, `context` also grows past the budget to hold every rule, so a capsule that needs more
+ * is served, not refused. That is a warning to shorten rules, never a failure: failing here stopped every agent's
+ * preflight while `context` itself answered ready:true (R-RB1, 2026-12-01).
+ */
+async function checkCompactable(capsules, budget, warnings) {
   const { loadContextNodes, compactedHeader } = await import('./context.mjs');
   const { compactNodes } = await import('./compact.mjs');
   const { nodes, skillsDir, derivedDirs } = loadContextNodes();
   const header = compactedHeader('0'.repeat(64), budget, '0'.repeat(16));
   for (const capsule of capsules) {
     capsule.compacted = capsule.tokens > budget;
+    capsule.withinBudget = true;
     try {
       await compactNodes({ task: '', actions: capsule.actions.split(','), budget, complete: true, rank: false, nodes, skillsDir, derivedDirs, header });
-      capsule.withinBudget = true;
     } catch (error) {
       if (!error.requiredBudget) throw error;
-      capsule.withinBudget = false;
-      problems.push(`capsule for ${capsule.actions} cannot fit ${budget} tokens even compacted; it needs ${error.requiredBudget}`);
+      capsule.grows = error.requiredBudget;
+      warnings.push(`capsule for ${capsule.actions} grows to ${error.requiredBudget} tokens (budget ${budget}); context serves it with every rule, so shorten the largest rules (rules audit)`);
     }
   }
 }
@@ -158,15 +163,16 @@ async function audit(args) {
   });
   const sz = sizes(state);
   const capsules = sz.filter(s => s.actions !== '(none)');
-  // Without --budget, `over` means what it means to `context`: not servable even compacted.
-  const problems = [];
+  // Without --budget, `over` means what it means to `context`: not servable even compacted, which never happens
+  // because `context` grows to fit; a capsule that grows is listed as a warning.
+  const warnings = [];
   if (explicit) for (const s of capsules) s.withinBudget = s.tokens <= budget;
-  else await checkCompactable(capsules, budget, problems);
+  else await checkCompactable(capsules, budget, warnings);
   const over = capsules.filter(s => !s.withinBudget);
   const report = {
     policy: state.health, rules: rows.length, curated: rows.filter(r => r.curated).length,
     excluded: rows.filter(r => r.excluded).length, stale: state.stale, orphan: state.orphan,
-    budget, capsules: sz, over_budget: over.map(s => s.actions),
+    budget, capsules: sz, over_budget: over.map(s => s.actions), warnings,
     largest: rows.filter(r => !r.excluded).sort((a, b) => b.current - a.current).slice(0, Number(flags.top) || 15),
   };
   if (flags.json) { console.log(JSON.stringify(report, null, 1)); return; }
@@ -174,12 +180,13 @@ async function audit(args) {
   if (state.stale.length) console.log(`Stale curation (rule edited since; full text in use): ${state.stale.join(', ')}`);
   if (state.orphan.length) console.log(`Orphan curation (rule gone): ${state.orphan.join(', ')}`);
   console.log(`\nCapsule tokens by action (budget ${budget}):`);
-  for (const s of sz) console.log(`  ${s.withinBudget === false ? 'OVER' : s.compacted ? 'comp' : 'ok  '} ${String(s.tokens).padStart(6)}  ${s.actions} (${s.count} rules)`);
+  for (const s of sz) console.log(`  ${s.withinBudget === false ? 'OVER' : s.grows ? 'grow' : s.compacted ? 'comp' : 'ok  '} ${String(s.tokens).padStart(6)}  ${s.actions} (${s.count} rules)`);
   if (sz.some(s => s.compacted)) console.log('  comp = larger than the budget; `context` compacts it automatically and every rule still applies');
+  if (sz.some(s => s.grows)) console.log('  grow = even compacted it needs more than the budget; `context` grows to fit, so shorten rules to bring it back');
   console.log('\nLargest rules (current/original tokens):');
   for (const r of report.largest) console.log(`  ${String(r.current).padStart(5)}/${String(r.original).padEnd(5)} ${r.id}${r.curated ? ' (curated)' : ''}`);
-  for (const p of problems) console.log(`\n${p}`);
-  if (over.length) console.log('\nOver budget: run `total-recall rules draft --out policy.json`, shorten the directives, then `rules apply policy.json`.');
+  for (const w of warnings) console.log(`\n⚠ ${w}`);
+  if (over.length || warnings.length) console.log('\nOver budget: run `total-recall rules draft --out policy.json`, shorten the directives, then `rules apply policy.json`.');
 }
 
 function draft(args) {
@@ -279,12 +286,15 @@ async function verify(args) {
   for (const id of state.stale) problems.push(`stale curation: ${id} (rule edited; full text in use)`);
   for (const id of state.orphan) problems.push(`orphan curation: ${id} (rule no longer exists)`);
   const capsules = sizes(state).filter(s => s.actions !== '(none)').map(s => ({ actions: s.actions, tokens: s.tokens, rules: s.count, withinBudget: s.tokens <= budget }));
+  // Growth is a warning (preflight shows it as a note), never a problem: `context` serves it.
+  const warnings = [];
   if (explicit) for (const s of capsules) { if (!s.withinBudget) problems.push(`capsule for ${s.actions} is ${s.tokens} tokens > ${budget}`); }
-  else await checkCompactable(capsules, budget, problems);
+  else await checkCompactable(capsules, budget, warnings);
   const ok = problems.length === 0;
-  if (flags.json) { console.log(JSON.stringify({ ok, health: state.health, budget, capsules, problems }, null, 1)); if (!ok) process.exitCode = 1; return; }
+  if (flags.json) { console.log(JSON.stringify({ ok, health: state.health, budget, capsules, problems, warnings }, null, 1)); if (!ok) process.exitCode = 1; return; }
+  for (const w of warnings) console.log(`⚠ ${w}`);
   if (!ok) { for (const p of problems) console.log(`✖ ${p}`); process.exitCode = 1; return; }
-  console.log(`✔ policy ${state.health}; every action capsule within ${budget} tokens${explicit ? '' : ' (compacted where needed)'}`);
+  console.log(`✔ policy ${state.health}; ${warnings.length ? `every action capsule served (${warnings.length} grow past ${budget} tokens)` : `every action capsule within ${budget} tokens${explicit ? '' : ' (compacted where needed)'}`}`);
 }
 
 async function prune(args) {

@@ -131,15 +131,30 @@ describe('rules CLI', () => {
     } finally { nodes.splice(0, nodes.length, ...original); }
   });
 
-  it('verify without --budget fails, naming the required budget, when compaction cannot fit the capsule', async () => {
+  // R-RB1: `context` grows past its budget to serve every rule, so verify must not fail what context serves.
+  it('verify without --budget passes and warns, naming the size, when even compaction needs more than the budget', async () => {
     const original = nodes.splice(0, nodes.length, ...Array.from({ length: 1500 }, (_, i) => ({ slug: `a-very-long-rule-slug-number-${i}`, category: 'preferences', status: 'active', body: `Rule ${i} text.`, _layer: 'project' })));
     try {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       await rules(['verify', '--json']);
       const report = JSON.parse(log.mock.calls.flat().join('\n'));
-      expect(report.ok).toBe(false);
-      expect(report.problems.join(' ')).toMatch(/cannot fit \d+ tokens even compacted; it needs \d+/);
-      expect(process.exitCode).toBe(1);
+      expect(report.ok).toBe(true);
+      expect(report.problems).toEqual([]);
+      expect(report.warnings.join(' ')).toMatch(/grows to \d+ tokens \(budget \d+\); context serves it/);
+      expect(process.exitCode).toBeUndefined();
+    } finally { nodes.splice(0, nodes.length, ...original); }
+  });
+
+  it('verify text output prints growth as a ⚠ line and still passes', async () => {
+    const original = nodes.splice(0, nodes.length, ...Array.from({ length: 1500 }, (_, i) => ({ slug: `a-very-long-rule-slug-number-${i}`, category: 'preferences', status: 'active', body: `Rule ${i} text.`, _layer: 'project' })));
+    try {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await rules(['verify']);
+      const lines = log.mock.calls.flat().join('\n').split('\n');
+      expect(lines.some(l => l.startsWith('⚠ capsule for '))).toBe(true);
+      expect(lines.some(l => l.startsWith('✖ '))).toBe(false);
+      expect(lines.at(-1)).toMatch(/^✔ policy .*grow past \d+ tokens/);
+      expect(process.exitCode).toBeUndefined();
     } finally { nodes.splice(0, nodes.length, ...original); }
   });
 
