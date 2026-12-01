@@ -1,6 +1,7 @@
 ## 3.52.16 — 2026-12-01
 
 - Bundles Metaharness 0.5.28 so included-plan rule rewriting and verification have room for their complete startup capsules within bounded one-turn jobs.
+- Updates dependencies to resolve the npm audit findings in the CLI and dashboard.
 
 ## 3.52.15 — 2026-12-01
 
