@@ -14,3 +14,10 @@ export const configDir = (env = process.env) => path.join(brainDir(env), 'config
 export const derivedDir = (env = process.env) => path.join(brainDir(env), 'memory-derived', 'meta-harness');
 export const threadsFile = (env = process.env) => path.join(brainDir(env), 'config', 'meta-harness-threads.json');
 export const receiptsFile = (env = process.env) => path.join(configDir(env), 'runs.jsonl');
+
+const managedCodexHomeName = 'metaharness-jobs';
+export function codexHomes(codexHome, home = os.homedir(), cwd = process.cwd()) {
+  const selected = path.resolve(cwd, codexHome || path.join(home, '.codex'));
+  const interactive = path.basename(selected) === managedCodexHomeName ? path.dirname(selected) : selected;
+  return { interactive, managed: path.join(interactive, managedCodexHomeName) };
+}

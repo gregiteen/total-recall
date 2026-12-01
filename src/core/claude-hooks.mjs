@@ -29,6 +29,28 @@ export const STOPGAP_FILE = 'total-recall-preflight.mjs';
 const hasCommand = (entries, needle) => (entries || []).some((e) => (e.hooks || []).some((h) => String(h.command || h.statusMessage || '').includes(needle)));
 
 /**
+ * Whether Claude Code keeps its own auto memory beside Total Recall on this machine.
+ * `installed` is false when Claude Code has no settings here; `enabled` follows Claude's default (on)
+ * unless settings.json says false; `files` counts memory files already written under ~/.claude/projects.
+ */
+export function claudeAutoMemoryState({ home = os.homedir() } = {}) {
+  const claudeDir = path.join(home, '.claude');
+  let settings = null;
+  try { settings = JSON.parse(fs.readFileSync(path.join(claudeDir, 'settings.json'), 'utf8') || '{}'); } catch { /* absent or unreadable */ }
+  let files = 0;
+  try {
+    for (const project of fs.readdirSync(path.join(claudeDir, 'projects'), { withFileTypes: true })) {
+      if (!project.isDirectory()) continue;
+      try {
+        files += fs.readdirSync(path.join(claudeDir, 'projects', project.name, 'memory'))
+          .filter(name => name.endsWith('.md') && fs.statSync(path.join(claudeDir, 'projects', project.name, 'memory', name)).size > 0).length;
+      } catch { /* this project has no memory folder */ }
+    }
+  } catch { /* no projects folder */ }
+  return { installed: settings !== null, enabled: settings !== null && settings.autoMemoryEnabled !== false, files };
+}
+
+/**
  * @param {{ home?: string, dryRun?: boolean }} [opts]
  * @returns {{ gate: string, settings: string, added: string[], removed: string[] }}
  */
@@ -97,6 +119,14 @@ export function installClaudeCodeHooks(opts = {}) {
   if (!hasCommand(hooks.UserPromptSubmit, 'preflight remind')) {
     (hooks.UserPromptSubmit ||= []).push({ hooks: [{ type: 'command', command: PREFLIGHT_REMIND_COMMAND, timeout: 5 }] });
     added.push('managed UserPromptSubmit preflight reminder');
+  }
+
+  // Claude Code's auto memory (~/.claude/projects/<project>/memory/) is a second, Claude-only store beside
+  // Total Recall. `autoMemoryEnabled: false` stops Claude reading and writing it (official settings
+  // reference, read 2026-12-01), so lessons go through `total-recall remember` and reach every harness.
+  if (settings.autoMemoryEnabled !== false) {
+    settings.autoMemoryEnabled = false;
+    added.push('auto memory off (Total Recall is the memory)');
   }
 
   if (!opts.dryRun && (added.length || removed.length)) {

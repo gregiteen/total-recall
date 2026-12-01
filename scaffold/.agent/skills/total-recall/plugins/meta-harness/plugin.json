@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.22",
+  "version": "0.5.25",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "gate": {
     "tasks": [
@@ -680,6 +680,13 @@
             "flag": "--key"
           }
         ]
+      },
+      {
+        "name": "included-bind-agy",
+        "description": "Let Antigravity run on the signed-in personal Google plan (Free, Pro or Ultra): refuses while its saved settings select an API key, paid AI credits or a Google Cloud project",
+        "effect": "write",
+        "output": "json",
+        "args": []
       },
       {
         "name": "agent-user",

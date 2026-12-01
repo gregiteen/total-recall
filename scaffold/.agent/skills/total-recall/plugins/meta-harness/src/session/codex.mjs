@@ -3,7 +3,10 @@
  * Response types: openai/codex, app-server-protocol/schema/typescript (2026-11-09).
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { codexHomes } from '../paths.mjs';
 import { readJsonValue } from './result.mjs';
 
 const controls = ['reply', 'interrupt', 'answer', 'fork', 'goal', 'limits', 'schema', 'review'];
@@ -11,6 +14,64 @@ const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/
 const questionMethods = new Set(['tool/requestUserInput', 'item/tool/requestUserInput']);
 const featureForMethod = { 'turn/steer': 'reply', 'turn/interrupt': 'interrupt', 'thread/fork': 'fork', 'thread/goal/set': 'goal' };
 const textInput = text => [{ type: 'text', text }];
+
+const nativeAuthFiles = ['auth.json', 'auth.lock', 'auth.json.lock'];
+const sharedCodexFiles = [...nativeAuthFiles, 'config.toml', 'AGENTS.md', 'AGENTS.override.md',
+  'hooks.json', 'hooks', 'rules', 'skills', 'plugins'];
+
+function importLegacyRollout(home, managed, sessionId) {
+  if (typeof sessionId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return;
+  const pattern = `**/rollout-*-${sessionId}.jsonl`;
+  const sessions = path.join(managed, 'sessions');
+  if (fs.globSync(pattern, { cwd: sessions }).length) return;
+  for (const directory of ['archived_sessions', 'sessions']) {
+    const source = path.join(home, directory);
+    const match = fs.globSync(pattern, { cwd: source })[0];
+    if (!match) continue;
+    const filename = path.basename(match);
+    const date = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(filename);
+    if (!date) throw new Error('Codex legacy rollout has no date.');
+    const destination = path.join(sessions, ...date.slice(1));
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+    const temporary = fs.mkdtempSync(path.join(destination, '.import-'));
+    try {
+      const copy = path.join(temporary, filename);
+      fs.copyFileSync(path.join(source, match), copy);
+      fs.chmodSync(copy, 0o600);
+      // Publish the complete copy once. Another continuation can already own this thread.
+      try { fs.linkSync(copy, path.join(destination, filename)); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+    return;
+  }
+}
+
+function managedCodexStorage(env, cwd, sessionId) {
+  const { interactive: home, managed } = codexHomes(env.CODEX_HOME, env.HOME || env.USERPROFILE, cwd);
+  const sqlite = path.join(managed, 'sqlite');
+  fs.mkdirSync(sqlite, { recursive: true, mode: 0o700 });
+  for (const directory of [managed, sqlite]) {
+    if (!fs.lstatSync(directory).isDirectory()) throw new Error(`Codex managed storage must be a directory: ${directory}`);
+  }
+  for (const name of sharedCodexFiles) {
+    const target = path.join(home, name);
+    const link = path.join(managed, name);
+    if (!nativeAuthFiles.includes(name) && !fs.existsSync(target)) continue;
+    // Link the credential and its locks so Codex owns one native sign-in and can refresh it in place.
+    // Keep the links valid across the operator's later configuration and sign-in changes.
+    try { fs.symlinkSync(target, link); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (!fs.lstatSync(link).isSymbolicLink() || fs.readlinkSync(link) !== target) {
+        throw new Error(`Unexpected Codex managed-home entry: ${name}`);
+      }
+    }
+  }
+  // This Codex runtime resolves continuations within its own session store.
+  importLegacyRollout(home, managed, sessionId);
+  return { env: { ...env, CODEX_HOME: managed, CODEX_SQLITE_HOME: sqlite },
+    args: ['-c', `sqlite_home=${JSON.stringify(sqlite)}`] };
+}
 
 /**
  * Codex sends outputSchema to OpenAI as a strict structured-output schema, which is
@@ -299,9 +360,10 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
     started = (async () => {
       if (typeof brief !== 'string' || !brief.trim()) throw new Error('A non-empty brief is required.');
       if (options.maxTokens !== undefined && (!Number.isSafeInteger(options.maxTokens) || options.maxTokens < 1)) throw new Error('maxTokens must be a positive integer.');
+      const storage = options.ephemeral ? { env, args: [] } : managedCodexStorage(env, cwd, options.sessionId);
       try {
-        child = spawnFn(binary, [...args, 'app-server', '--listen', 'stdio://'], {
-          cwd, env, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawnFn(binary, [...args, 'app-server', '--listen', 'stdio://', ...storage.args], {
+          cwd, env: storage.env, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (error) { error.failureKind = 'spawn'; throw error; }
       child.on('error', error => { exited = true; resolveExit(); fail(error, 'spawn'); });
       child.on('close', (code, signal) => {

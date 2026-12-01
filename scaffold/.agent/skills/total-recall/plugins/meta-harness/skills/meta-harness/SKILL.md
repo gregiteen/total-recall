@@ -1,7 +1,7 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.22
+version: 0.5.25
 repo_scoped: false
 ---
 
@@ -52,12 +52,16 @@ query that source through the mesh. Maintenance reports setup, gate, and documen
 It also removes job records whose files are all older than 30 days, except jobs
 whose process is still alive, so `watch`, `cancel` and `continue` cover the last 30 days.
 
+Managed Codex jobs save resumable history in the `metaharness-jobs` directory under
+the native Codex home, outside the interactive chat list. Use Metaharness `watch`,
+`resume` and `fork` for those jobs. Internal reasoning sessions remain ephemeral.
+
 - `orchestrate "<task>" [--orchestrator <id>] [--execute] [--auto-review] [--gate] [--allow-same-family] [--wait|--background]`: the default for project work. It fans out subagents and returns their verified result to the caller.
 - `process <action> [target] [task] [--node] [--cwd] [--name] [--tools] [--setting-sources] [--model] [--tail] [--read-only] [--no-detach] [--allow-unknown-auth]`: manage owned agent processes with SSSS lifecycle records.
 - `run-command` (JSON on stdin): run an explicit plugin command through the selected agent and node.
 - `chat-target --brains <list>`, `chat-default <adapter> [--url <url>]`: the default Chat harness for the selected brains.
 - `priority-cache [--add <checkout>|--remove <checkout>]`: operator only; show or change prioritized checkouts.
-- `included-status [--probe codex]`, `included-enforce`, `included-bind-claude`, `included-bind-claude-plan`, `included-bind-claude-token --key <name>`, `openrouter-bind <agent> <key> --model <id>`: the billing policy and its evidence. Operator only.
+- `included-status [--probe codex]`, `included-enforce`, `included-bind-claude`, `included-bind-claude-plan`, `included-bind-claude-token --key <name>`, `included-bind-agy`, `openrouter-bind <agent> <key> --model <id>`: the billing policy and its evidence. Operator only. `included-bind-agy` lets Antigravity run on the signed-in personal Google plan (Free, Pro or Ultra); a bound run is launched with the plan forced and with no Google API key or Cloud project in its environment, and it is refused while Antigravity's saved settings select an API key, paid AI credits or a Cloud project.
 - `usage-queue`, `usage-retry <job>`, `usage-cancel <job>`: jobs waiting for included usage.
 - `usage-reconcile [--apply]`: preview or archive expired internal reasoning records that have no replay request. Their originating workflows own future retries.
 - `agent-user [<name>|--clear]`: the non-root user Claude runs as when Metaharness runs as root on Linux.

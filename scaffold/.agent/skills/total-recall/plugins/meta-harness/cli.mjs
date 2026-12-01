@@ -206,9 +206,10 @@ async function runOperation(argv, { background = false } = {}) {
     const { bindOpenRouter } = await import('./src/included-usage.mjs');
     result = await bindOpenRouter(positional[0], positional[1], value('--model'));
   }
-  else if (['included-status', 'included-enforce', 'included-bind-claude', 'included-bind-claude-plan', 'included-bind-claude-token'].includes(operation)) {
+  else if (['included-status', 'included-enforce', 'included-bind-claude', 'included-bind-claude-plan', 'included-bind-claude-token', 'included-bind-agy'].includes(operation)) {
     const usage = await import('./src/included-usage.mjs');
     if (operation === 'included-status') result = await usage.includedUsageStatus({ probe: has('--probe') });
+    else if (operation === 'included-bind-agy') result = await usage.bindAgyPlan();
     else if (operation === 'included-enforce') result = await usage.enforceIncludedUsage();
     else if (operation === 'included-bind-claude-token') result = await usage.bindClaudeToken({ keyName: value('--key') || 'CLAUDE_CODE_OAUTH_TOKEN' });
     else {

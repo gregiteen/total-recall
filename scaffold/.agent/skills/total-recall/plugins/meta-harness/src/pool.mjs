@@ -37,9 +37,13 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
   const blocks = activeCredentialBlocks(billingEntries);
   const ready = [], excluded = [];
   for (const installed of agents) {
-    const agent = policy.enabled && installed.id === 'claude' && !claudePlan ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
-    const policyBlocked = policy.enabled && (!INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
-    const reason = policyBlocked ? 'outside the included usage route' : exclusionReason(agent, walls[agent.id], blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth })
+    // Antigravity has no sign-in probe: the operator's plan binding is its evidence, and a signed-out CLI fails the run.
+    const agent = policy.enabled && installed.id === 'claude' && !claudePlan ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) }
+      : policy.enabled && installed.id === 'agy' && policy.agy ? { ...installed, authenticated: true } : installed;
+    const unbound = policy.enabled && agent.id === 'agy' && !policy.agy;
+    const policyBlocked = policy.enabled && (unbound || !INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
+    const reason = unbound ? 'not bound to a Google plan; the operator runs: total-recall meta-harness included-bind-agy'
+      : policyBlocked ? 'outside the included usage route' : exclusionReason(agent, walls[agent.id], blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth })
       // Without a requested model Codex runs its configured default, which the account may not have.
       || (agent.id === 'codex' && model === undefined ? codexRefusal() : null);
     if (!reason) ready.push(describe(agent.id, { authVerified: agent.authenticated === true }));

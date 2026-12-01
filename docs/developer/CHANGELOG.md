@@ -1,3 +1,9 @@
+## 3.52.13 — 2026-12-01
+
+- The lesson reviewer saves only standing directives. Every rule candidate carries a `scope`; `task` (an instruction for one deliverable, search or piece of work) and a missing scope are not saved, and the review log counts them. One-task instructions saved as global rules had grown the rule set from 74 to over 600.
+- `connect claude-code` turns Claude Code's auto memory off (`autoMemoryEnabled: false`), so lessons are saved through Total Recall and reach every harness. `doctor` warns when it is on and counts leftover auto-memory files.
+- Bundles Metaharness 0.5.25: Antigravity runs on the signed-in personal Google plan after `included-bind-agy`, with the plan forced and no Google API key or Cloud project in its environment; routing names an unbound Antigravity. Grok and Cursor documentation is read from docs.grok.com, and a refresh that collapses to a fraction of the last complete set keeps the last set. Managed Codex jobs keep resumable history outside the interactive chat list.
+
 ## 3.52.12 — 2026-12-01
 
 - Restores the 7,000-token delivery cap on a configured `context_budget`. 3.52.11 honored larger saved values, and many brains carry 20,000, which tripled every capsule. The cap stays soft: without `--budget` the capsule still grows to hold every rule and preflight notes it, so the rules check cannot lock agents out.

@@ -1,5 +1,6 @@
 /** Admission for the operator's included-usage policy. No provider generation happens here. */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -9,7 +10,8 @@ import { configDir } from './paths.mjs';
 import { agentEnvironment, CODEX_PLAN_ARGS, findBinary, OPENROUTER_AGENTS, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted } from './worker.mjs';
 import { activeQuotaWalls, includedBillingReceipts, readReceipts } from './learner.mjs';
 
-export const INCLUDED_AGENTS = ['claude', 'codex'];
+export const INCLUDED_AGENTS = ['claude', 'codex', 'agy'];
+const AGY_PLAN = 'google-personal';
 const VERSION = 1;
 const DEFAULT = { version: VERSION, enabled: false, claude: null };
 const sha256 = key => createHash('sha256').update(key).digest('hex');
@@ -35,6 +37,7 @@ export async function readIncludedPolicy(store) {
       (state.claudeToken !== undefined && (!validKeyName(state.claudeToken?.keyName) ||
         !/^[a-f0-9]{64}$/.test(state.claudeToken.fingerprint || '') || !Number.isFinite(Date.parse(state.claudeToken.verifiedAt)) ||
         (state.claudeToken.organization != null && !/^[\w-]{1,100}$/.test(state.claudeToken.organization)))) ||
+      (state.agy !== undefined && (state.agy?.plan !== AGY_PLAN || !Number.isFinite(Date.parse(state.agy.boundAt)))) ||
       (state.openRouter !== undefined && (!state.openRouter || typeof state.openRouter !== 'object' ||
         Array.isArray(state.openRouter) || !Object.entries(state.openRouter).every(([agent, binding]) => validOpenRouterBinding(agent, binding))))) {
     throw new Error('Included usage policy is invalid; dispatch stopped.');
@@ -177,6 +180,43 @@ export async function bindClaudeMaxPlan(evidence, { readOrganization = readClaud
   return includedUsageStatus();
 }
 
+/**
+ * Why Antigravity's saved CLI settings would bill something other than the signed-in personal Google plan.
+ * Keys from the official CLI reference ("Configuration keys (settings.json)", read 2026-12-01): an empty
+ * modelProvider uses the plan and "gemini" bills GEMINI_API_KEY; useG1Credits spends paid AI credits after
+ * the plan's quota; gcp is saved by the Google Cloud project sign-in. No file means every default.
+ */
+export function agyPlanProblems({ home = process.env.HOME || os.homedir(), read = file => fs.readFileSync(file, 'utf8') } = {}) {
+  let settings;
+  try { settings = JSON.parse(read(path.join(home, '.gemini', 'antigravity-cli', 'settings.json'))); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    return ['Antigravity settings.json cannot be read, so its billing route is unknown.'];
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return ['Antigravity settings.json is not a settings object, so its billing route is unknown.'];
+  const problems = [];
+  if (settings.modelProvider) problems.push(`Antigravity is set to the "${String(settings.modelProvider).slice(0, 40)}" model provider, which bills an API key; clear modelProvider to use the Google plan.`);
+  if (settings.useG1Credits === true) problems.push('Antigravity is set to spend paid AI credits after the plan quota (useG1Credits); turn it off.');
+  if (settings.gcp && typeof settings.gcp === 'object' && Object.keys(settings.gcp).length) problems.push('Antigravity is signed in through a Google Cloud project, which is billed per use; sign in with the personal Google account.');
+  return problems;
+}
+
+/**
+ * Let Antigravity run on the operator's personal Google plan. The CLI has no account read that sends no
+ * model request, so the plan tier is not verified here: the operator states it by binding, and every run
+ * is launched so it can use that sign-in and nothing that bills.
+ */
+export async function bindAgyPlan({ problems = agyPlanProblems, find = findBinary, now = Date.now() } = {}) {
+  requireOperator();
+  if (!find('agy', process.env)) throw new Error('Antigravity (agy) is not installed on this node.');
+  const found = problems();
+  if (found.length) throw new Error(found.join(' '));
+  const store = await policyStore();
+  const state = await readIncludedPolicy(store);
+  store.write({ ...state, enabled: true, agy: { plan: AGY_PLAN, boundAt: new Date(now).toISOString() } });
+  return includedUsageStatus();
+}
+
 export async function includedUsageStatus({ probe = false } = {}) {
   const policy = await readIncludedPolicy();
   const claude = policy.claude ? { organization: policy.claude.organization, verifiedAt: policy.claude.verifiedAt,
@@ -184,7 +224,7 @@ export async function includedUsageStatus({ probe = false } = {}) {
   const claudeToken = policy.claudeToken ? { keyName: policy.claudeToken.keyName, organization: policy.claudeToken.organization,
     verifiedAt: policy.claudeToken.verifiedAt } : null;
   return { ok: true, policyVersion: VERSION, enabled: policy.enabled, claude, claudePlan: policy.claudePlan ?? null, claudeToken,
-    openRouter: policy.openRouter ?? {},
+    openRouter: policy.openRouter ?? {}, agy: policy.agy ?? null,
     ...(probe ? { codex: await readCodexAllowance(process.cwd()) } : {}) };
 }
 
@@ -267,14 +307,22 @@ export async function readCodexAllowance(cwd, { query = queryCodexAccount } = {}
 }
 
 export async function includedAdmission(agent, cwd, policy, { readKey = authKey, readToken = authClaudeToken, codex = readCodexAllowance,
-  receipts = readReceipts } = {}) {
+  receipts = readReceipts, agy = agyPlanProblems } = {}) {
   if (!INCLUDED_AGENTS.includes(agent)) return { ok: false, failureKind: 'billing-policy', error: 'This harness is outside the included usage policy.' };
+  if (agent === 'agy' && !policy.agy) {
+    return { ok: false, failureKind: 'billing-policy', error: 'Antigravity is not bound to a Google plan on this node; the operator binds it with: total-recall meta-harness included-bind-agy' };
+  }
   if (agent === 'claude' && !claudeTokenCurrent(policy) && !policy.claudePlan && !claudeProofCurrent(policy)) {
     return { ok: false, failureKind: 'billing-policy', error: 'Store a Claude subscription token (claude setup-token) in Total Recall Auth and bind it with included-bind-claude-token.' };
   }
   const wall = activeQuotaWalls(includedBillingReceipts(await receipts()))[agent];
   if (wall) return { ok: false, failureKind: 'quota', error: 'This harness is waiting for included usage.', resetsAt: wall.resetReported ? wall.until : null };
   if (agent === 'codex') return codex(cwd);
+  if (agent === 'agy') {
+    // Checked on every run: the saved settings can change after the binding.
+    const problems = agy();
+    return problems.length ? { ok: false, failureKind: 'billing-policy', error: problems[0] } : { ok: true, agy: { plan: policy.agy.plan } };
+  }
   // The token in Total Recall Auth comes first: it works on every node without a per-machine login.
   if (claudeTokenCurrent(policy)) {
     try {

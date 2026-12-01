@@ -12,6 +12,12 @@ export const READ_ONLY_ADAPTERS = ['codex', 'claude', 'agy', 'muse', 'pi'];
 export const INCLUDED_BILLING = Symbol('included-billing');
 export const OPENROUTER_AGENTS = ['dsh', 'pi', 'hermes', 'openclaw'];
 export const CODEX_PLAN_ARGS = ['-c', 'forced_login_method="chatgpt"', '-c', 'model_provider="openai"'];
+// Antigravity on a personal Google plan (official CLI reference, settings.json keys, read 2026-12-01): an empty
+// modelProvider uses the signed-in plan and "gemini" bills GEMINI_API_KEY; useG1Credits spends paid AI credits
+// after the plan's quota. --settings applies to one session and is never saved.
+export const AGY_PLAN_ARGS = ['--settings', JSON.stringify({ modelProvider: '', useG1Credits: false })];
+// Every variable that could move an Antigravity run onto an API key or a Google Cloud project.
+export const AGY_PAID_ENV = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS'];
 const claudeIncludedEnv = key => ({ ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: 'https://api.anthropic.com' });
 // Every credential Claude Code could bill through, blanked so a run uses only the one route chosen.
 const CLAUDE_BLANK_ENV = {
@@ -681,9 +687,12 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   }
   const billing = request[INCLUDED_BILLING];
   const openRouter = billing?.openRouter;
-  if (billing && (adapter.custom || !(openRouter ? OPENROUTER_AGENTS : ['codex', 'claude']).includes(adapter.id))) {
+  if (billing && (adapter.custom || !(openRouter ? OPENROUTER_AGENTS : ['codex', 'claude', 'agy']).includes(adapter.id))) {
     throw notReady('The authorized usage route requires its built-in adapter.');
   }
+  // The operator's binding stands in for the sign-in probe Antigravity does not have; a signed-out CLI fails the run.
+  const agyPlan = billing && adapter.id === 'agy' ? billing.agy : undefined;
+  if (billing && adapter.id === 'agy' && !agyPlan) throw notReady('Antigravity is not bound to a Google plan; the operator binds it with total-recall meta-harness included-bind-agy.');
   const claudeKey = billing && adapter.id === 'claude' ? billing.key : undefined;
   const claudePlan = billing && adapter.id === 'claude' ? billing.claudePlan : undefined;
   const claudeToken = billing && adapter.id === 'claude' ? billing.claudeToken : undefined;
@@ -698,7 +707,7 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
         claudeKey ? 'Claude did not select the verified Anthropic API key.' : `${adapter.name} is not signed in on this node`, exitCode: null };
   }
   if (state.blockedBy === 'no-chat-model') throw notReady(`${adapter.name} has no chat model installed on this node`);
-  if (state.authenticated === 'unknown' && !openRouter && request.allowUnknownAuth !== true) throw notReady(`${adapter.name} has no login probe; select it explicitly to verify it through execution`);
+  if (state.authenticated === 'unknown' && !openRouter && !agyPlan && request.allowUnknownAuth !== true) throw notReady(`${adapter.name} has no login probe; select it explicitly to verify it through execution`);
   if (request.permissions?.write !== true && !READ_ONLY_ADAPTERS.includes(adapter.id) && request.isolated !== true) throw notReady(`${adapter.name} has no read-only mode, so a read-only run must use a disposable checkout`);
   const auth = findBinary('total-recall', env);
   const readOwner = async args => {
@@ -809,6 +818,7 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   // (dispatch.mjs), not by the harness sandbox.
   if (adapter.id === 'codex') args[args.indexOf('--sandbox') + 1] = 'danger-full-access';
   if (billing && adapter.id === 'codex') args.unshift(...CODEX_PLAN_ARGS);
+  if (agyPlan) args.unshift(...AGY_PLAN_ARGS);
   if (claudeToken) args.unshift(...CLAUDE_TOKEN_ARGS);
   else if (claudePlan) args.unshift(...CLAUDE_PLAN_ARGS);
   // acceptEdits denied every command a headless run cannot approve, including the preflight and tests (A-104).
@@ -837,6 +847,8 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   if (ownerProgress) fs.writeFileSync(ownerFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
   let parsed;
   const launchEnv = { ...agentEnvironment(env), ...credentials, ...modelEnv, TR_META_HARNESS_RUN: '1' };
+  // A plan run must have no key or project to fall back on.
+  if (agyPlan) for (const name of AGY_PAID_ENV) delete launchEnv[name];
   if (account) {
     // Root's explicit config paths must not override the dedicated user's HOME.
     for (const name of ['CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) delete launchEnv[name];

@@ -13,9 +13,11 @@ export const DOC_SOURCES = [
   { id: 'claude', index: 'https://code.claude.com/docs/llms.txt', prefix: 'https://code.claude.com/docs/', catalog:true },
   { id: 'codex', index: 'https://developers.openai.com/codex/llms.txt', prefix: 'https://learn.chatgpt.com/docs/', catalog:true },
   { id: 'agy', index: 'https://antigravity.google/docs/cli/reference', prefix: 'https://antigravity.google/docs/' },
-  { id: 'cursor', index: 'https://cursor.com/llms.txt', prefix: 'https://cursor.com/docs', catalog:true },
+  // cursor.com/docs and cursor.com/docs/llms.txt answer 308 to the Agents Window documentation on docs.grok.com (checked 2026-12-01).
+  { id: 'cursor', index: 'https://docs.grok.com/build/agents-window/llms.txt', prefix: 'https://docs.grok.com/build/agents-window/', catalog:true },
   { id: 'dsh', repo: 'deepseek-ai/deepseek-harness', branch: 'master', directories: ['docs/', 'apps/cli/', 'packages/boot/'], index: 'https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/master/apps/cli/README.md' },
-  { id: 'grok', index: 'https://docs.x.ai/llms.txt', prefix: 'https://docs.x.ai/build/', catalog:true },
+  // xAI moved its documentation: docs.x.ai answers 301 to docs.grok.com (checked 2026-12-01).
+  { id: 'grok', index: 'https://docs.grok.com/llms.txt', prefix: 'https://docs.grok.com/build/', catalog:true },
   { id: 'muse', index: 'https://dev.meta.ai/docs/muse-code', prefix: 'https://dev.meta.ai/docs/muse-code' },
   { id: 'pi', repo: 'badlogic/pi-mono', branch: 'main', directories: ['packages/coding-agent/docs/'], index: 'https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/README.md' },
   { id: 'hermes', repo: 'NousResearch/hermes-agent', branch: 'main', directories: ['website/docs/'], index: 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/docs/reference/cli-commands.md' },
@@ -68,7 +70,7 @@ export function documentationStatus({ directory = documentationDirectory(), agen
   return { ok:agents.every(row=>row.fresh), directory, agents };
 }
 async function download(url, fetchImpl, declaredOrigin) {
-  const allowed = new Set(['code.claude.com','claude.com','platform.claude.com','docs.anthropic.com','anthropic.com','developers.openai.com','openai.com','help.openai.com','learn.chatgpt.com','chatgpt.com','antigravity.google','cursor.com','docs.x.ai','dev.meta.ai','docs.devin.ai','docs.windsurf.com','windsurf.com','docs.cline.bot','docs.openclaw.ai','aider.chat','docs.replit.com','docs.lovable.dev','docs.ollama.com','goose-docs.ai','block.github.io','docs.openhands.dev','raw.githubusercontent.com','api.github.com']);
+  const allowed = new Set(['code.claude.com','claude.com','platform.claude.com','docs.anthropic.com','anthropic.com','developers.openai.com','openai.com','help.openai.com','learn.chatgpt.com','chatgpt.com','antigravity.google','cursor.com','docs.x.ai','docs.grok.com','dev.meta.ai','docs.devin.ai','docs.windsurf.com','windsurf.com','docs.cline.bot','docs.openclaw.ai','aider.chat','docs.replit.com','docs.lovable.dev','docs.ollama.com','goose-docs.ai','block.github.io','docs.openhands.dev','raw.githubusercontent.com','api.github.com']);
   let target = new URL(url);
   if (declaredOrigin) allowed.add(declaredOrigin);
   for(let redirects=0;redirects<5;redirects++) {
@@ -77,7 +79,7 @@ async function download(url, fetchImpl, declaredOrigin) {
     if(response.status>=300 && response.status<400){target=new URL(response.headers.get('location'),target);continue;}
     // Some entries advertise Markdown exports which no longer exist while the
     // same official HTML document remains available. Fetch that representation.
-    if(response.status===404 && ['cursor.com','docs.x.ai'].includes(target.hostname) && target.pathname.endsWith('.md')){target.pathname=target.pathname.slice(0,-3);continue;}
+    if(response.status===404 && ['cursor.com','docs.x.ai','docs.grok.com'].includes(target.hostname) && target.pathname.endsWith('.md')){target.pathname=target.pathname.slice(0,-3);continue;}
     if(!response.ok)throw new Error(`Documentation HTTP ${response.status}: ${target.origin}${target.pathname}`);
     const chunks=[];let size=0;
     for await(const chunk of response.body){size+=chunk.byteLength;if(size>8*1024*1024){throw new Error('Documentation page exceeds download budget');}chunks.push(chunk);}
@@ -171,6 +173,10 @@ export async function refreshDocumentation({ directory = documentationDirectory(
         }
       }
       const checkedAt=now().toISOString();
+      // An index that moved can answer with a different vendor's catalog and "succeed" with almost nothing
+      // (2026-12-01: 417 pages became 1). A collapse to under a quarter of the last complete set is a failure, and the last set is kept.
+      const before=previous?.complete?previous.pages?.length || 0:0;
+      if(!errors.length && before>=20 && pages.length*4<before)errors.push({url:source.index,error:`Documentation collapsed from ${before} pages to ${pages.length}; the official index may have moved`});
       if(errors.length){
         const error=`${errors.length} official document(s) failed: ${errors[0].error}`;
         const preserved=previous?.complete?previous:{id:source.id,complete:false,pages};

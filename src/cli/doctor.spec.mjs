@@ -11,6 +11,9 @@ import * as startupHealth from '../core/startup-health.mjs';
 import doctor, { isOwnedServerPort } from './doctor.mjs';
 import { inspectRequiredPlugins } from '../core/required-plugins.mjs';
 vi.mock('../core/required-plugins.mjs', () => ({ inspectRequiredPlugins: vi.fn(() => ({ status: 'ready', errors: [] })) }));
+// The machine running these specs has its own Claude Code settings; the specs choose the state.
+const autoMemory = vi.hoisted(() => ({ state: { installed: false, enabled: false, files: 0 } }));
+vi.mock('../core/claude-hooks.mjs', () => ({ claudeAutoMemoryState: () => autoMemory.state }));
 vi.mock('../core/plugin-runtime.mjs', () => ({ loadPluginModule: vi.fn(async (_owner, module) => module === 'reasoning-runtime' ? { loadRuntimeConfig: () => ({ agents: [{ name: 'claude', binary: 'claude' }] }) } : module === 'configuration' ? { runtimeConfiguration: () => ({}) } : module === 'runtime-credentials' ? { runtimeCredentials: () => ({ google_api_key: 'auth-fixture' }) } : { defaultBrainDir: () => '/fixture/auth' }) }));
 
 describe('doctor command', () => {
@@ -72,6 +75,26 @@ describe('doctor command', () => {
     expect(logs).toContain('Embedding credentials configured in auth: google_api_key');
     expect(logs).not.toContain('environment variable is configured');
     expect(logs).toContain('🎉 Diagnostics Passed! System is perfectly healthy.');
+  });
+
+  // R-RB3: Claude Code's auto memory is a second store no other harness reads.
+  it('warns while Claude Code auto memory is on and names the command that turns it off', async () => {
+    const mockServer = { once: vi.fn().mockImplementation((event, callback) => { if (event === 'listening') setTimeout(() => callback(), 0); }),
+      listen: vi.fn(), close: vi.fn().mockImplementation(callback => callback && callback()) };
+    vi.spyOn(net, 'createServer').mockReturnValue(mockServer);
+    autoMemory.state = { installed: true, enabled: true, files: 3 };
+    try {
+      await doctor();
+      const logs = logSpy.mock.calls.map(args => args[0]).join('\n');
+      expect(logs).toContain('Claude Code auto memory is on');
+      expect(logs).toContain('total-recall connect claude-code');
+      expect(logs).toContain('3 Claude auto-memory file(s) remain');
+      expect(logs).not.toContain('Diagnostics Passed! System is perfectly healthy.');
+      autoMemory.state = { installed: true, enabled: false, files: 0 };
+      logSpy.mockClear();
+      await doctor();
+      expect(logSpy.mock.calls.map(args => args[0]).join('\n')).toContain('Claude Code auto memory is off');
+    } finally { autoMemory.state = { installed: false, enabled: false, files: 0 }; }
   });
 
   it('sets process.exitCode = 1 and reports failures when critical components are missing', async () => {

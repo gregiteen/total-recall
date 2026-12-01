@@ -24,8 +24,10 @@ describe('installClaudeCodeHooks', () => {
       'PostToolUse recorder',
       'managed PreToolUse preflight gate',
       'managed UserPromptSubmit preflight reminder',
+      'auto memory off (Total Recall is the memory)',
     ]);
     const s = settingsOf();
+    expect(s.autoMemoryEnabled).toBe(false);
     expect(s.hooks.SessionStart).toHaveLength(1);
     expect(s.hooks.PreToolUse[0].hooks[0].command).toContain('total-recall-gate.mjs');
     expect(s.hooks.PreToolUse[1].hooks[0].command).toContain('total-recall preflight gate --harness claude');
@@ -46,6 +48,36 @@ describe('installClaudeCodeHooks', () => {
       'node "$HOME/.claude/hooks/total-recall-gate.mjs"',
       'total-recall preflight gate --harness claude',
     ]);
+  });
+
+  // R-RB3: Claude Code's own auto memory ran beside Total Recall as a second, Claude-only store.
+  it('turns Claude auto memory off, including when it was switched on, and reports it once', () => {
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ autoMemoryEnabled: true, theme: 'dark' }));
+    const first = installClaudeCodeHooks({ home });
+    expect(first.added).toContain('auto memory off (Total Recall is the memory)');
+    expect(settingsOf()).toMatchObject({ autoMemoryEnabled: false, theme: 'dark' });
+    expect(installClaudeCodeHooks({ home }).added).toEqual([]);
+  });
+
+  it('reports the auto-memory state doctor shows: absent, on by default, off after connect, and leftover files', async () => {
+    const { claudeAutoMemoryState } = await import('./claude-hooks.mjs');
+    expect(claudeAutoMemoryState({ home })).toEqual({ installed: false, enabled: false, files: 0 });
+    fs.mkdirSync(path.join(home, '.claude', 'projects', 'p', 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');
+    fs.writeFileSync(path.join(home, '.claude', 'projects', 'p', 'memory', 'MEMORY.md'), '- note');
+    fs.writeFileSync(path.join(home, '.claude', 'projects', 'p', 'memory', 'empty.md'), '');
+    expect(claudeAutoMemoryState({ home })).toEqual({ installed: true, enabled: true, files: 1 });
+    installClaudeCodeHooks({ home });
+    expect(claudeAutoMemoryState({ home })).toEqual({ installed: true, enabled: false, files: 1 });
+  });
+
+  it('a dry run reports the change and writes nothing', () => {
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    const file = path.join(home, '.claude', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ autoMemoryEnabled: true }));
+    expect(installClaudeCodeHooks({ home, dryRun: true }).added).toContain('auto memory off (Total Recall is the memory)');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).autoMemoryEnabled).toBe(true);
   });
 
   it('removes 2026-11-02 stopgap entries and file (ENFORCE-R14)', () => {

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { codexHomes } from './paths.mjs';
 
 function recentSessionFiles(dir, depth = 3, limit = 5) {
   let names;
@@ -17,7 +18,14 @@ function recentSessionFiles(dir, depth = 3, limit = 5) {
 }
 
 /** Codex logs its real rate-limit windows. A window whose reset has passed no longer applies. */
-export function readCodexRateLimits({ sessionsDir = path.join(process.env.CODEX_HOME || path.join(process.env.HOME || os.homedir(), '.codex'), 'sessions'), now = Date.now() } = {}) {
+export function readCodexRateLimits({ sessionsDir, now = Date.now() } = {}) {
+  const homes = codexHomes(process.env.CODEX_HOME, process.env.HOME);
+  const dirs = sessionsDir ? [sessionsDir] : Object.values(homes).map(home => path.join(home, 'sessions'));
+  return dirs.map(dir => latestCodexRateLimits(dir, now)).filter(Boolean)
+    .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0] || null;
+}
+
+function latestCodexRateLimits(sessionsDir, now) {
   const live = window => (window && typeof window.used_percent === 'number' && window.resets_at * 1000 > now ? window : null);
   for (const file of recentSessionFiles(sessionsDir)) {
     const lines = fs.readFileSync(file, 'utf8').trim().split('\n').reverse();
@@ -146,8 +154,13 @@ export function readSessionUsageAnalytics({
   };
   const delta = (current = 0, previous = 0) => current >= previous ? current - previous : current;
 
-  const codexBase = codexHome || path.join(home, '.codex');
-  for (const file of [...walkJsonlFiles(path.join(codexBase, 'sessions'), cutoff), ...walkJsonlFiles(path.join(codexBase, 'archived_sessions'), cutoff)]) {
+  const homes = codexHomes(codexHome, home);
+  const codexFiles = Object.entries(homes).flatMap(([type, base]) =>
+    ['sessions', 'archived_sessions'].flatMap(dir => walkJsonlFiles(path.join(base, dir), cutoff))
+      .map(file => ({ file, managed: type === 'managed' })));
+  // A continued legacy rollout also exists in the desktop home. Count its managed copy once.
+  const codexRollouts = new Map(codexFiles.map(entry => [path.basename(entry.file), entry]));
+  for (const { file, managed } of codexRollouts.values()) {
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     let internal = false, firstPromptSeen = false, lastTotal = null, firstTs = 0, model = '', sessionId;
@@ -179,7 +192,7 @@ export function readSessionUsageAnalytics({
       }
     }
     if (!firstTs) { try { firstTs = fs.statSync(file).mtimeMs; } catch { continue; } }
-    const background = internal || (sessionId !== undefined && backgroundSessionIds.has(sessionId));
+    const background = managed || internal || (sessionId !== undefined && backgroundSessionIds.has(sessionId));
     if (rollingHour) addRolling({ id: sessionId, harness: 'codex', internal, background, subagent: false, startedAt: firstTs, tokens1h: hourTokens });
     const input = lastTotal?.input_tokens || 0;
     const cached = lastTotal?.cached_input_tokens || 0;
