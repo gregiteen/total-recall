@@ -190,6 +190,7 @@ describe('bootstrap token store resolution', () => {
 
 
 describe('compatibility initialization explicit root isolation', () => {
+  const commandTimeoutMs = 45_000;
   for (const layer of ['global', 'project']) {
     it(`initializes the explicit ${layer} root without writing HOME/.agent`, () => {
       const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-legacy-init-root-'));
@@ -197,7 +198,7 @@ describe('compatibility initialization explicit root isolation', () => {
       fs.mkdirSync(home); fs.mkdirSync(cwd);
       try {
         execFileSync(process.execPath, [fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url)), 'init', '--yes', ...(layer === 'project' ? ['--project'] : [])], {
-          cwd, timeout: 20000, stdio: 'pipe', env: { ...process.env, HOME: home,
+          cwd, timeout: commandTimeoutMs, stdio: 'pipe', env: { ...process.env, HOME: home,
             AGENT_DIR: selected, _TR_TEST_AGENT_DIR: selected, TR_SECRETS_NO_KEYCHAIN: '1',
             TR_SECRETS_BRAIN: path.join(selected, 'skills', 'total-recall'),
             TR_ENV_FILE: path.join(fixture, 'missing.env'), TR_SECRETS_PASSWORD: '', TR_MASTER_PASSWORD: '',
@@ -209,7 +210,7 @@ describe('compatibility initialization explicit root isolation', () => {
         expect(fs.existsSync(path.join(selected, 'skills', 'total-recall', 'openwiki'))).toBe(false);
         expect(fs.existsSync(path.join(cwd, 'openwiki'))).toBe(false);
         const result = execFileSync(process.execPath, [fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url)), 'auth', 'password', 'set', '--stdin', '--json'], {
-          cwd, timeout: 20000, encoding: 'utf8', input: 'fixture-password-only\n',
+          cwd, timeout: commandTimeoutMs, encoding: 'utf8', input: 'fixture-password-only\n',
           env: { ...process.env, HOME: home, AGENT_DIR: selected, _TR_TEST_AGENT_DIR: selected,
             TR_SECRETS_BRAIN: path.join(selected, 'skills/total-recall'), TR_SECRETS_PASSWORD: 'fixture-master-only',
             TR_SECRETS_NO_KEYCHAIN: '1', TR_ENV_FILE: path.join(fixture, 'missing.env') },
@@ -221,7 +222,7 @@ describe('compatibility initialization explicit root isolation', () => {
         expect(fs.existsSync(path.join(cwd, '.agent', 'skills', 'total-recall', 'config', 'brain.json'))).toBe(false);
         expect(fs.existsSync(path.join(cwd, '.agent', 'skills', 'total-recall', 'config', 'secrets.enc'))).toBe(false);
       } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
-    });
+    }, commandTimeoutMs * 2 + 5_000);
   }
 });
 

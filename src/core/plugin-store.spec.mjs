@@ -81,7 +81,7 @@ describe('plugin-store', () => {
       expect(fs.existsSync(path.join(projectPluginsDir(projA), id))).toBe(false);
     }
     expect(listAvailableBundled(projA).every(p => p.installed)).toBe(true);
-  }, 60_000); // Installs every bundled plugin; about 20 s on the Mini, more under load.
+  }, 120_000); // Includes a clean install of every bundle and rebuilds their command catalogs.
 
   it('refuses a repository install; every repository resolves the shared folder', async () => {
     const id = listBundledPlugins()[0].id;

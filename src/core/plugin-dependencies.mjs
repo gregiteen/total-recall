@@ -1,14 +1,30 @@
-/** Wire declared scaffold dependencies to the installed host packages. No download or alternate version. */
+/** Preserve compatible owner dependencies and wire missing scaffold dependencies to host packages. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { PACKAGE_ROOT } from './plugin-loader.mjs';
+
+function matchesVersion(name, range, version) {
+  const match = /^(\^|~)?(\d+)\.(\d+)\.(\d+)$/.exec(range);
+  const actual = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!match || !actual) throw new Error(`Unsupported plugin dependency contract ${name}`);
+  const wanted = match.slice(2).map(Number), have = actual.slice(1).map(Number);
+  const atLeast = have[0] > wanted[0] || have[0] === wanted[0] && (have[1] > wanted[1] || have[1] === wanted[1] && have[2] >= wanted[2]);
+  return match[1] === '^' ? have[0] === wanted[0] && (wanted[0] !== 0 || have[1] === wanted[1]) && atLeast
+    : match[1] === '~' ? have[0] === wanted[0] && have[1] === wanted[1] && atLeast : version === range;
+}
 
 export function preparePluginDependencies(pluginDir) {
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8'));
   const host = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
   const require = createRequire(path.join(PACKAGE_ROOT, 'package.json'));
   for (const [name, range] of Object.entries(manifest.dependencies || {})) {
+    const target = path.join(pluginDir, 'node_modules', name);
+    const installedManifest = path.join(target, 'package.json');
+    if (fs.existsSync(installedManifest)) {
+      const installed = JSON.parse(fs.readFileSync(installedManifest, 'utf8'));
+      if (installed.name === name && matchesVersion(name, range, installed.version)) continue;
+    }
     let source;
     if (name === host.name) source = PACKAGE_ROOT;
     else {
@@ -28,15 +44,7 @@ export function preparePluginDependencies(pluginDir) {
       }
     }
     const version = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version;
-    const match = /^(\^|~)?(\d+)\.(\d+)\.(\d+)$/.exec(range);
-    const actual = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-    if (!match || !actual) throw new Error(`Unsupported plugin dependency contract ${name}`);
-    const wanted = match.slice(2).map(Number), have = actual.slice(1).map(Number);
-    const atLeast = have[0] > wanted[0] || have[0] === wanted[0] && (have[1] > wanted[1] || have[1] === wanted[1] && have[2] >= wanted[2]);
-    const compatible = match[1] === '^' ? have[0] === wanted[0] && (wanted[0] !== 0 || have[1] === wanted[1]) && atLeast
-      : match[1] === '~' ? have[0] === wanted[0] && have[1] === wanted[1] && atLeast : version === range;
-    if (!compatible) throw new Error(`Installed plugin dependency ${name} does not satisfy its declared version`);
-    const target = path.join(pluginDir, 'node_modules', name);
+    if (!matchesVersion(name, range, version)) throw new Error(`Installed plugin dependency ${name} does not satisfy its declared version`);
     if (fs.existsSync(target)) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(source, target, 'junction');

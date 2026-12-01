@@ -32,6 +32,21 @@ describe('preparePluginDependencies', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('keeps a valid plugin-owned dependency when the host has a different version', () => {
+    const dir = tempPlugin({ express: '1.0.0' });
+    const owned = path.join(dir, 'node_modules', 'express');
+    try {
+      fs.mkdirSync(owned, { recursive: true });
+      const manifest = path.join(owned, 'package.json');
+      fs.writeFileSync(manifest, JSON.stringify({ name: 'express', version: '1.0.0' }));
+      expect(() => preparePluginDependencies(dir)).not.toThrow();
+      expect(fs.lstatSync(owned).isSymbolicLink()).toBe(false);
+      expect(JSON.parse(fs.readFileSync(manifest, 'utf8')).version).toBe('1.0.0');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a dependency the host cannot satisfy', () => {
     const dir = tempPlugin({ 'definitely-not-a-real-package-xyz': '^1.0.0' });
     // A dependency absent from the host surfaces as a module-resolution failure,
