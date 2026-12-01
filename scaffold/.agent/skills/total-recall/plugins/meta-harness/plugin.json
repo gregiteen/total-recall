@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.14",
+  "version": "0.5.22",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "gate": {
     "tasks": [
@@ -321,7 +321,7 @@
       },
       {
         "name": "dispatch",
-        "description": "Run a task from stdin after automatic Total Recall bootstrap",
+        "description": "Run a task from stdin JSON {agent, cwd, prompt, timeoutMs?} (pass --stdin) after automatic Total Recall bootstrap",
         "effect": "write",
         "output": "json",
         "args": [
@@ -380,7 +380,8 @@
             "label": "Model for this run, validated before launch (agy never runs Opus)"
           }
         ],
-        "timeout_ms": 600000
+        "timeout_ms": 600000,
+        "cli_timeout_ms": 5400000
       },
       {
         "name": "fork",
@@ -406,9 +407,16 @@
             "flag": "--background",
             "type": "boolean",
             "label": "Return the job ID and log"
+          },
+          {
+            "name": "timeoutMs",
+            "flag": "--timeout-ms",
+            "type": "number",
+            "label": "Deadline in milliseconds; defaults to the saved job deadline"
           }
         ],
-        "timeout_ms": 600000
+        "timeout_ms": 600000,
+        "cli_timeout_ms": 5400000
       },
       {
         "name": "resume",
@@ -435,9 +443,16 @@
             "flag": "--background",
             "type": "boolean",
             "label": "Return the job ID and log"
+          },
+          {
+            "name": "timeoutMs",
+            "flag": "--timeout-ms",
+            "type": "number",
+            "label": "Deadline in milliseconds; defaults to the saved job deadline"
           }
         ],
-        "timeout_ms": 600000
+        "timeout_ms": 600000,
+        "cli_timeout_ms": 5400000
       },
       {
         "name": "cancel",
@@ -592,7 +607,7 @@
       },
       {
         "name": "watch",
-        "description": "Show job status, recent events, waiting questions and approvals",
+        "description": "Show local or mesh job status, recent events, waiting questions and approvals",
         "effect": "read",
         "output": "json",
         "args": [
@@ -607,6 +622,12 @@
             "flag": "--tail",
             "type": "string",
             "label": "Events to show"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "type": "string",
+            "label": "Recorded node that owns the job"
           }
         ]
       },

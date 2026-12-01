@@ -108,16 +108,30 @@ export function outputTail(output, maxChars = 400) {
   return tail.length > maxChars ? tail.slice(-maxChars) : tail;
 }
 
-/** Ask the operator-alerts owner to report a failed run, once per task per day. */
-async function alertFailure(core, { plugin, command, slot, result, projectRoot }) {
+function responseBody(result) {
+  if (result.timedOut || result.truncated) return null;
+  try { return JSON.parse(result.stdout || result.output); } catch { return null; }
+}
+
+/** An owner can explicitly request one safe replay. Unclassified writes wait for their next slot. */
+async function runTask(core, plugin, options) {
+  const run = () => core.runPluginCommand(plugin, options)
+    .catch(error => ({ ok: false, exitCode: null, output: error.message, durationMs: 0, timedOut: false }));
+  const first = await run();
+  if (first.ok || responseBody(first)?.error?.retryable !== true) return { result: first, attempts: 1 };
+  return { result: await run(), attempts: 2, first };
+}
+
+/** Escalate a persistent incident with a stable id and keep raw receipts local. */
+async function alertFailure(core, { plugin, command, slot, result, incident, hostname, projectRoot }) {
   const owner = core.discoverPlugins(projectRoot).find((p) => p.id === 'operator-alerts' && p.valid);
   if (!owner) return { sent: false, error: 'operator-alerts is not installed' };
   const reason = result.timedOut ? 'timed out' : `exit ${result.exitCode}`;
-  const tail = outputTail(result.output) || 'no output';
   const args = [
     '--title', `Scheduled task failed: ${plugin.id} ${command}`,
-    '--message', `${plugin.id} "${command}" (slot ${slot}) failed: ${reason}. ${tail}`,
-    '--event-id', `plugin-task-${plugin.id}-${command.replace(/[^a-z0-9]+/gi, '-')}-${slot.slice(0, 10)}`,
+    '--message', `${plugin.id} "${command}" on ${hostname} failed in ${incident.failures} consecutive scheduled runs. Latest at ${slot} (${reason}). See Automations for the failure receipt.`,
+    '--source', 'automations',
+    '--event-id', `plugin-task-${hostname}-${plugin.id}-${command}-${incident.firstSlot}`.replace(/[^a-z0-9-]+/gi, '-'),
   ];
   try {
     const sent = await core.runPluginCommand(owner, { subcommand: 'send', args, cwd: projectRoot, timeoutMs: 30_000 });
@@ -136,6 +150,7 @@ export async function runDuePluginTasks(options) {
   const { core, projectRoot = os.homedir(), now = new Date() } = options;
   const alert = options.alert || ((info) => alertFailure(core, info));
   const selfNode = options.selfNode === undefined ? core.getMeshSelf() : options.selfNode;
+  const hostname = selfNode?.hostname || os.hostname();
   const results = [];
 
   for (const plugin of core.discoverPlugins(projectRoot)) {
@@ -145,6 +160,7 @@ export async function runDuePluginTasks(options) {
     if (!record) record = await core.ensurePluginRecord(plugin);
     if (!core.pluginExecutionEnabled(plugin, { projectRoot })) continue;
     const runs = { ...(record?.task_runs || {}) };
+    const incidents = { ...(record?.task_incidents || {}) };
     let changed = false;
 
     let tasks = plugin.manifest.tasks;
@@ -176,12 +192,25 @@ export async function runDuePluginTasks(options) {
       if (!slot) continue;
 
       const { subcommand, args } = splitTaskCommand(task.command);
-      const result = await core.runPluginCommand(plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) })
-        .catch((err) => ({ ok: false, exitCode: null, output: err.message, durationMs: 0, timedOut: false }));
+      const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
+      const declaredStatus = responseBody(result)?.status;
+      const review = result.exitCode === 2 && declaredStatus === 'review';
+      const inProgress = result.ok && ['in-progress', 'idle'].includes(declaredStatus);
+      const ok = result.ok || review;
+      const previousIncident = incidents[task.command];
+      const incident = inProgress ? previousIncident : ok ? null : {
+        firstSlot: previousIncident?.firstSlot || slot,
+        failures: (previousIncident?.failures || 0) + 1,
+        alerted: previousIncident?.alerted === true,
+      };
+      if (incident) incidents[task.command] = incident;
+      else delete incidents[task.command];
       runs[task.command] = slot;
       changed = true;
-      const entry = { plugin: plugin.id, command: task.command, slot, ok: result.ok, exitCode: result.exitCode, timedOut: !!result.timedOut, tail: result.ok ? '' : outputTail(result.output) };
-      if (!result.ok) entry.alert = await alert({ plugin, command: task.command, slot, result, projectRoot });
+      const entry = { plugin: plugin.id, command: task.command, slot, ok, exitCode: result.exitCode, timedOut: !!result.timedOut, tail: ok ? '' : outputTail(result.output) };
+      if (review) entry.needsReview = true;
+      if (inProgress) entry.outcome = declaredStatus;
+      if (attempts > 1) entry.attempts = attempts;
       results.push(entry);
 
       try {
@@ -193,22 +222,32 @@ export async function runDuePluginTasks(options) {
             command: task.command,
             intent: task.intent,
             slot,
-            ok: result.ok,
+            ok,
             exit_code: result.exitCode,
             timed_out: !!result.timedOut,
             duration_ms: result.durationMs,
             output_tail: String(result.output || '').slice(-TAIL_BYTES),
+            outcome: inProgress ? declaredStatus : review ? 'review' : ok ? 'success' : 'failed',
+            attempts,
+            ...(first ? { first_attempt: { exit_code: first.exitCode, output_tail: String(first.output || '').slice(-TAIL_BYTES) } } : {}),
+            ...(previousIncident && !incident ? { recovered_from: previousIncident.firstSlot } : {}),
           },
           { actorRole: 'system', intent: 'Record plugin task run', vaultRoot: core.vaultForPluginsDir(plugin.pluginsDir) }
         );
       } catch (err) {
         core.logger.warn('plugin-tasks', `Could not record task run for ${plugin.id}: ${err.message}`);
       }
+      const alertConfig = plugin.manifest.alerts;
+      const monitoringFailed = alertConfig?.command === subcommand;
+      if (!ok && incident && !incident.alerted && alertConfig?.on_task_failure !== false && (monitoringFailed || incident.failures >= 2)) {
+        entry.alert = await alert({ plugin, command: task.command, slot, result, incident, hostname, projectRoot });
+        incident.alerted = entry.alert.sent === true;
+      }
     }
 
     if (changed) {
       try {
-        await core.patchPluginRecord(plugin, { task_runs: runs });
+        await core.patchPluginRecord(plugin, { task_runs: runs, task_incidents: incidents });
       } catch (err) {
         core.logger.warn('plugin-tasks', `Could not update task runs for ${plugin.id}: ${err.message}`);
       }
@@ -220,6 +259,8 @@ export async function runDuePluginTasks(options) {
 
 /** One log line per run; failures carry the reason and the output tail. */
 export function describeRun(r) {
+  if (r.outcome) return `${r.plugin}:${r.command} slot ${r.slot} ${r.outcome}`;
+  if (r.needsReview) return `${r.plugin}:${r.command} slot ${r.slot} requires review`;
   if (r.ok) return `${r.plugin}:${r.command} slot ${r.slot} ok`;
   const reason = r.timedOut ? 'timed out' : `exit ${r.exitCode}`;
   const alert = r.alert ? (r.alert.sent ? '; operator alerted' : `; alert not sent (${r.alert.error})`) : '';

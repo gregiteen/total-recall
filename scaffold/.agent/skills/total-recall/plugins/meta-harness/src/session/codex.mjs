@@ -171,6 +171,25 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
     if (!result?.turn?.id) throw new Error('Codex turn/start returned no turn ID.');
     if (!completedTurns.has(result.turn.id)) activeTurn = result.turn.id;
   }
+  /**
+   * A thread goal lets the app-server start a continuation turn by itself after a turn completes,
+   * and its turn/started can arrive after this driver settled. A new turn with a different output
+   * schema is then refused (ActiveTurnOutputSchemaMismatch). Stop the continuation and start again.
+   */
+  async function startNextTurn(text, { wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+    // The interrupted continuation completes while this runs; it must not settle the new turn.
+    queued += 1;
+    try {
+      if (activeTurn) await interruptTurn();
+      try { await startTurn(text); }
+      catch (error) {
+        if (!/ActiveTurnOutputSchemaMismatch|active turn/i.test(`${error.message} ${JSON.stringify(error.data ?? '')}`)) throw error;
+        for (let i = 0; i < 50 && !activeTurn; i += 1) await wait(100);
+        if (activeTurn) await interruptTurn();
+        await startTurn(text);
+      }
+    } finally { queued -= 1; }
+  }
   async function interruptTurn() {
     const turnId = activeTurn;
     if (!turnId) return;
@@ -414,7 +433,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       settled = false;
       options.resultSchema = resultSchema;
       done = new Promise(resolve => { resolveDone = resolve; });
-      await startTurn(text);
+      await startNextTurn(text);
       return done;
     } };
 }

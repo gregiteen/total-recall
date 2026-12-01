@@ -64,7 +64,9 @@ export function readMetaharnessJobs({ now = Date.now(), windowMs = 3600_000, dir
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       const at = Date.parse(event.t);
-      if (event.kind === 'start' && Number.isFinite(at)) starts.push(at);
+      // Only agent launches count. The job record's own start and the copy of a launch mirrored into the
+      // owner job's log are not runs: counting them made one launch two and tripped normal work (2026-12-01).
+      if (event.kind === 'start' && Number.isFinite(at) && !event.record && !event.mirror) starts.push(at);
       for (const key of ['sessionId', 'session', 'rootSessionId']) {
         if (typeof event[key] === 'string' && event[key]) sessionIds.add(event[key]);
       }

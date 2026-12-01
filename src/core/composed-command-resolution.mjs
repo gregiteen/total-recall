@@ -5,7 +5,7 @@ import { types } from 'node:util';
 import { detectProjectBrain } from './brain-locate.mjs';
 import { globalAgentDir, resolveBrainLayer } from './local-config.mjs';
 import { commandNameAllowed, commandScopeDirectories, COMPOSED_COMMAND_NAME } from './command-surface.mjs';
-import { discoverPlugins, resolvePluginFile } from './plugin-loader.mjs';
+import { discoverPlugins, PACKAGE_ROOT, resolvePluginFile } from './plugin-loader.mjs';
 import { pluginExecutionEnabled } from './plugin-state.mjs';
 
 const SCOPES = ['project', 'group', 'global'];
@@ -43,6 +43,9 @@ async function readProviderDirectories(plugin, cwd, projectRoot) {
     if (!spec) throw new Error(problem);
     const [, module, exportName] = spec;
     problem = 'could not load the declared plugin module';
+    // A provider runs in this process, not under the plugin runner, so it gets the same host
+    // identity the runner passes to a child: plugins resolve core modules through it.
+    process.env.TR_PACKAGE_ROOT ||= PACKAGE_ROOT;
     const exports = await import(pathToFileURL(resolvePluginFile(plugin.dir, module)).href);
     problem = 'declared export is not a function';
     const provide = exports[exportName];

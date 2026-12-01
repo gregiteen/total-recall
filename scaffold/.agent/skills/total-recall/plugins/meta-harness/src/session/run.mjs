@@ -39,6 +39,16 @@ export function sessionOptions(request) {
   return result;
 }
 
+/**
+ * The goal-check prompt. When Metaharness owns the commit (an isolated job checkout), committing happens
+ * after this check; counting it as remaining failed every finished writing job (route mx41fcky, 2026-12-01).
+ */
+export function goalCheckPrompt(goal, request = {}) {
+  const harnessCommits = request.isolated === true || (typeof request.contextCwd === 'string' && typeof request.cwd === 'string' &&
+    path.resolve(request.contextCwd) !== path.resolve(request.cwd));
+  return `Check the goal against what you did. Goal: ${goal}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and, in remaining, only unfinished work of this goal. Put anything else, such as work outside this goal, in notes.${harnessCommits ? ' Metaharness commits your changes on the job branch after this check, so uncommitted changes are expected: never list committing, pushing or branch creation as remaining.' : ''}`;
+}
+
 export async function runSession({ request, adapter, binary, args, env, prompt, progress, register = () => () => {},
   driverFactory, controlToolsFactory = createMcpTools, onFrame = () => {}, runAs } = {}) {
   const options = sessionOptions(request);
@@ -92,7 +102,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
       if (options.maxBudgetUsd !== undefined && usage.costUsd !== null && used.costUsd >= options.maxBudgetUsd) limit('Job budget limit reached.');
       if (options.maxBudgetUsd !== undefined && usage.costUsd === null && adapter.id !== 'claude') stop('limit', 'The harness did not report cost, so the USD cap cannot be enforced.');
     }
-    if (event.kind === 'finish') {
+    if (event.kind === 'finish' || event.kind === 'turn-finish') {
       turns += event.turns || 1;
       budget.get(runId).turns = turns;
       if (options.maxTurns !== undefined && totals().turns > options.maxTurns) limit('Job turn limit reached.');
@@ -208,7 +218,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
     }
     const work = result;
     if (result.ok && !internal) {
-      const goalPrompt = `Check the goal against what you did. Goal: ${goal}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and, in remaining, only unfinished work of this goal. Put anything else, such as work outside this goal, in notes.`;
+      const goalPrompt = goalCheckPrompt(goal, request);
       let check = await next(goalPrompt, GOAL_SCHEMA);
       // Like a result schema, the goal check gets one correction turn when its
       // reply does not parse (a schema failure) or does not validate; a second

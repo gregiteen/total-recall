@@ -3,6 +3,7 @@ import { cancelAutomation, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
 import { manageBinding } from './bindings.mjs';
+import { runScheduledDream } from './dream-schedule.mjs';
 
 const bindingCommands = ['schedule', 'run', 'unschedule'];
 
@@ -14,6 +15,7 @@ Commands:
   show <id>            Inspect one source-owned automation record
   cancel <id>          Cancel a pending local durable task through its owner
   dream --all-brains   Run dream, including decay, for every brain on this node
+                        Add --scheduled to advance the saved scheduled cycle
   schedule <command> --cron "<five fields>" [-- <command arguments>]
                                               Schedule a registered command in this workspace
   run <command|binding-id>                    Run a scheduled command now
@@ -72,10 +74,11 @@ export function parseArgs(argv) {
     return result;
   }
   if (command === 'dream') {
-    if (args.filter(arg => arg === '--all-brains').length !== 1 || args.some(arg => !['--all-brains', '--json'].includes(arg))) {
-      throw new Error('dream requires --all-brains and accepts only --json');
+    if (args.filter(arg => arg === '--all-brains').length !== 1 || args.filter(arg => arg === '--scheduled').length > 1 ||
+        args.some(arg => !['--all-brains', '--scheduled', '--json'].includes(arg))) {
+      throw new Error('dream requires --all-brains and accepts --scheduled and --json');
     }
-    return { command };
+    return { command, scheduled: args.includes('--scheduled') };
   }
   const result = { command, filters: {}, localOnly: false };
   if (['show', 'cancel'].includes(command)) {
@@ -142,9 +145,11 @@ export async function run(argv = [], dependencies = {}) {
   const parsed = parseArgs(argv), write = dependencies.write || (output => process.stdout.write(output));
   if (parsed.help) { write(`${HELP}\n`); return; }
   if (parsed.command === 'dream') {
-    const result = runDream(dependencies.spawnSync);
+    const result = parsed.scheduled
+      ? await (dependencies.scheduledDream || runScheduledDream)(dependencies.packageRoot || process.env.TR_PACKAGE_ROOT)
+      : runDream(dependencies.spawnSync);
     write(`${JSON.stringify(result)}\n`);
-    if (!result.ok) (dependencies.setExitCode || (code => { process.exitCode = code; }))(result.exit_code);
+    if (!result.ok) (dependencies.setExitCode || (code => { process.exitCode = code; }))(result.exit_code || 1);
     return result;
   }
   if (parsed.receipt && !process.stdin.isTTY) throw new Error('--receipt requires a local terminal');
@@ -166,6 +171,7 @@ export async function run(argv = [], dependencies = {}) {
   }
   let inventory = await (dependencies.inventory || meshAutomationInventory)(root, {
     localOnly: parsed.localOnly,
+    source: parsed.filters.source,
     ...(parsed.receipt ? { receiptId: parsed.id } : {}),
   });
   inventory = filterInventory(inventory, parsed.filters);

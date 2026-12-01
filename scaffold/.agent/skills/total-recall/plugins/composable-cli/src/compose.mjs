@@ -13,8 +13,8 @@
  * without --yes fails the parent with exit 3.
  */
 import { spawnSync } from 'node:child_process';
-import path from 'node:path';
 import fs from 'node:fs';
+import { resolveCommand } from './resolve.mjs';
 import { isV2Command } from './contract.mjs';
 import { hasRiskGate, dryRunResult } from './risk.mjs';
 
@@ -26,28 +26,6 @@ const CLI_PATH = process.argv[1]; // total-recall bin
  * built-in → project custom → global custom → plugin.
  * Returns { source: 'builtin'|'project'|'global'|'plugin', path: string|null }
  */
-function resolveVerb(verb) {
-  // Try built-in resolution: the bin has a COMMANDS map
-  // For now, we treat anything not found locally as needing subprocess
-
-  // Project custom commands
-  const projectCmdPath = path.join(process.cwd(), '.agent', 'commands', `${verb}.mjs`);
-  if (fs.existsSync(projectCmdPath)) {
-    return { source: 'project', path: projectCmdPath };
-  }
-
-  // Global custom commands
-  const homeDir = process.env.HOME || process.env.USERPROFILE;
-  if (homeDir) {
-    const globalCmdPath = path.join(homeDir, '.agent', 'commands', `${verb}.mjs`);
-    if (fs.existsSync(globalCmdPath)) {
-      return { source: 'global', path: globalCmdPath };
-    }
-  }
-
-  // Not found locally — use subprocess via the CLI itself
-  return { source: 'builtin', path: null };
-}
 
 /**
  * Call a verb and return the envelope.
@@ -64,7 +42,7 @@ function resolveVerb(verb) {
 export async function tr(verb, args = [], options = {}) {
   const { dryRun = false, json = true, stdin, log } = options;
 
-  const resolved = resolveVerb(verb);
+  const resolved = resolveCommand(verb);
 
   if (resolved.path && !isV2Command(resolved.path)) return { ok: false, exitCode: 1, error: `Command ${verb} requires native metadata; recreate it with composable-cli create` };
 

@@ -23,6 +23,32 @@ const PUBLIC_FIELDS = [
 export const FOREGROUND_TIMEOUT_MAX_MS = 540000;
 export const BACKGROUND_TIMEOUT_MAX_MS = 5400000;
 
+/**
+ * The deadline an attached run may use: the host passes its actual timer in TR_PLUGIN_TIMEOUT_MS
+ * (90 minutes for a terminal or background-task call), less a minute to finish and report.
+ * Without it, the conservative 9-minute limit applies.
+ */
+export function attachedTimeoutMaxMs(env = process.env) {
+  const host = Number(env.TR_PLUGIN_TIMEOUT_MS);
+  if (!Number.isInteger(host) || host <= 60000) return FOREGROUND_TIMEOUT_MAX_MS;
+  return Math.min(BACKGROUND_TIMEOUT_MAX_MS, Math.max(FOREGROUND_TIMEOUT_MAX_MS, host - 60000));
+}
+/** A detached local job is coding work, not a probe: five minutes stopped real jobs mid-implementation. */
+export const BACKGROUND_TIMEOUT_DEFAULT_MS = 3600000;
+export const FOREGROUND_TIMEOUT_DEFAULT_MS = 300000;
+
+export function defaultTimeoutMs({ background = false, local = true } = {}) {
+  return background && local ? BACKGROUND_TIMEOUT_DEFAULT_MS : FOREGROUND_TIMEOUT_DEFAULT_MS;
+}
+
+/** The deadline a resumed or forked job runs under: an explicit override, else the saved job's, else the default. */
+export function continuationTimeoutMs({ override, saved, background = false } = {}) {
+  const timeoutMs = override ?? saved ?? defaultTimeoutMs({ background });
+  const max = background ? BACKGROUND_TIMEOUT_MAX_MS : attachedTimeoutMaxMs();
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('--timeout-ms must be a whole number of milliseconds');
+  return Math.min(timeoutMs, max);
+}
+
 export function validateDispatchRequest(request, { background = false } = {}) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('Dispatch requires a JSON object');
   if (Object.keys(request).some(key => !PUBLIC_FIELDS.includes(key))) throw new Error('Unsupported dispatch field; workspace context and containment are managed by Metaharness');
@@ -33,10 +59,10 @@ export function validateDispatchRequest(request, { background = false } = {}) {
   }
   if (request.node !== undefined && (typeof request.node !== 'string' || !request.node.trim() || /[\0\r\n]/.test(request.node))) throw new Error('Invalid dispatch node');
   if (request.allowUnknownAuth !== undefined && typeof request.allowUnknownAuth !== 'boolean') throw new Error('allowUnknownAuth must be a boolean');
-  const timeoutMs = request.timeoutMs === undefined ? 300000 : request.timeoutMs;
   // Only a local job gets the background limit: a remote node runs the attempt as its own foreground dispatch.
   const local = request.node === undefined || request.node === 'local';
-  const max = background && local ? BACKGROUND_TIMEOUT_MAX_MS : FOREGROUND_TIMEOUT_MAX_MS;
+  const timeoutMs = request.timeoutMs === undefined ? defaultTimeoutMs({ background, local }) : request.timeoutMs;
+  const max = background && local ? BACKGROUND_TIMEOUT_MAX_MS : local ? attachedTimeoutMaxMs() : FOREGROUND_TIMEOUT_MAX_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > max) {
     throw new Error(`Dispatch timeout must be 1..${FOREGROUND_TIMEOUT_MAX_MS} ms, or up to ${BACKGROUND_TIMEOUT_MAX_MS} ms for a local --background job`);
   }

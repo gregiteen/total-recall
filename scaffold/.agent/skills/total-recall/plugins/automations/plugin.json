@@ -2,14 +2,15 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "automations",
   "name": "Automations",
-  "version": "1.4.1",
+  "version": "1.4.6",
   "description": "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh.",
   "author": "Total Recall",
   "license": "MIT",
   "reuse": {
     "commands": [
       "total-recall mesh nodes",
-      "total-recall composable-cli show"
+      "total-recall composable-cli show",
+      "total-recall meta-harness process list"
     ],
     "owned": "Collects automation sources, triggers, outcomes and node coverage, and delegates confirmed local task cancellation to its owner."
   },
@@ -139,8 +140,8 @@
   "tasks": [
     {
       "intent": "Dream every brain on this node",
-      "schedule": "40 3 * * *",
-      "command": "dream --all-brains",
+      "schedule": "0,20,40 3-6 * * *",
+      "command": "dream --all-brains --scheduled",
       "placement": "per-node"
     }
   ],

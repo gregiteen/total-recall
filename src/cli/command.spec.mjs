@@ -54,8 +54,12 @@ describe('plugin command generation', () => {
     const created = spawnSync(process.execPath,
       [cli, 'command', 'create', 'sample-run', '--from-plugin', plugin],
       { cwd: root, encoding: 'utf8', env: { ...process.env, AGENT_DIR: path.join(root, '.agent') } });
-    expect(created.status).toBe(0);
-    expect(fs.existsSync(path.join(root, '.agent', 'commands', 'sample-run.mjs'))).toBe(true);
+    expect(created.status, created.stderr).toBe(0);
+    // Registered commands live in the composable-cli store under the global brain, never in <repo>/.agent/commands.
+    const store = path.join(root, '.agent', 'skills', 'total-recall', 'plugin-state', 'composable-cli', 'commands');
+    const buckets = fs.existsSync(store) ? fs.readdirSync(store) : [];
+    expect(buckets.some(bucket => fs.existsSync(path.join(store, bucket, 'sample-run.mjs')))).toBe(true);
+    expect(fs.existsSync(path.join(root, '.agent', 'commands'))).toBe(false);
     const ran = spawnSync(process.execPath,
       [cli, 'sample-run', 'hello', '--json'],
       { cwd: root, encoding: 'utf8', env: { ...process.env, AGENT_DIR: path.join(root, '.agent') } });

@@ -1,3 +1,13 @@
+## 3.52.10 — 2026-12-01
+
+- Plugins can provide composed-command directories: a plugin declares `cli.command_directories: "<module>#<export>"` and core resolves its commands ahead of the legacy folders within each scope (project, group, global), honoring per-entry name allowlists, for CLI dispatch, invoke, instruction projection, the plugin catalog, the semantic index and scheduled command validation. Invalid or throwing providers are ignored with one warning.
+- Bundles Composable CLI 0.4.1: one command store in the plugin's state directory (under `AGENT_DIR`) with scope, project, group and node metadata; `command migrate`, `command release` and hash-verified `command sync`; background reports go to the store. Repositories no longer receive `.agent/commands` or `.agent/reports`. A project with no git origin and no Total Recall `project_id` is identified by its real path. Legacy folders remain a fallback until migrated.
+- Bundles Automations 1.4.6: scheduled-command validation resolves through core's provider-aware composed-command directories, and falls back on older cores.
+- Importing a composed plugin asks the composable-cli owner whether the command exists instead of checking a folder.
+- Bundles Metaharness 0.5.22: the runaway breaker counts real agent launches once; `--background true|false` works for resume and fork; detached and pipeline implementer jobs get 60-minute defaults and resume keeps its deadline; a failed implementer keeps its edits on the job branch; a Codex goal continuation no longer fails the goal check; isolated jobs no longer fail their goal check on the harness-owned commit.
+- Plugin handlers receive their effective host timer as `TR_PLUGIN_TIMEOUT_MS`.
+- A plugin that answers its own help answers `<plugin> <subcommand> --help` while inactive in a repository.
+
 ## 3.52.9 — 2026-11-30
 
 - `total-recall context-stats` reports final CLI readiness, compaction and encoded response size alongside raw compiler pressure. Older CLI records show an unknown delivery outcome.

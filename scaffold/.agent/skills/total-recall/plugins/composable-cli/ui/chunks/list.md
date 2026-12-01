@@ -31,7 +31,7 @@ code{font-family:var(--typography-code-font-family)}
 </style>
 <h2>Composed commands</h2>
 <p><span data-design-component="risk-badge">read</span> Every composed command you can run here, nearest scope first: project, then each group this project belongs to, then global.</p>
-<p>Run <code>total-recall composable-cli list --json</code>. The CmdSmith Home shows this list with a scope filter.</p>
+<p>Run <code>total-recall composable-cli list --json</code> to see each matching command and its source file.</p>
 <dl data-design-component="field-list">
 <dt>name</dt><dd>The verb you type after <code>total-recall</code>.</dd>
 <dt>scope</dt><dd><code>project</code>, <code>group</code> or <code>global</code>.</dd>

@@ -608,7 +608,9 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const references = `${matches.length ? `Commands that match this task (Total Recall semantic command search):\n${matches.map(m => `- ${m.verb} — ${m.description}`).join('\n')}\n` : ''}For anything else, run total-recall help "<what you need>" to find the command, then total-recall <namespace> --help for its arguments. Do not load whole command inventories.`;
   const operatingContext = hasEvidence ? capsule.context.slice(0, evidenceStart).trimEnd() : capsule.context;
   const projectWorkflow = request.internalReasoning === true ? '' : '\nFor project work, load the project-management skill and work from the owning project\'s audit, requirements, architecture, development plan and tracker. Record changes and verification in its tracker.';
-  const prompt = `Requester: the operator of this Total Recall workspace.\nThe Total Recall preflight is already acknowledged for this checkout, so do not run it again; a sandboxed session cannot write its receipt.\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. Official documentation is cached at ${docs.directory}; read applicable references before changing an integration.${projectWorkflow}\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
+  const documentation = docs.remote ? `Official documentation is served by ${docs.sourceNode}. Read it through total-recall meta-harness docs-search and docs-read.`
+    : `Official documentation is cached at ${docs.directory}; read applicable references before changing an integration.`;
+  const prompt = `Requester: the operator of this Total Recall workspace.\nThe Total Recall preflight is already acknowledged for this checkout, so do not run it again; a sandboxed session cannot write its receipt.\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. ${documentation}${projectWorkflow}\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
   const requestedTask = `\n\nRequested task:\n${request.prompt}`;
   if (!hasEvidence) return prompt + requestedTask;
 
@@ -824,11 +826,11 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
     onStall: reason => sendStallAlert(`Metaharness: ${adapter.id} stalled`, `${reason}. Live log: ${progressFile}`) });
   const ownerId = request.jobId || process.env.TR_METAHARNESS_JOB;
   const ownerFile = ownerId ? path.join(path.dirname(progressFile), `${ownerId}.events.jsonl`) : progressFile;
-  const ownerProgress = ownerFile !== progressFile ? createProgress({ file: ownerFile, harness: adapter.id }) : null;
+  const ownerProgress = ownerFile !== progressFile ? createProgress({ file: ownerFile, harness: adapter.id, startFields: { mirror: true } }) : null;
   const liveProgress = ownerProgress ? { event: frame => { progress.event(frame); ownerProgress.event(frame); } } : progress;
   const { runSession, sessionOptions } = await import('./session/run.mjs');
   const savedRequest = Object.fromEntries(['agent', 'model', 'tools', 'settingSources', 'allowedTools', 'permissions', 'allowUnknownAuth',
-    'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'approvalPolicy', 'questionTimeoutMs', 'effort', 'fallbackModel', 'internalReasoning'].filter(key => request[key] !== undefined).map(key => [key, request[key]]));
+    'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'approvalPolicy', 'questionTimeoutMs', 'effort', 'fallbackModel', 'internalReasoning', 'timeoutMs'].filter(key => request[key] !== undefined).map(key => [key, request[key]]));
   if (savedRequest.resultSchema !== undefined) savedRequest.resultSchema = sessionOptions(request).resultSchema;
   const snapshot = JSON.stringify({ workspace: request.contextCwd || request.cwd, branch: request.branch, request: savedRequest });
   fs.writeFileSync(progressFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
@@ -990,7 +992,8 @@ export function normalizeFrame(harness, frame) {
  * outcome. A watchdog marks the run stalled once, and calls `onStall`, when no event arrives for
  * `stallMs` while no step is running, or one step runs past `longStepMs`.
  */
-export function createProgress({ file, harness, stallMs = STALL_MS, longStepMs = LONG_STEP_MS, onStall, now = () => Date.now(), checkMs = CHECK_MS } = {}) {
+export function createProgress({ file, harness, watchdog = true, stallMs = STALL_MS, longStepMs = LONG_STEP_MS, onStall, now = () => Date.now(), checkMs = CHECK_MS,
+  startFields = {} } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const statusFile = file.replace(/\.events\.jsonl$/, '') + '.status.json';
   const status = { state: 'running', harness, pid: process.pid, session_id: null, started_at: new Date(now()).toISOString(), last_event_at: null,
@@ -1004,11 +1007,12 @@ export function createProgress({ file, harness, stallMs = STALL_MS, longStepMs =
     try { fs.appendFileSync(file, JSON.stringify({ ...fields, t: at, kind, text }) + '\n', { mode: 0o600 }); } catch { /* keep the run going */ }
     status.events += 1; status.last_event_at = at;
   };
-  write('start', `${harness} started`);
+  // startFields marks a start that is not an agent launch (the job record, or a launch mirrored into its owner job's log).
+  write('start', `${harness} started`, startFields);
   saveStatus();
   let stalled = false;
   const check = () => {
-    if (status.state !== 'running') return;
+    if (!watchdog || status.state !== 'running') return;
     const idle = now() - new Date(status.last_event_at).getTime();
     const stepAge = status.step_started_at ? now() - new Date(status.step_started_at).getTime() : 0;
     const reason = status.in_progress > 0
@@ -1019,7 +1023,8 @@ export function createProgress({ file, harness, stallMs = STALL_MS, longStepMs =
       try { onStall?.(reason, { ...status }); } catch { /* alerting never stops the run */ }
     }
   };
-  const timer = setInterval(check, checkMs); timer.unref?.();
+  const timer = watchdog ? setInterval(check, checkMs) : null;
+  timer?.unref();
   return {
     statusFile,
     status: () => ({ ...status }),

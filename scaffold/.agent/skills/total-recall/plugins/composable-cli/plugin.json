@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "composable-cli",
   "name": "Composable CLI",
-  "version": "0.3.2",
+  "version": "0.4.1",
   "description": "Dynamic agent command composition engine with pipeline registration, versioning, and execution.",
   "author": "Total Recall contributors",
   "license": "MIT",
@@ -13,6 +13,11 @@
     "font": "space-grotesk"
   },
   "secrets": [],
+  "configuration": {
+    "fields": [
+      { "name": "homeNode", "type": "string", "label": "Home node ID" }
+    ]
+  },
   "gate": {
     "tasks": [
       "Turn a repeated sequence into a reusable command",
@@ -22,6 +27,9 @@
   },
   "cli": {
     "command": "composable-cli",
+    "alias": "command",
+    "answers_help": true,
+    "command_directories": "src/store.mjs#storeCommandDirectories",
     "handler": "./cli.mjs",
     "subcommands": [
       {
@@ -84,6 +92,31 @@
         "name": "promote",
         "description": "Promote a command into a plugin directory",
         "effect": "write"
+      },
+      {
+        "name": "migrate",
+        "description": "Import legacy commands into the command store",
+        "effect": "write",
+        "timeout_ms": 120000,
+        "args": [
+          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Preview imports" },
+          { "name": "removeLegacy", "flag": "--remove-legacy", "type": "boolean", "label": "Remove verified legacy folders" }
+        ]
+      },
+      {
+        "name": "release",
+        "description": "Build a local SHA-256 command bundle",
+        "effect": "read"
+      },
+      {
+        "name": "sync",
+        "description": "Verify a command bundle and install the targeted read-only commands",
+        "effect": "write",
+        "args": [
+          { "name": "bundle", "positional": true, "type": "string", "required": true, "label": "Bundle path" },
+          { "name": "node", "flag": "--node", "type": "string", "label": "Target node" },
+          { "name": "sha256", "flag": "--sha256", "type": "string", "label": "Expected release SHA-256" }
+        ]
       },
       {
         "name": "library",

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/gregiteen/tr-plugin-composable-cli/schemas/cli_command.schema.json",
   "title": "CLI Command",
-  "description": "SSSS document type for a registered composable CLI command. Lives beside the command's .mjs file as <scope dir>/commands/<name>.md.",
+  "description": "SSSS document type for a registered composable CLI command. Lives beside the command's .mjs file in its command store bucket.",
   "type": "object",
   "properties": {
     "type": {
@@ -30,10 +30,28 @@
       "format": "uuid",
       "description": "Project UUID that owns this command (scope=project)"
     },
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Normalized Git origin or Total Recall project ID"
+    },
     "group": {
       "type": "string",
-      "format": "uuid",
-      "description": "Group UUID for group-scoped commands (scope=group)"
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+      "description": "Group identifier for group-scoped commands (scope=group)"
+    },
+    "nodes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Target node identifiers. An empty or absent list targets every node."
+    },
+    "released": {
+      "type": "boolean",
+      "description": "False for a local registration on a non-home node"
+    },
+    "migrated_from": {
+      "type": "string",
+      "description": "Original legacy command path"
     },
     "risk": {
       "type": "string",

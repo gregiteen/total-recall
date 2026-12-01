@@ -1,12 +1,12 @@
 /** Run each maintenance owner even when another owner fails. The daemon records the result. */
 import { setupIntegrations } from './setup.mjs';
-import { maintainDocumentation } from './documentation.mjs';
+import { runDocumentationCommand } from './documentation-authority.mjs';
 
 export async function maintainIntegrations(options = {}, owners = {}) {
   const steps = {
     setup: owners.setup || (() => setupIntegrations()),
     gates: owners.gates || (async () => (await import('./gate-adapters/index.mjs')).installAll()),
-    docs: owners.docs || (() => maintainDocumentation(options)),
+    docs: owners.docs || (() => runDocumentationCommand('maintenance', options)),
     jobs: owners.jobs || (async () => (await import('./jobs.mjs')).pruneJobs()),
   };
   const result = {};

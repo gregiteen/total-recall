@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 // Protocol sources: code.claude.com/docs/en/{cli-reference,headless}.md and
-// agent-sdk/{streaming-vs-single-mode,typescript}.md (read 2026-11-09).
+// agent-sdk/{streaming-vs-single-mode,typescript}.md (updated 2026-11-30).
 const controls = ['reply', 'interrupt', 'answer', 'fork', 'goal', 'limits', 'schema', 'review'];
+const metaharnessCommand = /(?:^|[\s/])total-recall[ \t]+(?:meta-harness|cli-agents)[ \t]+(?:orchestrate|route|coordinate|dispatch|fork|resume)(?=\s|$)/;
 const ownedValues = new Set(['--input-format', '--output-format', '--session-id', '--name', '-n',
   '--max-turns', '--max-budget-usd', '--json-schema', '--effort', '--fallback-model', '--mcp-config',
   '--permission-prompt-tool']);
@@ -24,6 +25,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
   let child, lines, started = false, closing = false, exited = false, initialized = false;
   let settled = false, stderr = '', response = '', closePromise, continuation;
   let usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  let processCostUsd = 0;
   let resolveReady, rejectReady, resolveDone, resolveExit;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   ready.catch(() => {}); // start() is the public reader of startup errors.
@@ -35,6 +37,8 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
   };
   const pending = new Map();
   const requests = new Map();
+  const backgroundTools = new Set();
+  const backgroundTasks = new Map();
   const emit = (kind, fields = {}) => { try { onEvent({ kind, text: '', ...fields }); } catch { /* observers do not own the process */ } };
   const rejectPending = error => {
     for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
@@ -120,6 +124,19 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       emit('error', { text: `Permission denied: ${frame.tool_name || frame.message || ''}` });
       return;
     }
+    if (frame.type === 'system' && frame.subtype === 'task_started' && frame.task_type === 'local_bash' &&
+        frame.is_backgrounded === true && backgroundTools.delete(frame.tool_use_id)) {
+      backgroundTasks.set(frame.task_id, { runId: frame.run_id, notified: false });
+      return;
+    }
+    if (frame.type === 'system' && frame.subtype === 'task_notification') {
+      const task = backgroundTasks.get(frame.task_id);
+      if (task && (!frame.run_id || frame.run_id === task.runId)) {
+        task.notified = true;
+        emit('task-notification', { text: frame.summary, taskId: frame.task_id, status: frame.status, sessionId });
+      }
+      return;
+    }
     if (frame.type === 'assistant' || frame.type === 'user') {
       const content = frame.message?.content;
       const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text', text: content }] : [];
@@ -131,6 +148,10 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       }
       for (const block of blocks) {
         if (frame.type === 'assistant' && block.type === 'tool_use') {
+          if (!parent && block.name === 'Bash' && block.input?.run_in_background === true &&
+              typeof block.input.command === 'string' && metaharnessCommand.test(block.input.command)) {
+            backgroundTools.add(block.id);
+          }
           emit('step-start', { text: `${block.name}: ${JSON.stringify(block.input || {})}`,
             toolUseId: block.id, tool: block.name, input: block.input, ...parentFields });
         } else if (block.type === 'tool_result') {
@@ -150,17 +171,32 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
     }
     if (frame.type === 'result') {
       sessionId = frame.session_id || sessionId;
+      // Claude reports per-turn tokens and total spend so far for this CLI process.
+      const reportedCost = frame.total_cost_usd ?? processCostUsd;
       usage = { inputTokens: frame.usage?.input_tokens ?? 0,
-        outputTokens: frame.usage?.output_tokens ?? 0, costUsd: frame.total_cost_usd ?? 0 };
+        outputTokens: frame.usage?.output_tokens ?? 0, costUsd: Math.max(0, reportedCost - processCostUsd) };
+      processCostUsd = reportedCost;
       const ok = frame.subtype === 'success' && !frame.is_error;
       const error = ok ? null : frame.errors?.join('\n') || frame.result || frame.subtype || 'Claude reported failure.';
       const result = { ok, response: frame.result ?? response, sessionId, usage: { ...usage },
         ...(options.trackTurns ? { turns: frame.num_turns || 1 } : {}),
         structured: frame.structured_output, error, failureKind: ok ? null : failureKind(error, frame.subtype) };
+      if (frame.origin?.kind === 'task-notification') {
+        const notifiedTasks = [...backgroundTasks].filter(([, task]) => task.notified);
+        const completedTask = frame.origin.runId ? notifiedTasks.find(([, task]) => task.runId === frame.origin.runId)
+          : notifiedTasks.length === 1 ? notifiedTasks[0] : undefined;
+        if (completedTask) backgroundTasks.delete(completedTask[0]);
+      }
       emit('usage', { ...usage });
+      response = '';
+      if (ok && backgroundTasks.size) {
+        // A result can mean the agent yielded. Leave stdin open and let Claude
+        // deliver the native completion and run its next turn in this process.
+        emit('turn-finish', { text: 'Waiting for native MetaHarness background completion.', ...result });
+        return;
+      }
       emit('finish', { text: ok ? 'Finished' : error, ...result });
       complete(result);
-      response = '';
       return;
     }
     if (frame.type === 'error') emit('error', { text: String(frame.error?.message || frame.message || frame.error) });

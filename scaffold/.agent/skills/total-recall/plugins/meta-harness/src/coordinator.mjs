@@ -22,6 +22,13 @@ import { createModelValidator, filterPoolByModel } from './model-selection.mjs';
 
 const OPEN_THREADS = new Set();
 const MAX_BLUEPRINT = 20000;
+/** Implementation is the long stage: a 15-minute session fallback stopped real implementers mid-change (2026-12-01). */
+export const IMPLEMENTER_TIMEOUT_MS = 3600000;
+export const STAGE_TIMEOUT_MS = 900000;
+export function stageTimeoutMs(role, override) {
+  if (override !== undefined) return override;
+  return role === 'Implementer' ? IMPLEMENTER_TIMEOUT_MS : STAGE_TIMEOUT_MS;
+}
 /** A stopped pipeline must not leave its thread reading as active. */
 export function failOpenThreads(summary = 'The run was stopped before it finished.') {
   for (const id of OPEN_THREADS) { try { updateThread(id, { status: 'failed', summary }); } catch { /* the thread store reports its own failure */ } }
@@ -113,7 +120,7 @@ async function runPipeline(task, poolInfo, options) {
   const run = async (stage, harness, prompt, { workdir = cwd, permissions, role = stage.role } = {}) => {
     stage.status = 'running';
     const result = await dispatchWithReceipt({ agent: harness.id, node: 'local', cwd: workdir, contextCwd: cwd, contextTask: task, prompt,
-      ...sessionOptions({ ...options, cwd }), goal: stage.role === 'Implementer' ? options.goal || task.slice(0, 4000) : prompt.slice(0, 4000),
+      ...sessionOptions({ ...options, cwd }), timeoutMs: stageTimeoutMs(stage.role, options.timeoutMs), goal: stage.role === 'Implementer' ? options.goal || task.slice(0, 4000) : prompt.slice(0, 4000),
       ...(stage.role === 'Implementer' && options.model !== undefined ? { model: options.model } : {}),
       permissions: permissions || stage.permissions, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role, complexityScore: complexity.score });
     stage.status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : result.queued ? 'queued' : 'failed';
@@ -125,7 +132,7 @@ async function runPipeline(task, poolInfo, options) {
     return result;
   };
 
-  let ok = true, commit = null, implementerDir = null, gate = null;
+  let ok = true, commit = null, implementerDir = null, gate = null, wip = false;
   const stage = role => stages.find(item => item.role === role);
   try {
     let digest = '';
@@ -141,7 +148,13 @@ async function runPipeline(task, poolInfo, options) {
 
     implementerDir = createWorktree(cwd, { branch });
     const implementer = await run(stage('Implementer'), roles.implementer, `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit; the harness commits your changes.\nTask:\n${task}\n\nBlueprint:\n${blueprint}`, { workdir: implementerDir });
-    if (!implementer.ok) { ok = false; return finish(); }
+    if (!implementer.ok) {
+      // A failed stage after real edits (a goal check, a timeout) must not discard them: keep them on the branch.
+      ok = false;
+      commit = commitAll(implementerDir, `meta-harness: unfinished implementer work (${implementer.failureKind || 'failed'})\n\n${task.slice(0, 200)}`) || null;
+      wip = Boolean(commit);
+      return finish();
+    }
     commit = commitAll(implementerDir, `meta-harness: ${task.slice(0, 60)}\n\nImplementer: ${roles.implementer.id}`);
     if (!commit) commit = baseCommit;
     stage('Implementer').commit = commit;
@@ -177,7 +190,7 @@ async function runPipeline(task, poolInfo, options) {
     return finish();
   } finally {
     removeWorktree(cwd, implementerDir);
-    if (implementerDir && (!commit || (!ok && !cancellationResult()))) deleteBranch(cwd, branch);
+    if (implementerDir && !wip && (!commit || (!ok && !cancellationResult()))) deleteBranch(cwd, branch);
   }
 
   function finish() {
@@ -189,12 +202,13 @@ async function runPipeline(task, poolInfo, options) {
     return (async () => {
       for (const item of stages) if (item.status === 'planned') item.status = 'skipped';
       OPEN_THREADS.delete(thread.id);
-      updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: (ok || cancelled) && commit ? branch : null, commit, baseCommit });
+      const kept = (ok || cancelled || wip) && commit;
+      updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: kept ? branch : null, commit, baseCommit });
       const alert = cancelled ? null : await notifyAlert({ title: ok ? 'Metaharness: pipeline passed' : 'Metaharness: pipeline failed', message: `${task.slice(0, 80)}${commit ? ` (branch ${branch})` : ''}`, severity: ok ? 'info' : 'warning' });
       const limited = stages.find(item => item.failureKind === 'limit');
       return { ...base, ok, ...cancelled, ...(limited ? { failureKind: 'limit', error: limited.output } : {}), goalCheck: stage('Implementer')?.goalCheck, structured: stage('Implementer')?.structured,
         sessionId: stage('Implementer')?.sessionId, progressFile: stage('Implementer')?.progressFile,
-        threadId: thread.id, branch: (ok || cancelled) && commit ? branch : null, commit, baseCommit, gate, warnings, durationMs: Date.now() - started, alert };
+        threadId: thread.id, branch: kept ? branch : null, commit, baseCommit, ...(wip ? { wip: true } : {}), gate, warnings, durationMs: Date.now() - started, alert };
     })();
   }
 }

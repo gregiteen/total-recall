@@ -178,5 +178,8 @@ export async function executeRoutedTask(task, options = {}) {
     harness = next?.recommendedHarness && !tried.has(next.recommendedHarness) ? next.recommendedHarness : null;
     if (harness) alerts.push(await notifyAlert({ title: 'Metaharness: escalating', message: `${previous} failed on "${task.slice(0, 60)}"; escalating to ${harness}.`, severity: 'warning' }));
   }
-  return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error: 'No attempt passed.' };
+  const lastAttempt = attempts.at(-1);
+  const error = lastAttempt?.error || lastAttempt?.gate?.summary || 'No attempt passed.';
+  const failureKind = lastAttempt?.failureKind || (lastAttempt?.gate?.passed === false ? 'gate' : undefined);
+  return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, ...(failureKind ? { failureKind } : {}) };
 }

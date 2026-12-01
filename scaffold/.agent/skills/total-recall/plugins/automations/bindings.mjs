@@ -60,12 +60,16 @@ async function loadCommandOwner(packageRoot, cwd) {
   }
   const owner = name => import(pathToFileURL(path.join(plugin.dir, 'src', name + '.mjs')).href);
   const [resolution, registry] = await Promise.all([owner('resolve'), owner('registry')]);
-  const dirs = await dispatch.composedCommandDirectoriesWithProviders(cwd);
+  // Cores before 3.52.10 have no plugin-provided command directories; resolve the way they dispatch.
+  const providerAware = typeof dispatch.composedCommandDirectoriesWithProviders === 'function';
+  const dirs = providerAware ? await dispatch.composedCommandDirectoriesWithProviders(cwd) : dispatch.composedCommandDirectories(cwd);
   const resolveCommand = name => {
     if (Object.hasOwn(commands.CLI_COMMANDS, name) || ['secret', 'secrets', 'analytics'].includes(name)) return null;
     if (loader.discoverPlugins(projectRoot).some(({ valid, manifest }) => valid && manifest.cli?.handler &&
         [manifest.cli.command, manifest.cli.alias].includes(name))) return null;
-    return dispatch.resolveComposedCommandEntry(name, dirs);
+    if (typeof dispatch.resolveComposedCommandEntry === 'function') return dispatch.resolveComposedCommandEntry(name, dirs);
+    const file = dispatch.resolveComposedCommand(name, dirs);
+    return file ? { path: file, scope: dirs.find(entry => file.startsWith(entry.dir + path.sep))?.scope ?? null } : null;
   };
   return { ...resolution, ...registry, resolveCommand };
 }

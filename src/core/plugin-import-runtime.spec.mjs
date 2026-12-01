@@ -137,15 +137,20 @@ describe('imported plugin runtime', () => {
     const project = fs.realpathSync(temp());
     fs.mkdirSync(path.join(project, '.agent/skills/total-recall'), { recursive: true }); // project brain marker the CLI needs to resolve composed commands
     expect(await composeImportedPlugin(vault, 'imp', { projectRoot: project })).toEqual({ ok: true, name: 'imp' });
-    const generated = fs.readFileSync(path.join(project, '.agent/commands/imp.mjs'), 'utf8');
+    // Registered commands live in the composable-cli store under the global brain, never in the project's .agent.
+    const store = path.join(process.env.AGENT_DIR || process.env._TR_TEST_AGENT_DIR || path.join(os.homedir(), '.agent'),
+      'skills/total-recall/plugin-state/composable-cli/commands');
+    const bucket = fs.readdirSync(store).find(entry => fs.existsSync(path.join(store, entry, 'imp.mjs')));
+    expect(bucket).toBeTruthy();
+    const generated = fs.readFileSync(path.join(store, bucket, 'imp.mjs'), 'utf8');
     // The command finds the runtime executing it: no absolute package path or encoded URL is recorded.
     expect(generated).not.toContain(path.resolve(import.meta.dirname, '../..'));
     expect(generated).not.toContain('%25');
     expect(generated).toContain('process.argv[1]');
-    expect(fs.existsSync(path.join(project, '.agent/commands/imp.mjs'))).toBe(true);
+    expect(fs.existsSync(path.join(project, '.agent/commands'))).toBe(false);
     await expect(composeImportedPlugin(vault, 'imp', { projectRoot: project })).rejects.toThrow(/already exists/);
     await expect(composeImportedPlugin(vault, 'Bad Name', { projectRoot: project })).rejects.toThrow(/Invalid composed/);
-    const out = execFileSync(process.execPath, [BIN, 'imp', 'mcp:demo', '--trust-source', '--input', '{"tool":"echo","arguments":{"b":2}}'], { cwd: project, encoding: 'utf8', timeout: 60000, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['_TR_TEST_AGENT_DIR', 'AGENT_DIR'].includes(k))) });
+    const out = execFileSync(process.execPath, [BIN, 'imp', 'mcp:demo', '--trust-source', '--input', '{"tool":"echo","arguments":{"b":2}}'], { cwd: project, encoding: 'utf8', timeout: 60000, env: process.env }); // the command lives in this global brain's store
     expect(JSON.parse(out.trim().split('\n').pop())).toMatchObject({ ok: true, result: { content: [{ text: 'said:{"b":2}' }] } });
     expect(await invokeFromArgv(vault, ['mcp:demo', '--trust-source'])).toMatchObject({ ok: true });
   }, 90000);
@@ -161,7 +166,8 @@ describe('imported plugin runtime', () => {
     fs.mkdirSync(moved);
     for (const entry of ['bin', 'src', 'scaffold', 'package.json']) fs.cpSync(path.join(repo, entry), path.join(moved, entry), { recursive: true });
     fs.symlinkSync(path.join(repo, 'node_modules'), path.join(moved, 'node_modules'), 'dir');
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['_TR_TEST_AGENT_DIR', 'AGENT_DIR', 'TR_PACKAGE_ROOT'].includes(k)));
+    // The relocated runtime must find itself without TR_PACKAGE_ROOT; it keeps the global brain whose store holds the command.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'TR_PACKAGE_ROOT'));
     const out = execFileSync(process.execPath, [path.join(moved, 'bin/total-recall.mjs'), 'moved', 'mcp:demo', '--trust-source', '--input', '{"tool":"echo","arguments":{"c":3}}'], { cwd: project, encoding: 'utf8', timeout: 60000, env });
     expect(JSON.parse(out.trim().split('\n').pop())).toMatchObject({ ok: true, result: { content: [{ text: 'said:{"c":3}' }] } });
   }, 120000);

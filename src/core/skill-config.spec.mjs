@@ -57,6 +57,13 @@ export function detect({ repoRoot }) {
 }
 `;
 
+/** A registered command in the composable-cli store under the global brain (AGENT_DIR here). */
+function storedCommand(agentDir, name) {
+  const store = path.join(agentDir, 'skills', 'total-recall', 'plugin-state', 'composable-cli', 'commands');
+  const buckets = fs.existsSync(store) ? fs.readdirSync(store) : [];
+  return buckets.some(bucket => fs.existsSync(path.join(store, bucket, `${name}.mjs`)));
+}
+
 function cli(cwd, ...args) {
   const result = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, AGENT_DIR: path.join(cwd, '.agent'), NO_COLOR: '1' } });
   let json = null;
@@ -178,8 +185,9 @@ describe('layered skill repo-layer config', () => {
 
   it('generates a per-skill command in the repo and dispatches it through the CLI', () => {
     const created = cli(repo, 'command', 'create', 'quality', '--config-for-skill', 'quality');
-    expect(created.status).toBe(0);
-    expect(fs.existsSync(path.join(repo, '.agent', 'commands', 'quality.mjs'))).toBe(true);
+    expect(created.status, created.stderr).toBe(0);
+    expect(storedCommand(path.join(repo, '.agent'), 'quality')).toBe(true);
+    expect(fs.existsSync(path.join(repo, '.agent', 'commands'))).toBe(false);
 
     expect(cli(repo, 'quality', 'init', '--yes').status).toBe(0);
     expect(cli(repo, 'quality', 'gate', 'add', 'name=lint', 'command=npm run lint', 'tier=fast').status).toBe(0);
@@ -193,7 +201,7 @@ describe('layered skill repo-layer config', () => {
 
     const noSkill = cli(repo, 'command', 'create', 'other', '--config-for-skill', 'missing-skill');
     expect(noSkill.status).toBe(1);
-    expect(fs.existsSync(path.join(repo, '.agent', 'commands', 'other.mjs'))).toBe(false);
+    expect(storedCommand(path.join(repo, '.agent'), 'other')).toBe(false);
   });
 
   it('commits a skill_config record through the operation service and projects config.json from it', () => {

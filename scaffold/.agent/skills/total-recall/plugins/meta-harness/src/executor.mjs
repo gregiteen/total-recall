@@ -8,7 +8,7 @@ import { readIncludedPolicy } from './included-usage.mjs';
 
 export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs';
 
-async function hostModule(name) {
+export async function hostModule(name) {
   const selected = process.env.TR_PACKAGE_ROOT;
   if (!selected || !path.isAbsolute(selected)) throw new Error('Verified native Total Recall host required');
   const root = fs.realpathSync(selected);
@@ -122,6 +122,19 @@ export async function inspectNode(node = 'local', dependencies) {
 }
 
 export function quoteArgument(value) { return "'" + String(value).replaceAll("'", "'\\''") + "'"; }
+
+export async function readPeerMetaHarness(target, args, { mesh, timeoutMs = 30_000, env = [] } = {}) {
+  mesh ||= await hostModule('mesh');
+  if (!target?.ip || target.online === false) throw new Error('The requested MetaHarness node is unavailable');
+  const command = ['env', ...env, 'total-recall', 'meta-harness', ...args, '--json'].map(quoteArgument).join(' ');
+  const result = await mesh.execMeshCommand(target.ip, command, { timeoutMs });
+  let payload;
+  try { payload = JSON.parse(result.stdout); } catch { /* transport or installed CLI failure */ }
+  if (!payload || typeof payload !== 'object' || (!result.success && payload.ok !== false)) {
+    throw new Error(`MetaHarness on ${target.hostname || target.ip} did not return a result: ${result.error || String(result.stderr || '').trim().slice(0, 300) || 'invalid output'}`);
+  }
+  return payload;
+}
 
 export async function executeCommand({ plugin, subcommand, args = [], execution, projectRoot = process.cwd() }, dependencies = {}) {
   if (!plugin?.valid || !execution || typeof execution.agent !== 'string' || typeof execution.node !== 'string') throw new Error('Choose an installed agent and mesh node');

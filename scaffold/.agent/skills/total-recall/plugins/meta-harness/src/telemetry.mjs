@@ -170,7 +170,10 @@ export function readSessionUsageAnalytics({
       if (o.type === 'event_msg' && o.payload?.type === 'token_count' && o.payload?.info?.total_token_usage) {
         const usage = o.payload.info.total_token_usage;
         if (inHour(at)) {
-          hourTokens += delta(usage.input_tokens, lastTotal?.input_tokens) + delta(usage.output_tokens, lastTotal?.output_tokens);
+          // Cached input is a re-read of context already paid for, not new spend (A-130).
+          const input = delta(usage.input_tokens, lastTotal?.input_tokens);
+          const cachedInput = Math.min(input, delta(usage.cached_input_tokens || 0, lastTotal?.cached_input_tokens || 0));
+          hourTokens += input - cachedInput + delta(usage.output_tokens, lastTotal?.output_tokens);
         }
         lastTotal = usage;
       }
@@ -219,7 +222,8 @@ export function readSessionUsageAnalytics({
         const u = o.message.usage;
         if (inHour(at) && (!msgId || !seenHourlyClaude.has(msgId))) {
           if (msgId) seenHourlyClaude.add(msgId);
-          hourTokens += (u.cache_read_input_tokens || 0) + (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+          // Cache reads are re-reads of context already paid for, not new spend (A-130).
+          hourTokens += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
         }
         if (msgId && seen.has(msgId)) continue;
         if (msgId) seen.add(msgId);

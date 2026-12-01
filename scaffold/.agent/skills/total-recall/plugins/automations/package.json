@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-automations",
-  "version": "1.4.1",
+  "version": "1.4.6",
   "type": "module",
   "description": "Scheduled plugin task runner plus automation sources, triggers, observed outcomes and coverage across the Total Recall mesh.",
   "scripts": {
@@ -18,6 +18,7 @@
     "bindings.mjs",
     "place.mjs",
     "scheduler.mjs",
+    "dream-schedule.mjs",
     "cron.mjs",
     "capability/",
     "BRICK.md",

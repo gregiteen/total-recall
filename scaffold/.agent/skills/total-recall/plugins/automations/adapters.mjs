@@ -10,6 +10,11 @@ import { asTasks, readBindings } from './bindings.mjs';
 
 const exec = promisify(execFile);
 export const SOURCES = Object.freeze(['plugin-tasks', 'task-queue', 'research-queue', 'daemon', 'workflows', 'composed-commands', 'operating-system', 'agent-platforms']);
+export function inventorySources(source) {
+  if (source === undefined) return SOURCES;
+  if (!SOURCES.includes(source)) throw new Error('Unknown source');
+  return [source];
+}
 export const coreModule = (root, name) => import(pathToFileURL(path.join(root, 'src/core', `${name}.mjs`)).href);
 const digest = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 20);
 export const recordId = (node, source, key) => `${source}:${digest(`${node}\0${key}`)}`;
@@ -30,6 +35,37 @@ const canCancelPending = async (tasks, queueDir) =>
   tasks.TASK_CANCELLATION_SUPPORTS_EXPECTED_STATUS === true
   && typeof tasks.supportsPendingTaskCancellation === 'function'
   && await tasks.supportsPendingTaskCancellation(queueDir) === true;
+
+const processStates = new Set(['starting', 'running', 'stopped', 'completed', 'failed', 'cancelled']);
+const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+
+async function managedAgentProcesses(ctx, load) {
+  const { getPlugin } = await load('plugin-loader');
+  const plugin = getPlugin('meta-harness', ctx.projectRoot);
+  if (!plugin?.manifest?.runtime?.modules?.['process-manager']) {
+    return { status: 'unsupported', records: [], error: 'MetaHarness managed process inventory is unavailable' };
+  }
+  const { pluginActivation } = await load('plugin-state');
+  if (!pluginActivation(plugin, { projectRoot: ctx.projectRoot }).enabled) {
+    return { status: 'disabled', records: [] };
+  }
+  const { loadPluginModule } = await load('plugin-runtime');
+  const { listAgents } = await loadPluginModule('meta-harness', 'process-manager', {
+    projectRoot: ctx.projectRoot, activeRequired: true,
+  });
+  const records = (await listAgents()).filter(record => !record.remote).map(record => {
+    const state = processStates.has(record.status) ? record.status : 'unknown';
+    const harness = /^[a-z][a-z0-9-]{0,63}$/.test(record.harness) ? record.harness : 'unknown';
+    const ended = date(record.endedAt);
+    return automation(ctx, 'agent-platforms', record.id, {
+      name: `MetaHarness ${harness} process`, origin: 'meta-harness:process-manager',
+      trigger: { kind: 'manual', summary: 'Managed agent process' },
+      harness, state, started_at: date(record.startedAt),
+      last_run: ended ? { at: ended, state, exit_code: Number.isInteger(record.exitCode) ? record.exitCode : null } : null,
+    });
+  });
+  return { status: 'partial', records, error: 'Includes managed MetaHarness processes. Other agent activity is not reported by this source.' };
+}
 export function automation(ctx, source, key, data) {
   return { id: recordId(ctx.node_id, source, key), node_id: ctx.node_id, source,
     name: key, origin: source, trigger: { kind: 'unknown', summary: 'Not reported' },
@@ -54,9 +90,19 @@ export function scheduledTasks(plugins = [], ctx = { node_id: 'local' }) {
   }));
 }
 
-export async function boundedCommand(file, args, options = {}) {
-  try { const result = await exec(file, args, { timeout: 4000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', windowsHide: true, ...options }); return result.stdout; }
-  catch (error) { const failure = new Error(error.code === 'ENOENT' ? `${file} is unavailable` : `${file} inventory failed (${error.killed ? 'timeout' : error.code || 'error'})`); failure.code = error.code; throw failure; }
+export async function boundedCommand(file, args, { timeout = 4000, signal, ...options } = {}) {
+  const deadline = timeout > 0 ? AbortSignal.timeout(timeout) : undefined;
+  const abort = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline || signal;
+  try {
+    const result = await exec(file, args, { maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', windowsHide: true, ...options, signal: abort });
+    return result.stdout;
+  } catch (error) {
+    const timeoutExpired = error.code === 'ABORT_ERR' && abort?.reason === deadline?.reason && deadline?.aborted;
+    const failure = new Error(error.code === 'ENOENT' ? `${file} is unavailable`
+      : `${file} inventory failed (${timeoutExpired ? 'timeout' : error.code || 'error'})`);
+    failure.code = timeoutExpired ? 'ETIMEDOUT' : error.code;
+    throw failure;
+  }
 }
 
 /** Read only scheduler facts; never return commands, environments or secret-bearing arguments. */
@@ -90,8 +136,10 @@ export async function operatingSystem(ctx) {
       } }));
     }
   } else if (ctx.platform === 'linux') {
-    for (const scope of ['system', 'user']) {
-      const scopeArgs = scope === 'user' ? ['--user'] : [];
+    const env = ctx.env || process.env;
+    const userScope = env.DBUS_SESSION_BUS_ADDRESS || env.XDG_RUNTIME_DIR
+      ? ['--user'] : ['--user', '--machine=@.host'];
+    for (const [scope, scopeArgs] of [['system', []], ['user', userScope]]) {
       try {
         const [installed, loaded] = await Promise.all([
           run('systemctl', [...scopeArgs, 'list-unit-files', '--type=timer', '--no-legend', '--no-pager']),
@@ -160,11 +208,15 @@ export async function sourceAdapters(ctx) {
       }
       const eventTime = event => Date.parse(event.at || event.slot || '') || 0;
       const outcome = event => ({ at: event.at || event.slot || null, slot: event.slot || null,
-        state: event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown', exit_code: event.exit_code ?? null });
+        state: ['review', 'in-progress', 'idle'].includes(event.outcome) ? event.outcome : event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown',
+        exit_code: event.exit_code ?? null,
+        ...(Number.isInteger(event.attempts) ? { attempts: event.attempts } : {}),
+        ...(event.recovered_from ? { recovered_from: event.recovered_from } : {}),
+      });
       for (const record of records) {
         const matching = payloads.filter(event => event.plugin_id === record.plugin_id && event.command === record.command)
           .sort((a, b) => eventTime(a) - eventTime(b));
-        const last = matching.at(-1);
+        const last = matching.findLast(event => event.outcome !== 'idle');
         if (last) {
           record.last_run = outcome(last);
           // The failure receipt is shown only for the record the operator asked about.
@@ -239,14 +291,29 @@ export async function sourceAdapters(ctx) {
       });
     },
     'operating-system': () => operatingSystem(ctx),
-    'agent-platforms': async () => ({ status: 'unsupported', records: [], error: 'No authenticated agent-platform inventory contract is configured; provider automations cannot be inferred from local command definitions.' }),
+    'agent-platforms': () => managedAgentProcesses(ctx, load),
   };
 }
 
 export async function collectLocalAutomations(packageRoot, options = {}) {
+  const sources = inventorySources(options.source);
   const ctx = await createContext(packageRoot, options), checked_at = new Date().toISOString();
-  const adapters = options.adapters || await sourceAdapters(ctx);
-  return { node_id: ctx.node_id, ...await collectSources({ sources: SOURCES, adapters, checkedAt: checked_at }) };
+  let adapters = options.adapters || await sourceAdapters(ctx);
+  const osInventory = adapters['operating-system'];
+  const pluginTasks = adapters['plugin-tasks'];
+  if (!options.source && osInventory && pluginTasks) {
+    // The plugin catalog scan can block the event loop while command output is pending.
+    const osResult = Promise.resolve().then(osInventory);
+    adapters = {
+      ...adapters,
+      'operating-system': () => osResult,
+      'plugin-tasks': async () => {
+        await osResult.catch(() => {});
+        return pluginTasks();
+      },
+    };
+  }
+  return { node_id: ctx.node_id, ...await collectSources({ sources, adapters, checkedAt: checked_at }) };
 }
 
 export async function cancelAutomation(packageRoot, id, options = {}) {

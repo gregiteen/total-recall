@@ -1,7 +1,7 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.14
+version: 0.5.22
 repo_scoped: false
 ---
 
@@ -13,9 +13,9 @@ Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias o
 1. **Believe the status words.** `ready` was proved by a login probe. `unverified` has no probe, so only a completed run proves it. `needs_auth`, `blocked` and `exhausted` cannot take work; the reason is in `quotaNote` and in `excluded`.
 2. **No figure without a source.** `benchmarks` shows only fetched figures with their source and time. A dash means nobody measured it. Adapter quality and cost scores are configured priors, not measurements.
 3. **Code is written through `route --execute`, `coordinate --execute` or race**, each on its own `meta-harness/...` branch. Nothing merges into your branch; review it and merge it yourself. `dispatch` keeps edits only with `permissions: {"read": true, "write": true}`; without it the agent works in a disposable checkout and its edits are discarded. The first line dispatch prints to stderr says which (`edits`).
-4. **Use the calling harness's native background function.** Give it `total-recall meta-harness orchestrate "<task>" --execute --json` as one command. The command returns the final result and exit status to that background task. Executed `route` and `coordinate`, and `dispatch`, `fork` and `resume`, also return terminal results by default. `--background` explicitly detaches for callers that need only a job ID. A dispatch runs 5 minutes unless `timeoutMs` changes it in the JSON request. The limit is 9 minutes for an attached or remote dispatch and 90 minutes for a local detached dispatch. Use `cancel <job>` to stop a job and preserve changed work on its branch.
+4. **Use the calling harness's native background function.** Give it `total-recall meta-harness orchestrate "<task>" --execute --json` as one command. The command returns the final result and exit status to that background task. Executed `route` and `coordinate`, and `dispatch`, `fork` and `resume`, also return terminal results by default. `--background` (or `--background true`) explicitly detaches for callers that need only a job ID; `--background false` stays attached. `dispatch --stdin` reads JSON `{agent, cwd, prompt, timeoutMs?}`. An attached or remote dispatch runs 5 minutes and a local detached one 60 minutes unless `timeoutMs` changes it; the limits are 90 minutes for a detached or terminal/background-task call (the host passes its timer as TR_PLUGIN_TIMEOUT_MS) and 9 minutes otherwise. Pipeline implementer stages run up to 60 minutes and other stages 15. `resume` and `fork` keep the saved job's deadline, and `--timeout-ms` overrides it within the same limits. Use `cancel <job>` to stop a job and preserve changed work on its branch.
 5. **Check the outcome, not the status word.** `running` says the process is alive. A job whose process is gone reads `failed` with `failureKind: lost`. Work is done when the result is `ok`, the branch holds the commit and the gate passed.
-6. **Cost and circuit breakers.** dsh, hermes and other metered harnesses bill per token, and `route` warns when it picks one. Before every `dispatch` and `reasoning` run, and in `alerts check` (every 5 minutes), the breakers stop background work above 15 internal runs in 15 minutes, 40 background runs in 15 minutes, or 15M background tokens in 1 hour. The operator's own sessions never trip them.
+6. **Cost and circuit breakers.** dsh, hermes and other metered harnesses bill per token, and `route` warns when it picks one. Before every `dispatch` and `reasoning` run, and in `alerts check` (every 5 minutes), the breakers stop background work above 15 internal agent launches in 15 minutes, 40 background agent launches in 15 minutes (a job's own record and a run that never launched an agent do not count), or 15M new background tokens in 1 hour (cache reads are not counted, because they re-read context already paid for). The operator's own sessions never trip them.
 7. **Billing is a policy, never a fallback.** With included usage required, automatic routing uses only subscription harnesses and never moves to paid use. To run a metered harness on purpose, name it: `route "<task>" --execute --agent dsh`. It runs alone, does not escalate to another harness, and still passes every admission check.
 
 ## Commands
@@ -31,6 +31,7 @@ Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias o
 - `dispatch --stdin [--background]` with JSON `{agent, cwd, prompt, permissions, timeoutMs, model, node, allowUnknownAuth}`; any other field is refused: one bootstrapped run with a receipt.
 - `cancel <job>`: stop a running local job by ID prefix or log path. Wait up to 60 seconds for its cancelled result. Finished and unknown jobs return an error. Use `watch <job>` to read progress.
 - `reply <job> "<text>"`: steer the running turn or answer its oldest question. `approve <job> <request> allow|deny` answers an approval. Native requests and MCP requests use the same approval policy.
+- `watch <job> [--node <owner>] --json`: query the active attempt or terminal failure locally or across the mesh. Use this for an explicit status request. Native background tasks deliver completion to their originating session.
 - `interrupt <job>`: stop the current turn and keep its session for `resume`. `goal <job> "<text>"` replaces the running job's goal.
 - `fork <job> [--at <turn>] [--background]`: start a new job from the session history on a new branch. Selected turns require native support. `resume <job> "<text>" [--background]` continues a finished session on its saved branch. Both commands keep the parent's history.
 - `route`, `coordinate` and `dispatch` accept `--goal`, `--max-turns`, `--max-budget-usd`, `--max-tokens`, `--result-schema <file>`, `--approvals auto|operator|rules` and `--question-timeout-ms`. Dispatch accepts the same fields in camelCase in its stdin JSON (`approvalPolicy` selects approvals). The default goal is the task. Completion requires a separate goal check with concrete evidence. File changes alone do not prove completion. A limit fails the job without escalation. Structured results get one correction turn if validation fails, and the goal check gets the same single correction turn before the job fails. A result or goal reply may be bare JSON or exactly one fenced JSON block, with or without prose around it; no JSON or more than one block is invalid. The goal check carries optional `notes` for unfinished work outside this goal (Codex receives a strict copy of every output schema, with all properties required); notes never fail a job, while a non-empty `remaining` still does.
@@ -45,8 +46,9 @@ Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias o
 - `docs-status`, `docs-refresh`, `docs-search --query <q>`, `docs-read`, `maintenance`, `setup`, `runtime <agent> <maintenance-command>`. Use dispatch for agent tasks and the service owner for gateway changes.
 
 `setup --node <recorded-node>` places documentation maintenance, model maintenance
-and quota alerts through the existing daemon. Maintenance attempts all stale
-documentation sources and reports setup, gate and documentation failures separately.
+and quota alerts through the existing daemon. The `maintenance` placement owns
+official documentation. Peers use `docs-status`, `docs-read`, and `docs-search` to
+query that source through the mesh. Maintenance reports setup, gate, and documentation failures separately.
 It also removes job records whose files are all older than 30 days, except jobs
 whose process is still alive, so `watch`, `cancel` and `continue` cover the last 30 days.
 

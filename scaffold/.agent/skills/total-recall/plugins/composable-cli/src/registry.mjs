@@ -11,6 +11,9 @@ import { randomUUID } from 'node:crypto';
 import { EXIT_CODES } from './contract.mjs';
 import { validateRisk } from './risk.mjs';
 import { writeCommandDocument, parseDocument } from './ssss-documents.mjs';
+import { assertStoreWrite, atomicStoreWrite } from './store-paths.mjs';
+import { nodeId } from './store.mjs';
+import { safeCommandName } from './command.mjs';
 
 
 /**
@@ -20,7 +23,7 @@ import { writeCommandDocument, parseDocument } from './ssss-documents.mjs';
  * @param {string} options.name - Command name
  * @param {string} options.commandsDir - Directory containing the command
  * @param {'project'|'group'|'global'} [options.scope]
- * @param {string} [options.ownerProject]
+ * @param {string} [options.project]
  * @param {string} [options.group]
  * @param {string} [options.risk]
  * @param {number} [options.version]
@@ -35,8 +38,9 @@ export function writeRegistry(options = {}) {
     name,
     commandsDir,
     scope = 'project',
-    ownerProject,
+    project,
     group,
+    nodes,
     risk = 'write',
     version = 1,
     author = process.env.AGENT_ID || 'unknown',
@@ -45,7 +49,8 @@ export function writeRegistry(options = {}) {
     source = 'inline',
   } = options;
 
-  const cmdFile = path.join(commandsDir, `${name}.mjs`);
+  safeCommandName(name);
+  const cmdFile = assertStoreWrite(path.join(commandsDir, `${name}.mjs`));
   if (!fs.existsSync(cmdFile)) {
     const err = new Error(`Command '${name}' does not exist in ${commandsDir}.`);
     err.exitCode = EXIT_CODES.ERROR;
@@ -77,14 +82,23 @@ export function writeRegistry(options = {}) {
   };
 
   // Optional fields
-  if (ownerProject) doc.owner_project = ownerProject;
+  if (project) doc.project = project;
   if (group) doc.group = group;
+  if (nodes !== undefined) doc.nodes = nodes;
+  if (unreleasedOnThisNode()) doc.released = false;
 
-  const docPath = path.join(commandsDir, `${name}.md`);
-  fs.mkdirSync(commandsDir, { recursive: true });
+  const docPath = assertStoreWrite(path.join(commandsDir, `${name}.md`));
   const prose = fs.existsSync(docPath) ? parseDocument(fs.readFileSync(docPath, 'utf8')).body : `# Command: ${name}\n\n${description}\n`;
   writeCommandDocument(docPath, doc, prose);
   return doc;
+}
+
+export function unreleasedOnThisNode() {
+  let config;
+  try { config = JSON.parse(process.env.TR_PLUGIN_CONFIG || '{}'); }
+  catch { throw new Error('Invalid composable-cli plugin configuration'); }
+  const home = config?.homeNode || config?.home_node;
+  return Boolean(home && home !== nodeId());
 }
 
 /**
@@ -113,6 +127,7 @@ export function readRegistry(name, commandsDir) {
  * @returns {number|null} The version number that was snapshotted, or null if none
  */
 export function snapshotForHistory(name, commandsDir) {
+  safeCommandName(name);
   const cmdFile = path.join(commandsDir, `${name}.mjs`);
   if (!fs.existsSync(cmdFile)) return null;
 
@@ -120,11 +135,10 @@ export function snapshotForHistory(name, commandsDir) {
   const version = doc?.version || 1;
 
   const historyDir = path.join(commandsDir, '.history', name);
+  const snapFile = assertStoreWrite(path.join(historyDir, `v${version}.mjs`));
   fs.mkdirSync(historyDir, { recursive: true });
-
-  const snapFile = path.join(historyDir, `v${version}.mjs`);
   if (!fs.existsSync(snapFile)) {
-    fs.copyFileSync(cmdFile, snapFile);
+    fs.copyFileSync(cmdFile, snapFile, fs.constants.COPYFILE_EXCL);
   }
   return version;
 }
@@ -154,7 +168,8 @@ export function listHistory(name, commandsDir) {
  * @returns {number} The restored version
  */
 export function rollback(name, version, commandsDir) {
-  const snapFile = path.join(commandsDir, '.history', name, `v${version}.mjs`);
+  safeCommandName(name);
+  const snapFile = assertStoreWrite(path.join(commandsDir, '.history', name, `v${version}.mjs`));
   if (!fs.existsSync(snapFile)) {
     const err = new Error(`Version ${version} of '${name}' does not exist in history.`);
     err.exitCode = EXIT_CODES.ERROR;
@@ -172,13 +187,20 @@ export function rollback(name, version, commandsDir) {
   snapshotForHistory(name, commandsDir);
 
   // Restore the target version
-  fs.copyFileSync(snapFile, cmdFile);
+  const previous = fs.readFileSync(cmdFile);
+  atomicStoreWrite(cmdFile, fs.readFileSync(snapFile), fs.statSync(cmdFile).mode & 0o777);
 
   // Bump the registry version to reflect the rollback
   const doc = readRegistry(name, commandsDir);
   if (doc) {
     const newVersion = (doc.version || 0) + 1;
-    fm(path.join(commandsDir, `${name}.md`), { ...doc, version: newVersion, updated: new Date().toISOString() });
+    try {
+      fm(path.join(commandsDir, `${name}.md`), { ...doc, version: newVersion, updated: new Date().toISOString(),
+        ...(unreleasedOnThisNode() ? { released: false } : {}) });
+    } catch (error) {
+      atomicStoreWrite(cmdFile, previous, fs.statSync(cmdFile).mode & 0o777);
+      throw error;
+    }
   }
 
   return version;

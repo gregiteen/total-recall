@@ -6,6 +6,7 @@ Inspect automation sources, triggers, observed outcomes and source coverage acro
 total-recall automations --help
 total-recall automations list --json
 total-recall automations list --local --source task-queue
+total-recall automations list --source agent-platforms
 total-recall automations status --node <node>
 total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
@@ -19,13 +20,13 @@ total-recall automations place <plugin> --off [--task "<command>"]
 
 Inventory includes plugin schedules, durable tasks, research queue work, daemon maintenance/watchers, SSSS workflow/trigger declarations, reusable composed commands, and operating-system automation declarations. macOS reads user/system launchd definitions and the current user’s crontab. Linux reads installed and loaded system/user timer units and the current user’s crontab. Commands, environment variables, queued payloads and secret values are excluded from OS summaries.
 
-Each source reports its own coverage. A missing integration, unreadable definition, denied peer, offline node or old collector remains explicit. External agent-platform automation providers have no authenticated inventory contract in this runtime and report unsupported; the plugin does not invent their state. Inventory can therefore be partial even when visible automation records are valid.
+Each source reports its own coverage. A missing integration, unreadable definition, denied peer, offline node or old collector remains explicit. The agent-platforms source reads locally owned managed MetaHarness process states and timestamps. Its coverage remains partial because other agent activity is outside that contract. Task prompts, logs and file paths are excluded.
 
 A declared schedule does not prove a running scheduler. Last handled slot is not a successful run. Observed execution outcomes come from source-owned records/events; unavailable telemetry stays unknown. Individual daemon watcher registration is not reported by the current owner, so those records remain unknown even when the daemon itself is running.
 
 Selected-node tasks report `selected_node` and `placement_state`. A task without a canonical selection is `unplaced`. `automations place <plugin> --node <hostname|self>` chooses the node for all of a plugin's selected-node tasks, or one with `--task`; `--off` returns them to unplaced. It writes only `task_nodes` in that plugin's record, refuses an unknown plugin, task or mesh node, and never runs the plugin. Peer metadata without selection evidence stays `unknown`. `last_run` includes the observed slot. `last_handled_outcome` reports the event for the exact stored handled slot. It stays unknown when no matching event exists.
 
-Full peer reads use mesh's authenticated command transport with a fixed local inventory command. If that read is unavailable, the plugin requests mesh-authenticated plugin metadata and marks coverage partial. It never sends a mesh-sync token to the PAT-protected plugin-run route.
+Peer reads use Mesh's authenticated command transport. A request with `--source` selects the same collector locally and on each reachable peer, and reports coverage for that source. If a peer inventory is unavailable, the plugin requests mesh-authenticated plugin metadata and marks coverage partial. It never sends a mesh-sync token to the PAT-protected plugin-run route.
 
 The card and panel use the same CLI contracts. Cancellation requires a pending local durable task and an owner that supports a conditional pending-to-cancelled transition. The plugin checks the saved owner state before reporting success. Older hosts can still inventory automations. Mesh peers use the plugin's local inventory operation and can report incomplete coverage. [Owner acceptance tracker](docs/projects/in-progress/ALL_AUTOMATIONS/ALL_AUTOMATIONS_PROJECT_TRACKER.md)
 

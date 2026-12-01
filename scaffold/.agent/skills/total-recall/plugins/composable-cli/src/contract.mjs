@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { projectIdentity } from './project-identity.mjs';
+import { assertStoreWrite, bucketFor } from './store-paths.mjs';
 
 /**
  * Standard Composable CLI v2 Command Contract
@@ -26,10 +27,12 @@ export function wrapCommandExecution(options = {}) {
     description = '',
     handler,
     backgroundAllowed = false,
+    owner,
   } = options;
 
   return async function run(argv = process.argv, direct = false) {
-    const args = argv.slice(direct ? 2 : 3);
+    const argOffset = direct ? 2 : 3;
+    const args = argv.slice(argOffset);
     const json = args.includes('--json');
 
     if (args.includes('--help') || args.includes('-h')) {
@@ -50,17 +53,23 @@ export function wrapCommandExecution(options = {}) {
           throw err;
         }
 
-        const reportsDir = path.join(process.cwd(), '.agent', 'reports');
-        fs.mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
-        const report = path.join(reportsDir, `${name}-${crypto.randomUUID()}.log`);
+        if (!argv[1]) throw new Error('Background execution requires a command entry point');
+        if (!name || path.basename(name) !== name) throw new Error('Invalid background command name');
+        const bucket = bucketFor(owner ?? { scope: 'project', project: projectIdentity() });
+        const report = assertStoreWrite(path.join(bucket, 'reports', `${name}-${crypto.randomUUID()}.log`));
+        fs.mkdirSync(path.dirname(report), { recursive: true, mode: 0o700 });
         const fd = fs.openSync(report, 'wx', 0o600);
 
         const cleanArgs = args.filter((a) => a !== '--background');
-        const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...cleanArgs], {
-          detached: true,
-          stdio: ['ignore', fd, fd],
-        });
-        fs.closeSync(fd);
+        let child;
+        try {
+          child = spawn(process.execPath, [...argv.slice(1, argOffset), ...cleanArgs], {
+            detached: true,
+            stdio: ['ignore', fd, fd],
+          });
+        } finally {
+          fs.closeSync(fd);
+        }
         child.unref();
 
         const status = { ok: true, pid: child.pid, report };

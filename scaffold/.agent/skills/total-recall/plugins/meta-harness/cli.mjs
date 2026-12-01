@@ -4,8 +4,9 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { configDir } from './src/paths.mjs';
 import { inspectAgents, getActiveAdapters, getCustomAdaptersDirs, loadCustomAdapters, validateCustomAdapter, adapterPath } from './src/worker.mjs';
-import { inspectNode, listTargets, executeCommand, executeOnNode } from './src/executor.mjs';
-import { DOC_SOURCES, documentationStatus, refreshDocumentation, ensureDocumentation, readDocumentation, searchDocumentation } from './src/documentation.mjs';
+import { inspectNode, listTargets, executeCommand, executeOnNode, hostModule, readPeerMetaHarness } from './src/executor.mjs';
+import { DOC_SOURCES } from './src/documentation.mjs';
+import { runDocumentationCommand } from './src/documentation-authority.mjs';
 import { manageRuntime, validateRuntimeOperation } from './src/runtime.mjs';
 import { validateDispatchRequest } from './src/dispatch-request.mjs';
 import { setupIntegrations } from './src/setup.mjs';
@@ -34,11 +35,29 @@ import { chatTarget, setChatDefault } from './src/chat.mjs';
 const VALUE_FLAGS = ['--result-schema-json', '--goal', '--max-turns', '--max-budget-usd', '--max-tokens', '--result-schema', '--at', '--node', '--mode', '--orchestrator', '--branch', '--reviewer', '--thread', '--status', '--platform', '--agent', '--url', '--query', '--tier', '--threshold', '--author', '--explorer', '--architect', '--implementer', '--verifier', '--title', '--summary', '--cwd', '--tools', '--setting-sources', '--model', '--name', '--tail', '--timeout-ms', '--void', '--reason', '--approvals', '--question-timeout-ms', '--brains'];
 VALUE_FLAGS.push('--k', '--repeats', '--catalog-samples', '--corpus', '--baseline', '--min-recall', '--min-mrr', '--max-p95-ms', '--max-recall-drop', '--core-root');
 VALUE_FLAGS.push('--enable', '--disable', '--max-usage-percent');
+const BOOLEAN_VALUES = ['true', 'false'];
+
+/** A boolean flag is on when present, unless an explicit `false` follows it (`--background false`). */
+export function flagOn(args, name) {
+  const index = args.indexOf(name);
+  return index >= 0 && args[index + 1] !== 'false';
+}
+
+/** Removes a boolean flag and its optional explicit value. */
+export function withoutFlag(args, name) {
+  return args.filter((arg, index) => arg !== name && !(BOOLEAN_VALUES.includes(arg) && args[index - 1] === name));
+}
+
 export function parseArguments(args) {
   const positional = [];
   for (let index = 1; index < args.length; index += 1) {
     if (VALUE_FLAGS.includes(args[index])) { index += 1; continue; }
-    if (!args[index].startsWith('--')) positional.push(args[index]);
+    if (args[index].startsWith('--')) {
+      // A boolean flag may carry an explicit true/false; it is the flag's value, never a positional.
+      if (BOOLEAN_VALUES.includes(args[index + 1])) index += 1;
+      continue;
+    }
+    positional.push(args[index]);
   }
   const value = name => {
     const index = args.indexOf(name);
@@ -46,7 +65,7 @@ export function parseArguments(args) {
     if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${name} requires a value`);
     return args[index + 1];
   };
-  return { positional, value, has: name => args.includes(name) };
+  return { positional, value, has: name => flagOn(args, name) };
 }
 
 const TASK_OPERATIONS = ['dispatch', 'fork', 'resume'];
@@ -56,7 +75,7 @@ function taskMode(args) {
   const [operation] = args;
   const executePlan = PLAN_OPERATIONS.includes(operation) && args.includes('--execute');
   const executes = TASK_OPERATIONS.includes(operation) || executePlan;
-  return { executes, detached: executes && args.includes('--background') };
+  return { executes, detached: executes && flagOn(args, '--background') };
 }
 
 export async function run(argv = [], { backgroundJobId } = {}) {
@@ -106,7 +125,7 @@ async function detachRun(argv) {
   const output = fs.openSync(log, 'a', 0o600);
   const entry = new URL('./cli.mjs', import.meta.url).href;
   const input = argv[3] === 'dispatch' ? fs.readFileSync(0, 'utf8') : null;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify([...argv.filter(arg => arg !== '--background'), ...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])])}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify([...withoutFlag(argv, '--background'),...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])])}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
   if (input !== null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   try {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
@@ -137,7 +156,7 @@ async function runOperation(argv, { background = false } = {}) {
   if (operation === 'help' || args.some(arg => arg === '--help' || arg === '-h')) {
     const manifest=JSON.parse(fs.readFileSync(new URL('./plugin.json',import.meta.url),'utf8'));
     console.log('Usage: total-recall meta-harness <operation> [options]  (alias: cli-agents)\nEvery agent receives Total Recall bootstrap before dispatch. Runtime syntax: runtime <agent> <maintenance-command...> [--node ID].\n');
-    for(const command of manifest.cli.subcommands)console.log(`  ${command.name} ${(command.args || []).map(arg=>arg.flag?`${arg.flag} <${arg.name}>`:`<${arg.name}>`).join(' ')} — ${command.description}`);
+    for(const command of manifest.cli.subcommands)console.log(`  ${command.name} ${(command.args || []).map(arg=>arg.flag?(arg.type==='boolean'?`[${arg.flag}]`:`${arg.flag} <${arg.name}>`):`<${arg.name}>`).join(' ')} — ${command.description}`);
     return;
   }
   if (taskMode(args).detached) return detachRun(argv);
@@ -158,7 +177,10 @@ async function runOperation(argv, { background = false } = {}) {
     result = await runRouterBenchmark({ ...numeric, coreRoot: value('--core-root'), allowCatalogChange: has('--allow-catalog-change'), corpus: json('--corpus'), baseline: json('--baseline'), projectRoot: value('--cwd') || process.cwd(), save: has('--save') });
     if (!result.ok) process.exitCode = 1;
   }
-  else if (operation === 'status') result = {...await inspectNode(value('--node') || 'local'),documentation:documentationStatus()};
+  else if (operation === 'status') result = {
+    ...await inspectNode(value('--node') || 'local'),
+    documentation: await runDocumentationCommand('docs-status').catch(error => ({ ok: false, error: error.message })),
+  };
   else if (operation === 'catalog') result = { adapters: getActiveAdapters(), permissions: ['read', 'write', 'send', 'destructive'] };
   else if (operation === 'chat-target') result = chatTarget(value('--brains'));
   else if (operation === 'chat-default') result = setChatDefault(positional[0], value('--url'));
@@ -346,7 +368,8 @@ async function runOperation(argv, { background = false } = {}) {
   else if(operation==='docs-sources')result={sources:DOC_SOURCES};
   else if(operation==='docs-read' || operation==='docs-search') {
     const option=name=>{const i=args.indexOf(name);if(i<0)return undefined;if(!args[i+1] || args[i+1].startsWith('--'))throw new Error(`${name} requires a value`);return args[i+1];};
-    result=operation==='docs-read'?readDocumentation({agent:option('--agent'),url:option('--url')}):searchDocumentation({agent:option('--agent'),query:option('--query')});
+    result = await runDocumentationCommand(operation, { agent: option('--agent'), url: option('--url'), query: option('--query') });
+    if (result.ok === false) process.exitCode = 1;
   }
   else if(operation==='setup') {
     const index=args.indexOf('--node');
@@ -367,7 +390,7 @@ async function runOperation(argv, { background = false } = {}) {
       } else {
         result=await maintainIntegrations(options);
       }
-    } else result = operation==='docs-status' ? documentationStatus(options) : operation==='docs-ensure' ? await ensureDocumentation(options) : await refreshDocumentation(options);
+    } else result = await runDocumentationCommand(operation, options);
     if(!result.ok)process.exitCode=1;
   }
   else if (operation === 'runtime') {
@@ -403,7 +426,10 @@ async function runOperation(argv, { background = false } = {}) {
   }
   else if (operation === 'fork' || operation === 'resume') {
     if (positional.length !== (operation === 'fork' ? 1 : 2)) throw new Error(`${operation} requires a job${operation === 'resume' ? ' and quoted text' : ''}.`);
-    result = await continueJob(positional[0], operation === 'fork' ? 'Continue from this session.' : positional[1], { fork: operation === 'fork', atTurn: value('--at') });
+    const deadline = value('--timeout-ms');
+    if (deadline !== undefined && !/^\d+$/.test(deadline)) throw new Error('--timeout-ms must be a whole number of milliseconds');
+    result = await continueJob(positional[0], operation === 'fork' ? 'Continue from this session.' : positional[1], { fork: operation === 'fork', atTurn: value('--at'),
+      ...(deadline !== undefined ? { deadlineMs: Number(deadline) } : {}), background });
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'cancel') {
@@ -427,6 +453,19 @@ async function runOperation(argv, { background = false } = {}) {
   else if (operation === 'watch') {
     // A-107: a dispatched agent's live status and latest events, by log path or job prefix.
     const target = positional[0];
+    const selectedNode = value('--node');
+    if (selectedNode && selectedNode !== 'local') {
+      const mesh = await hostModule('mesh');
+      const peer = mesh.findMeshNode(selectedNode);
+      if (!peer) throw new Error('Selected mesh node is not recorded');
+      if (!peer.self) {
+        if (!/^[a-z0-9-]{3,120}$/.test(target || '')) throw new Error('Remote watch requires a job ID');
+        const tail = value('--tail');
+        result = { ...await readPeerMetaHarness(peer, ['watch', target, ...(tail ? ['--tail', tail] : [])], { mesh }), node: peer.hostname };
+        if (result.ok === false) process.exitCode = 1;
+        return result;
+      }
+    }
     const jobs = path.join(configDir(), 'jobs');
     let file = target && target.endsWith('.events.jsonl') ? path.resolve(target) : null;
     if (target && !file) {
