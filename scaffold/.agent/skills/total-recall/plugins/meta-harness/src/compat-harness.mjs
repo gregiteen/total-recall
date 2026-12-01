@@ -1,5 +1,6 @@
 /** Compatibility interfaces for native hosts. All execution uses the plugin's common boundary. */
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { getActiveAdapters, findBinary, inspectAgents, agentEnvironment } from './worker.mjs';
 import { getInstalledVersion, getLatestVersion } from './tracker.mjs';
 
@@ -83,7 +84,9 @@ export async function dispatchTask(id, prompt, options = {}, dependencies = {}) 
     node: options.node || 'local', permissions: { read: true, write: options.write === true },
     allowUnknownAuth: options.allowUnknownAuth === true, timeoutMs: options.timeoutMs,
     tools: options.tools, settingSources: options.settingSources, model: options.model,
-    ...(options.internalReasoning === true ? { internalReasoning: true } : {}),
+    // Each read-only reasoning call owns a fresh one-turn budget. The parent
+    // CLI can itself be running inside a managed job.
+    ...(options.internalReasoning === true ? { internalReasoning: true, jobId: `session-${randomUUID()}` } : {}),
     ...(options.includedPlanOnly === true ? { includedPlanOnly: true } : {}),
     ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),

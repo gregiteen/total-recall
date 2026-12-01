@@ -5,6 +5,8 @@
 
 - Skill Manager removes retired injected memory from authorized skill packages and refreshes their optimization manifests. Rebuild reports the indexes it actually writes.
 
+- Bundles Metaharness 0.5.27 with plan-only dispatch and a fresh one-turn job for each background reasoning pass.
+
 ## 3.52.14 — 2026-12-01
 
 - A short rule version goes stale only when the rule's text, tags, status or scope changes. The fingerprint no longer covers bookkeeping fields (`updated`, `last_accessed`, access counts, citations), which made entries stale in every brain without any edit. Entries stored with the earlier hash stay valid while it matches.
