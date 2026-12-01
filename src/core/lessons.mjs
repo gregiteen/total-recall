@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { atomicWrite } from './vault.mjs';
-import { addTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
+import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueDir } from './task-envelope.mjs';
 import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson-sessions.mjs';
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
 import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
 
 export const DEFAULT_LESSON_INTERVAL = 10;
+export const LESSON_PAUSE_CANCELLATION = 'Automatic lesson work cancelled by lessons pause --cancel-pending';
 // Version of the turn count stored in each cursor. 2 counts only human prompts; 3 does so
 // in saved Claude sessions too.
 const TURN_COUNTER = 3;
@@ -118,10 +119,11 @@ export const LESSON_SNAPSHOT_ORPHAN_MS = 7 * 86_400_000;
 const KEEP_FOR_STATUS = new Set(['pending', 'in-progress', 'in_progress', 'failed']);
 
 /**
- * Cache-prune guard for review windows. A window copies up to 32,000 characters of a transcript
+ * Cache-prune guard for review windows. A window copies evidence from its transcript
  * for one queued review, and nothing deleted it afterwards: the folder held 9,752 of them
  * (415 MB, 2026-11-29). A window may go once its `.done` marker exists, its task is completed
- * or cancelled, or it has had no task for a week. `.done` markers and cursors are never
+ * or manually cancelled, or it has had no task for a week. Retain containment cancellations for replay.
+ * `.done` markers and cursors are never
  * candidates: they stop a range from being queued again.
  */
 export function lessonSnapshotGuard(brainDir, { orphanMs = LESSON_SNAPSHOT_ORPHAN_MS, now = () => Date.now() } = {}) {
@@ -132,12 +134,76 @@ export function lessonSnapshotGuard(brainDir, { orphanMs = LESSON_SNAPSHOT_ORPHA
     const slug = path.basename(file.abs, '.jsonl');
     if (fs.existsSync(path.join(root, `${slug}.done`))) return true;
     if (!tasks) {
-      try { tasks = new Map(listTasks(resolveQueueDir(brainDir), { status: 'all' }).map(task => [task.slug, task.status])); }
+      try { tasks = new Map(listTasks(resolveQueueDir(brainDir), { status: 'all' }).map(task => [task.slug, task])); }
       catch { return false; }
     }
-    const status = tasks.get(slug);
-    return status ? !KEEP_FOR_STATUS.has(status) : now() - file.mtime >= orphanMs;
+    const task = tasks.get(slug);
+    if (!task) return now() - file.mtime >= orphanMs;
+    if (task.status === 'cancelled' && replayableCancellation(task)) return false;
+    return !KEEP_FOR_STATUS.has(task.status);
   };
+}
+
+function replayableCancellation(task) {
+  return !task.cancellation_reason || task.cancellation_reason === LESSON_PAUSE_CANCELLATION;
+}
+
+function retainedEntries(file) {
+  try { return fs.lstatSync(file).isFile() ? readLessonEntries(file) : null; }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+/** Assess local cancelled review windows and optionally reopen the recoverable ranges. */
+export async function replayCancelledReviews(brainDir, { apply = false, limit = 50 } = {}) {
+  const root = path.join(brainDir, 'lesson-reviews');
+  if (!apply) return assessCancelledReviews(brainDir, root, { apply, limit });
+  if (isLessonsPaused(brainDir)) throw new Error('Resume automatic lesson reviews before replaying');
+  fs.mkdirSync(root, { recursive: true });
+  const lock = path.join(root, 'cancelled-review-replay.lock');
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
+  try { return await assessCancelledReviews(brainDir, root, { apply, limit }); }
+  finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+}
+
+async function assessCancelledReviews(brainDir, root, { apply, limit }) {
+  const queueDir = resolveQueueDir(brainDir);
+  const tasks = listTasks(queueDir, { status: 'cancelled' }).filter(task => task.executor === 'lesson-review');
+  tasks.sort((a, b) => a.slug.localeCompare(b.slug));
+  const counts = { total: tasks.length, snapshot: 0, session: 0, internal: 0, completed: 0, missing: 0, manual: 0, invalid: 0 };
+  const replayed = [];
+  const failed = [];
+  let sessionKey;
+  let full;
+  for (const task of tasks) {
+    if (!replayableCancellation(task)) { counts.manual++; continue; }
+    const slug = /^lesson-review-([a-f0-9]{12})-(\d+)-(\d+)$/.exec(task.slug);
+    const { fromTurn, toTurn, sessionPath } = task.payload;
+    const snapshot = path.join(root, `${task.slug}.jsonl`);
+    if (!slug || Number(slug[2]) !== fromTurn || Number(slug[3]) !== toTurn ||
+        fromTurn < 1 || toTurn < fromTurn || sessionPath !== snapshot) { counts.invalid++; continue; }
+    if (fs.existsSync(path.join(root, `${task.slug}.done`))) { counts.completed++; continue; }
+
+    if (slug[1] !== sessionKey) {
+      sessionKey = slug[1];
+      full = retainedEntries(path.join(brainDir, 'sessions', `${sessionKey}.jsonl`));
+    }
+    const window = retainedEntries(snapshot);
+    if (isInternalTranscript(full) || isInternalTranscript(window)) { counts.internal++; continue; }
+    // A later window alone cannot establish whether its root prompt was an internal job.
+    const source = countLessonTurns(window || []) > 0 && (full?.length || fromTurn === 1) ? 'snapshot'
+      : !window && full && countLessonTurns(full) >= toTurn ? 'session' : null;
+    if (!source) { counts.missing++; continue; }
+    counts[source]++;
+    if (!apply || replayed.length >= limit) continue;
+    if (source === 'session') {
+      const bytes = selectLessonTurns(full, { fromTurn, toTurn }).map(entry => JSON.stringify(entry)).join('\n') + '\n';
+      atomicWrite(snapshot, bytes);
+    }
+    const result = await replayCancelledLessonReview(queueDir, task, source);
+    if (result.success) replayed.push(task.slug);
+    else failed.push({ slug: task.slug, error: result.error });
+  }
+  return { counts, replayed, failed };
 }
 
 /** Session-ingest fallback for harnesses without a lifecycle hook. Every node calls this. */

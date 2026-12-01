@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import matter from './frontmatter.mjs';
-vi.mock('./runtime.mjs', () => ({ callLocalRuntime: vi.fn() }));
+vi.mock('./runtime.mjs', () => ({ callLocalRuntime: vi.fn(), callIncludedPlanRuntime: vi.fn() }));
 vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []) }));
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
-import { callLocalRuntime } from './runtime.mjs';
+import { callLocalRuntime, callIncludedPlanRuntime } from './runtime.mjs';
 import { runPostMortem, readSessionTranscript, formatLessonTranscript, REVIEW_TRANSCRIPT_BUDGET } from './post-mortem.mjs';
 import { lessonsHeldUntil } from './internal-sessions.mjs';
 import { listTasks } from './task-envelope.mjs';
@@ -99,6 +99,7 @@ it('bounds a review window, keeps every human prompt and shrinks tool output fir
 it('a held reasoning call is not a failure: the review stays queued and reviews are held', async () => {
   const held = Object.assign(new Error('Codex usage is at 85%, at or above the 80% reasoning threshold'), { code: 'REASONING_DEFERRED', retryAfterMs: 60_000 });
   callLocalRuntime.mockRejectedValue(held);
+  callIncludedPlanRuntime.mockRejectedValue(held);
   const pm = await runPostMortem(file, opts);
   expect(pm).toMatchObject({ deferred: true, retryAfterMs: 60_000 });
   const result = await dispatchTask({ slug: 'lesson-review-held', executor: 'lesson-review', category: 'lesson-review',

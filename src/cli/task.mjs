@@ -243,7 +243,7 @@ export default async function taskCli(argv) {
       process.exitCode = 1;
       return;
     }
-    const result = await cancelTask(queueDir, opts.slug, { expectedStatus: opts.expectedStatus });
+    const result = await cancelTask(queueDir, opts.slug, { expectedStatus: opts.expectedStatus, reason: 'Task cancelled by task cancel' });
     if (!result.success) {
       console.error(`  ${result.error}`);
       process.exitCode = 1;

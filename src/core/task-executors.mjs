@@ -553,10 +553,12 @@ async function runSkillGap(task, ctx) {
 
 async function runLessonReview(task, ctx) {
   const { runPostMortem } = await import('./post-mortem.mjs');
+  const { callIncludedPlanRuntime } = await import('./runtime.mjs');
   const sessionPath = task.payload?.sessionPath || (task.target && path.join(ctx.sessionsDir, task.target));
   if (!sessionPath) return { success: false, error: 'Lesson review requires a session transcript and turn range' };
   const result = await runPostMortem(sessionPath, {
     vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'), runtimeConfig: ctx.runtimeConfig,
+    reason: callIncludedPlanRuntime,
     // Scheduled snapshots already contain exactly the requested range.
     fromTurn: task.payload?.sessionPath ? 1 : task.payload?.fromTurn,
     toTurn: task.payload?.sessionPath ? Infinity : task.payload?.toTurn,

@@ -40,6 +40,7 @@ export function readLessonEntries(file) {
   // Codex records messages both as event notifications and as response items.
   const hasResponseMessages = records.some(row => row.type === 'response_item' && row.payload?.type === 'message');
   return records.flatMap(row => {
+    if (row.internal === true) return [{ role: 'context', content: '', internal: true }];
     // Claude rows carry a type; only user and assistant rows are the conversation.
     // Others (api-request-blob, attachment, system) repeat or annotate it.
     if (row.message && typeof row.type === 'string' && !['user', 'assistant'].includes(row.type)) return [];

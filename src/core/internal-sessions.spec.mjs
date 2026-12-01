@@ -122,7 +122,8 @@ describe('lessons pause --cancel-pending', () => {
     const paused = cli(['pause', '--cancel-pending']);
     expect(paused.status, paused.stderr).toBe(0);
     expect(JSON.parse(paused.stdout)).toMatchObject({ paused: true, queue: { pending: 2, cancelled: 2, failed: [] } });
-    expect(getTask(queueDir, 'lesson-review-a-1-10').status).toBe('cancelled');
+    expect(getTask(queueDir, 'lesson-review-a-1-10')).toMatchObject({ status: 'cancelled',
+      cancellation_reason: 'Automatic lesson work cancelled by lessons pause --cancel-pending' });
     expect(getTask(queueDir, 'skill-gap-0123456789abcdef').status).toBe('cancelled');
     expect(getTask(queueDir, 'skill-gap-human').status).toBe('pending');
     expect(getTask(queueDir, 'dream-unrelated').status).toBe('pending');

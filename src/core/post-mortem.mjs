@@ -180,7 +180,7 @@ export function deriveSessionProject(sessionPath) {
  * @returns {object} { patterns, facts, skill_gaps, violations, error? }
  */
 export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeConfig, fromTurn, toTurn,
-  sourceRef, hold = false, rememberRule = rememberLessonRule } = {}) {
+  sourceRef, hold = false, rememberRule = rememberLessonRule, reason = callLocalRuntime } = {}) {
   if (!fs.existsSync(sessionPath)) return { error: `Lesson transcript not found: ${sessionPath}` };
   // Reviewing Total Recall's own reasoning only files reviews of reviews.
   if (isInternalTranscript(readLessonEntries(sessionPath))) {
@@ -203,7 +203,7 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
 
   let result;
   try {
-    const rawResponse = await callLocalRuntime(prompt, POST_MORTEM_SYSTEM, runtimeConfig);
+    const rawResponse = await reason(prompt, POST_MORTEM_SYSTEM, runtimeConfig);
     // Extract JSON from the response
     const jsonMatch = rawResponse.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
