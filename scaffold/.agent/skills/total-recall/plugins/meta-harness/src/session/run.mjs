@@ -56,6 +56,12 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
   options.trackTurns = true;
   // Internal reasoning is one bounded, unsaved generation: no native goal and no goal-check turn.
   const internal = options.internalReasoning === true;
+  if (internal && request.includedPlanOnly === true) {
+    // Reported input includes the mandatory capsule. Reserve room for that
+    // startup text separately from the configured reasoning allowance.
+    const bootstrapBytes = Math.max(0, Buffer.byteLength(prompt) - Buffer.byteLength(request.prompt));
+    options.maxTokens = Math.min(Number.MAX_SAFE_INTEGER, options.maxTokens + Math.ceil(bootstrapBytes / 3));
+  }
   let goal = options.goal || request.contextTask || request.prompt;
   if (internal) { delete options.goal; options.ephemeral = true; } else options.goal = goal.slice(0, 4000);
   const job = request.jobId || process.env.TR_METAHARNESS_JOB || `session-${randomUUID()}`;

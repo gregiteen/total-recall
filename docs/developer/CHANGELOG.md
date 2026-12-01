@@ -1,3 +1,7 @@
+## 3.52.16 — 2026-12-01
+
+- Bundles Metaharness 0.5.28 so included-plan rule rewriting and verification have room for their complete startup capsules within bounded one-turn jobs.
+
 ## 3.52.15 — 2026-12-01
 
 - Context, preflight and harness capsules deliver every applicable rule in verified concise wording or its full original. Size targets report capsule pressure. Original wording is available through `compact --expand`.

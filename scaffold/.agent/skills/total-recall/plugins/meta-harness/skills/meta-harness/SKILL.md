@@ -1,7 +1,7 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.27
+version: 0.5.28
 repo_scoped: false
 ---
 
@@ -55,6 +55,8 @@ whose process is still alive, so `watch`, `cancel` and `continue` cover the last
 Managed Codex jobs save resumable history in the `metaharness-jobs` directory under
 the native Codex home, outside the interactive chat list. Use Metaharness `watch`,
 `resume` and `fork` for those jobs. Internal reasoning sessions remain ephemeral.
+Included-plan reasoning budgets reserve space for the full Total Recall startup
+capsule. The reasoning allowance, one-turn limit and usage controls still apply.
 
 - `orchestrate "<task>" [--orchestrator <id>] [--execute] [--auto-review] [--gate] [--allow-same-family] [--wait|--background]`: the default for project work. It fans out subagents and returns their verified result to the caller.
 - `process <action> [target] [task] [--node] [--cwd] [--name] [--tools] [--setting-sources] [--model] [--tail] [--read-only] [--no-detach] [--allow-unknown-auth]`: manage owned agent processes with SSSS lifecycle records.

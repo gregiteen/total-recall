@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-meta-harness",
-  "version": "0.5.27",
+  "version": "0.5.28",
   "description": "Total Recall Metaharness plugin",
   "type": "module",
   "scripts": {
