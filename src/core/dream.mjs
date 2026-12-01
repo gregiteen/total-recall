@@ -365,19 +365,21 @@ export function evaluateCandidates(candidates, existingNodes, conflictsDir) {
  * Main Dream Cycle execution.
  */
 export async function runDreamCycle({
-  vaultDir, skillsDir, derivedDir, conflictsDir, instructionsFile, runtimeConfig
+  vaultDir, skillsDir, derivedDir, conflictsDir, instructionsFile, runtimeConfig, scheduled = false,
 }) {
   const cycleBrainDir = path.dirname(vaultDir);
   const sessionsDir = path.join(cycleBrainDir, 'sessions');
   const errors = [];
 
-  logger.info('dream', 'PHASE 0 — Session Ingestion (IDE Conversation Logs)');
-  try {
-    const { scanAndIngest } = await import('./session-watcher.mjs');
-    const ingestResult = scanAndIngest(sessionsDir);
-    logger.info('dream', `Ingested: ${ingestResult.ingested} new sessions`);
-  } catch (err) {
-    logger.warn('dream', `Session ingestion skipped: ${err.message}`);
+  if (!scheduled) {
+    logger.info('dream', 'PHASE 0 — Session Ingestion (IDE Conversation Logs)');
+    try {
+      const { scanAndIngest } = await import('./session-watcher.mjs');
+      const ingestResult = scanAndIngest(sessionsDir);
+      logger.info('dream', `Ingested: ${ingestResult.ingested} new sessions`);
+    } catch (err) {
+      logger.warn('dream', `Session ingestion skipped: ${err.message}`);
+    }
   }
 
   logger.info('dream', 'PHASE 1 — Light Sleep (Scan)');
@@ -428,7 +430,7 @@ export async function runDreamCycle({
 
   logger.info('dream', 'PHASE 3 — Deep Sleep (Recompile Surface)');
   try {
-    await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile });
+    await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic: !scheduled });
     logger.info('dream', 'Surface recompiled successfully');
   } catch (err) {
     errors.push(`Deep Sleep compile failed: ${err.message}`);
@@ -444,7 +446,8 @@ export async function runDreamCycle({
     // local reasoning runtime; the gate and applier below verify each one before it applies.
     let decayProposals = [];
     try {
-      decayProposals = await runSmartDecay(vaultDir, runtimeConfig, undefined, { derivedDir });
+      const call = scheduled ? (await import('./runtime.mjs')).callIncludedPlanRuntime : undefined;
+      decayProposals = await runSmartDecay(vaultDir, runtimeConfig, undefined, { derivedDir, call });
       logger.info('dream', `Smart decay: ${decayProposals.length} proposal(s).`);
     } catch (err) {
       errors.push(`Smart decay failed: ${err.message}`);

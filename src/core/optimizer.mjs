@@ -378,6 +378,7 @@ export async function runSmartDecay(vaultDir, runtimeConfig, ageThresholdDays = 
       }
     } catch (err) {
       logger.warn('optimizer', `Smart decay could not evaluate ${node.slug}: ${err.message}`);
+      if (err.code === 'REASONING_DEFERRED') break;
     }
   }
 

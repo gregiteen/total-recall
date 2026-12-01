@@ -14,4 +14,7 @@ it('calls the owner CLI with literal topic and evidence arguments and propagates
   expect(run).toHaveBeenCalledWith(plugin, { subcommand: 'gap', args: ['$(literal topic)', '--evidence', 'session://s/turns/1-10'], cwd: '/fixture' });
   run.mockResolvedValue({ ok: false, stderr: 'owner failed' });
   await expect(requestSkillGap('topic', 'session://s', opts)).rejects.toThrow('owner failed');
+  const retryAt = new Date(Date.now() + 60_000).toISOString();
+  run.mockResolvedValue({ ok: false, stdout: JSON.stringify({ status: 'deferred', error: 'Quota held', retryAt }) });
+  await expect(requestSkillGap('topic', 'session://s', opts)).resolves.toEqual({ success: false, error: 'Quota held', retryAt, executor: 'skill-manager' });
 });

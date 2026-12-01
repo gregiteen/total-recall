@@ -133,6 +133,18 @@ describe('instruction artifact integrity', () => {
     }));
   }
 
+  it('completes deferred semantic work after a local-only compilation', () => withBrain('project', async ({ options }) => {
+    await compileSurface(options);
+    expect((await compileSurface(options)).skipped).toBe(true);
+    const buildEmbeddings = vi.fn(async () => ({ built: 1, skipped: 0, failed: 0 }));
+    const buildCliIndex = vi.fn(async () => ({ built: 1, skipped: 0, failed: 0 }));
+    const semantic = { ...options, semantic: true, buildEmbeddings, buildCliIndex };
+    expect((await compileSurface(semantic)).semanticIndexed).toBe(1);
+    expect(buildEmbeddings).toHaveBeenCalledOnce();
+    expect(buildCliIndex).toHaveBeenCalledOnce();
+    expect((await compileSurface(semantic)).skipped).toBe(true);
+  }));
+
   it.each(['missing', 'file', 'symlink'])('rebuilds a legacy OpenClaw registration while preserving %s native memory', mode =>
     withBrain('project', async ({ root, surface, config, options }) => {
       const memoryPath = path.join(surface, 'MEMORY.md');

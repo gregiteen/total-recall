@@ -784,6 +784,8 @@ export async function compileSurface({
   const currentHash = computeVaultHash(vaultDir);
   const inputsHashFile = path.join(derivedDir, 'surface-inputs-hash.txt');
   const cliHashFile = path.join(derivedDir, 'cli-index-hash.txt');
+  const deferredVaultIndex = path.join(derivedDir, 'vault-semantic-pending.txt');
+  const deferredCliIndex = path.join(derivedDir, 'cli-semantic-pending.txt');
   const files = instructionFiles(instructionsFile, skillsDir);
   const surfaceDir = path.dirname(instructionsFile);
   const artifactsFile = path.join(derivedDir, 'surface-artifacts.json');
@@ -792,8 +794,10 @@ export async function compileSurface({
   const entryCurrent = !force && stored(inputsHashFile) === inputsHash && instructionArtifactsMatch(files, surfaceDir, artifactsFile);
   const vaultCurrent = !force && stored(hashFile) === currentHash;
   const cliCurrent = !force && stored(cliHashFile) === catalog.fingerprint;
+  let vaultPending = stored(deferredVaultIndex);
+  const cliPending = semantic && stored(deferredCliIndex);
 
-  if (entryCurrent && vaultCurrent && cliCurrent) {
+  if (entryCurrent && vaultCurrent && cliCurrent && !(semantic && vaultPending) && !cliPending) {
     return {
       nodesProcessed: nodes.length,
       skillsInjected: 0,
@@ -836,6 +840,13 @@ export async function compileSurface({
   );
   buildLocalSearchIndex(nodes, { derivedDir, vaultDir });
 
+  try { generateCanvas(nodes, vaultDir); } catch { /* non-fatal */ }
+  atomicWrite(deferredVaultIndex, currentHash);
+  vaultPending = currentHash;
+  atomicWrite(hashFile, currentHash);
+  writeProjectionManifest(derivedDir, currentHash);
+  }
+
   // 3. Build the semantic embeddings index.
   //
   // This was fire-and-forget with a bare `.catch(() => {})`, and `semanticResult`
@@ -851,10 +862,10 @@ export async function compileSurface({
   //     caller could detect any of it.
   // Awaiting is cheap in steady state: buildEmbeddingsIndex skips nodes whose
   // content hash is unchanged, so only genuinely new or edited nodes cost a call.
-  semanticResult = { indexed: 0, skipped: nodes.length, unavailable: true };
-  if (!semantic) {
+  if (!vaultCurrent && !semantic) {
+    semanticResult = { indexed: 0, skipped: nodes.length, unavailable: true };
     logger.info('surface', 'Semantic embeddings not requested for this compile; local indexes updated.', { derivedDir });
-  } else try {
+  } else if (semantic && (!vaultCurrent || vaultPending)) try {
     const build = buildEmbeddings || (await import('./embeddings.mjs')).buildEmbeddingsIndex;
     // Forward `force`: the builder is content-hash incremental and skips a node
     // whose text is unchanged, so without this `compile --force` rebuilt nothing
@@ -868,6 +879,8 @@ export async function compileSurface({
     };
     if (built.failed > 0) {
       logger.warn('surface', `Embedding build: ${built.failed} node(s) failed; vector search will be incomplete.`, { derivedDir });
+    } else if (vaultPending && stored(deferredVaultIndex) === vaultPending) {
+      fs.rmSync(deferredVaultIndex, { force: true });
     }
   } catch (err) {
     // Still non-fatal — a brain without vectors works, keyword-only — but it is
@@ -876,18 +889,9 @@ export async function compileSurface({
     semanticResult = { indexed: 0, skipped: nodes.length, unavailable: true, error: err.message };
   }
 
-  // 4. Generate Obsidian Canvas
-  try {
-    generateCanvas(nodes, vaultDir);
-  } catch { /* non-fatal */ }
-
-  atomicWrite(hashFile, currentHash);
-  writeProjectionManifest(derivedDir, currentHash);
-  }
-
   // 3. The CLI semantic index, only when this brain's plugin catalog changed.
   let cliIndexResult = { built: 0, skipped: 0, failed: 0 };
-  if (!cliCurrent) try {
+  if (!cliCurrent || cliPending) try {
     const buildCli = buildCliIndex || (await import('./cli-semantic-index.mjs')).buildCliSemanticIndex;
     cliIndexResult = await buildCli({
       derivedDir,
@@ -900,6 +904,8 @@ export async function compileSurface({
     if (cliIndexResult.built > 0) {
       logger.info('surface', `CLI semantic index: ${cliIndexResult.built} indexed, ${cliIndexResult.skipped} skipped.`, { derivedDir });
     }
+    if (!semantic) atomicWrite(deferredCliIndex, catalog.fingerprint);
+    else if (!cliIndexResult.failed && cliPending && stored(deferredCliIndex) === cliPending) fs.rmSync(deferredCliIndex, { force: true });
     atomicWrite(cliHashFile, catalog.fingerprint);
   } catch (err) {
     logger.warn('surface', `CLI semantic index build non-fatal warning: ${err.message}`, { derivedDir });
