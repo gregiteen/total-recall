@@ -345,7 +345,7 @@
   "meta-harness/package-lock.json": "0eb0950c18e93aa6a0434fcb17e3610469c367f0c189ec1cb1da524ee3c1d863",
   "meta-harness/package.json": "17203c593391da76773fa42dd9785440b288fb8f70ce1cf3c6cba82a927027be",
   "meta-harness/plugin.json": "90a8cff2f45eb9db9aaea0c4e9211b9f5ce41f6f643db82976b95927d44845e6",
-  "meta-harness/skills/meta-harness/SKILL.md": "bd23e1d7fa69381e885d9da39420cc95e15d6d717fedaf090d0721e200d8df12",
+  "meta-harness/skills/meta-harness/SKILL.md": "632196a28d0fc7f749dbd7e4cbd3f73c980a822f3ac986036eb9d3756aee27a2",
   "meta-harness/src/adapters/dsh.mjs": "77e99bcbed0ab9c83a6bae22fccf0badb257f367f33e2c1d7e596b1c9bb707ea",
   "meta-harness/src/adoption.mjs": "e2b4f947091eb11cf1d2a3fdc93512b179b3cfb81ced27392a1c93330e664620",
   "meta-harness/src/agent-user.mjs": "ad1585fe1058e3cdbacd5f55e5c869c940812a1012fc62dbf6169e0233e7f7c4",

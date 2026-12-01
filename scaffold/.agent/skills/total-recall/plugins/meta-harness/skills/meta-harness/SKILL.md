@@ -1,7 +1,7 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.25
+version: 0.5.27
 repo_scoped: false
 ---
 
@@ -38,7 +38,7 @@ Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias o
 - `mcp [--approvals auto|operator|rules] [--question-timeout-ms <ms>]`: serve the job's `ask` and `approve` tools over stdio. Metaharness configures this server for Claude and Codex. `watch <job>` includes capabilities, usage, plans, diffs, hooks, model reroutes and waiting requests.
 - A routed change gets a review from another model family after its gate and before its push. A blocking finding or an unreadable review stops the push. The job result contains the review.
 - A token or USD cap requires measured usage. A harness that cannot report the required usage fails with `failureKind: limit`. A zero USD cap starts no agent turn. Goal checks and JSON corrections count toward job limits. JSON Schema assertions outside the portable validator's supported set fail validation. For DSH only, each `status`/`step_end` frame carries that step's own usage, which is summed across the run (cached input is reported separately and not counted) and checked after every step; `turn_end` counts one turn and `tool_call` starts a step named by its tool, while `tool_result` still ends it. Other harnesses are unchanged.
-- `reasoning-config [--agent <id>] [--model <model>] [--max-usage-percent <1-100>] [--enable <id>] [--disable <id>]`: the harness and model for background reasoning such as lesson reviews. With nothing configured, background reasoning is refused; it never falls back to adapter order. Codex reasoning is held, with no model call, while Codex usage is at or above the threshold, and callers retry after 30 minutes. A harness with an operator OpenRouter binding (`openrouter-bind`) may be listed and is billed through it. No flags shows the saved file and the effective order.
+- `reasoning-config [--agent <id>] [--model <model>] [--max-usage-percent <1-100>] [--enable <id>] [--disable <id>]`: the harness and model for background reasoning such as lesson reviews. With nothing configured, background reasoning is refused; it never falls back to adapter order. Codex reasoning is held, with no model call, while Codex usage is at or above the threshold, and callers retry after 30 minutes. A harness with an operator OpenRouter binding (`openrouter-bind`) may be listed and is billed through it. No flags shows the saved file and the effective order. Rule compaction uses included-plan reasoning only. Each rewrite and verification pass has its own one-turn job.
 - `threads list|show|create|close|delete`, `learn`, `alerts check|test [--dry-run]`, `adapter list|add|remove`.
 - `reviews`: read the durable review ledger, including selected diff, commit, reviewer, verdict and disposition. Thread deletion does not remove reviews.
 - `threads cleanup-fixtures [--dry-run]`: one-time cleanup of exact test fixture titles. The atomic SSSS record lists removed and retained IDs. Real end-to-end job threads stay in place.
