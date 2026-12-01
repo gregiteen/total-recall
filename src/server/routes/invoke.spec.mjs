@@ -40,6 +40,7 @@ beforeEach(async () => {
 afterEach(async () => {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
+  vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -119,6 +120,33 @@ describe('full developer dispatch', () => {
     expect((await post('composable.list')).body.result.commands.some(c => c.name === 'rehearsal')).toBe(true);
     expect((await post('composable.run', { name: 'rehearsal', args: ['one argument'] })).body.ok).toBe(true);
     expect(execute.mock.calls[0][0].args).toEqual(['rehearsal', 'one argument']);
+  });
+  it('lists and runs allowlisted provider commands through the default scopes and real CLI', async () => {
+    const { executeInvokeChild } = await import('../invoke-execution.mjs');
+    const plugins = path.join(dir, 'staged-plugins');
+    const plugin = path.join(plugins, 'invoke-fixture');
+    const target = path.join(dir, 'target');
+    const commands = path.join(target, 'commands');
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.mkdirSync(commands, { recursive: true });
+    fs.writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({
+      id: 'invoke-fixture', name: 'Invoke fixture', version: '1.0.0', description: 'Provider for invoke tests', scaffold: true,
+      cli: { command_directories: 'provider.mjs#provide' },
+    }));
+    fs.writeFileSync(path.join(plugin, 'provider.mjs'), `import path from 'node:path';
+      export const provide = cwd => [{ scope: 'project', dir: path.join(cwd, 'commands'), names: new Set(['invoke-provided']) }];`);
+    fs.writeFileSync(path.join(commands, 'invoke-provided.mjs'), 'export default args => console.log(args.join("|"));');
+    fs.writeFileSync(path.join(commands, 'invoke-hidden.mjs'), 'throw new Error("must stay hidden");');
+    vi.stubEnv('TR_RUNTIME_PLUGINS_DIR', plugins);
+    makeApp(full, { commandScopes: undefined, execute: executeInvokeChild });
+
+    const list = await post('composable.list', { target });
+    expect(list.body).toMatchObject({ ok: true, result: { count: 1, commands: [{ name: 'invoke-provided', scope: 'project' }] } });
+    for (const [operation, selector] of [['composable.run', 'name'], ['cli.run', 'verb']]) {
+      const run = await post(operation, { [selector]: 'invoke-provided', target, args: ['one argument', 'two'] });
+      expect(run.body).toMatchObject({ ok: true, result: { stdout: 'one argument|two\n' } });
+      expect((await post(operation, { [selector]: 'invoke-hidden', target })).status).toBe(404);
+    }
   });
   it('validates argv and full targets before spawning', async () => {
     expect((await post('cli.run', { verb: 'status', args: [1] })).status).toBe(400);

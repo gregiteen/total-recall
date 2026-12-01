@@ -14,11 +14,12 @@ import { assemblePluginContexts } from './plugin-context.mjs';
 import yaml from 'yaml';
 import { brainDir as globalBrainDir, globalAgentDir } from './local-config.mjs';
 import { listSurfaceCommands, buildCommandsSection, surfaceInputsHash, commandScopeDirectories } from './command-surface.mjs';
+import { composedCommandDirectoriesWithProviders } from './composed-command-resolution.mjs';
 import { fileURLToPath } from 'url';
 import { buildLocalSearchIndex } from './fast-recall.mjs';
 import { selectRules, assembleContext, curatedRules } from './context-policy.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
-import { buildPluginCatalog, refreshPluginCatalog } from './plugin-catalog.mjs';
+import { buildPluginCatalogWithProviders, refreshPluginCatalog } from './plugin-catalog.mjs';
 import { syncPluginCapabilities } from './plugin-capability-store.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { CLI_QUICK_REFERENCE } from './cli-quick-reference.mjs';
@@ -43,6 +44,10 @@ export function commandDirsFor(skillsDir) {
   // Compiling the global brain itself: its commands are the global ones.
   if (dirs.length === 2 && path.resolve(dirs[0].dir) === path.resolve(dirs[1].dir)) dirs.shift();
   return dirs;
+}
+
+function commandDirsForWithProviders(skillsDir, root) {
+  return composedCommandDirectoriesWithProviders(root, { legacyDirs: commandDirsFor(skillsDir) });
 }
 
 /**
@@ -435,7 +440,7 @@ export async function buildRulesBlock(skillsDir, nodes = [], {
   const rules = selectRules(curatedRules(nodes), { actions, projectRoot: root, bootstrap });
   const contributions = [];
   const counts = category => rules.filter(n => n.category === category).length;
-  const commands = buildCommandsSection(listSurfaceCommands(commandDirsFor(skillsDir)));
+  const commands = buildCommandsSection(listSurfaceCommands(await commandDirsForWithProviders(skillsDir, root)));
 
   // Tier 1 Absolute Invariants & Top Operational Directives lead lines 1-50 so they are never truncated.
   // They are selected only by the fields every rule can carry (priority/importance/tier tag); no slug is special.
@@ -803,7 +808,7 @@ export async function compileSurface({
   }
   const nodes = getNodes(vaultDir);
   const projectRoot = skillsDir ? path.dirname(path.dirname(skillsDir)) : path.resolve(vaultDir, '..', '..', '..', '..');
-  const catalog = buildPluginCatalog(projectRoot);
+  const catalog = await buildPluginCatalogWithProviders(projectRoot, { commandDirs: commandDirsForWithProviders(skillsDir, projectRoot) });
   // A relocated brain has a supported access alias. Resolve the selected root
   // here; the storage boundary still rejects links inside canonical storage.
   await syncPluginCapabilities(catalog, fs.realpathSync(vaultDir));
@@ -927,11 +932,11 @@ export async function compileSurface({
   let cliIndexResult = { built: 0, skipped: 0, failed: 0 };
   if (!cliCurrent) try {
     const buildCli = buildCliIndex || (await import('./cli-semantic-index.mjs')).buildCliSemanticIndex;
-    const projectRoot = skillsDir ? path.dirname(path.dirname(skillsDir)) : process.cwd();
     cliIndexResult = await buildCli({
       derivedDir,
       skillsDir,
       projectRoot,
+      catalog,
       force: rebuildVectors,
       semantic,
     });

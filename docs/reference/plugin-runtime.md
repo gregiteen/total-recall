@@ -47,3 +47,9 @@ timeouts and established connection lifetime remain the owner's responsibility.
 ## Native CLI completion
 
 A manifest subcommand can set `cli_timeout_ms` up to 5,400,000 milliseconds for a direct CLI command, including a command run by a harness's native background function without a terminal. The caller gets the completed result and exit status. Server and composable calls use the normal `timeout_ms` deadline, capped at 600,000 milliseconds.
+
+## Composed-command directories
+
+An enabled plugin can declare `cli.command_directories` as `src/commands.mjs#provideDirectories`. The module must resolve inside the installed plugin. The host awaits `provideDirectories(cwd, {})` during discovery. The export returns an array of entries with `scope` (`project`, `group`, or `global`), an absolute `dir`, and an optional `names` array or `Set` of command names. An omitted `names` allows every composed command in the directory. An empty collection allows none.
+
+Within each scope, provider entries precede legacy directories. Project scope takes precedence over group, then global. The host skips a provider with an invalid result or a load or execution error and warns once per declaration in each process. Providers run in the host process during listing and dispatch. Keep discovery read-only. The host reads command files for metadata and imports the selected command when it runs.

@@ -17,7 +17,7 @@ export function invokeEnvironment(full, source = process.env) {
   }
   // Full mode is intentionally trusted host administration, including the auth
   // owner's credential resolution. Ambient API keys still are not inherited.
-  if (full) for (const name of ['HOME', 'USER', 'AGENT_DIR', 'TR_SECRETS_BRAIN', 'TR_SECRETS_PASSWORD']) {
+  if (full) for (const name of ['HOME', 'USER', 'AGENT_DIR', 'TR_RUNTIME_PLUGINS_DIR', 'TR_SECRETS_BRAIN', 'TR_SECRETS_PASSWORD']) {
     if (source[name]) env[name] = source[name];
   }
   return env;

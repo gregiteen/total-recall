@@ -1,14 +1,17 @@
-/** Generic, derived discovery metadata. Never imports plugin code or reads credentials. */
+/** Generic, derived discovery metadata. Command files are inspected without importing them. */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { discoverPlugins, resolvePluginFile } from './plugin-loader.mjs';
 import { globalAgentDir } from './local-config.mjs';
 import { listSurfaceCommands, commandScopeDirectories } from './command-surface.mjs';
+import { composedCommandDirectoriesWithProviders, resolveComposedCommand } from './composed-command-resolution.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { pluginCapabilities, sanitizeDeclaration, fingerprint } from './plugin-capabilities.mjs';
 
-export function buildPluginCatalog(projectRoot = process.cwd(), { discover = discoverPlugins } = {}) {
+export function buildPluginCatalog(projectRoot = process.cwd(), {
+  discover = discoverPlugins, commandDirs = commandScopeDirectories(projectRoot, globalAgentDir),
+} = {}) {
   const capabilities = [];
   const plugins = discover(projectRoot).map(plugin => {
     const manifest = sanitizeDeclaration(plugin.manifest || {});
@@ -37,17 +40,11 @@ export function buildPluginCatalog(projectRoot = process.cwd(), { discover = dis
     callable: plugin.activation.enabled, activation: plugin.activation,
     ...operation, declarationComplete: Boolean(operation.effect && operation.output && operation.args !== null),
   })));
-  const commandDirs = commandScopeDirectories(projectRoot, globalAgentDir);
   const composedCommands = listSurfaceCommands(commandDirs).map(command => ({ ...command, command: `total-recall ${command.name}` }));
-  const composedSources = new Map();
-  for (const { dir } of commandDirs) {
-    for (const command of composedCommands) {
-      if (composedSources.has(command.name) || !fs.existsSync(path.join(dir, `${command.name}.mjs`))) continue;
-      const source = resolvePluginFile(dir, `${command.name}.mjs`);
-      composedSources.set(command.name, { source, fingerprint: fingerprint(fs.readFileSync(source, 'utf8')) });
-    }
-  }
   for (const command of composedCommands) {
+    const file = resolveComposedCommand(command.name, commandDirs);
+    const source = file && resolvePluginFile(path.dirname(file), path.basename(file));
+    const provenance = { scope: command.scope, ...(source && { source, fingerprint: fingerprint(fs.readFileSync(source, 'utf8')) }) };
     const owners = plugins.filter(plugin => plugin.composedCommands.some(c => c.name === command.name));
     if (owners.length > 1) throw new Error('Composed capability ownership collision');
     const owner = owners[0];
@@ -55,7 +52,7 @@ export function buildPluginCatalog(projectRoot = process.cwd(), { discover = dis
     const callable = (!owner || owner.valid) && activation.enabled;
     capabilities.push({ ...command, id: `composed:${command.name}`, plugin: owner?.id || null, kind: 'composed', usage: command.command, schema: null, args: null,
       effect: command.risk || null, declarationComplete: false, callable, activation, state: callable ? 'callable' : 'inactive', readiness: 'not-probed',
-      provenance: { scope: command.scope, ...composedSources.get(command.name) }, sourceIdentity: `composed:${command.scope}:${command.name}`, fingerprint: fingerprint({ command, activation, source: composedSources.get(command.name) }) });
+      provenance, sourceIdentity: `composed:${command.scope}:${command.name}`, fingerprint: fingerprint({ command, activation, source: provenance }) });
   }
   capabilities.sort((a, b) => a.id.localeCompare(b.id));
   if (new Set(capabilities.map(c => c.id)).size !== capabilities.length) throw new Error('Duplicate capability identity');
@@ -63,6 +60,15 @@ export function buildPluginCatalog(projectRoot = process.cwd(), { discover = dis
   if (new Set(namespaces).size !== namespaces.length) throw new Error('Plugin CLI namespace collision');
   const content = { schemaVersion: 1, plugins, commands, composedCommands, capabilities };
   return { ...content, fingerprint: crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex') };
+}
+
+export async function buildPluginCatalogWithProviders(projectRoot = process.cwd(), {
+  discover = discoverPlugins, commandDirs,
+} = {}) {
+  const installed = discover(projectRoot);
+  const snapshot = () => installed;
+  const dirs = await (commandDirs ?? composedCommandDirectoriesWithProviders(projectRoot, { discover: snapshot }));
+  return buildPluginCatalog(projectRoot, { discover: snapshot, commandDirs: dirs });
 }
 
 export function refreshPluginCatalog(derivedDir, projectRoot = process.cwd(), options = {}) {

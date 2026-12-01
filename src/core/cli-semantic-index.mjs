@@ -15,7 +15,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { CLI_COMMANDS } from './cli-commands.mjs';
-import { buildPluginCatalog } from './plugin-catalog.mjs';
+import { buildPluginCatalog, buildPluginCatalogWithProviders } from './plugin-catalog.mjs';
 import { getEmbedding, cosineSimilarity } from './embeddings.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite } from './vault.mjs';
@@ -387,7 +387,7 @@ export function hashVerb(verb) {
 }
 
 /** Harvest all available CLI verbs across core, plugins, and composed scopes. */
-export function harvestAllCliVerbs({ projectRoot = process.cwd(), skillsDir = null } = {}) {
+export function harvestAllCliVerbs({ projectRoot = process.cwd(), catalog = buildPluginCatalog(projectRoot) } = {}) {
   const verbs = [];
   const seenIds = new Set();
 
@@ -416,7 +416,7 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), skillsDir = nu
   }
 
   // Unified passive declarations, with the same identity and host activation as the catalog.
-  for (const capability of buildPluginCatalog(projectRoot).capabilities) {
+  for (const capability of catalog.capabilities) {
     const category = capability.kind === 'composed' ? 'composed' : 'plugin';
     const verb = capability.usage || capability.id;
     const usage = verb + (capability.kind === 'cli' ? formatSubcommandArgs(capability.args) : '');
@@ -427,6 +427,10 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), skillsDir = nu
     ...v,
     hash: hashVerb(v)
   }));
+}
+
+async function harvestAllCliVerbsWithProviders({ projectRoot = process.cwd(), catalog } = {}) {
+  return harvestAllCliVerbs({ catalog: catalog ?? await buildPluginCatalogWithProviders(projectRoot) });
 }
 
 /**
@@ -471,15 +475,16 @@ export async function buildCliSemanticIndex({
   derivedDir,
   skillsDir = null,
   projectRoot = process.cwd(),
+  catalog,
   force = false,
   semantic = true,
-  harvest = harvestAllCliVerbs
+  harvest = harvestAllCliVerbsWithProviders
 } = {}) {
   if (!derivedDir) {
     throw new Error('derivedDir is required to build CLI semantic index');
   }
 
-  const harvested = harvest({ projectRoot, skillsDir });
+  const harvested = await harvest({ projectRoot, skillsDir, catalog });
   const allowSemantic = Boolean(semantic);
   const existing = loadCliSemanticIndex(derivedDir);
   const existingMap = new Map();
@@ -583,12 +588,12 @@ export async function queryCliSemanticIndex(query, {
   queryEmbedding,
   actionableOnly = false,
   embed = getEmbedding,
-  harvest = harvestAllCliVerbs,
+  harvest = harvestAllCliVerbsWithProviders,
 } = {}) {
   const cleanQuery = String(query || '').trim().toLowerCase();
   const indexData = loadCliSemanticIndex(derivedDir);
   const cached = new Map((Array.isArray(indexData?.verbs) ? indexData.verbs : []).map(verb => [verb.id, verb]));
-  let verbs = harvest({ projectRoot }).map(verb => {
+  let verbs = (await harvest({ projectRoot })).map(verb => {
     const indexed = cached.get(verb.id);
     return indexed?.hash === verb.hash ? { ...verb, embedding: indexed.embedding } : verb;
   });

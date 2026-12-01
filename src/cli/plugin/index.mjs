@@ -8,7 +8,7 @@ import { manageProjectPluginCopies } from './copies.mjs';
 import { managePluginLicense, monetizePlugin, publishPluginToStore } from './monetization.mjs';
 import { getPlugin, getPluginMonetization, globalPluginsDir, projectPluginsDir } from '../../core/plugin-loader.mjs';
 import { describePlugin, pruneReplacementArchives, replacementArchiveDir } from '../../core/plugin-store.mjs';
-import { buildPluginCatalog } from '../../core/plugin-catalog.mjs';
+import { buildPluginCatalogWithProviders } from '../../core/plugin-catalog.mjs';
 import { setPluginActive } from '../../core/plugin-activation.mjs';
 import { detectProjectBrain } from '../../core/brain-locate.mjs';
 
@@ -247,7 +247,7 @@ export async function run(argv = []) {
   }
 
   if (command === 'library') {
-    const catalog = buildPluginCatalog(process.cwd());
+    const catalog = await buildPluginCatalogWithProviders(process.cwd());
     const index = rest.indexOf('--plugin');
     if (index >= 0) {
       const id = rest[index + 1];

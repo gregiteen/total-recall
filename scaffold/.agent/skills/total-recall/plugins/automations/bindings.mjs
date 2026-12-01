@@ -60,27 +60,24 @@ async function loadCommandOwner(packageRoot, cwd) {
   }
   const owner = name => import(pathToFileURL(path.join(plugin.dir, 'src', name + '.mjs')).href);
   const [resolution, registry] = await Promise.all([owner('resolve'), owner('registry')]);
-  const cliPath = name => {
+  const dirs = await dispatch.composedCommandDirectoriesWithProviders(cwd);
+  const resolveCommand = name => {
     if (Object.hasOwn(commands.CLI_COMMANDS, name) || ['secret', 'secrets', 'analytics'].includes(name)) return null;
     if (loader.discoverPlugins(projectRoot).some(({ valid, manifest }) => valid && manifest.cli?.handler &&
         [manifest.cli.command, manifest.cli.alias].includes(name))) return null;
-    return dispatch.resolveComposedCommand(name, dispatch.composedCommandDirectories(cwd));
+    return dispatch.resolveComposedCommandEntry(name, dirs);
   };
-  return { ...resolution, ...registry, cliPath };
+  return { ...resolution, ...registry, resolveCommand };
 }
 
 async function approvedCommand(root, cwd, name, loadOwner) {
   const owner = await loadOwner(root, cwd);
   owner.detectShadow(name);
   const resolved = owner.resolveCommand(name, { cwd });
-  if (!resolved.path || !fs.lstatSync(resolved.path).isFile()) {
+  if (!resolved?.path || !fs.lstatSync(resolved.path).isFile()) {
     throw new Error('No registered Composable CLI command named ' + name + ' in this workspace');
   }
   const source = fs.realpathSync(resolved.path);
-  const dispatched = owner.cliPath(name);
-  if (!dispatched || fs.realpathSync(dispatched) !== source) {
-    throw new Error('The Total Recall CLI resolves ' + name + ' to a different operation in this workspace');
-  }
   const record = owner.readRegistry(name, path.dirname(source));
   if (record?.name !== name || record.scope !== resolved.scope || !['read', 'write'].includes(record.risk)) {
     throw new Error('Scheduling requires a registered read or write command with matching scope');

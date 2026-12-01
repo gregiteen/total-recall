@@ -1,13 +1,78 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { types } from 'node:util';
+import { detectProjectBrain } from './brain-locate.mjs';
 import { globalAgentDir, resolveBrainLayer } from './local-config.mjs';
-import { commandScopeDirectories } from './command-surface.mjs';
+import { commandNameAllowed, commandScopeDirectories, COMPOSED_COMMAND_NAME } from './command-surface.mjs';
+import { discoverPlugins, resolvePluginFile } from './plugin-loader.mjs';
+import { pluginExecutionEnabled } from './plugin-state.mjs';
+
+const SCOPES = ['project', 'group', 'global'];
+const warnedProviders = new Set();
 
 /** Execution and invoke discovery use the same selected brain as the CLI. */
 export function composedCommandDirectories(target = process.cwd()) {
   let projectAgentDir = null;
   try { projectAgentDir = resolveBrainLayer('project', undefined, target).agentDir; } catch {}
   return commandScopeDirectories(target, globalAgentDir, { projectAgentDir });
+}
+
+function normalizeProviderEntry(entry) {
+  const { scope, dir, names } = entry ?? {};
+  if (!SCOPES.includes(scope) || typeof dir !== 'string' || !path.isAbsolute(dir) || dir.includes('\0')) {
+    throw new Error('expected a project, group or global scope and an absolute directory');
+  }
+  if (names === undefined) return { scope, dir };
+  if (!Array.isArray(names) && !types.isSet(names)) throw new Error('expected a Set or array of command names');
+  const allowlist = new Set(names);
+  if ([...allowlist].some(name => typeof name !== 'string' || !COMPOSED_COMMAND_NAME.test(name))) {
+    throw new Error('expected lowercase kebab-case command names');
+  }
+  return { scope, dir, names: allowlist };
+}
+
+async function readProviderDirectories(plugin, cwd, projectRoot) {
+  const declaration = plugin.manifest.cli?.command_directories;
+  if (!plugin.valid || declaration === undefined) return [];
+  let problem = 'could not read activation policy';
+  try {
+    if (!pluginExecutionEnabled(plugin, { projectRoot })) return [];
+    problem = 'expected a relative module and export in the form <module>#<export>';
+    const spec = typeof declaration === 'string' && /^([^#]+)#([^#\s]+)$/.exec(declaration);
+    if (!spec) throw new Error(problem);
+    const [, module, exportName] = spec;
+    problem = 'could not load the declared plugin module';
+    const exports = await import(pathToFileURL(resolvePluginFile(plugin.dir, module)).href);
+    problem = 'declared export is not a function';
+    const provide = exports[exportName];
+    if (typeof provide !== 'function') throw new Error(problem);
+    problem = 'provider threw';
+    const rows = await provide(cwd, {});
+    problem = 'provider returned invalid directories';
+    if (!Array.isArray(rows)) throw new Error(problem);
+    return Array.from(rows, normalizeProviderEntry);
+  } catch {
+    const key = JSON.stringify([plugin.dir, plugin.id, declaration]);
+    if (!warnedProviders.has(key)) {
+      warnedProviders.add(key);
+      console.warn(`Ignoring cli.command_directories for plugin ${plugin.id}: ${problem}.`);
+    }
+    return [];
+  }
+}
+
+/** Resolve provider directories for the target while preserving legacy scope order. */
+export async function composedCommandDirectoriesWithProviders(target = process.cwd(), {
+  legacyDirs = composedCommandDirectories(target), discover = discoverPlugins,
+} = {}) {
+  const cwd = path.resolve(target);
+  const projectRoot = detectProjectBrain(cwd)?.projectRoot ?? cwd;
+  const provided = (await Promise.all(discover(projectRoot).map(plugin => readProviderDirectories(plugin, cwd, projectRoot)))).flat();
+  return SCOPES.flatMap(scope => [
+    ...provided.filter(entry => entry.scope === scope),
+    ...legacyDirs.filter(entry => entry.scope === scope),
+  ]);
 }
 
 /**
@@ -33,12 +98,17 @@ export function composedCommandHelp(name, file, args = []) {
   ].join('\n');
 }
 
-/** Resolve statically; importing a candidate is an execution boundary. */
-export function resolveComposedCommand(name, dirs = composedCommandDirectories()) {
-  if (!/^[a-z][a-z0-9-]{0,63}$/.test(name)) return null;
-  for (const { dir } of dirs) {
+/** Resolve the first eligible command and its scope without importing it. */
+export function resolveComposedCommandEntry(name, dirs) {
+  if (!COMPOSED_COMMAND_NAME.test(name)) return null;
+  for (const { scope, dir, names } of dirs) {
+    if (!commandNameAllowed(name, names)) continue;
     const file = path.join(dir, `${name}.mjs`);
-    try { if (fs.statSync(file).isFile()) return file; } catch {}
+    try { if (fs.statSync(file).isFile()) return { path: file, scope }; } catch {}
   }
   return null;
+}
+
+export function resolveComposedCommand(name, dirs = composedCommandDirectories()) {
+  return resolveComposedCommandEntry(name, dirs)?.path ?? null;
 }

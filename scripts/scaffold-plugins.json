@@ -94,7 +94,7 @@
   "automations/LICENSE": "09cdbb7a464cbae81d5d4b5b479f1a36046bde114e88e1bcbb3ed37db9fb7cf6",
   "automations/README.md": "4e15eee0e9aa5a4254983684755539d1e649578e23aef0dd91ed2c30866b55e8",
   "automations/adapters.mjs": "94805b4077a029da562a7e55b46317982432e14f377df1d3cc8e9eee35205fb3",
-  "automations/bindings.mjs": "018b566547b03e1d1a251ee80d2c0c558d60ac3b2662ba0fea73bdda909da4b3",
+  "automations/bindings.mjs": "853d66e45a13231f8589b2765ff62a1b821ecac5982116d641207e34c92dbf37",
   "automations/capability/index.mjs": "1b9464f59e27a9979083fe4b3fa439ba45f38b830e27329c572b457b0f40bb83",
   "automations/cli.mjs": "f00d8bd91568abbe0460929b4ddfa4a6491484de9d378649dbbb10973b56eacb",
   "automations/cron.mjs": "86eb21eb2b0fc8f9c78b6e29f5b6ad0d5d088d6eb25aac8214449869b9d39f89",

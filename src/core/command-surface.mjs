@@ -12,8 +12,12 @@ import matter from './frontmatter.mjs';
  * parsed statically: compiling must never execute command code.
  */
 
-const NAME = /^[a-z][a-z0-9-]{0,63}$/;
+export const COMPOSED_COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const MAX_DESCRIPTION = 180;
+
+export function commandNameAllowed(name, names) {
+  return names === undefined || (Array.isArray(names) ? names.includes(name) : names.has(name));
+}
 
 /** Static scope metadata shared by catalogs and instruction projections. */
 export function commandScopeDirectories(projectRoot, agentDir, { projectAgentDir = path.join(projectRoot, '.agent') } = {}) {
@@ -26,7 +30,7 @@ export function commandScopeDirectories(projectRoot, agentDir, { projectAgentDir
     try { files = fs.readdirSync(groups).filter(file => file.endsWith('.md')).sort(); } catch {}
     for (const file of files) {
       const id = file.slice(0, -3);
-      if (!NAME.test(id)) continue;
+      if (!COMPOSED_COMMAND_NAME.test(id)) continue;
       const record = matter(fs.readFileSync(path.join(groups, file), 'utf8')).data;
       if (Array.isArray(record.members) && record.members.includes(projectId)) dirs.push({ scope: 'group', dir: path.join(agentDir, 'commands/groups', id) });
     }
@@ -96,16 +100,17 @@ export function listSurfaceCommands(dirs = []) {
   const seen = new Map();
   const out = [];
   const visited = new Set();
-  for (const { scope, dir } of dirs) {
+  for (const { scope, dir, names } of dirs) {
     if (!dir) continue;
     const real = path.resolve(dir);
-    if (visited.has(real)) continue;
-    visited.add(real);
+    const key = JSON.stringify([real, names === undefined ? null : [...new Set(names)].sort()]);
+    if (visited.has(key)) continue;
+    visited.add(key);
     let files = [];
     try { files = fs.readdirSync(real).filter((f) => f.endsWith('.mjs')).sort(); } catch { continue; }
     for (const file of files) {
       const name = file.slice(0, -4);
-      if (!NAME.test(name)) continue;
+      if (!COMPOSED_COMMAND_NAME.test(name) || !commandNameAllowed(name, names)) continue;
       const full = path.join(real, file);
       let source = '';
       try {

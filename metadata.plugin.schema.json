@@ -113,6 +113,11 @@
         "command": {
           "type": "string"
         },
+        "command_directories": {
+          "type": "string",
+          "pattern": "^[^#]+#[^#\\s]+$",
+          "description": "Plugin-relative module and export in the form <module>#<export>. The enabled plugin provides scoped directories for composed commands."
+        },
         "handler": {
           "type": "string"
         },

@@ -58,7 +58,7 @@ export function pluginCapabilities(plugin, activation) {
     out.push({ ...value, fingerprint: fingerprint(value) });
   }
   const cli = manifest.cli;
-  if (cli) {
+  if (cli?.command) {
     add('cli', 'root', { ...cli, description: [manifest.description, ...(manifest.gate?.tasks || [])].filter(Boolean).join(' ') }, { usage: `total-recall ${cli.command}`, bridge: !!cli.handler, file: cli.handler, pointer: 'cli' });
     for (const sub of cli.subcommands || []) add('cli', sub.name, sub, { usage: `total-recall ${cli.command} ${sub.name}`, bridge: !!cli.handler, file: cli.handler, complete: !!(sub.effect && sub.output && Array.isArray(sub.args)), pointer: `cli.subcommands.${sub.name}` });
   }
