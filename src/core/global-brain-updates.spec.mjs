@@ -2,7 +2,34 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { updateGlobalBrainPackages, findLinkedSourceCheckout } from './global-brain-updates.mjs';
+
+const brainPackage = 'total-recall-brain';
+const releaseVersion = '3.41.2';
+
+function writePackage(root, name, version, { complete = true } = {}) {
+  const directory = path.join(root, name);
+  const command = name === brainPackage ? 'total-recall' : 'ssss';
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+    name, version, main: 'src/version.mjs', bin: { [command]: 'bin/cli.mjs' },
+  }));
+  if (!complete) return;
+  fs.mkdirSync(path.join(directory, 'src'));
+  fs.mkdirSync(path.join(directory, 'bin'));
+  fs.writeFileSync(path.join(directory, 'src', 'version.mjs'), `export default ${JSON.stringify(version)};\n`);
+  fs.writeFileSync(path.join(directory, 'bin', 'cli.mjs'), "#!/usr/bin/env node\nimport version from '../src/version.mjs';\nconsole.log(version);\n", { mode: 0o755 });
+}
+
+function liveCommand(base, root) {
+  writePackage(root, brainPackage, '3.41.1');
+  const bin = path.join(base, 'bin');
+  fs.mkdirSync(bin);
+  const command = path.join(bin, 'total-recall');
+  fs.symlinkSync('../lib/node_modules/total-recall-brain/bin/cli.mjs', command);
+  return { command, version: () => execFileSync(process.execPath, [command, '--version'], { encoding: 'utf8' }).trim() };
+}
 
 function fakeGlobalRoot() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-global-'));
@@ -14,11 +41,22 @@ function fakeGlobalRoot() {
   return { base, root, checkout };
 }
 
-function execFor(root, calls) {
+function execFor(root, calls, complete = true) {
   return (cmd, args) => {
     calls.push([cmd, ...args].join(' '));
-    if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
-    return { status: 0, stdout: '' };
+    if (cmd === 'npm' && args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+    if (cmd === 'npm' && args[0] === 'install') {
+      const prefix = args[args.indexOf('--prefix') + 1];
+      expect(prefix).toBeTruthy();
+      expect(path.isAbsolute(prefix)).toBe(true);
+      for (const spec of args.filter(value => /@\d+\.\d+\.\d+$/.test(value))) {
+        const at = spec.lastIndexOf('@');
+        writePackage(path.join(prefix, 'lib', 'node_modules'), spec.slice(0, at), spec.slice(at + 1), { complete });
+      }
+      return { status: 0 };
+    }
+    if (cmd === process.execPath) return { status: 0, stdout: execFileSync(cmd, args, { encoding: 'utf8' }) };
+    throw new Error(`Unexpected command: ${cmd}`);
   };
 }
 
@@ -67,8 +105,40 @@ describe('updateGlobalBrainPackages', () => {
     const { base, root } = fakeGlobalRoot();
     try {
       const calls = [];
-      updateGlobalBrainPackages({ versions: { 'total-recall-brain': '3.41.2' }, exec: execFor(root, calls), sourceUpdate: () => { throw new Error('unexpected'); } });
+      const report = updateGlobalBrainPackages({ versions: { [brainPackage]: releaseVersion }, exec: execFor(root, calls), sourceUpdate: () => { throw new Error('unexpected'); } });
+      expect(report.results[0].status).toBe('updated');
       expect(calls.some((c) => c.startsWith('npm install --global') && c.includes('total-recall-brain@3.41.2'))).toBe(true);
+      expect(execFileSync(process.execPath, [path.join(base, 'bin', 'total-recall')], { encoding: 'utf8' }).trim()).toBe(releaseVersion);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it('keeps the old CLI callable during staging and atomically updates its existing bin link', () => {
+    const { base, root } = fakeGlobalRoot();
+    try {
+      const { command, version } = liveCommand(base, root);
+      const originalLink = fs.readlinkSync(command);
+      const calls = [];
+      const run = execFor(root, calls);
+      const exec = (binary, args) => {
+        if (args[0] === 'install') expect(version()).toBe('3.41.1');
+        const result = run(binary, args);
+        if (args[0] === 'install') expect(version()).toBe('3.41.1');
+        return result;
+      };
+      const report = updateGlobalBrainPackages({ versions: { [brainPackage]: releaseVersion }, exec });
+      expect(report.results[0]).toMatchObject({ status: 'updated', installed: releaseVersion });
+      expect(fs.readlinkSync(command)).toBe(originalLink);
+      expect(version()).toBe(releaseVersion);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it('keeps the existing version and its executable when staging omits source files', () => {
+    const { base, root } = fakeGlobalRoot();
+    try {
+      const { version } = liveCommand(base, root);
+      const report = updateGlobalBrainPackages({ versions: { [brainPackage]: releaseVersion }, exec: execFor(root, [], false) });
+      expect(report.results[0]).toMatchObject({ status: 'failed', installed: '3.41.1' });
+      expect(version()).toBe('3.41.1');
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 });

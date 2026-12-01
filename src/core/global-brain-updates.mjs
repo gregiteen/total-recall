@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {BRAIN_PACKAGES} from './brain-updates.mjs';
 import {comparePackageVersions} from './package-version.mjs';
 import {updateSourceBrainPackage} from './source-brain-updates.mjs';
+import {installStagedGlobalPackages} from './global-package-cutover.mjs';
 
 /**
  * A global link that points at a source checkout of `name` under another
@@ -45,14 +46,15 @@ export function updateGlobalBrainPackages({versions,exec=spawnSync,sourceUpdate=
       if(result.ok){row.installed=result.installed;row.commit=result.commit;}else if(result.serving)row.note=result.error;else row.error=`Source checkout update failed: ${result.error}`;
       continue;
     }
-    row.status='pending';install.push(`${name}@${versions[name]}`);
+    row.status='pending';install.push(row);
   }
   if(install.length){
-    const result=exec('npm',['install','--global','--no-audit','--no-fund',...install],{encoding:'utf8',timeout:600000,maxBuffer:8*1024*1024});
-    for(const row of results.filter(row=>row.status==='pending')){
+    let failure;
+    try{installStagedGlobalPackages(root,install,exec);}catch(error){failure=error.message;}
+    for(const row of install){
       try{row.installed=JSON.parse(fs.readFileSync(path.join(root,row.package,'package.json'),'utf8')).version;}catch{}
-      row.status=result.status===0 && row.installed===row.latest?'updated':'failed';
-      if(row.status==='failed')row.error=result.error?.message || result.stderr?.slice(-1000) || 'Global version verification failed';
+      row.status=!failure && row.installed===row.latest?'updated':'failed';
+      if(row.status==='failed')row.error=failure || 'Global version verification failed';
     }
   }
   return {failed:results.filter(row=>row.status==='failed').length,results,root};

@@ -7,19 +7,26 @@ import {updateMeshBrainPackages} from './mesh-brain-updates.mjs';
 const versions={'total-recall-brain':'3.40.2','@gregiteen/ssss-cli':'0.11.2'};
 describe('automatic global and mesh package updates',()=>{
  it('verifies actual global installs after npm and refuses source checkout replacement',()=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-global-update-'));
+  const prefix=fs.mkdtempSync(path.join(os.tmpdir(),'tr-global-update-'));
+  const root=path.join(prefix,'lib','node_modules');
   const installed=(name,version)=>{const dir=path.join(root,name);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({version}));};
   try{
    installed('total-recall-brain','3.40.1');fs.mkdirSync(path.join(root,'total-recall-brain/.git'));
-   const exec=vi.fn((_binary,args)=>{
+   const exec=vi.fn((binary,args)=>{
+    if(binary===process.execPath)return {status:0,stdout:versions['@gregiteen/ssss-cli']};
     if(args[0]==='root')return {status:0,stdout:root};
-    installed('@gregiteen/ssss-cli',versions['@gregiteen/ssss-cli']);return {status:0};
+    const stage=args[args.indexOf('--prefix')+1];
+    const staged=path.join(stage,'lib','node_modules','@gregiteen','ssss-cli');
+    fs.mkdirSync(path.join(staged,'src'),{recursive:true});
+    fs.writeFileSync(path.join(staged,'src','cli.mjs'),'#!/usr/bin/env node\n',{mode:0o755});
+    fs.writeFileSync(path.join(staged,'package.json'),JSON.stringify({name:'@gregiteen/ssss-cli',version:versions['@gregiteen/ssss-cli'],bin:{ssss:'src/cli.mjs'}}));
+    return {status:0};
    });
    const result=updateGlobalBrainPackages({versions,exec,sourceUpdate:()=>({ok:false,error:'uncommitted changes'})});
    expect(result.failed).toBe(1);expect(result.results[0].error).toContain('Source checkout');
    expect(result.results[1].status).toBe('updated');
    expect(exec.mock.calls[1][1]).not.toContain('total-recall-brain@3.40.2');
-  }finally{fs.rmSync(root,{recursive:true,force:true});}
+  }finally{fs.rmSync(prefix,{recursive:true,force:true});}
  });
  it('does not verify a peer whose server still runs an old release, and does not dispatch again',async()=>{
   const versions={'total-recall-brain':'3.43.2','@gregiteen/ssss-cli':'0.14.4'};
