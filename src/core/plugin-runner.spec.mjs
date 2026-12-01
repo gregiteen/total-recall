@@ -46,6 +46,20 @@ describe('plugin-runner', () => {
     await expect(runPluginCommand(p, { subcommand: 'dispatch', stdinRequest: 'x', stdinText: 'y', cwd: root })).rejects.toThrow(/not both/);
   });
 
+  it('lets a plugin that answers its own help answer subcommand help while inactive here', async () => {
+    const fixture = makePlugin(path.dirname(globalPluginsDir()), 'own-help', "export async function run(argv) { console.log(argv.includes('--help') ? 'usage: own-help create' : 'ran'); }");
+    const manifest = writeFixturePlugin(fixture.dir, { ...fixture.manifest, name: 'Own Help', description: 'Answers its own help.', version: '1.0.0',
+      cli: { ...fixture.manifest.cli, answers_help: true, subcommands: [{ name: 'create', description: 'Create one.' }] } });
+    const plugin = { ...fixture, manifest, scope: 'global' };
+    const projectRoot = path.join(root, 'own-help-repo');
+    fs.mkdirSync(projectRoot, { recursive: true });
+    expect((await runPluginCommand(plugin, { cwd: projectRoot, projectRoot: null, subcommand: 'off' })).ok).toBe(true);
+    const help = await runPluginCommand(plugin, { args: ['create', '--help'], cwd: projectRoot, projectRoot });
+    expect(help.ok).toBe(true);
+    expect(help.output.trim()).toBe('usage: own-help create');
+    await expect(runPluginCommand(plugin, { args: ['create'], cwd: projectRoot, projectRoot })).rejects.toThrow(/inactive/);
+  });
+
   it('tells the handler the timer that will stop it', async () => {
     const p = makePlugin(root, 'deadline', 'export async function run() { console.log(process.env.TR_PLUGIN_TIMEOUT_MS); }');
     const res = await runPluginCommand(p, { subcommand: 'status', cwd: root, timeoutMs: 45000 });

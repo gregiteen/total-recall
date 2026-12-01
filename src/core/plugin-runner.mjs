@@ -71,7 +71,10 @@ export function runPluginCommand(plugin, options = {}) {
       output: JSON.stringify(result), durationMs: 0, timedOut: false,
     }));
   }
-  const passive = ['status', 'health', 'jobs', '--help', '-h', 'help'].includes(operation);
+  // A plugin that answers its own help skips manifest help above; its help call reads nothing and
+  // runs no work, so it must not be refused as an inactive operation.
+  const ownHelp = plugin?.manifest?.cli?.answers_help === true && (args.includes('--help') || args.includes('-h'));
+  const passive = ['status', 'health', 'jobs', '--help', '-h', 'help'].includes(operation) || ownHelp;
   // Manifests declare this as `timeoutMs`; the runner only read `timeout_ms`, so every declared
   // timeout was ignored and each command fell back to DEFAULT_TIMEOUT_MS (30s). That killed work
   // that legitimately takes longer — `mesh nodes` and `tr-transcribe transcribe` (model load) both
