@@ -8,6 +8,7 @@ const CYCLE_SLICE_MS = 420_000;
 const BRAIN_TIMEOUT_MS = 90_000;
 const GLOBAL_BRAIN_TIMEOUT_MS = 240_000;
 const OUTPUT_LIMIT = 256 * 1024;
+const CYCLE_VERSION = 2;
 const workerFile = fileURLToPath(import.meta.url);
 
 function runBrain(brain, packageRoot, timeoutMs) {
@@ -45,6 +46,9 @@ export async function advanceDreamCycle({ targets, store, run, clock = Date.now,
   const saved = store.read(null);
   if (saved?.completedOn === day) return { ok: true, status: 'idle' };
   const records = saved && !saved.completedOn ? saved.records : {};
+  if (saved && !saved.completedOn && saved.version !== CYCLE_VERSION) {
+    for (const [brainDir, record] of Object.entries(records)) if (!record.ok) delete records[brainDir];
+  }
   const pending = () => targets.filter(brain => !records[brain.brainDir]?.ok && (records[brain.brainDir]?.attempts || 0) < 2);
   for (const brain of pending().sort((a, b) => (records[a.brainDir]?.attempts || 0) - (records[b.brainDir]?.attempts || 0))) {
     const timeoutMs = timeoutFor(brain);
@@ -54,14 +58,15 @@ export async function advanceDreamCycle({ targets, store, run, clock = Date.now,
       ok: result?.ok === true, attempts: (records[brain.brainDir]?.attempts || 0) + 1,
       ...(result?.ok === true ? {} : { error: String(result?.error || 'Brain Dream failed').slice(0, 300) }),
     };
-    store.write({ records });
+    store.write({ version: CYCLE_VERSION, records });
   }
   const remaining = pending().length;
   const failed = targets.filter(brain => records[brain.brainDir]?.ok === false && records[brain.brainDir].attempts === 2)
     .map(brain => ({ brain: brain.root, error: records[brain.brainDir].error }));
-  if (remaining) return { ok: true, status: 'in-progress', total: targets.length, remaining, failed };
-  store.write({ records, completedOn: day });
-  return { ok: failed.length === 0, status: failed.length ? 'failed' : 'success', total: targets.length, remaining, failed };
+  const progress = { total: targets.length, remaining, succeeded: targets.length - remaining - failed.length, failed };
+  if (remaining) return { ok: true, status: 'in-progress', ...progress };
+  store.write({ version: CYCLE_VERSION, records, completedOn: day });
+  return { ok: failed.length === 0, status: failed.length ? 'failed' : 'success', ...progress };
 }
 
 export async function runScheduledDream(packageRoot) {
@@ -92,7 +97,7 @@ if (process.argv[1] === workerFile && process.argv[2] === '--brain-worker') {
   let result;
   try {
     const { runDreamCycle } = await import(pathToFileURL(path.join(packageRoot, 'src/core/dream.mjs')).href);
-    const outcome = await runDreamCycle(brain);
+    const outcome = await runDreamCycle({ ...brain, scheduled: true });
     result = outcome?.status === 'success' ? { ok: true } : { ok: false, error: outcome?.errors?.join('; ') };
   } catch (error) {
     result = { ok: false, error: error.message };

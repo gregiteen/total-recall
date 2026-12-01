@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "automations",
   "name": "Automations",
-  "version": "1.4.6",
+  "version": "1.4.9",
   "description": "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh.",
   "author": "Total Recall",
   "license": "MIT",
@@ -40,7 +40,7 @@
       {
         "name": "list",
         "description": "List automations and source coverage across known nodes",
-        "timeout_ms": 25000,
+        "timeout_ms": 60000,
         "effect": "read",
         "output": "json",
         "args": []
@@ -48,7 +48,7 @@
       {
         "name": "status",
         "description": "Report observed automation states and source coverage",
-        "timeout_ms": 25000,
+        "timeout_ms": 60000,
         "effect": "read",
         "output": "json",
         "args": []
@@ -56,7 +56,7 @@
       {
         "name": "show",
         "description": "Inspect one automation by its stable id",
-        "timeout_ms": 25000,
+        "timeout_ms": 60000,
         "effect": "read",
         "output": "json",
         "args": [
@@ -140,7 +140,7 @@
   "tasks": [
     {
       "intent": "Dream every brain on this node",
-      "schedule": "0,20,40 3-6 * * *",
+      "schedule": "0,10,20,30,40,50 3-6 * * *",
       "command": "dream --all-brains --scheduled",
       "placement": "per-node"
     }

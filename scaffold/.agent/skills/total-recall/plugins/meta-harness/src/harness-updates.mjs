@@ -34,6 +34,7 @@ export const HARNESS_UPDATERS = Object.freeze({
 export const UPDATE_BUDGET_MS = 9 * 60_000;
 const CHECK_TIMEOUT_MS = 60_000;
 const VERSION_TIMEOUT_MS = 15_000;
+const MAX_FLEET_HARNESS_MS = 120_000;
 
 const firstLine = (text) => String(text || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) || null;
 const tail = (result) => `${result.reason ? `${result.reason}: ` : ''}${String(result.stderr || result.stdout || '').trim().slice(-400)}`.trim() || `exit ${result.exitCode}`;
@@ -102,17 +103,24 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
     return { ok: false, rows: [{ harness: only, status: 'unsupported', detail: 'No update command is recorded for this harness, so it is not updated here.' }] };
   }
   const started = now();
-  const options = (timeoutMs) => ({ cwd: os.homedir(), env: agentEnvironment(env), timeoutMs });
   const rows = [];
-  for (const [harness, spec] of Object.entries(HARNESS_UPDATERS)) {
-    if (only && harness !== only) continue;
+  const plan = Object.entries(HARNESS_UPDATERS).filter(([harness]) => !only || harness === only);
+  for (const [index, [harness, spec]] of plan.entries()) {
     const row = { harness };
     rows.push(row);
     try {
       const binary = find(spec.binary, env);
       if (!binary) { row.status = 'not-present'; continue; }
-      const left = budgetMs - (now() - started);
-      if (left < CHECK_TIMEOUT_MS) { row.status = 'not-run'; row.detail = 'The time allowed for one run was used up by the harnesses before this one.'; continue; }
+      const begin = now();
+      const reserved = (plan.length - index - 1) * VERSION_TIMEOUT_MS;
+      const left = budgetMs - (begin - started) - reserved;
+      if (left < VERSION_TIMEOUT_MS) { row.status = 'not-run'; row.detail = 'The time allowed for one run was used up by the harnesses before this one.'; continue; }
+      const deadline = begin + (only ? left : Math.min(left, MAX_FLEET_HARNESS_MS));
+      const options = (limit) => {
+        const timeoutMs = Math.min(limit, deadline - now());
+        if (timeoutMs < 1) throw new Error('The harness maintenance deadline expired.');
+        return { cwd: os.homedir(), env: agentEnvironment(env), timeoutMs };
+      };
       // A runtime pinned in a versioned folder belongs to whatever installed it there.
       if (real(binary).split(path.sep).includes('tr-harness-runtimes')) {
         row.status = 'managed';
@@ -120,7 +128,12 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
         continue;
       }
       // Some harnesses print their version on stderr.
-      const version = async () => { const shown = await run(binary, ['--version'], options(VERSION_TIMEOUT_MS)); return firstLine(shown.stdout) || firstLine(shown.stderr); };
+      const version = async () => {
+        const shown = await run(binary, ['--version'], options(VERSION_TIMEOUT_MS));
+        const line = firstLine(shown.stdout) || firstLine(shown.stderr);
+        if (failedRun(shown) || !line) throw new Error('Could not verify the installed harness version.');
+        return line;
+      };
       row.before = await version();
 
       let command = spec.update ? [binary, spec.update] : null;
@@ -152,10 +165,16 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
         if (busy) { row.status = 'busy'; row.detail = `In use (${busy.slice(0, 120)}), so it was left alone. The next run tries again.`; continue; }
       }
       if (dryRun) { row.status = row.pending ? 'would-update' : 'would-run'; continue; }
-      const updated = await run(command[0], command[1], options(budgetMs - (now() - started)));
+      const updateMs = deadline - now() - VERSION_TIMEOUT_MS;
+      if (updateMs < 1) throw new Error('The harness deadline leaves no time for an update and version verification.');
+      const updated = await run(command[0], command[1], options(updateMs));
+      if (failedRun(updated)) {
+        row.status = 'failed'; row.detail = tail(updated);
+        row.after = await version().catch(() => null);
+        continue;
+      }
       row.after = await version();
-      if (failedRun(updated)) { row.status = 'failed'; row.detail = tail(updated); continue; }
-      row.status = row.after && buildOf(row.after) !== buildOf(row.before) ? 'updated' : 'current';
+      row.status = buildOf(row.after) !== buildOf(row.before) ? 'updated' : 'current';
       if (row.status === 'updated') {
         // A new release can rewrite the file its hooks live in, so the gate is put back at once.
         try { await gates(harness); row.gate = 'reinstalled'; }

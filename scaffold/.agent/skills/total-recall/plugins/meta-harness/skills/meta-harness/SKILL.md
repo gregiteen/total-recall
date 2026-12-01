@@ -1,11 +1,13 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.28
+version: 0.5.29
 repo_scoped: false
 ---
 
 # Metaharness
+
+Fleet maintenance limits each harness to two minutes and verifies its version before reporting it current. A single-harness run with `--agent` can use the full maintenance budget.
 
 Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias of `meta-harness`. Run `total-recall meta-harness --help` for flags.
 
@@ -28,7 +30,7 @@ Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias o
 - `coordinate "<task>" --mode pipeline|council|race [--execute] [--gate] [--auto-review] [--allow-same-family] [--background]`: without `--execute` it only reports the plan and its blockers.
 - `decompose "<task>"`: the stages and which ready harness takes each.
 - `review [<git-range>] [--staged] [--author <id>] [--reviewer <id>] [--thread <id>]`: review by another model family. `NO_DIFF` means there was nothing to review.
-- `dispatch --stdin [--background]` with JSON `{agent, cwd, prompt, permissions, timeoutMs, model, node, allowUnknownAuth}`; any other field is refused: one bootstrapped run with a receipt.
+- `dispatch --stdin [--background]` accepts a JSON request with `agent`, `cwd` and `prompt`. Set `includedPlanOnly: true` to require a verified local subscription through dispatch and quota replay. Local background callers can supply a unique 32-character lowercase hexadecimal `backgroundKey` to recover the same job receipt after an interrupted handoff.
 - `cancel <job>`: stop a running local job by ID prefix or log path. Wait up to 60 seconds for its cancelled result. Finished and unknown jobs return an error. Use `watch <job>` to read progress.
 - `reply <job> "<text>"`: steer the running turn or answer its oldest question. `approve <job> <request> allow|deny` answers an approval. Native requests and MCP requests use the same approval policy.
 - `watch <job> [--node <owner>] --json`: query the active attempt or terminal failure locally or across the mesh. Use this for an explicit status request. Native background tasks deliver completion to their originating session.

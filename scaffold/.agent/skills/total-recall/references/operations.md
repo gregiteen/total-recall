@@ -34,6 +34,15 @@ Restricted `ssss.read` additionally requires `ssss:read` and `brain:server`, use
 
 ## Uniform dependency updates
 
+`total-recall update --global-packages --apply` updates the machine's installed
+CLIs without pinning project consumers. The updater installs into a private
+prefix, verifies the staged CLI and its executable files, then exchanges the
+installed directory on macOS or Linux. Existing bin links keep their paths.
+The exchange uses Python 3 and the filesystem's atomic rename exchange. A
+staging error leaves the old package available. Set `TR_UPDATE_EXCLUDED_ROOTS`
+to a JSON list of absolute workspace paths to omit those roots and their
+descendants from an explicit propagation run.
+
 Project registration automatically creates and records its stable UUID through the existing identity owner. Malformed/non-object identities are preserved and fail explicitly; provisioning failure must not register an incomplete fallback. `project-id --all` is for legacy reconciliation, not a required step after ordinary registration.
 
 Restricted memory also accepts `project:<uuid>` with the effective auth scope `brain:project-<uuid>` plus its read/write scope. Use existing brain registration/on/off, project-id and auth-key commands. Only registered, enabled, canonical identity-matched brains execute; discovery lists granted usable IDs, never paths. Running work pins and revalidates that binding; removal, disablement or identity/path changes stop continuation. Project-only keys have no implicit server access. Writes retain the closed descriptive fact schema and validated SSSS owner.

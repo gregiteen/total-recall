@@ -29,6 +29,9 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   // A harness that cannot be told not to write does read-only work in a checkout that is thrown away.
   const contain = node === 'local' && request.permissions?.write !== true && !READ_ONLY_ADAPTERS.includes(request.agent) && request.isolated !== true && isGitRepo(request.cwd);
   const ownWrites = manageWrites && node === 'local' && request.permissions?.write === true && isGitRepo(request.cwd);
+  if (request.backgroundKey && request.permissions?.write === true && !ownWrites) {
+    return { ok: false, failureKind: 'workspace', error: 'Keyed background writes require an isolated Git workspace.', launchPrevented: true };
+  }
   let scratch = null, branch = null, result, billingMode = null, launchPrevented = false;
   try {
     let effective = request;
@@ -85,7 +88,7 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   if (billingMode === 'included' && result.failureKind === 'quota') {
     if (retryId) result = { ...result, needsReview: !launchPrevented && request.permissions?.write === true };
     // Internal reasoning is an attempt within the caller's durable task.
-    else if (!request.internalReasoning) {
+    else if (!request.internalReasoning && request.queueIfExhausted !== false) {
       try {
         const job = await queueIncludedJob(request, result, { role, replay, launchPrevented });
         result = { ...result, queued: true, queueId: job.id, needsReview: job.needsReview };

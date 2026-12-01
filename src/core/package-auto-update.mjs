@@ -113,12 +113,28 @@ export function rootsFromEnv() {
  * @param {{ brainDir?: string, roots?: string[] }} [opts]
  * @returns {Array<{ root: string, name: string, source: string }>}
  */
+export function updateRootExcluded(root, env = process.env) {
+  const raw = env.TR_UPDATE_EXCLUDED_ROOTS;
+  if (!raw) return false;
+  const values = JSON.parse(raw);
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string' || !path.isAbsolute(value))) {
+    throw new Error('TR_UPDATE_EXCLUDED_ROOTS must be a JSON array of absolute paths');
+  }
+  const real = value => { try { return fs.realpathSync(value); } catch { return path.resolve(value); } };
+  const candidate = real(root);
+  return values.some(value => {
+    const relative = path.relative(real(value), candidate);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+  });
+}
+
 export function listUpdateRoots(opts = {}) {
   const byRoot = new Map();
 
   function add(root, name, source) {
     if (!root || typeof root !== 'string') return;
     const abs = path.resolve(root);
+    if (updateRootExcluded(abs)) return;
     if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return;
     if (!byRoot.has(abs)) {
       byRoot.set(abs, { root: abs, name: name || path.basename(abs), source });

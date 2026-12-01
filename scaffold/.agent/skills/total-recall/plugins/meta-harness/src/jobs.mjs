@@ -68,6 +68,19 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
+/** Inspect the exact background dispatch receipt, including orphaned reservations. */
+export function inspectBackgroundDispatch(id, { now = Date.now(), isAlive = pidAlive } = {}) {
+  if (!/^request-[a-f0-9]{32}$/.test(id)) throw new Error('Invalid background dispatch ID');
+  const directory = jobsDir();
+  const log = path.join(directory, `${id}.log`);
+  if (!fs.existsSync(log)) return { state: 'missing' };
+  const { record, result } = readJob(log);
+  if (result) return { state: 'finished', result };
+  if (record?.job === id && Number.isSafeInteger(record.pid) && record.pid > 1 && fs.existsSync(path.join(directory, `${id}.pid`))
+      && isAlive(record.pid)) return { state: 'running' };
+  return { state: now - fs.statSync(log).mtimeMs < 15_000 ? 'starting' : 'orphaned' };
+}
+
 function jobRunning(directory, id, files, isAlive) {
   const pids = [];
   if (files.includes(`${id}.pid`)) {

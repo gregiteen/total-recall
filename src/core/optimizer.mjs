@@ -6,6 +6,7 @@ import { writeNode } from './vault.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { readAccess, lastUsedMs, activeDaysSince } from './access-ledger.mjs';
 import { logger } from './logger.mjs';
+import { RULE_CATEGORIES } from './context-policy.mjs';
 
 /**
  * Total Recall Optimizer
@@ -233,7 +234,7 @@ export async function evaluateProposalGate(proposal, runtimeConfig, vaultDir = n
       }
       // Invariants and absolute rules are never auto-merged; a wrong merge here
       // is noticed only when the agent quietly stops obeying a rule.
-      const guarded = active.filter(n => n.priority === 'absolute' || n.importance >= 5 || n.category === 'invariants');
+      const guarded = active.filter(n => n.priority === 'absolute' || n.importance >= 5 || RULE_CATEGORIES.has(n.category));
       if (guarded.length > 0) {
         return stamp('draft', { review_reason: `Touches protected nodes (${guarded.map(n => n.slug).join(', ')}); needs human review.` });
       }

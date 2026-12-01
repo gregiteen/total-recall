@@ -5,6 +5,7 @@ import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes } from '../core/surface.mjs';
 import { isBrainEnabled, listLocalBrains, findLocalBrain } from '../core/brain-registry.mjs';
 import { conciseCoverage, runConciseRules } from '../core/rule-concise.mjs';
+import { queueRuleMergeReview, ruleMergeReviewStatus } from '../core/rule-merge-review.mjs';
 import {
   CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo, originalRuleText, renderRule, currentConciseReview,
 } from '../core/context-policy.mjs';
@@ -50,6 +51,7 @@ function help() {
     apply   <file> [--dry-run] [--allow-exclude]  Validate a policy file and merge it into this repo's policy node
     verify  [--budget N] [--json]              Check applicability policy; an explicit --budget checks rule text size
     prune   [--apply] [--archive] [--json]     Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
+    prune   --review-near-duplicates [--json] Queue an included-plan review and list merge proposals
 
     concise [--status|--run] [--global|--project|--brain NAME] [--json]
              Report coverage or run model generation and independent verification now.
@@ -97,7 +99,7 @@ function loadState({ allowGlobal = false } = {}) {
     if (!n) orphan.push(id);
     else if (!curationMatches(entry, n)) stale.push(id);
   }
-  return { own, projectRoot, nodes: live, all, node, policy, health, ids, stale, orphan };
+  return { own, global, projectRoot, nodes: live, all, node, policy, health, ids, stale, orphan };
 }
 
 
@@ -221,7 +223,13 @@ async function apply(args) {
     .filter(([id]) => !state.stale.includes(id) && !state.orphan.includes(id)));
   const merged = { rules: { ...kept, ...clean } };
   const before = capsuleTokens(state.nodes, ['edit'], state.projectRoot).tokens;
-  if (flags['dry-run']) { console.log(`Dry run: ${Object.keys(clean).length} entries valid, ${Object.keys(merged.rules).length} total; nothing written. edit capsule now ${before} tokens.`); return; }
+  if (flags['dry-run']) {
+    const proposed = [...state.nodes.filter(n => n !== state.node), { category: 'decisions', status: 'active', tags: ['context:policy'], body: JSON.stringify(merged) }];
+    const readBefore = capsuleTokens(state.nodes, ['read'], state.projectRoot).count;
+    const readAfter = capsuleTokens(proposed, ['read'], state.projectRoot).count;
+    console.log(`Dry run: ${Object.keys(clean).length} entries valid, ${Object.keys(merged.rules).length} total; nothing written. Read rules ${readBefore} → ${readAfter}; edit capsule now ${before} tokens.`);
+    return;
+  }
   const body = JSON.stringify(merged);
   if (state.node) await edit([state.node.slug, body, '--project']);
   else await remember(['decision', body, '--project', '--tags', 'context:policy', '--slug', POLICY_SLUG, '--title', 'Local rule applicability policy']);
@@ -256,6 +264,10 @@ async function prune(args) {
   const state = loadState();
   const now = Date.now();
   const active = state.all.filter(n => RULE_CATEGORIES.has(n.category) && n.status === 'active');
+  if (flags['review-near-duplicates'] && (flags.apply || flags.archive)) throw new Error('Queue near-duplicate review separately from applying or archiving rules');
+  const near = ruleMergeReviewStatus(state.own, [...state.ids.values()]);
+  if (flags['review-near-duplicates']) near.task = queueRuleMergeReview({ brainDir: state.own,
+    ...(state.global && { globalDir: state.global }), projectRoot: state.projectRoot });
   const norm = n => (n.body || n.content || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const seen = new Map(), dup = [];
   for (const n of active) {
@@ -270,13 +282,17 @@ async function prune(args) {
     stale: state.stale,
     orphan: state.orphan,
     candidates: candidates.map(n => ({ slug: n.slug, category: n.category })),
-    counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: dup.length },
+    counts: { candidates: candidates.length, expired: expired.length, superseded: superseded.length, duplicate: dup.length, near_duplicate_proposals: near.proposals.length },
+    near_duplicates: near,
     dropped: 0,
     archived: [],
   };
   if (!flags.json) {
     console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
     console.log(`Archive candidates (project rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.length})`);
+    if (near.task) console.log(`Queued near-duplicate review as ${near.task}.`);
+    if (near.candidate_pairs !== null) console.log(`Reviewed near-duplicate pairs: ${near.reviewed_pairs}/${near.candidate_pairs}`);
+    for (const proposal of near.proposals) console.log(`  ${proposal.rules.map(rule => rule.id).join(' + ')}\n    ${proposal.suggested_wording}`);
     for (const n of candidates) console.log(`  ${n.slug}`);
     if (!flags.apply && !flags.archive) { console.log('Dry run. --apply drops stale/orphan policy entries; --archive archives the candidates.'); return; }
   }

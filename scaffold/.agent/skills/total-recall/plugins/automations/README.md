@@ -1,5 +1,7 @@
 # Automations
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 Inspect automation sources, triggers, observed outcomes and source coverage across the Total Recall mesh. Composable CLI remains the owner of reusable commands; a command definition is labelled as a manual definition until an explicit automation binding exists.
 
 ```

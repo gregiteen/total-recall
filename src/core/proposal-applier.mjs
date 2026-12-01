@@ -5,6 +5,7 @@ import { loadNodes, writeNode, atomicWrite } from './vault.mjs';
 import { updateNodeInPlace } from './validated-write.mjs';
 import { proposalKey, verifySmartDecay } from './optimizer.mjs';
 import { logger } from './logger.mjs';
+import { RULE_CATEGORIES } from './context-policy.mjs';
 
 /**
  * Proposal Applier — the consumer side of the optimizer.
@@ -118,7 +119,7 @@ export function findDissimilarPair(nodes) {
 function isProtectedNode(node) {
   return node.priority === 'absolute'
     || node.importance >= 5
-    || node.category === 'invariants';
+    || RULE_CATEGORIES.has(node.category);
 }
 
 function proposalsDir(vaultDir) {

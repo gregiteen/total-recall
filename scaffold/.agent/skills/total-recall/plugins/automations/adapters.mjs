@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { collectSources } from './capability/index.mjs';
 import { asTasks, readBindings } from './bindings.mjs';
+import { TASK_TIMEOUT_EXIT_CODE } from './scheduler.mjs';
+import { redactCredentialDiagnostics } from './diagnostics.mjs';
 
 const exec = promisify(execFile);
 export const SOURCES = Object.freeze(['plugin-tasks', 'task-queue', 'research-queue', 'daemon', 'workflows', 'composed-commands', 'operating-system', 'agent-platforms']);
@@ -19,14 +21,13 @@ export const coreModule = (root, name) => import(pathToFileURL(path.join(root, '
 const digest = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 20);
 export const recordId = (node, source, key) => `${source}:${digest(`${node}\0${key}`)}`;
 const text = (value, max = 240) => typeof value === 'string' ? value.slice(0, max) : '';
-const credentialLine = /\b(?:authorization|bearer|password|token|credential|secret|api[-_ ]?key)\b|(?:_KEY|_TOKEN|_SECRET|_PASSWORD)\b|\b(?:sk[-_]|gh[pousr]_|github_pat_|eyJ)[a-z0-9_-]{12,}/i;
-
 function failureReceipt(event) {
-  const output = text(event.output_tail, 2000).split('\n')
-    .map(line => credentialLine.test(line) ? '[credential diagnostic omitted]' : line)
-    .join('\n');
+  const output = redactCredentialDiagnostics(text(event.output_tail, 2000));
   return {
     timed_out: Boolean(event.timed_out),
+    ...(event.timed_out
+      ? { child_exit_code: Object.hasOwn(event, 'child_exit_code') ? event.child_exit_code : event.exit_code ?? null }
+      : {}),
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : null,
     output_tail: output || null,
   };
@@ -208,8 +209,9 @@ export async function sourceAdapters(ctx) {
       }
       const eventTime = event => Date.parse(event.at || event.slot || '') || 0;
       const outcome = event => ({ at: event.at || event.slot || null, slot: event.slot || null,
-        state: ['review', 'in-progress', 'idle'].includes(event.outcome) ? event.outcome : event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown',
-        exit_code: event.exit_code ?? null,
+        state: event.timed_out ? 'failed' : ['review', 'in-progress', 'idle'].includes(event.outcome) ? event.outcome : event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown',
+        exit_code: event.timed_out ? TASK_TIMEOUT_EXIT_CODE : event.exit_code ?? null,
+        ...(typeof event.review_summary === 'string' ? { review_summary: text(event.review_summary) } : {}),
         ...(Number.isInteger(event.attempts) ? { attempts: event.attempts } : {}),
         ...(event.recovered_from ? { recovered_from: event.recovered_from } : {}),
       });
@@ -326,7 +328,7 @@ export async function cancelAutomation(packageRoot, id, options = {}) {
     if (!task) continue;
     if (task.status !== 'pending') throw new Error('Task is no longer pending');
     if (!await canCancelPending(tasks, queueDir)) throw new Error('This host cannot safely cancel a pending task');
-    const result = await tasks.cancelTask(queueDir, task.slug, { expectedStatus: 'pending' });
+    const result = await tasks.cancelTask(queueDir, task.slug, { expectedStatus: 'pending', reason: 'Task cancelled by automations cancel' });
     if (!result.success) throw new Error(result.error || 'Task cancellation failed');
     if (tasks.getTask(queueDir, task.slug)?.status !== 'cancelled') throw new Error('Task owner did not confirm cancellation');
     return { success: true, id, state: 'cancelled' };

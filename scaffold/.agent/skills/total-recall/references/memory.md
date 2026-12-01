@@ -11,3 +11,15 @@ Compilation verifies instruction output bytes and canonical file bindings before
 OKF conversion, import/export, metadata checks and explicit `okf project` index/log generation belong to the OKF plugin. Core `export --okf`, `ingest okf` and `lint --okf` delegate to its declared active adapter and fail if the owner is unavailable. Core compilation never generates OKF index.md or log.md.
 
 Run `total-recall rules concise --status` for coverage or `total-recall rules concise --run` to process pending rules through the configured included-plan reasoning harness. Select a brain with `--global`, `--project` or `--brain NAME`. The daemon also processes new and changed rules.
+
+Run `total-recall rules prune --review-near-duplicates` to queue a meaning-aware
+review of rule pairs. Read decisions in `rules prune --json`. Each proposal names
+the source revisions and includes suggested wording for review. Lesson review
+can add citations or proposed wording to an existing rule while preserving the
+active directive.
+
+Run `total-recall lessons replay --global` to count recoverable cancelled review
+ranges. Add `--apply` and optionally `--limit N` to reopen verified ranges. The
+queue keeps cancellation provenance. Use `lessons hold-fixes <absolute path>`
+and `lessons resume-fixes <absolute path>` to control automatic fix dispatch for
+a workspace and its descendants.

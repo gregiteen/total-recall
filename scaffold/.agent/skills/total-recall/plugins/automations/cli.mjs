@@ -169,9 +169,10 @@ export async function run(argv = [], dependencies = {}) {
     const result = await (dependencies.cancel || cancelAutomation)(root, parsed.id);
     write(`${JSON.stringify(result)}\n`); return result;
   }
+  const recordSource = parsed.command === 'show' ? parsed.id.split(':', 1)[0] : undefined;
   let inventory = await (dependencies.inventory || meshAutomationInventory)(root, {
     localOnly: parsed.localOnly,
-    source: parsed.filters.source,
+    source: parsed.filters.source ?? (SOURCES.includes(recordSource) ? recordSource : undefined),
     ...(parsed.receipt ? { receiptId: parsed.id } : {}),
   });
   inventory = filterInventory(inventory, parsed.filters);

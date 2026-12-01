@@ -108,6 +108,8 @@ export function outputTail(output, maxChars = 400) {
   return tail.length > maxChars ? tail.slice(-maxChars) : tail;
 }
 
+export const TASK_TIMEOUT_EXIT_CODE = 124;
+
 function responseBody(result) {
   if (result.timedOut || result.truncated) return null;
   try { return JSON.parse(result.stdout || result.output); } catch { return null; }
@@ -193,10 +195,13 @@ export async function runDuePluginTasks(options) {
 
       const { subcommand, args } = splitTaskCommand(task.command);
       const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
-      const declaredStatus = responseBody(result)?.status;
-      const review = result.exitCode === 2 && declaredStatus === 'review';
+      const response = responseBody(result);
+      const declaredStatus = response?.status;
+      const review = !result.timedOut && declaredStatus === 'review' && (result.ok || result.exitCode === 2);
+      const reviewSummary = review && typeof response.reviewSummary === 'string' ? response.reviewSummary.slice(0, 300) : null;
       const inProgress = result.ok && ['in-progress', 'idle'].includes(declaredStatus);
-      const ok = result.ok || review;
+      const ok = !result.timedOut && (result.ok || review);
+      const exitCode = result.timedOut ? TASK_TIMEOUT_EXIT_CODE : result.exitCode;
       const previousIncident = incidents[task.command];
       const incident = inProgress ? previousIncident : ok ? null : {
         firstSlot: previousIncident?.firstSlot || slot,
@@ -207,8 +212,12 @@ export async function runDuePluginTasks(options) {
       else delete incidents[task.command];
       runs[task.command] = slot;
       changed = true;
-      const entry = { plugin: plugin.id, command: task.command, slot, ok, exitCode: result.exitCode, timedOut: !!result.timedOut, tail: ok ? '' : outputTail(result.output) };
+      const output = task.binding_id && typeof response?.error === 'string'
+        ? [response.error, response.stderr_tail].filter(Boolean).join('\n')
+        : result.output;
+      const entry = { plugin: plugin.id, command: task.command, slot, ok, exitCode, timedOut: !!result.timedOut, tail: ok ? '' : outputTail(output) };
       if (review) entry.needsReview = true;
+      if (reviewSummary) entry.reviewSummary = reviewSummary;
       if (inProgress) entry.outcome = declaredStatus;
       if (attempts > 1) entry.attempts = attempts;
       results.push(entry);
@@ -223,11 +232,13 @@ export async function runDuePluginTasks(options) {
             intent: task.intent,
             slot,
             ok,
-            exit_code: result.exitCode,
+            exit_code: exitCode,
+            ...(result.timedOut ? { child_exit_code: result.exitCode ?? null } : {}),
             timed_out: !!result.timedOut,
             duration_ms: result.durationMs,
-            output_tail: String(result.output || '').slice(-TAIL_BYTES),
+            output_tail: String(output || '').slice(-TAIL_BYTES),
             outcome: inProgress ? declaredStatus : review ? 'review' : ok ? 'success' : 'failed',
+            ...(reviewSummary && { review_summary: reviewSummary }),
             attempts,
             ...(first ? { first_attempt: { exit_code: first.exitCode, output_tail: String(first.output || '').slice(-TAIL_BYTES) } } : {}),
             ...(previousIncident && !incident ? { recovered_from: previousIncident.firstSlot } : {}),

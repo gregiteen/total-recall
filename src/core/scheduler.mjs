@@ -35,6 +35,7 @@ export const LAYER_WEIGHTS = Object.freeze({
   'proactive-research': 0.4,
   'self-evaluation': 0.3,
 });
+const RULE_REVIEW_EXECUTORS = new Set(['rule-concise', 'rule-merge-review']);
 
 // ─── Priority Queue ─────────────────────────────────────────────────────────────
 
@@ -551,12 +552,12 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
       if (opts.preferConcise) {
         // A brain that just had a slice goes behind the others waiting for their turn.
         const oldest = queue._items
-          .filter(({ task }) => task.executor === 'rule-concise')
+          .filter(({ task }) => RULE_REVIEW_EXECUTORS.has(task.executor))
           .sort((a, b) => String(a.task.updated_at || '').localeCompare(String(b.task.updated_at || '')))[0];
         if (oldest) return { task: queue._items.splice(queue._items.indexOf(oldest), 1)[0].task, source: 'explicit' };
       }
       if (opts.localOnly) {
-        const local = queue._items.findIndex(({ task }) => ['lesson-review', 'lesson-fix', 'skill-manager', 'rule-concise'].includes(task.executor) || ['lesson-review', 'lesson-fix', 'self-evaluation', 'skill-engineering'].includes(task.category));
+        const local = queue._items.findIndex(({ task }) => RULE_REVIEW_EXECUTORS.has(task.executor) || ['lesson-review', 'lesson-fix', 'skill-manager'].includes(task.executor) || ['lesson-review', 'lesson-fix', 'self-evaluation', 'skill-engineering'].includes(task.category));
         return local < 0 ? { task: null, source: 'empty' } : { task: queue._items.splice(local, 1)[0].task, source: 'explicit' };
       }
       const explicit = queue.dequeue();

@@ -120,11 +120,19 @@ export async function run(argv = [], { backgroundJobId } = {}) {
 async function detachRun(argv) {
   const directory = path.join(configDir(), 'jobs');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const id = newJobId();
-  const log = path.join(directory, `${id}.log`);
-  const output = fs.openSync(log, 'a', 0o600);
-  const entry = new URL('./cli.mjs', import.meta.url).href;
   const input = argv[3] === 'dispatch' ? fs.readFileSync(0, 'utf8') : null;
+  if (input !== null && Buffer.byteLength(input) > 65536) throw new Error('Task request too large');
+  const key = input === null ? undefined : JSON.parse(input)?.backgroundKey;
+  if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key))) throw new Error('Invalid dispatch backgroundKey');
+  const id = key ? `request-${key}` : newJobId();
+  const log = path.join(directory, `${id}.log`);
+  let output;
+  try { output = fs.openSync(log, key ? 'ax' : 'a', 0o600); }
+  catch (error) {
+    if (key && error.code === 'EEXIST') return { ok: true, background: true, job: id, log, reused: true };
+    throw error;
+  }
+  const entry = new URL('./cli.mjs', import.meta.url).href;
   const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify([...withoutFlag(argv, '--background'),...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])])}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
   if (input !== null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   try {

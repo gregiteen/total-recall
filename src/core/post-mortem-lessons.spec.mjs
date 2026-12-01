@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import matter from './frontmatter.mjs';
 vi.mock('./runtime.mjs', () => ({ callLocalRuntime: vi.fn(), callIncludedPlanRuntime: vi.fn() }));
-vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []) }));
+vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []), invalidate: vi.fn() }));
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 import { callLocalRuntime, callIncludedPlanRuntime } from './runtime.mjs';
 import { runPostMortem, readSessionTranscript, formatLessonTranscript, REVIEW_TRANSCRIPT_BUDGET } from './post-mortem.mjs';
@@ -169,30 +169,29 @@ it('tells the reviewer what makes a directive standing and that unsure means tas
   expect(system).toContain('When unsure, use "task"');
   expect(system).toContain('loaded for every later task in every repository');
 });
-it('a real duplicate alongside a new rule completes the review without an error', async () => {
+it('records an existing rule alongside a new rule without editing the original directive', async () => {
   callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
     { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing' },
     { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing' },
   ] }));
-  const { rememberLessonRule, DUPLICATE_RULE_EXIT_CODE } = await import('./lesson-memory.mjs');
+  const { rememberLessonRule } = await import('./lesson-memory.mjs');
+  const { writeNodeValidatedAsync } = await import('./validated-write.mjs');
+  const { loadNodes } = await import('./vault.mjs');
   // A review brain lives at <agent>/skills/total-recall.
   const brain = path.join(dir, 'agent', 'skills', 'total-recall');
   const vaultDir = path.join(brain, 'memory-vault');
-  const existing = '---\ntype: memory\nslug: lesson-rule-tabs\ncategory: invariants\ntitle: Tabs\nstatus: active\npriority: absolute\nmodality: must\n---\n\nUse tabs.\n';
-  fs.mkdirSync(path.join(vaultDir, 'invariants'), { recursive: true });
-  fs.writeFileSync(path.join(vaultDir, 'invariants', 'lesson-rule-tabs.md'), existing);
+  const existing = 'Use tabs.';
+  expect((await writeNodeValidatedAsync({ slug: 'lesson-rule-tabs', category: 'invariants', title: 'Tabs', status: 'active', body: existing }, vaultDir)).success).toBe(true);
   const saved = [];
-  const rememberRule = (content, options) => rememberLessonRule(content, { ...options, execute: (binary, args, opts, done) => {
+  const reason = vi.fn(async prompt => JSON.stringify(JSON.parse(prompt).lesson.content === existing
+    ? { id: 'local:lesson-rule-tabs', relationship: 'equivalent' } : { id: null }));
+  const rememberRule = (content, options) => rememberLessonRule(content, { ...options, reason, sharedBrain: brain, execute: (binary, args, opts, done) => {
     saved.push(content);
-    const duplicate = content === 'Use tabs.';
-    const error = duplicate ? Object.assign(new Error('exited 3'), { code: DUPLICATE_RULE_EXIT_CODE }) : null;
-    done(error, '', duplicate ? 'Rule already exists' : '');
+    done(null, '', '');
   } });
   const result = await runPostMortem(file, { ...opts, vaultDir, rememberRule, fromTurn: 1, toTurn: Infinity });
   expect(result.error).toBeUndefined();
   expect(result.duplicates).toBe(1);
-  expect(saved).toEqual(['Use tabs.', 'Use four spaces.']);
-  // Nothing was written for the duplicate; the vault still holds only the seeded rule.
-  expect(fs.readdirSync(path.join(vaultDir, 'invariants'))).toEqual(['lesson-rule-tabs.md']);
-  expect(fs.readFileSync(path.join(vaultDir, 'invariants', 'lesson-rule-tabs.md'), 'utf8')).toBe(existing);
+  expect(saved).toEqual(['Use four spaces.']);
+  expect(loadNodes(vaultDir)).toMatchObject([{ body: existing, x_citations: expect.arrayContaining([expect.objectContaining({ source: 'lesson-review' })]) }]);
 });

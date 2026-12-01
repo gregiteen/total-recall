@@ -48,10 +48,7 @@ export async function meshAutomationInventory(packageRoot, options = {}) {
   const records = await Promise.all(nodes.map(async node => {
     const node_id = node.ip || node.hostname;
     const base = { node_id, hostname: node.hostname, ip: node.ip, self: Boolean(node.self || node_id === selfId), online: Boolean(node.self || node.online), checked_at, automations: [], coverage: [] };
-    if (base.self) {
-      const local = options.local || await collectLocalAutomations(packageRoot, { ...options, node_id: selfId });
-      return nodeResult(base, verifyLocalResult(local), sources);
-    }
+    if (base.self) return base;
     const unavailable = (status, error) => ({ ...base, status, ...(error ? { error } : {}),
       coverage: sources.map(source => ({ source, status: status === 'unreachable' ? 'error' : status, checked_at })) });
     if (!node.online) return unavailable('offline');
@@ -84,6 +81,13 @@ export async function meshAutomationInventory(packageRoot, options = {}) {
         error: source === 'plugin-tasks' ? 'Peer metadata reports declarations only; placement and outcome evidence may be missing' : 'Full peer inventory is unavailable' })) }, sources);
     } catch (error) { return unavailable('unreachable', error.name === 'SyntaxError' ? 'Invalid peer JSON' : error.message); }
   }));
+  // A local VFS scan does synchronous I/O. Let peer SSH streams and their
+  // deadlines settle before the local scan can hold up the event loop.
+  for (const [index, node] of records.entries()) {
+    if (!node.self) continue;
+    const local = options.local || await collectLocalAutomations(packageRoot, { ...options, node_id: selfId });
+    records[index] = nodeResult(node, verifyLocalResult(local), sources);
+  }
   return { schema_version: 1, checked_at, complete: records.every(node => node.status === 'ok'), nodes: records };
 }
 

@@ -17,7 +17,8 @@ import {
 } from '../core/package-auto-update.mjs';
 import { brainDir } from '../core/config.mjs';
 import { installAutoPull } from '../core/autopull-install.mjs';
-import { updateAllBrains, ensureBrainDefaults } from '../core/brain-updates.mjs';
+import { updateAllBrains, ensureBrainDefaults, publishedBrainPackageVersions } from '../core/brain-updates.mjs';
+import { updateGlobalBrainPackages } from '../core/global-brain-updates.mjs';
 import { installHarnessHooks } from '../core/harness-hooks.mjs';
 import { automaticUpdateStatus, runAutomaticBrainUpdates } from '../core/automatic-brain-updates.mjs';
 import { runningServerStatus } from '../core/running-server.mjs';
@@ -57,6 +58,7 @@ export function parseArgs(args) {
     else if (a === '--status') opts.status = true;
     else if (a === '--local-only') opts.localOnly = true;
     else if (a === '--defaults') opts.defaults = true;
+    else if (a === '--global-packages') opts.globalPackages = true;
   }
   return opts;
 }
@@ -72,6 +74,8 @@ function printHelp() {
     total-recall update --apply         npm install latest where behind
     total-recall update --apply --force Ignore throttle / disabled flag
     total-recall update --repo <path>   Include extra root (repeatable)
+    total-recall update --global-packages --apply
+        Stage, verify and atomically exchange this node's installed CLI packages.
     total-recall update --all-brains    Plan SSSS + Total Recall updates, including plugins/nested packages
     total-recall update --all-brains --apply [--install-missing] [--json]
         Pin the same published versions, use npm/pnpm, replace shared dependency
@@ -128,6 +132,15 @@ export default async function update(args = []) {
     status.server=await runningServerStatus({brainDir,latest:status.last?.versions?.['total-recall-brain']});
     console.log(JSON.stringify(status,null,2));
     return status;
+  }
+  if (opts.globalPackages) {
+    if (!opts.apply || opts.dryRun || opts.defaults || opts.automatic || opts.allBrains || opts.repos.length) {
+      throw new Error('--global-packages requires --apply and can only update the local global install');
+    }
+    const report = updateGlobalBrainPackages({ versions: publishedBrainPackageVersions() });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.failed) process.exitCode = 1;
+    return report;
   }
   if (opts.defaults) {
     const report = ensureBrainDefaults({ brainDir, roots: opts.repos });

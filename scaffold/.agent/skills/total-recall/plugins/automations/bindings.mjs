@@ -5,9 +5,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { parseCron } from './cron.mjs';
+import { redactCredentialDiagnostics } from './diagnostics.mjs';
 
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const ID = /^binding-[a-f0-9]{20}$/;
+const COMMAND_TIMEOUT_MS = 110_000;
+const STDERR_TAIL_LENGTH = 1000;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const bindingId = (cwd, name) => 'binding-' + digest(JSON.stringify([cwd, name])).slice(0, 20);
 const fileFor = (directory, id) => path.join(directory, id + '.json');
@@ -135,12 +138,23 @@ export async function manageBinding(root, request, {
     throw new Error('The approved command changed. Schedule it again to approve this version.');
   }
   const result = spawn(process.execPath, [path.join(root, 'bin', 'total-recall.mjs'), binding.name, ...(binding.args ?? [])], {
-    cwd: binding.cwd, shell: false, encoding: 'utf8', timeout: 110_000,
+    cwd: binding.cwd, shell: false, encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS,
     maxBuffer: 512 * 1024, windowsHide: true,
   });
   if (result.error || result.status !== 0) {
-    return { ok: false, id: binding.id, name: binding.name, exit_code: result.status || 1,
-      error: result.error?.code || 'Composed command exited unsuccessfully' };
+    let error = `Composed command exited with code ${result.status}`;
+    if (result.error?.code === 'ETIMEDOUT') {
+      error = `Composed command timed out after ${COMMAND_TIMEOUT_MS} ms`;
+    } else if (result.error) {
+      error = `Composed command runner failed (${result.error.code ?? result.error.name})`;
+    } else if (result.signal) {
+      error = `Composed command terminated by ${result.signal}`;
+    }
+    const stderrTail = redactCredentialDiagnostics(String(result.stderr ?? '').trim()).slice(-STDERR_TAIL_LENGTH).trim();
+    return {
+      ok: false, id: binding.id, name: binding.name, exit_code: result.status || 1,
+      error, stderr_tail: stderrTail || null,
+    };
   }
   return { ok: true, id: binding.id, name: binding.name, exit_code: 0 };
 }

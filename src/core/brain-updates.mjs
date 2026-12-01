@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { listUpdateRoots, resolveRegistryFiles, readRegistryEntries, rootsFromEnv } from './package-auto-update.mjs';
+import { listUpdateRoots, resolveRegistryFiles, readRegistryEntries, rootsFromEnv, updateRootExcluded } from './package-auto-update.mjs';
 import { discoverPlugins, PACKAGE_ROOT } from './plugin-loader.mjs';
 import { comparePackageVersions } from './package-version.mjs';
 import { inspectRequiredPlugins } from './required-plugins.mjs';
@@ -96,7 +96,7 @@ export function discoverBrainConsumers(roots, { onError, installedPlugins = new 
   const rootReals = new Set(roots.flatMap(root => { try { return [fs.realpathSync(root)]; } catch { return []; } }));
   function walk(dir, inherited = false) {
     const real = fs.realpathSync(dir);
-    if (seen.has(real)) return;
+    if (seen.has(real) || updateRootExcluded(real)) return;
     seen.add(real);
     const segments = real.split(path.sep);
     if (segments.some((segment, index) => segment === 'scaffolds'
@@ -250,6 +250,17 @@ export function ensureBrainDefaults(opts = {}, { ensure = ensureRequiredPlugins 
   return { failed: results.filter(row => row.status === 'failed').length, results };
 }
 
+export function publishedBrainPackageVersions(exec = spawnSync) {
+  const versions = {};
+  for (const name of BRAIN_PACKAGES) {
+    const result = exec('npm', ['view', name, 'version'], { encoding: 'utf8', timeout: 15000 });
+    const value = result.stdout?.trim();
+    if (result.status !== 0 || comparePackageVersions(value, value) !== 0) throw new Error(`npm-view-failed:${name}`);
+    versions[name] = value;
+  }
+  return versions;
+}
+
 export async function updateAllBrains(opts = {}) {
   const dryRun = opts.dryRun !== false;
   const installMissing = opts.installMissing === true;
@@ -279,20 +290,14 @@ export async function updateAllBrains(opts = {}) {
   const requested = [...(opts.roots || []), ...rootsFromEnv(),
     ...resolveRegistryFiles(opts).flatMap(file => readRegistryEntries(file).map(row => row.path)).filter(Boolean)];
   for (const root of new Set(requested.map(root => path.resolve(root)))) {
-    if (!fs.existsSync(root)) errors.push({ root, status: 'failed', error: 'Registered/requested root is missing' });
+    if (!updateRootExcluded(root) && !fs.existsSync(root)) errors.push({ root, status: 'failed', error: 'Registered/requested root is missing' });
   }
   const registered = new Set(roots.map(root => fs.existsSync(root) ? fs.realpathSync(root) : root));
-  const installedPlugins = new Set(linkedPluginOwners(roots, opts).filter(owner => !registered.has(owner)));
+  const installedPlugins = new Set(linkedPluginOwners(roots, opts).filter(owner => !registered.has(owner) && !updateRootExcluded(owner)));
   roots.push(...installedPlugins);
-  const versions = {};
-  for (const name of BRAIN_PACKAGES) {
-    const result = exec('npm', ['view', name, 'version'], { encoding: 'utf8', timeout: 15000 });
-    const value = result.stdout?.trim();
-    if (result.status !== 0 || comparePackageVersions(value, value) !== 0) {
-      return { failed: 1, skipped: true, reason: `npm-view-failed:${name}`, results: [] };
-    }
-    versions[name] = value;
-  }
+  let versions;
+  try { versions = publishedBrainPackageVersions(exec); }
+  catch (error) { return { failed: 1, skipped: true, reason: error.message, results: [] }; }
   let consumers;
   try { consumers = discoverBrainConsumers(roots, { installedPlugins, onError: (root, error) => errors.push({ root, status: 'failed', error: error.message }) }); }
   catch (error) { return { failed: 1, skipped: true, reason: error.message, results: [] }; }

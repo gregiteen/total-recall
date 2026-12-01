@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { updateGlobalBrainPackages, findLinkedSourceCheckout } from './global-brain-updates.mjs';
 
 function fakeGlobalRoot() {
@@ -69,6 +70,50 @@ describe('updateGlobalBrainPackages', () => {
       const calls = [];
       updateGlobalBrainPackages({ versions: { 'total-recall-brain': '3.41.2' }, exec: execFor(root, calls), sourceUpdate: () => { throw new Error('unexpected'); } });
       expect(calls.some((c) => c.startsWith('npm install --global') && c.includes('total-recall-brain@3.41.2'))).toBe(true);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it('stages both packages while the old entrypoint runs, then exchanges a real nonempty directory', () => {
+    const { base, root } = fakeGlobalRoot();
+    const live = path.join(root, 'total-recall-brain');
+    const bin = path.join(base, 'bin', 'total-recall');
+    const version = file => spawnSync(process.execPath, [file, '--version'], { encoding: 'utf8' }).stdout.trim();
+    const write = (directory, name, release, cliName) => {
+      fs.mkdirSync(path.join(directory, 'src/core'), { recursive: true });
+      fs.writeFileSync(path.join(directory, 'src/core/daemon-loop.mjs'), '');
+      fs.mkdirSync(path.join(directory, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(directory, 'bin/cli.mjs'), `console.log(${JSON.stringify(release)});`, { mode: 0o755 });
+      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name, version: release, bin: { [cliName]: 'bin/cli.mjs' } }));
+    };
+    try {
+      write(live, 'total-recall-brain', '3.52.16', 'total-recall');
+      fs.mkdirSync(path.dirname(bin));
+      fs.symlinkSync(path.relative(path.dirname(bin), path.join(live, 'bin/cli.mjs')), bin);
+      const versions = { 'total-recall-brain': '3.52.17', '@gregiteen/ssss-cli': '0.14.8' };
+      const exec = (cmd, args, opts) => {
+        if (cmd !== 'npm') return spawnSync(cmd, args, opts);
+        if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+        expect(version(bin)).toBe('3.52.16');
+        expect(args).toContain('--prefix');
+        const stage = args[args.indexOf('--prefix') + 1];
+        expect(path.dirname(stage)).toBe(root);
+        write(path.join(stage, 'lib/node_modules/total-recall-brain'), 'total-recall-brain', versions['total-recall-brain'], 'total-recall');
+        write(path.join(stage, 'lib/node_modules/@gregiteen/ssss-cli'), '@gregiteen/ssss-cli', versions['@gregiteen/ssss-cli'], 'ssss');
+        expect(version(bin)).toBe('3.52.16');
+        return { status: 0 };
+      };
+      const exchanged = updateGlobalBrainPackages({ versions, exec });
+      expect(exchanged.failed, JSON.stringify(exchanged)).toBe(0);
+      expect(exchanged.results.map(row => row.status)).toEqual(['updated', 'updated']);
+      expect(version(bin)).toBe('3.52.17');
+      expect(version(path.join(base, 'bin/ssss'))).toBe('0.14.8');
+
+      const failed = updateGlobalBrainPackages({ versions: { ...versions, 'total-recall-brain': '3.52.18' }, exec: (_cmd, args) =>
+        args[0] === 'root' ? { status: 0, stdout: `${root}\n` } : { status: 1, stderr: 'registry disconnected' } });
+      expect(failed.results[0]).toMatchObject({ status: 'failed', error: 'registry disconnected', installed: '3.52.17' });
+      expect(version(bin)).toBe('3.52.17');
+      expect(fs.existsSync(path.join(live, 'src/core/daemon-loop.mjs'))).toBe(true);
+      expect(fs.readdirSync(root).filter(name => name.startsWith('.total-recall-stage-'))).toEqual([]);
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 });

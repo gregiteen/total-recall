@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {BRAIN_PACKAGES} from './brain-updates.mjs';
+import {acquireBrainUpdateLock,BRAIN_PACKAGES} from './brain-updates.mjs';
 import {comparePackageVersions} from './package-version.mjs';
 import {updateSourceBrainPackage} from './source-brain-updates.mjs';
 
@@ -24,7 +24,134 @@ export function findLinkedSourceCheckout(root,name){
   return null;
 }
 
-export function updateGlobalBrainPackages({versions,exec=spawnSync,sourceUpdate=updateSourceBrainPackage}={}) {
+// Node's rename cannot replace an existing nonempty directory. Use the filesystem's
+// exchange primitive so both the npm path and its existing bin links stay valid.
+const EXCHANGE_DIRECTORIES = `import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+src, dst = map(os.fsencode, sys.argv[1:])
+if sys.platform == 'darwin':
+    swap = libc.renamex_np
+    swap.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    status = swap(src, dst, 2)  # RENAME_SWAP
+elif sys.platform.startswith('linux'):
+    swap = libc.renameat2
+    swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    status = swap(-100, src, -100, dst, 2)  # AT_FDCWD, RENAME_EXCHANGE
+else:
+    raise RuntimeError('atomic directory exchange is unavailable on this platform')
+if status != 0:
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err))`;
+
+export function exchangeGlobalPackages(a, b) {
+  const result = spawnSync('python3', ['-I', '-c', EXCHANGE_DIRECTORIES, a, b], { encoding: 'utf8', timeout: 15_000 });
+  if (result.status !== 0) throw new Error(`Atomic global package exchange failed: ${result.error?.message || result.stderr?.trim() || result.signal || 'unknown failure'}`);
+}
+
+function manifest(directory) {
+  return JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+}
+
+function npmBins(pkg) {
+  return typeof pkg.bin === 'string' ? { [pkg.name.split('/').at(-1)]: pkg.bin } : pkg.bin || {};
+}
+
+function inspectStage(directory, row, exec) {
+  const pkg = manifest(directory);
+  if (pkg.name !== row.package || pkg.version !== row.latest) throw new Error(`Staged package identity is not ${row.package}@${row.latest}`);
+  const bins = npmBins(pkg);
+  const required = row.package === 'total-recall-brain' ? 'total-recall' : 'ssss';
+  if (!bins[required]) throw new Error(`Staged package has no ${required} entrypoint`);
+  if (row.package === 'total-recall-brain') fs.accessSync(path.join(directory, 'src', 'core', 'daemon-loop.mjs'), fs.constants.R_OK);
+  const paths = Object.entries(bins).map(([name, entrypoint]) => {
+    if (!/^[\w.-]+$/.test(name) || name === '.' || name === '..') throw new Error('Invalid global binary name');
+    const file = fs.realpathSync(path.resolve(directory, entrypoint));
+    if (!file.startsWith(fs.realpathSync(directory) + path.sep)) throw new Error(`Global binary ${name} escapes its staged package`);
+    fs.accessSync(file, fs.constants.X_OK);
+    return [name, path.relative(fs.realpathSync(directory), file)];
+  });
+  const version = exec(process.execPath, [path.join(directory, bins[required]), '--version'], { encoding: 'utf8', timeout: 20_000 });
+  if (version.status !== 0 || !String(version.stdout).trim().endsWith(row.latest)) throw new Error(`Staged ${required} did not report version ${row.latest}`);
+  return paths;
+}
+
+function publishStagedPackage({ row, root, directory, bins, exchange }) {
+  const live = path.join(root, row.package);
+  const binDir = path.resolve(root, '..', '..', 'bin');
+  const alreadyInstalled = fs.lstatSync(live, { throwIfNoEntry: false });
+  if (alreadyInstalled && !alreadyInstalled.isDirectory()) throw new Error('Global install is not a package directory');
+  const previous = alreadyInstalled && npmBins(manifest(live));
+  for (const [name, entry] of Object.entries(previous || {})) {
+    const currentLink = fs.lstatSync(path.join(binDir, name), { throwIfNoEntry: false });
+    if (currentLink && !bins.some(([nextName, nextEntry]) => nextName === name && path.resolve(directory, nextEntry) === path.resolve(directory, entry))) {
+      throw new Error(`Staged package moves or removes live entrypoint ${name}`);
+    }
+  }
+  const newLinks = [];
+  for (const [name, entry] of bins) {
+    const link = path.join(binDir, name);
+    const target = path.join(live, entry);
+    const status = fs.lstatSync(link, { throwIfNoEntry: false });
+    if (!status) newLinks.push([link, target]);
+    else if (!status.isSymbolicLink() || path.resolve(binDir, fs.readlinkSync(link)) !== target) throw new Error(`Global binary ${name} is owned by another install`);
+  }
+  fs.mkdirSync(path.dirname(live), { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  if (alreadyInstalled) exchange(directory, live);
+  else fs.renameSync(directory, live);
+  const created = [];
+  try {
+    for (const [link, target] of newLinks) {
+      fs.symlinkSync(path.relative(binDir, target), link);
+      created.push(link);
+    }
+    if (manifest(live).version !== row.latest) throw new Error('Live version verification failed');
+    for (const [name] of bins) fs.accessSync(path.join(binDir, name), fs.constants.X_OK);
+  } catch (error) {
+    try {
+      for (const file of created) fs.unlinkSync(file);
+      if (alreadyInstalled) exchange(directory, live);
+      else fs.renameSync(live, directory);
+    } catch (rollback) {
+      throw Object.assign(new Error(`${error.message}. Rollback failed: ${rollback.message}. Previous tree: ${directory}`), { keepStage: true });
+    }
+    throw error;
+  }
+}
+
+function stageGlobalPackages(rows, root, exec, exchange) {
+  fs.mkdirSync(root, { recursive: true });
+  const lock = path.join(root, '.total-recall-global-update.lock');
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
+  let stage;
+  let preserve = false;
+  try {
+    stage = fs.mkdtempSync(path.join(root, '.total-recall-stage-'));
+    const specs = rows.map(row => `${row.package}@${row.latest}`);
+    const result = exec('npm', ['install', '--global', '--prefix', stage, '--install-strategy=nested', '--no-audit', '--no-fund', ...specs],
+      { encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024 });
+    if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Global package staging failed');
+    const staged = rows.map(row => {
+      const directory = path.join(stage, 'lib', 'node_modules', row.package);
+      return { row, directory, bins: inspectStage(directory, row, exec) };
+    });
+    for (const item of staged) {
+      try {
+        publishStagedPackage({ ...item, root, exchange });
+        item.row.installed = item.row.latest;
+        item.row.status = 'updated';
+      } catch (error) {
+        preserve ||= Boolean(error.keepStage);
+        Object.assign(item.row, { status: 'failed', error: error.message });
+      }
+    }
+  } finally {
+    try { if (stage && !preserve) fs.rmSync(stage, { recursive: true, force: true }); }
+    finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+  }
+}
+
+export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages}={}) {
   const prefix=exec('npm',['root','--global'],{encoding:'utf8',timeout:15000});
   if(prefix.status!==0)return {failed:1,results:[{status:'failed',error:'Cannot resolve global npm root'}]};
   const root=prefix.stdout.trim();
@@ -45,14 +172,13 @@ export function updateGlobalBrainPackages({versions,exec=spawnSync,sourceUpdate=
       if(result.ok){row.installed=result.installed;row.commit=result.commit;}else if(result.serving)row.note=result.error;else row.error=`Source checkout update failed: ${result.error}`;
       continue;
     }
-    row.status='pending';install.push(`${name}@${versions[name]}`);
+    row.status='pending';install.push(row);
   }
   if(install.length){
-    const result=exec('npm',['install','--global','--no-audit','--no-fund',...install],{encoding:'utf8',timeout:600000,maxBuffer:8*1024*1024});
-    for(const row of results.filter(row=>row.status==='pending')){
-      try{row.installed=JSON.parse(fs.readFileSync(path.join(root,row.package,'package.json'),'utf8')).version;}catch{}
-      row.status=result.status===0 && row.installed===row.latest?'updated':'failed';
-      if(row.status==='failed')row.error=result.error?.message || result.stderr?.slice(-1000) || 'Global version verification failed';
+    try { stageGlobalPackages(install,root,exec,exchange); }
+    catch(error) {
+      for(const row of install.filter(row=>row.status==='pending'))Object.assign(row,{status:'failed',error:error.message});
+      if(!install.some(row=>row.status==='failed'))results.push({status:'failed',error:error.message});
     }
   }
   return {failed:results.filter(row=>row.status==='failed').length,results,root};

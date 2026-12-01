@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { rememberLessonRule, DUPLICATE_RULE_EXIT_CODE } from './lesson-memory.mjs';
+import { loadNodes } from './vault.mjs';
+import { writeNodeValidatedAsync } from './validated-write.mjs';
 let agent, brain;
 beforeEach(() => { agent = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-remember-')); brain = path.join(agent, 'skills/total-recall'); });
 afterEach(() => fs.rmSync(agent, { recursive: true, force: true }));
@@ -36,4 +38,27 @@ it('rejects every other remember failure, including a generic exit code 1', asyn
   await expect(rememberLessonRule('Use tabs.', { brainDir: brain, sourceRef: 's/turns/1-10', execute })).rejects.toThrow('Lesson remember failed');
   const killed = vi.fn((binary, args, opts, done) => done(Object.assign(new Error('killed'), { code: 'ETIMEDOUT' }), '', ''));
   await expect(rememberLessonRule('Use tabs.', { brainDir: brain, sourceRef: 's/turns/1-10', execute: killed })).rejects.toThrow('Lesson remember failed');
+});
+
+it('attaches a paraphrase and a proposed edit as evidence on the current rule', async () => {
+  const vault = path.join(brain, 'memory-vault');
+  const body = 'An operator must preserve a versioned copy before changing the production deployment.';
+  expect((await writeNodeValidatedAsync({ slug: 'release-retention', title: 'Protect old releases', category: 'invariants', status: 'active', body }, vault)).success).toBe(true);
+  const execute = vi.fn();
+  const reason = vi.fn(async () => JSON.stringify({ id: 'local:release-retention', relationship: 'equivalent' }));
+  const options = { brainDir: brain, sharedBrain: brain, execute, reason };
+  const phrasing = 'Keep a tagged rollback copy before altering a live deploy.';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(rememberLessonRule(phrasing, { ...options, sourceRef: 'fixture/turns/1-1' })).resolves.toMatchObject({ slug: 'release-retention', relationship: 'equivalent' });
+  }
+  reason.mockResolvedValue(JSON.stringify({ id: 'local:release-retention', relationship: 'proposed-edit' }));
+  await rememberLessonRule('Keep the rollback copy for three days after activation.', { ...options, sourceRef: 'fixture/turns/2-2' });
+  const nodes = loadNodes(vault);
+  expect(nodes).toHaveLength(1);
+  expect(nodes[0].body).toBe(body);
+  expect(nodes[0].x_citations.filter(citation => citation.source?.startsWith('lesson-review'))).toEqual([
+    { source: 'lesson-review', title: 'Supporting lesson', url: 'session://fixture/turns/1-1' },
+    { source: 'lesson-review:proposed-edit', title: 'Keep the rollback copy for three days after activation.', url: 'session://fixture/turns/2-2' },
+  ]);
+  expect(execute).not.toHaveBeenCalled();
 });

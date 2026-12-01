@@ -233,6 +233,24 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
 
   // Write extractions to appropriate locations
   const sessionSlug = sourceRef || path.basename(sessionPath, '.jsonl');
+  const reviewBrainDir = path.dirname(vaultDir);
+  const reviewed = fromTurn ? selectLessonTurns(readLessonEntries(sessionPath), { fromTurn, toTurn }) : readLessonEntries(sessionPath);
+  const userText = reviewed.filter(entry => entry.role === 'user').map(entry => entry.content);
+  const summary = { patterns, facts, skill_gaps: skillGaps, violations, rules: ruleCandidates };
+  if (ruleCandidates.some(rule => typeof rule.evidence !== 'string' || !rule.evidence.trim() || !userText.some(content => content.includes(rule.evidence)))) {
+    return { ...summary, duplicates: 0, error: 'Rule candidate has no exact user evidence in this turn range' };
+  }
+
+  let duplicates = 0;
+  for (const rule of ruleCandidates) {
+    try {
+      const saved = await rememberRule(rule.description, { brainDir: reviewBrainDir, title: rule.title, sourceRef: sessionSlug, hold });
+      if (saved?.duplicate) duplicates++;
+    } catch (error) {
+      if (error.code !== 'REASONING_DEFERRED') throw error;
+      return { ...summary, duplicates, error: error.message, deferred: true, retryAfterMs: error.retryAfterMs };
+    }
+  }
 
   if (!fs.existsSync(inboxDir)) {
     fs.mkdirSync(inboxDir, { recursive: true });
@@ -265,7 +283,6 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
   }
 
   // Write skill gaps as tasks
-  const reviewBrainDir = path.dirname(vaultDir);
   const queueDir = path.join(reviewBrainDir, 'scheduler', 'queue');
   if (!fs.existsSync(queueDir)) {
     fs.mkdirSync(queueDir, { recursive: true });
@@ -281,7 +298,6 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
 
   // Problems the session left unresolved become fixes, dispatched through Metaharness (LESSON-FIX-01).
   const unresolved = Array.isArray(result.unresolved) ? result.unresolved : [];
-  const reviewed = fromTurn ? selectLessonTurns(readLessonEntries(sessionPath), { fromTurn, toTurn }) : readLessonEntries(sessionPath);
   const fixes = queueLessonFixes(queueDir, unresolved, { entries: reviewed, sourceSession: sessionSlug });
 
   // Violations are review evidence. They never silently rewrite or escalate a rule.
@@ -289,17 +305,6 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
     writeDraftNode(inboxDir, { title: `Rule review: ${violation.rule || 'unknown'}`,
       body: `${violation.violation || ''}\n\n${violation.suggestion || ''}`, category: 'patterns', layer: 'conscious',
       tags: ['lesson-review', 'rule-violation'], sourceSession: sessionSlug, hold });
-  }
-  const userText = reviewed.filter(entry => entry.role === 'user').map(entry => entry.content);
-  // A duplicate is already saved, not a failure: keep the review going with the other rules.
-  let duplicates = 0;
-  for (const rule of ruleCandidates) {
-    if (typeof rule.evidence !== 'string' || !rule.evidence.trim() || !userText.some(content => content.includes(rule.evidence))) {
-      return { patterns, facts, skill_gaps: skillGaps, violations, rules: ruleCandidates, duplicates,
-        error: 'Rule candidate has no exact user evidence in this turn range' };
-    }
-    const saved = await rememberRule(rule.description, { brainDir: reviewBrainDir, title: rule.title, sourceRef: sessionSlug, hold });
-    if (saved?.duplicate) duplicates++;
   }
 
   const registrations = !hold && Array.isArray(result.command_gaps)

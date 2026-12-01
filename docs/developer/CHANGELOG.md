@@ -1,3 +1,11 @@
+## 3.52.17 — 2026-12-01
+
+- Give included-plan rule reviews a regular daemon turn and persist quota deferrals.
+- Record cancellation reasons, recover eligible lesson windows, and dispatch local fixes through durable Metaharness jobs. Preserve supporting lessons and proposed edits on matching rules.
+- Queue rule merge proposals for operator review. Keep original directives and applicability unchanged during review.
+- Continue bounded Dream cycles, run Skill Gap research on included usage, and expose optimizer review requests in Automations.
+- Stage and verify updates to the global CLIs before exchanging the installed packages atomically on macOS or Linux.
+
 ## 3.52.16 — 2026-12-01
 
 - Bundles Metaharness 0.5.28 so included-plan rule rewriting and verification have room for their complete startup capsules within bounded one-turn jobs.

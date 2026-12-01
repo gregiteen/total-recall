@@ -174,6 +174,8 @@ The four permissions are strict boolean **command-effect admission controls**. T
 
 The foreground `dispatch --stdin` request accepts `timeoutMs` from 1 to 540000, defaulting to 300000. Use the managed process or background execution commands for longer jobs. A Claude write request can include explicit `allowedTools` rules such as `["Bash(git status *)"]`. Native permission denials surface as failed dispatch receipts. Agent turn completion and command verification are separate fields.
 
+Set `includedPlanOnly: true` in a JSON dispatch request to require a verified local subscription. Metaharness refuses metered bindings and preserves this requirement if included usage delays the dispatch.
+
 A native login probe reads account metadata. A headless request can still fail if the provider rejects that login. Signed-out and expired Claude subscription sessions produce a failed receipt with `failureKind: "auth"`. Renew the subscription sign-in on the dispatch node and retry a scoped dispatch to verify execution. See [Claude Code authentication](https://code.claude.com/docs/en/iam#renew-an-expiring-login).
 
 ### Included usage
