@@ -40,12 +40,12 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(queueLessonFixes(tmp(), many, { entries, sourceSession: 's' })).toHaveLength(MAX_LESSON_FIXES);
   });
 
-  it('briefs the fix to read project docs and to commit, push and publish', () => {
+  it('briefs the fix to read project docs and report verification from its isolated checkout', () => {
     const prompt = lessonFixPrompt({ problem: 'P', evidence: 'E', fix: 'F' });
     expect(prompt).toMatch(/docs\/projects\/in-progress/);
     expect(prompt).toMatch(/action log/);
-    expect(prompt).toMatch(/commit, push and publish/);
-    expect(prompt).toMatch(/Never leave the work on an unmerged branch/);
+    expect(prompt).toMatch(/isolated checkout/);
+    expect(prompt).toMatch(/Return the test result/);
   });
 
   it('routes registration to Composable CLI using transcript excerpts as evidence', () => {
@@ -56,18 +56,28 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(prompt).not.toContain('commit, push and publish');
   });
 
-  it('dispatches through meta-harness route --execute in the session folder', async () => {
+  it('launches a keyed included-plan job and checks its terminal receipt without dispatching again', async () => {
     const cwd = tmp();
     const calls = [];
-    const spawn = (cmd, args, options) => { calls.push({ args, cwd: options.cwd }); return { status: 0, stdout: '{"ok":true,"job":"mwx-1"}\n', stderr: '' }; };
-    const result = await runLessonFix({ payload: { problem: 'P', evidence: 'E', cwd } }, {}, { spawn });
-    expect(result).toMatchObject({ success: true, job: 'mwx-1' });
-    expect(calls[0].args.slice(1, 3)).toEqual(['meta-harness', 'route']);
-    expect(calls[0].args).toEqual(expect.arrayContaining(['--execute', '--json', '--cwd', cwd]));
-    expect(calls[0].cwd).toBe(cwd);
-    const refused = await runLessonFix({ payload: { problem: 'P', evidence: 'E', cwd } }, {}, { spawn: () => ({ status: 1, stdout: '', stderr: 'circuit breaker open' }) });
-    expect(refused).toMatchObject({ success: false });
-    expect(refused.error).toMatch(/circuit breaker open/);
-    expect((await runLessonFix({ payload: { problem: 'P', evidence: 'E', cwd: path.join(cwd, 'gone') } }, {}, { spawn })).success).toBe(false);
+    const task = { slug: 'lesson-fix-test', payload: { problem: 'P', evidence: 'E', cwd } };
+    const ctx = { brainDir: cwd, runtimeConfig: { agents: [{ name: 'codex' }] } };
+    let observed = { state: 'missing' };
+    const loadOwner = async () => ({ inspectBackgroundDispatch: () => observed });
+    const spawn = (_cmd, args, options) => {
+      const input = JSON.parse(options.input);
+      calls.push({ args, input, cwd: options.cwd });
+      return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
+    };
+    const launch = await runLessonFix(task, ctx, { spawn, loadOwner });
+    expect(launch).toMatchObject({ success: false, job: expect.stringMatching(/^request-/), retryAt: expect.any(String) });
+    expect(calls[0]).toMatchObject({ cwd, input: { cwd, includedPlanOnly: true, queueIfExhausted: false } });
+    expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
+    observed = { state: 'running' };
+    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ job: launch.job });
+    observed = { state: 'finished', result: { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' } };
+    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ error: 'Quota held', executionAttempt: 1 });
+    observed = { state: 'finished', result: { ok: true } };
+    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ success: true, job: launch.job });
+    expect(calls).toHaveLength(1);
   });
 });

@@ -301,11 +301,11 @@ export function getTask(queueDir, slug) {
 }
 
 /** Compare the observed envelope and commit through the same VFS path for every status change. */
-export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason } = {}) {
-  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason });
+export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt } = {}) {
+  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt });
 }
 
-async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource } = {}) {
+async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt } = {}) {
   if (!fs.existsSync(queueDir)) return { success: false, error: `Task not found: ${task.slug}` };
   const filepath = task._filepath || path.join(queueDir, `${task.slug}.md`);
   const relative = path.relative(path.resolve(queueDir), path.resolve(filepath));
@@ -328,8 +328,13 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
   }
   data.status = status;
   data.updated_at = new Date().toISOString();
-  if (status === 'pending' && retryAt) data.retry_at = retryAt;
+  if (['pending', 'in-progress'].includes(status) && retryAt) data.retry_at = retryAt;
   else delete data.retry_at;
+  if (executionJob) data.execution_job = executionJob;
+  if (executionAttempt !== undefined) {
+    data.execution_attempt = executionAttempt;
+    delete data.execution_job;
+  }
   if (status === 'cancelled') {
     data.cancelled_at = data.updated_at;
     data.cancellation_reason = cancellationReason?.trim() || 'Task cancellation requested';
@@ -370,10 +375,13 @@ export async function retryTask(queueDir, slug) {
 export async function cancelTask(queueDir, slug, { expectedStatus, reason } = {}) {
   const task = getTask(queueDir, slug);
   if (!task) return { success: false, error: `Task not found: ${slug}` };
+  if (task.status === 'in-progress' && task.executor === 'lesson-fix') {
+    return { success: false, error: task.execution_job ? `Cancel the active job through Metaharness: ${task.execution_job}` : 'Lesson fix is being dispatched' };
+  }
   if (expectedStatus === 'pending' && !supportsPendingTaskCancellation(queueDir)) {
     return { success: false, error: 'The running daemon does not support pending-only cancellation' };
   }
-  return transitionTaskStatus(queueDir, task, 'cancelled', { expectedStatus, cancellationReason: reason });
+  return transitionTaskStatus(queueDir, task, 'cancelled', { expectedStatus: expectedStatus ?? task.status, cancellationReason: reason });
 }
 
 /** The lesson owner verifies the evidence before reopening a cancelled review. */

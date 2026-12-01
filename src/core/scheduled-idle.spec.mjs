@@ -6,6 +6,7 @@ vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => [1, 2, 3].map(n => (
 vi.mock('./inference-engine.mjs', () => ({ runInferenceTask: vi.fn(async () => ({ conclusions: ['fixture conclusion'] })) }));
 import { enqueueScheduledIdleTasks, createScheduler } from './scheduler.mjs';
 import { listTasks, addTask, transitionTaskStatus } from './task-envelope.mjs';
+import { setLessonFixHolds } from './internal-sessions.mjs';
 import { dispatchTask } from './task-executors.mjs';
 import { runDuePluginTasks } from '../../scaffold/.agent/skills/total-recall/plugins/automations/scheduler.mjs';
 let brain, queueDir, vaultDir;
@@ -51,6 +52,23 @@ it('gives concise work a turn under load and honors durable reasoning deferrals'
   expect(held.queue.all().some(task => task.slug === first.slug)).toBe(false);
   expect(held.next({ localOnly: true, preferConcise: true }).task.slug).toBe('concise-second');
   expect(scheduler(now + 60_000).queue.all().some(task => task.slug === first.slug)).toBe(true);
+});
+it('runs one local fix at a time and keeps held workspaces pending', async () => {
+  const add = (slug, cwd) => addTask({ slug, intent: 'fix', executor: 'lesson-fix', payload: { cwd } }, queueDir);
+  add('fix-held', '/work/held/nested');
+  const first = add('fix-first', '/work/first');
+  add('fix-second', '/work/second');
+  setLessonFixHolds(brain, ['/work/held'], true);
+  const now = Date.now();
+  const scheduler = (at = now) => createScheduler({ queueDir, vaultDir, localOnly: true, now: at });
+  expect(scheduler().next({ localOnly: true }).task.slug).toBe(first.slug);
+  await transitionTaskStatus(queueDir, first, 'in-progress', {
+    executionJob: 'request-test', retryAt: new Date(now + 30_000).toISOString(),
+  });
+  expect(scheduler().next({ localOnly: true }).task).toBeNull();
+  expect(scheduler(now + 30_000).next({ localOnly: true }).task.slug).toBe(first.slug);
+  await transitionTaskStatus(queueDir, first, 'completed');
+  expect(scheduler().next({ localOnly: true }).task.slug).toBe('fix-second');
 });
 it('accepts enqueue through the automations existing manifest-task runner without waiting for an empty queue', async () => {
   addTask({ slug: 'explicit-work', intent: 'existing work' }, queueDir);

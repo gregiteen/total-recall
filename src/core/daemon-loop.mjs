@@ -691,19 +691,23 @@ async function main() {
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
         try {
           if (result.skippedLLM || result.retryAt) {
-            await updateTaskStatus(task, 'pending', QUEUE_DIR, result.error, {
-              expectedStatus: 'in-progress', retryAt: result.retryAt,
+            await updateTaskStatus(task, result.job ? 'in-progress' : 'pending', QUEUE_DIR, result.error, {
+              expectedStatus: 'in-progress', retryAt: result.retryAt, executionJob: result.job, executionAttempt: result.executionAttempt,
             });
-            if (result.retryAt) logger.info('daemon-loop', `Task ${task.slug} deferred until ${result.retryAt}: ${result.error}`);
+            if (result.retryAt && result.error) logger.info('daemon-loop', `Task ${task.slug} deferred until ${result.retryAt}: ${result.error}`);
+          } else if (result.cancelled) {
+            await updateTaskStatus(task, 'cancelled', QUEUE_DIR, null, {
+              expectedStatus: 'in-progress', cancellationReason: result.error, executionJob: result.job,
+            });
           } else if (result.success) {
-            await updateTaskStatus(task, 'completed', QUEUE_DIR, null, { expectedStatus: 'in-progress' });
+            await updateTaskStatus(task, 'completed', QUEUE_DIR, null, { expectedStatus: 'in-progress', executionJob: result.job });
             if (task.executor === 'rule-concise') logger.info('daemon-loop', `Task ${task.slug} completed: ${result.output}`);
           } else {
             task.retry_count = (task.retry_count || 0) + 1;
             task.last_error = result.error || 'Unknown error';
-            if (task.retry_count >= 3) {
-              logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} failed ${task.retry_count} times. Moving to DLQ (failed). Last error: ${task.last_error}` });
-              await updateTaskStatus(task, 'failed', QUEUE_DIR, result.error || 'Unknown error', { expectedStatus: 'in-progress' });
+            if (result.terminal || task.retry_count >= 3) {
+              logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} moved to DLQ after ${task.retry_count} attempt(s): ${task.last_error}` });
+              await updateTaskStatus(task, 'failed', QUEUE_DIR, result.error || 'Unknown error', { expectedStatus: 'in-progress', executionJob: result.job });
             } else {
               const backoffMs = Math.min(Math.pow(2, task.retry_count) * 1000, 60000);
               logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} failed. Retry ${task.retry_count}/3 after ${backoffMs}ms backoff. Error: ${task.last_error}` });

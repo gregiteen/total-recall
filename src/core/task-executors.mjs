@@ -7,12 +7,14 @@
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
 import { holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
+import { loadPluginModule } from './plugin-runtime.mjs';
 
 /**
  * @typedef {object} ExecutorContext
@@ -600,26 +602,55 @@ export function lessonFixPrompt({ problem, evidence, fix, commandName }) {
     `Evidence from the session: "${evidence}"`,
     ...(fix ? [`Suggested fix: ${fix}`] : []),
     'Before changing anything, read this repository\'s active project documents (docs/projects/in-progress/: AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN, PROJECT_TRACKER), record the problem there, and append your work to the tracker\'s action log.',
-    'Fix it at the source, with a test that fails before the fix. When the repository\'s gate passes, commit, push and publish through this repository\'s own push and release protocol. Never leave the work on an unmerged branch.',
+    'Fix it at the source and verify the repair with a focused test. Metaharness records and commits changes from the isolated checkout. Return the test result and any decisions that need the operator.',
     'If the problem is already fixed or is not real, change nothing and say so with the evidence.',
   ].join('\n');
 }
 
-/** Hand an unresolved problem to Metaharness. Its own admission checks and circuit breakers decide whether it runs. */
-export async function runLessonFix(task, ctx, { spawn = spawnSync } = {}) {
+const loadLessonFixOwner = () => loadPluginModule('meta-harness', 'background-dispatch', { activeRequired: true });
+
+/** Follow one durable included-plan dispatch without keeping the daemon inside an agent turn. */
+export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner, now = Date.now } = {}) {
   const { problem, evidence, cwd } = task.payload || {};
   if (!problem || !evidence || !cwd || !path.isAbsolute(cwd)) return { success: false, error: 'Lesson fix requires a problem, evidence and an absolute working folder', executor: 'lesson-fix' };
-  if (!fs.existsSync(cwd)) return { success: false, error: `Lesson fix folder is gone: ${cwd}`, executor: 'lesson-fix' };
+  const { inspectBackgroundDispatch } = await loadOwner();
+  const attempt = task.execution_attempt || 0;
+  const backgroundKey = createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt])).digest('hex').slice(0, 32);
+  const job = task.execution_job || `request-${backgroundKey}`;
+  const { state, result } = inspectBackgroundDispatch(job);
+  if (state === 'finished') {
+    if (result.ok) return { success: true, output: `Lesson fix finished in Metaharness job ${job}`, job };
+    if (result.cancelled) return { success: false, cancelled: true, error: `Metaharness job ${job} was cancelled`, job };
+    if (result.launchPrevented && ['quota', 'circuit-breaker'].includes(result.failureKind)) {
+      const reset = Date.parse(result.resetsAt);
+      const deadline = reset > now() ? reset : now() + LESSON_HOLD_MS;
+      holdLessons(ctx.brainDir, deadline);
+      return { success: false, error: result.error, retryAt: new Date(deadline).toISOString(), executionAttempt: attempt + 1 };
+    }
+    return { success: false, terminal: true, error: `Metaharness job ${job}: ${result.error || 'Dispatch did not complete'}`, job };
+  }
+  if (state === 'orphaned' || (state === 'missing' && task.execution_job)) {
+    return { success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job };
+  }
+  const waiting = { success: false, job, retryAt: new Date(now() + 30_000).toISOString() };
+  if (state === 'running' || state === 'starting') return waiting;
+
+  if (!fs.existsSync(cwd)) return { success: false, terminal: true, error: `Lesson fix folder is gone: ${cwd}` };
+  const binding = (ctx.runtimeConfig?.agents || []).find(agent => agent.enabled !== false);
+  if (!binding?.name) return { success: false, error: 'Configure a background reasoning harness before running lesson fixes' };
+
   const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
   const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
-  const run = spawn(process.execPath, [bin, 'meta-harness', 'route', lessonFixPrompt(task.payload), '--execute', '--json', '--cwd', cwd],
-    { cwd, encoding: 'utf8', timeout: 120000, env: process.env });
+  const input = JSON.stringify({ agent: binding.name, cwd, prompt: lessonFixPrompt(task.payload), backgroundKey,
+    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true }, timeoutMs: 540_000 });
+  const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
+    { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
   let reply = null;
   try { reply = JSON.parse(String(run.stdout || '').trim().split('\n').pop()); } catch { /* not JSON */ }
-  if (run.status !== 0 || !reply) {
+  if (run.status !== 0 || reply?.ok !== true || reply.job !== job) {
     return { success: false, error: `Metaharness did not accept the fix: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'lesson-fix' };
   }
-  return { success: true, output: `Lesson fix dispatched${reply.job ? ` as job ${reply.job}` : ''}`, job: reply.job || reply.jobId || null, executor: 'lesson-fix' };
+  return waiting;
 }
 
 const EXECUTORS = {
@@ -689,7 +720,7 @@ export async function dispatchTask(task, ctx) {
   }
 
   // A paused or held lesson review stays queued; the daemon returns skippedLLM work to pending.
-  if (ctx?.brainDir && isAutomaticLessonTask(normalized) && isLessonWorkBlocked(ctx.brainDir)) {
+  if (ctx?.brainDir && !normalized.execution_job && isAutomaticLessonTask(normalized) && isLessonWorkBlocked(ctx.brainDir)) {
     return { success: false, skippedLLM: true, error: isLessonsPaused(ctx.brainDir) ? 'Lesson reviews are paused' : 'Lesson reviews are held by the usage threshold', executor: 'lesson-review' };
   }
   const executor = resolveExecutor(normalized);

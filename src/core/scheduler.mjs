@@ -8,7 +8,7 @@ import { getNodes } from './vault-cache.mjs';
 import { logger } from './logger.mjs';
 import { loadQueue, updateQueueItem } from './research-queue.mjs';
 import { transitionTaskStatus, getTask } from './task-envelope.mjs';
-import { isAutomaticLessonTask, isLessonWorkBlocked } from './internal-sessions.mjs';
+import { isAutomaticLessonTask, isLessonWorkBlocked, lessonFixHeld, readLessonControl } from './internal-sessions.mjs';
 
 /**
  * Total Recall Task Scheduler
@@ -125,8 +125,8 @@ export function loadPendingTasks(queueDir) {
 /**
  * Update a task's status on disk.
  */
-export async function updateTaskStatus(task, newStatus, queueDir, lastError = null, { expectedStatus, retryAt } = {}) {
-  const result = await transitionTaskStatus(queueDir, task, newStatus, { expectedStatus, lastError, retryAt });
+export async function updateTaskStatus(task, newStatus, queueDir, lastError = null, options = {}) {
+  const result = await transitionTaskStatus(queueDir, task, newStatus, { ...options, lastError });
   if (result.success) Object.assign(task, result.task);
   return result;
 }
@@ -390,9 +390,16 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
 
   // Load explicit tasks from disk
   // Paused or held lesson reviews are never selected, so the loop cannot spin returning them to pending.
-  const lessonsPaused = isLessonWorkBlocked(path.dirname(path.dirname(queueDir)), now);
-  const diskTasks = loadPendingTasks(queueDir).filter(task =>
-    !(Date.parse(task.retry_at) > now) && !(lessonsPaused && isAutomaticLessonTask(task)));
+  const queueBrain = path.dirname(path.dirname(queueDir));
+  const lessonsPaused = isLessonWorkBlocked(queueBrain, now);
+  const fixHolds = readLessonControl(queueBrain).fixHoldPaths || [];
+  const pending = loadPendingTasks(queueDir);
+  const activeFix = pending.find(task => task.executor === 'lesson-fix' && task.execution_job);
+  const diskTasks = pending.filter(task => {
+    if (Date.parse(task.retry_at) > now) return false;
+    if (activeFix && task.executor === 'lesson-fix') return task === activeFix;
+    return !(lessonsPaused && isAutomaticLessonTask(task)) && !lessonFixHeld(task, fixHolds);
+  });
   for (const task of diskTasks) {
     queue.enqueue(task);
   }
@@ -549,7 +556,7 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
         if (oldest) return { task: queue._items.splice(queue._items.indexOf(oldest), 1)[0].task, source: 'explicit' };
       }
       if (opts.localOnly) {
-        const local = queue._items.findIndex(({ task }) => ['lesson-review', 'skill-manager', 'rule-concise'].includes(task.executor) || ['lesson-review', 'self-evaluation', 'skill-engineering'].includes(task.category));
+        const local = queue._items.findIndex(({ task }) => ['lesson-review', 'lesson-fix', 'skill-manager', 'rule-concise'].includes(task.executor) || ['lesson-review', 'lesson-fix', 'self-evaluation', 'skill-engineering'].includes(task.category));
         return local < 0 ? { task: null, source: 'empty' } : { task: queue._items.splice(local, 1)[0].task, source: 'explicit' };
       }
       const explicit = queue.dequeue();

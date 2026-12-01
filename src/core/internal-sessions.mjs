@@ -68,6 +68,30 @@ export function setLessonsPaused(brainDir, paused) {
   return config;
 }
 
+/** Hold or resume fix dispatch for the selected folder and its descendants. */
+export function setLessonFixHolds(brainDir, folders, held) {
+  const config = readLessonControl(brainDir);
+  const holds = new Set(config.fixHoldPaths || []);
+  for (const folder of folders) {
+    if (!path.isAbsolute(folder)) throw new Error('Lesson fix holds require absolute workspace paths');
+    if (held) holds.add(path.resolve(folder));
+    else holds.delete(path.resolve(folder));
+  }
+  config.fixHoldPaths = [...holds].sort();
+  fs.mkdirSync(path.dirname(controlFile(brainDir)), { recursive: true });
+  atomicWrite(controlFile(brainDir), JSON.stringify(config, null, 2) + '\n');
+  return config.fixHoldPaths;
+}
+
+export function lessonFixHeld(task, folders) {
+  const cwd = task.payload?.cwd;
+  if (task.executor !== 'lesson-fix' || !cwd || task.execution_job) return false;
+  return folders.some(folder => {
+    const relative = path.relative(folder, cwd);
+    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  });
+}
+
 /** Default wait before a held review is tried again. */
 export const LESSON_HOLD_MS = 30 * 60_000;
 
