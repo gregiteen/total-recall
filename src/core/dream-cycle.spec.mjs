@@ -38,9 +38,16 @@ describe('dream brain isolation and failures', () => {
       expect(await runDreamCycle(opts)).toEqual({ status: 'success' });
       expect(scanAndIngest).toHaveBeenLastCalledWith(path.join(tmp, name, 'sessions'));
       expect(runSmartDecay).toHaveBeenLastCalledWith(opts.vaultDir, undefined, undefined, { derivedDir: opts.derivedDir });
-      expect(compileSurface).toHaveBeenLastCalledWith({ vaultDir: opts.vaultDir, skillsDir: opts.skillsDir, derivedDir: opts.derivedDir, instructionsFile: opts.instructionsFile });
+      expect(compileSurface).toHaveBeenLastCalledWith({ vaultDir: opts.vaultDir, skillsDir: opts.skillsDir, derivedDir: opts.derivedDir, instructionsFile: opts.instructionsFile, semantic: true });
       expect(writeNode).toHaveBeenCalledWith(expect.objectContaining({ slug: `candidate-${name}` }), opts.vaultDir);
     }
+  });
+  it('keeps a scheduled cycle local: no session scan, no semantic indexing, decay on included-plan reasoning', async () => {
+    const opts = options('scheduled');
+    expect(await runDreamCycle({ ...opts, scheduled: true })).toEqual({ status: 'success' });
+    expect(scanAndIngest).not.toHaveBeenCalled();
+    expect(compileSurface).toHaveBeenLastCalledWith(expect.objectContaining({ vaultDir: opts.vaultDir, semantic: false }));
+    expect(runSmartDecay).toHaveBeenLastCalledWith(opts.vaultDir, undefined, undefined, { derivedDir: opts.derivedDir, call: expect.any(Function) });
   });
   it('reports a phase failure instead of returning success', async () => {
     compileSurface.mockRejectedValueOnce(new Error('compile denied'));

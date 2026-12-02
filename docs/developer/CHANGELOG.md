@@ -5,6 +5,8 @@
 - Queue rule merge proposals for operator review. Keep original directives and applicability unchanged during review.
 - Continue bounded Dream cycles, run Skill Gap research on included usage, and expose optimizer review requests in Automations.
 - Stage and verify updates to the global CLIs before exchanging the installed packages atomically on macOS or Linux.
+- Carry SSSS 0.14.8 in core and bundle the current releases of every default plugin. Owner discovery ignores linked worktrees.
+- Override `tar` to 8.0.5 for GHSA-25mm-r35j-6hgm in the development tree.
 
 ## 3.52.16 — 2026-12-01
 
