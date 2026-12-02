@@ -7,9 +7,9 @@ import { processOperationAsync } from './operation-validator.mjs';
 import { invalidate } from './vault-cache.mjs';
 import { defaultVaultRoot } from './vfs-documents.mjs';
 
-function envelopeBase(vfsPath, { workspaceId = 'default', actorRole = 'system', intent } = {}) {
+function envelopeBase(vfsPath, { workspaceId = 'default', actorRole = 'system', intent, idempotencyKey } = {}) {
   return {
-    idempotency_key: crypto.randomUUID(),
+    idempotency_key: idempotencyKey ?? crypto.randomUUID(),
     path: vfsPath,
     workspace_id: workspaceId,
     actor: { role: actorRole },
@@ -21,6 +21,7 @@ async function execute(envelope, options = {}) {
   const vaultRoot = options.vaultRoot || defaultVaultRoot();
   const result = await processOperationAsync(envelope, vaultRoot, {
     agentRole: options.actorRole || envelope.actor?.role || 'system',
+    ...(options.principal && { principal: options.principal }),
   });
   if (!result?.success) {
     const errors = result?.validation?.errors || [result?.error || 'Unknown SSSS operation failure'];
@@ -38,6 +39,7 @@ export function writeVfsDocument(vfsPath, frontmatter, body = '', options = {}) 
     type: 'operation',
     ...envelopeBase(vfsPath, options),
     content,
+    ...(options.expectedBeforeHash === undefined ? {} : { expected_before_hash: options.expectedBeforeHash }),
   }, options);
 }
 

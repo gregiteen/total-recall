@@ -125,6 +125,10 @@
   },
   {
     "method": "GET",
+    "path": "/api/events"
+  },
+  {
+    "method": "GET",
     "path": "/api/extension/download"
   },
   {
@@ -146,6 +150,14 @@
   {
     "method": "GET",
     "path": "/api/files"
+  },
+  {
+    "method": "GET",
+    "path": "/api/files/:name"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/files/:name"
   },
   {
     "method": "GET",

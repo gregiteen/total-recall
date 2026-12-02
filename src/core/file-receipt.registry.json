@@ -1,0 +1,22 @@
+{
+  "registry": "file",
+  "extends": "ssss",
+  "version": "0.1.0",
+  "description": "Receipts for files written to a node through the files route.",
+  "document_primitives": {
+    "receipt": {
+      "family": "record",
+      "append_only": true,
+      "portability": "tenant_private",
+      "filename_convention": "system/file-receipts/<name-sha256>/<sequence>.md",
+      "required_fields": ["type", "title", "description", "timestamp", "name", "sha256", "size", "principal"],
+      "optional_fields": ["device", "replaced_sha256", "blob_id"],
+      "immutable_fields": ["name", "sha256", "size", "principal"],
+      "patterns": {
+        "sha256": "^[a-f0-9]{64}$",
+        "replaced_sha256": "^[a-f0-9]{64}$"
+      },
+      "notes": "One receipt per accepted write. The file bytes are stored separately. The host creates the next per-name sequence atomically and records its private blob identifier."
+    }
+  }
+}

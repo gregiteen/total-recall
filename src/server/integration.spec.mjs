@@ -35,6 +35,7 @@ vi.mock('./auth.mjs', () => ({
   verifyStepUpToken: () => ({ ok: false }),
   verifyDashboardPassword: async () => false,
   requireAuth: (_req, _res, next) => next(),
+  requireAuthenticated: (_req, _res, next) => next(),
   requireScope: () => (_req, _res, next) => next(),
   requireAuthOrLocal: (_req, _res, next) => next(),
   loadSecurityConfig: () => ({}),

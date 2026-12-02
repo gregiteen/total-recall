@@ -39,6 +39,8 @@ import { agentDir as configAgentDir, brainDir as configBrainDir, port as configP
 import { getDaemonStatus, getRuntimeDaemonObservation, ensureDaemonRunning, clearStaleDaemonLock } from '../core/daemon-control.mjs';
 import { runtimeHealthFields, PEER_PROBE_HEADER } from '../core/startup-health.mjs';
 import { deploymentHealth } from '../core/running-server.mjs';
+import { closeHostEventStreams } from '../core/host-events.mjs';
+import { parseRequestBody } from './request-body.mjs';
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,15 +179,7 @@ app.use((req, res, next) => {
 });
 
 app.use(cors(corsOptions()));
-app.use(express.json({
-  limit: '50mb',
-  verify: (req, _res, buffer) => {
-    if (req.originalUrl?.startsWith('/api/webhooks/')) {
-      req.rawBody = Buffer.from(buffer);
-    }
-  },
-}));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(parseRequestBody);
 app.use(cookieParser());
 
 // ─── Health Check ───────────────────────────────────────────────────────────────
@@ -1145,7 +1139,8 @@ async function handleShutdown(signal) {
   }, 10000);
   forceExitTimeout.unref();
 
-  // Close HTTP server to stop accepting new connections
+  // End long-lived event responses before waiting for active HTTP requests.
+  closeHostEventStreams();
   server.close(async (err) => {
     if (err) {
       logger.error('server', 'Error closing HTTP server', { error: err.message });
