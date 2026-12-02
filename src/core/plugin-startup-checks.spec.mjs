@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runPluginStartupChecks } from './plugin-startup-checks.mjs';
 import { readStartupCheckOutput, validateStartupCheck } from './plugin-contracts/startup-check.mjs';
-import { validatePluginManifest } from './plugin-loader.mjs';
+import { bundledPluginsDir, readPluginsDir, validatePluginManifest } from './plugin-loader.mjs';
 
 const manifest = (startup_check, effect = 'read') => ({
   id: 'git', name: 'Git', version: '2.0.1', description: 'Git through Total Recall',
@@ -38,6 +41,23 @@ describe('startup_check contract', () => {
 });
 
 describe('runPluginStartupChecks', () => {
+  it('runs the bundled Git startup check from a directory outside a worktree', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-git-startup-'));
+    try {
+      const plugins = readPluginsDir(bundledPluginsDir(), 'scaffold').filter(entry => entry.id === 'git');
+      const checks = await runPluginStartupChecks({ cwd, plugins });
+      expect(checks).toEqual([{
+        plugin: 'git',
+        command: 'git unmerged',
+        status: 'ok',
+        outstanding: 0,
+        summary: expect.stringMatching(/worktree|repositor/i),
+      }]);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('runs each declared check with its arguments and bounded time', async () => {
     const run = vi.fn(answer({ ok: true, outstanding: 2, summary: '2 branches hold work that is not in main' }));
     const checks = await runPluginStartupChecks({ cwd: '/repo', plugins: [plugin({ command: 'unmerged', args: ['--json'], timeout_ms: 90000 }), { id: 'other', valid: true, manifest: { id: 'other' } }], run, enabled: () => true });
