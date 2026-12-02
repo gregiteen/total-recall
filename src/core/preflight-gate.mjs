@@ -67,7 +67,7 @@ const LIVE_IN_DOUBLE_QUOTES = /\$\(|\$\{(?!\w+\})|`/;
  * check fails closed. This is a scanner because a regex misreads `\"` and would let
  * `\" ; rm -rf x ; "` hide a command.
  */
-function blankLiterals(command) {
+function blankLiterals(command, liveInDoubleQuotes = LIVE_IN_DOUBLE_QUOTES) {
   const text = String(command || '');
   let out = '';
   for (let i = 0; i < text.length; i += 1) {
@@ -84,7 +84,7 @@ function blankLiterals(command) {
       let end = i + 1;
       while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
       if (end >= text.length) return text;
-      const live = LIVE_IN_DOUBLE_QUOTES.test(text.slice(i + 1, end).replace(/\\[\s\S]/g, ''));
+      const live = liveInDoubleQuotes.test(text.slice(i + 1, end).replace(/\\[\s\S]/g, ''));
       out += live ? text.slice(i, end + 1) : "''";
       i = end;
     } else {
@@ -159,6 +159,22 @@ export function isBlockedGrep(command, options = {}) {
   if (/(^|[\s;&|(])(grep|egrep|fgrep|rg|ripgrep|ag)(\s|$)/.test(text)) return true;
   if (/(^|[\s;&|(])git\s+grep(\s|$)/.test(text)) return true;
   return searchEquivalent(command, options) !== null;
+}
+
+const TRACKED_SEARCH = 'total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e';
+const TRACKED_SEARCH_USAGE = `${TRACKED_SEARCH} '<text>' -- [paths]`;
+
+/** Admit only a standalone, literal search of tracked files through the Git owner. */
+function isTrackedSearch(command) {
+  const text = String(command || '').trim();
+  if (!text.startsWith('total-recall git -c ') || !/^[\w./ =:\t'"-]+$/.test(blankLiterals(text, /[$`]/))) return false;
+  const commands = shellCommands(text);
+  if (commands.length !== 1) return false;
+  const prefix = TRACKED_SEARCH.split(' ');
+  const { words } = commands[0];
+  const pattern = words[prefix.length];
+  return prefix.every((word, index) => words[index] === word)
+    && Boolean(pattern) && !/[\r\n]/.test(pattern) && words[prefix.length + 1] === '--';
 }
 
 /**
@@ -657,15 +673,16 @@ export function decide(call, deps) {
     if (tool !== 'agent' && deps.promptPending && deps.promptPending()) {
       return deny('receipt:prompt', `TR-PREFLIGHT gate: the user sent a new instruction after this session's acknowledgement, which was for earlier work (directory: ${call.cwd || 'unknown'}). Acknowledge for the new task before any tool call. ${nextStep(call)}`);
     }
-    if (tool === 'shell' && isBlockedGrep(call.command, deps.readFile ? { readFile: deps.readFile } : {})) {
+    const trackedSearch = tool === 'shell' && isTrackedSearch(call.command);
+    if (tool === 'shell' && !trackedSearch && isBlockedGrep(call.command, deps.readFile ? { readFile: deps.readFile } : {})) {
       const equivalent = searchEquivalent(call.command, deps.readFile ? { readFile: deps.readFile } : {});
       const literal = !equivalent || /^`(grep|egrep|fgrep|rg|ripgrep|ag|git grep)` /.test(equivalent);
-      return deny('grep', literal
+      const reason = literal
         ? 'TR-PREFLIGHT gate: `grep`/`rg`/`ag` is blocked. Use Total Recall OpenWiki (`total-recall openwiki` / `openwiki/`) or `total-recall recall "<topic>" --local` instead.'
-        : `TR-PREFLIGHT gate: this command searches text the way \`grep\` does (${equivalent}), and is blocked like \`grep\`. Read the file itself, or use Total Recall OpenWiki (\`total-recall openwiki context "<question>"\`) or \`total-recall recall "<topic>" --local\`.`,
-        'total-recall openwiki hubs --json');
+        : `TR-PREFLIGHT gate: this command searches text the way \`grep\` does (${equivalent}), and is blocked like \`grep\`. Read the file itself, or use Total Recall OpenWiki (\`total-recall openwiki context "<question>"\`) or \`total-recall recall "<topic>" --local\`.`;
+      return deny('grep', `${reason} For an exact search of tracked files, run \`${TRACKED_SEARCH_USAGE}\` in the repository.`, TRACKED_SEARCH_USAGE);
     }
-    if ((tool === 'search' || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {
+    if ((tool === 'search' || trackedSearch || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {
       return deny('sweep', 'TR-PREFLIGHT gate: do not sweep or search the repository before consulting Total Recall / OpenWiki. Run `total-recall openwiki hubs --json`, `total-recall recall "<topic>" --local`, or `total-recall help "<task>"` first.',
         'total-recall help "<task>"');
     }

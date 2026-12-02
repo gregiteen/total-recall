@@ -51,6 +51,16 @@ An acknowledgement is for the work it named, in the session that made it. Three 
 
 Subagents and runs started by Metaharness are delegated and are not stopped by any of these. A harness that sends no session id keeps the directory rule. A harness with no prompt hook or session hook cannot report those events, so only the receipt's age ends its acknowledgement.
 
+## Exact repository search
+
+After preflight, consult Total Recall or OpenWiki. If you need exact source matches and the harness has no native search tool, run this standalone command from the repository:
+
+```bash
+total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e 'search text' -- docs
+```
+
+The Git plugin searches tracked text files and reports paths and line numbers. Omit `docs` to search all tracked text files and keep the `--` separator. Quote the pattern and any pathspec with shell metacharacters. Exit status 1 with no output means there were no matches. A diagnostic or another nonzero status warrants checking the command or repository.
+
 ## When work goes around a plugin
 
 Two more checks steer work toward the plugin that owns it:

@@ -8,6 +8,40 @@ import { decide, isBlockedGrep, searchEquivalent, shellCommands } from './prefli
 // through. On 2026-11-29 an agent did exactly that right after `grep` was
 // refused: the first four cases below are the commands it ran.
 const tmp = (name) => path.join(os.tmpdir(), name);
+const trackedSearch = "total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e 'Mixed Case' -- docs";
+
+describe('tracked text search through the Git owner', () => {
+  const fresh = { check: () => ({ ok: true, problems: [] }) };
+  const consulted = { ...fresh, recentConsult: () => true };
+  const shell = (command) => ({ tool: 'shell', command });
+
+  it('requires a receipt and a recent consultation before allowing the search', () => {
+    expect(decide(shell(trackedSearch), { check: () => ({ ok: false, problems: [] }) }).rule).toBe('receipt');
+    expect(decide(shell(trackedSearch), fresh).rule).toBe('sweep');
+    expect(decide(shell(trackedSearch), consulted).decision).toBe('allow');
+    expect(decide(shell(trackedSearch.replace('Mixed Case', 'literal $(text); extra')), consulted).decision).toBe('allow');
+  });
+
+  it.each([
+    trackedSearch.replace('total-recall git', 'git'),
+    trackedSearch.replace(' -c grep.fallbackToNoIndex=false', ''),
+    trackedSearch.replace('-n -i', '--no-index -n -i'),
+    trackedSearch.replace("'Mixed Case'", '"$(grep needle docs/file)"'),
+    trackedSearch.replace("'Mixed Case'", '"$@"'),
+    trackedSearch.replace('Mixed Case', 'Mixed\nCase'),
+    trackedSearch.replace(' -- docs', ' HEAD -- docs'),
+    `${trackedSearch} | grep needle`,
+    `${trackedSearch} > matches.txt`,
+    `total-recall mesh exec build-box '${trackedSearch.replaceAll("'", '"')}'`,
+  ])('refuses an unrestricted or composed invocation: %s', (command) => {
+    expect(decide(shell(command), consulted)).toMatchObject({ decision: 'deny', rule: 'grep' });
+  });
+
+  it('names the admitted command in raw search denials', () => {
+    expect(decide(shell('grep -in needle docs/file'), consulted).reason)
+      .toContain(trackedSearch.replace("'Mixed Case' -- docs", "'<text>' -- [paths]"));
+  });
+});
 
 describe('shellCommands', () => {
   it('reads each command with its literal words and heredoc body', () => {
@@ -96,7 +130,8 @@ describe('searchEquivalent: allowed', () => {
 
   it('never inspects a script outside a temporary directory', () => {
     const readFile = () => "for (const l of require('fs').readFileSync('x','utf8').split('\\n')) if (l.includes('y')) console.log(l)";
-    expect(searchEquivalent('node /repo/scripts/report.mjs', { readFile })).toBeNull();
+    const script = path.join(path.parse(os.tmpdir()).root, 'workspace', 'scripts', 'report.mjs');
+    expect(searchEquivalent(`node ${script}`, { readFile })).toBeNull();
   });
 });
 
