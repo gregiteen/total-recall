@@ -656,6 +656,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
 const EXECUTORS = {
   'rule-concise': { id: 'rule-concise', run: async task => (await import('./rule-concise.mjs')).runQueuedConciseRules(task) },
   'rule-merge-review': { id: 'rule-merge-review', run: async task => (await import('./rule-merge-review.mjs')).runQueuedRuleMergeReview(task) },
+  'rule-applicability-review': { id: 'rule-applicability-review', run: async task => (await import('./rule-applicability-review.mjs')).runQueuedRuleApplicabilityReview(task) },
   'lesson-review': { id: 'lesson-review', run: runLessonReview },
   'lesson-fix': { id: 'lesson-fix', run: runLessonFix },
   'skill-manager': { id: 'skill-manager', run: runSkillGap },

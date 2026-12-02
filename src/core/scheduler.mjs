@@ -35,7 +35,7 @@ export const LAYER_WEIGHTS = Object.freeze({
   'proactive-research': 0.4,
   'self-evaluation': 0.3,
 });
-const RULE_REVIEW_EXECUTORS = new Set(['rule-concise', 'rule-merge-review']);
+const RULE_REVIEW_EXECUTORS = new Set(['rule-concise', 'rule-merge-review', 'rule-applicability-review']);
 
 // ─── Priority Queue ─────────────────────────────────────────────────────────────
 

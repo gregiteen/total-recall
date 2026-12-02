@@ -18,6 +18,13 @@ the source revisions and includes suggested wording for review. Lesson review
 can add citations or proposed wording to an existing rule while preserving the
 active directive.
 
+`rules prune --review-near-duplicates` also lists `awaiting_review`: pairs found
+locally that no review has judged. Run `total-recall rules draft --propose --out
+<file>` to queue an included-plan review of when each rule applies. The command
+writes the reviewed entries as a policy file and reports how many rules a read
+task loads now and with the proposal. It applies nothing. Review the file, then
+use `rules apply <file> --dry-run` and `rules apply <file>`.
+
 Run `total-recall lessons replay --global` to count recoverable cancelled review
 ranges. Add `--apply` and optionally `--limit N` to reopen verified ranges. The
 queue keeps cancellation provenance. Use `lessons hold-fixes <absolute path>`

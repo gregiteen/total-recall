@@ -81,6 +81,20 @@ export function ruleMergeReviewStatus(brainDir, activeNodes) {
     proposals: reviewed.filter(record => record.merged).map(record => ({ rules: record.rules, suggested_wording: record.merged })) };
 }
 
+/** Vectors for rules of both layers, read from the embeddings each brain already holds. */
+export function ruleVectors(brainDir, globalDir) {
+  const localIndex = indexAt(brainDir);
+  const sharedIndex = indexAt(globalDir);
+  return node => (node._layer === 'global' ? sharedIndex : localIndex)[node.slug];
+}
+
+/** Candidate pairs that no review has judged yet. Found locally; reads only. */
+export function pendingRuleMergePairs(brainDir, nodes, { vector = () => null } = {}) {
+  const reviewed = readReport(brainDir).reviewed || {};
+  return candidatePairs(nodes, vector).filter(pair => !reviewed[pair.id])
+    .map(pair => ({ rules: pair.rules.map(({ id, title }) => ({ id, title })) }));
+}
+
 export async function reviewRuleMergeBatch(brainDir, nodes, { vector, reason }) {
   const pairs = candidatePairs(nodes, vector);
   const saved = readReport(brainDir).reviewed || {};
@@ -128,9 +142,7 @@ export async function runQueuedRuleMergeReview(task) {
     isBrainEnabled(globalDir) ? getNodes(path.join(globalDir, 'memory-vault')) : []);
   const repo = path.basename(projectRoot);
   const active = nodes.filter(node => activeConciseRule(node) && ruleAppliesToRepo(node, repo));
-  const localIndex = indexAt(brainDir);
-  const sharedIndex = indexAt(globalDir);
-  const vector = node => (node._layer === 'global' ? sharedIndex : localIndex)[node.slug];
+  const vector = ruleVectors(brainDir, globalDir);
   const { callIncludedPlanRuntime } = await import('./runtime.mjs');
   try {
     const { total, reviewed } = await reviewRuleMergeBatch(brainDir, active, { vector, reason: callIncludedPlanRuntime });

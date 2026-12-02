@@ -5,7 +5,8 @@ import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes } from '../core/surface.mjs';
 import { isBrainEnabled, listLocalBrains, findLocalBrain } from '../core/brain-registry.mjs';
 import { conciseCoverage, runConciseRules } from '../core/rule-concise.mjs';
-import { queueRuleMergeReview, ruleMergeReviewStatus } from '../core/rule-merge-review.mjs';
+import { pendingRuleMergePairs, queueRuleMergeReview, ruleMergeReviewStatus, ruleVectors } from '../core/rule-merge-review.mjs';
+import { queueRuleApplicabilityReview, ruleApplicabilityStatus } from '../core/rule-applicability-review.mjs';
 import {
   CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo, originalRuleText, renderRule, currentConciseReview,
 } from '../core/context-policy.mjs';
@@ -48,6 +49,7 @@ function help() {
 
     audit   [--budget N] [--top N] [--json]   Capsule size per action, largest rules, curation health
     draft   [--all] [--actions a,b] [--out F]  Write an applicability policy scaffold
+    draft   --propose [--out F] [--json]       Queue an included-plan review and write its proposed policy; applies nothing
     apply   <file> [--dry-run] [--allow-exclude]  Validate a policy file and merge it into this repo's policy node
     verify  [--budget N] [--json]              Check applicability policy; an explicit --budget checks rule text size
     prune   [--apply] [--archive] [--json]     Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
@@ -161,8 +163,33 @@ async function audit(args) {
   if (over.length) console.log('\nCoverage: total-recall rules concise --status');
 }
 
+/** The policy a reviewed applicability report would give, and what a read task would then load. Writes no rule and no policy. */
+function propose(flags) {
+  const state = loadState();
+  const active = [...state.ids.values()];
+  const task = queueRuleApplicabilityReview({ brainDir: state.own, ...(state.global && { globalDir: state.global }), projectRoot: state.projectRoot });
+  const review = ruleApplicabilityStatus(state.own, active);
+  const rules = Object.fromEntries(Object.entries(review.rules).map(([id, entry]) => [id, { source_hash: entry.source_hash, actions: entry.actions, title: entry.title }]));
+  // Preview what apply would store: the current policy entries with the proposal merged over them.
+  const kept = Object.fromEntries(Object.entries(state.policy.rules).filter(([id]) => !state.stale.includes(id) && !state.orphan.includes(id)));
+  const proposed = [...state.nodes.filter(n => n !== state.node), { category: 'decisions', status: 'active', tags: ['context:policy'], body: JSON.stringify({ rules: { ...kept, ...rules } }) }];
+  const report = { task, rules_total: review.total, rules_reviewed: review.reviewed,
+    read_rules_now: capsuleTokens(state.nodes, ['read'], state.projectRoot).count,
+    read_rules_proposed: capsuleTokens(proposed, ['read'], state.projectRoot).count, applied: false };
+  if (flags.out) fs.writeFileSync(flags.out, JSON.stringify({ rules }, null, 1) + '\n');
+  if (flags.json) { console.log(JSON.stringify(flags.out ? report : { ...report, rules }, null, 1)); return; }
+  if (!flags.out) console.log(JSON.stringify({ rules }, null, 1));
+  console.error(`Applicability reviewed for ${review.reviewed} of ${review.total} rules (review task ${task}).`);
+  console.error(`A read task loads ${report.read_rules_now} rules now and would load ${report.read_rules_proposed} with this proposal. Nothing was applied.`);
+  console.error(flags.out ? `Review ${flags.out}, then: total-recall rules apply ${flags.out} --dry-run` : 'Add --out <file> to save the proposal for review.');
+}
+
 function draft(args) {
   const { flags } = parseFlags(args, ['actions', 'out']);
+  if (flags.propose) {
+    if (flags.all || flags.actions) throw new Error('Use rules draft --propose without --all or --actions');
+    return propose(flags);
+  }
   const actions = flags.actions ? String(flags.actions).split(',').filter(Boolean) : ALL_ACTIONS;
   const bad = actions.filter(a => a !== 'universal' && !CONTEXT_ACTIONS.has(a));
   if (bad.length) throw new Error(`Unsupported action(s): ${bad.join(', ')}`);
@@ -268,6 +295,9 @@ async function prune(args) {
   const near = ruleMergeReviewStatus(state.own, [...state.ids.values()]);
   if (flags['review-near-duplicates']) near.task = queueRuleMergeReview({ brainDir: state.own,
     ...(state.global && { globalDir: state.global }), projectRoot: state.projectRoot });
+  // Pairs are found locally, so the operator sees what awaits review while reasoning is held.
+  if (flags['review-near-duplicates']) near.awaiting_review = pendingRuleMergePairs(state.own, [...state.ids.values()],
+    { vector: ruleVectors(state.own, state.global) });
   const norm = n => (n.body || n.content || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const seen = new Map(), dup = [];
   for (const n of active) {
@@ -291,6 +321,10 @@ async function prune(args) {
     console.log(`Stale policy entries: ${state.stale.length}; orphan: ${state.orphan.length}`);
     console.log(`Archive candidates (project rules): ${candidates.length} (expired ${expired.length}, superseded ${superseded.length}, duplicate ${dup.length})`);
     if (near.task) console.log(`Queued near-duplicate review as ${near.task}.`);
+    if (near.awaiting_review?.length) {
+      console.log(`Near-duplicate pairs awaiting review: ${near.awaiting_review.length}`);
+      for (const pair of near.awaiting_review) console.log(`  ${pair.rules.map(rule => rule.id).join(' + ')}`);
+    }
     if (near.candidate_pairs !== null) console.log(`Reviewed near-duplicate pairs: ${near.reviewed_pairs}/${near.candidate_pairs}`);
     for (const proposal of near.proposals) console.log(`  ${proposal.rules.map(rule => rule.id).join(' + ')}\n    ${proposal.suggested_wording}`);
     for (const n of candidates) console.log(`  ${n.slug}`);

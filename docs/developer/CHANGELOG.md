@@ -1,3 +1,8 @@
+## 3.52.18 — 2026-12-02
+
+- `rules draft --propose` queues an included-plan applicability review and writes its proposed policy for operator review. It reports the read-task rule count before and after and applies nothing.
+- `rules prune --review-near-duplicates` lists the locally found pairs that await review.
+
 ## 3.52.17 — 2026-12-01
 
 - Give included-plan rule reviews a regular daemon turn and persist quota deferrals.

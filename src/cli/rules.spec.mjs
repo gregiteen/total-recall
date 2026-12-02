@@ -20,6 +20,12 @@ vi.mock('../core/surface.mjs', () => ({
   legacyRuleContributions: () => [],
 }));
 vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: dir => dir !== disabledBrain }));
+let applicability = { total: 3, reviewed: 0, rules: {} };
+const queued = [];
+vi.mock('../core/rule-applicability-review.mjs', () => ({
+  queueRuleApplicabilityReview: options => { queued.push(options); return 'rule-applicability-review-fixture'; },
+  ruleApplicabilityStatus: () => applicability,
+}));
 vi.mock('./remember.mjs', () => ({ default: async args => { writes.push(['remember', args]); } }));
 vi.mock('./edit.mjs', () => ({ default: async args => { writes.push(['edit', args]); } }));
 import rules, { validatePolicyFile } from './rules.mjs';
@@ -42,6 +48,27 @@ describe('rules CLI', () => {
     expect(Object.keys(draft)[0]).toBe('project:long-rule');
     expect(draft['project:long-rule'].source_hash).toBe(ruleFingerprint(nodes[0]));
     expect(draft['project:long-rule'].directive).toBeUndefined();
+  });
+
+  it('draft --propose queues the review and writes a proposed policy without applying it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const out = tmp();
+    applicability = { total: 3, reviewed: 1, rules: {
+      'project:long-rule': { source_hash: ruleFingerprint(nodes[0]), actions: ['deploy'], title: 'long-rule' } } };
+    try {
+      await rules(['draft', '--propose', '--out', out, '--json']);
+      expect(JSON.parse(log.mock.calls.flat().join('\n'))).toEqual({ task: 'rule-applicability-review-fixture',
+        rules_total: 3, rules_reviewed: 1, read_rules_now: 3, read_rules_proposed: 2, applied: false });
+      const proposal = JSON.parse(fs.readFileSync(out, 'utf8'));
+      expect(proposal.rules['project:long-rule'].actions).toEqual(['deploy']);
+      expect(queued.at(-1)).toMatchObject({ brainDir: project.brainDir });
+      expect(writes).toEqual([]);
+      // The proposal is a valid policy file for a later, separate apply.
+      await rules(['apply', out, '--dry-run']);
+      expect(writes).toEqual([]);
+      await expect(rules(['draft', '--propose', '--all'])).rejects.toThrow('without --all or --actions');
+    } finally { applicability = { total: 3, reviewed: 0, rules: {} }; }
   });
 
   it('rejects stale hashes, unsupported actions and reasonless exclusions without writing', async () => {
