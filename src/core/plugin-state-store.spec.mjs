@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { bytesHash, FileSystemVfs } from '@ssss/cli/vfs';
 import { PluginStateStore, executePluginState } from './plugin-state-store.mjs';
 
 const roots = [];
@@ -33,6 +34,34 @@ describe('native plugin SSSS state', () => {
     expect(store.read([])).toEqual([{ id: 1 }, { id: 2 }]);
     expect(() => store.write([])).toThrow(/document type|Append-only/);
     expect(store.read([])).toHaveLength(2);
+  });
+  it('recovers a pending commit before previewing the next ledger append', async () => {
+    const file = fixture();
+    const store = new PluginStateStore(file, 'auth');
+    store.append({ id: 1 });
+    const root = path.join(path.dirname(file), '.ssss');
+    const target = `auth/${path.basename(store.documentPath)}`;
+    const vfs = new FileSystemVfs(root);
+    const journal = vfs.intentJournal();
+    const before = await vfs.read(target);
+    const interrupted = Buffer.concat([before.bytes, Buffer.from('{"id":2}\n')]);
+    await journal.run(target, {
+      path: target,
+      workspace_id: 'auth',
+      operation_id: 'interrupted-operation',
+      idempotency_key: 'interrupted-append',
+      event_id: 'missing-event',
+      before: { exists: true, digest: before.hash, bytes: before.bytes.toString('base64') },
+      after_digest: bytesHash(interrupted),
+    }, async () => {
+      await vfs.writeAtomic(target, interrupted, { version: before.version });
+      return { keepIntent: true };
+    }, {});
+
+    expect(journal.hasPending()).toBe(true);
+    await store.appendAsync({ id: 3 });
+    expect(journal.hasPending()).toBe(false);
+    expect(store.read([])).toEqual([{ id: 1 }, { id: 3 }]);
   });
   it('replays identical native intents durably and rejects conflicting keys', async () => {
     const file = fixture(), request = { file, plugin: 'phone', action: 'append', value: { id: 1 }, idempotencyKey: 'fixed' };

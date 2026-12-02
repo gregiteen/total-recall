@@ -157,12 +157,21 @@ export async function executePluginState(request) {
   }
   try {
     const durableKeys = new FileIdempotencyStore(path.join(root, '.idempotency'));
+    const leases = new FileLeaseStore(path.join(root, '.leases'));
     const rows = action === 'append' ? (values ?? [value]) : null;
     if (rows && (!Array.isArray(rows) || rows.length === 0)) throw new Error('Plugin ledger append requires at least one row');
     const segmentLimit = request.segmentBytes ?? LEDGER_SEGMENT_BYTES;
     if (!Number.isInteger(segmentLimit) || segmentLimit < 1) throw new Error('Invalid plugin ledger segment size');
     // Hashed against the first segment, so a retry that crosses a rollover still replays.
     const intentHash = crypto.createHash('sha256').update(JSON.stringify({ path: relative, action, value: rows ?? value, expectedVersion, format: request.format })).digest('hex');
+    const kernel = createKernel({ validator, vfs: new FileSystemVfs(root),
+      eventStore: new JsonlEventStore(path.join(root, '.events')),
+      idempotencyStore: { get: (...args) => durableKeys.get(...args),
+        put: (workspace, key, entry) => durableKeys.put(workspace, key, { ...entry, intent_hash: intentHash }) },
+      leaseStore: leases });
+    // Resolve interrupted writes before reading current state. A dry run does
+    // not recover a pending commit, so preview alone cannot unblock the store.
+    await kernel.recover();
     const replay = await durableKeys.get(plugin, idempotencyKey);
     if (replay) {
       if (replay.intent_hash !== intentHash) throw new Error('Plugin state idempotency conflict');
@@ -180,12 +189,6 @@ export async function executePluginState(request) {
     } else if (action !== 'write') throw new Error('Unsupported plugin state operation');
     const body = ledger ? next.map(item => JSON.stringify(item)).join('\n') : JSON.stringify(next, null, 2);
     if (typeof body !== 'string') throw new Error('Plugin state must be JSON serializable');
-    const leases = new FileLeaseStore(path.join(root, '.leases'));
-    const kernel = createKernel({ validator, vfs: new FileSystemVfs(root),
-      eventStore: new JsonlEventStore(path.join(root, '.events')),
-      idempotencyStore: { get: (...args) => durableKeys.get(...args),
-        put: (workspace, key, entry) => durableKeys.put(workspace, key, { ...entry, intent_hash: intentHash }) },
-      leaseStore: leases });
     const principal = { id: `plugin:${plugin}`, kind: 'service', workspaceIds: [plugin],
       capabilities: ['plugin-store:state:*', 'plugin-store:ledger:*', 'write:event'],
       authentication: { provider: 'native-plugin-host', assurance: 'verified' } };

@@ -2,6 +2,7 @@
 
 - `rules draft --propose` queues an included-plan applicability review and writes its proposed policy for operator review. It reports the read-task rule count before and after and applies nothing.
 - `rules prune --review-near-duplicates` lists the locally found pairs that await review.
+- Recover interrupted plugin-state commits before validating the next write so Auth audit logging can resume after a restart.
 
 ## 3.52.17 — 2026-12-01
 
