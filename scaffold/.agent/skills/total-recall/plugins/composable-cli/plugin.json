@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "composable-cli",
   "name": "Composable CLI",
-  "version": "0.4.1",
+  "version": "0.4.4",
   "description": "Dynamic agent command composition engine with pipeline registration, versioning, and execution.",
   "author": "Total Recall contributors",
   "license": "MIT",
@@ -101,6 +101,15 @@
         "args": [
           { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Preview imports" },
           { "name": "removeLegacy", "flag": "--remove-legacy", "type": "boolean", "label": "Remove verified legacy folders" }
+        ]
+      },
+      {
+        "name": "rekey",
+        "description": "Move prior project registrations to the current project identity",
+        "effect": "write",
+        "timeout_ms": 120000,
+        "args": [
+          { "name": "previousIdentity", "flag": "--from", "type": "string", "label": "Previous project identity" }
         ]
       },
       {

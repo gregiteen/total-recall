@@ -35,10 +35,10 @@ export async function refreshDiagnostics({
   const reports = projects.map(project => {
     const logPath = path.join(project.root, 'openwiki', '.refresh-attempt.json');
     try { return { ...project, logPath, attempt: JSON.parse(fs.readFileSync(logPath, 'utf8')) }; }
-    catch (error) { return { ...project, logPath, attempt: null, logError: error.code === 'ENOENT' ? 'No retained generator output' : error.message }; }
+    catch (error) { return { ...project, logPath, attempt: null, logError: error.code === 'ENOENT' ? 'No retained job attempt' : error.message }; }
   });
   return {
     ok: !eventError, eventError, taskEvents, reports,
-    note: 'Task events retain only an output tail. Full legacy generator output was not saved; it cannot be reconstructed from that tail.',
+    note: 'Task events retain only an output tail. Each attempt names its Metaharness job log; output older than the job runner was not saved and cannot be reconstructed from that tail.',
   };
 }

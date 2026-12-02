@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-security",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "description": "Standalone security suite for Total Recall: static analysis, file and permission hardening schemes, AES-256-GCM encryption tools, and egress audit controls",
   "scripts": {
@@ -23,9 +23,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.14.6"
+    "@gregiteen/ssss-cli": "0.14.8"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.6"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"
   }
 }

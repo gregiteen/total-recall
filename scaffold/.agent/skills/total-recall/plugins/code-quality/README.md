@@ -2,6 +2,26 @@
 
 One-shot, fail-closed code-quality gates for any repository. The plugin ships a shared **core** (gate runner, report reader, repo detector, config contract). Each repository keeps its own **gate list**, customized through the Total Recall CLI instead of hand-edited files.
 
+## Quick start
+
+Run these commands with the installed Total Recall CLI. Read an existing report, or run reviewed configured gates in the correct repository.
+
+### First workflow
+
+```sh
+total-recall code-quality detect --json
+```
+
+Inspect a proposed gate list in `proposal.checks`. `valid` describes the proposal’s contract checks.
+
+[Local CLI screenshot](docs/projects/in-progress/CODE_QUALITY_QUICKSTART/quickstart.png) · [Project tracker](docs/projects/in-progress/CODE_QUALITY_QUICKSTART/CODE_QUALITY_QUICKSTART_PROJECT_TRACKER.md)
+
+### Practical workflow
+
+Run `total-recall code-quality report --json` to read the current repository’s saved gate report. When the configured fast-tier commands are approved, run `total-recall code-quality run --tier fast --json` and inspect the result with `total-recall code-quality report --json`. The run executes repository commands and saves a report. Review the gate list first.
+
+The detector proposes gates. The run needs a Total Recall project brain and configured gates. Gate commands can execute project code. `snapshot` copies source to the configured test node and is a separate cross-host operation.
+
 ## What it does
 
 - Runs each configured gate once, as a background job, and writes `reports/latest.json`. There is no daemon.

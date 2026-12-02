@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-operator-alerts",
-  "version": "1.1.2",
+  "version": "1.1.6",
   "type": "module",
   "description": "Send operator alerts over desktop, email (SMTP2GO), SMS (Telnyx), webhook and issue-tracker alerts with dedupe, quiet hours and delivery evidence. Keys come from the secret store; recipients from config.",
   "scripts": {
@@ -16,16 +16,19 @@
     "LICENSE",
     "auth-client.mjs",
     "notify-core.mjs",
+    "responder.mjs",
+    "responder-run.mjs",
     "ssss-store.mjs",
-    "ui/"
+    "ui/",
+    "skills/"
   ],
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.14.6"
+    "@gregiteen/ssss-cli": "0.14.8"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.6"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"
   }
 }

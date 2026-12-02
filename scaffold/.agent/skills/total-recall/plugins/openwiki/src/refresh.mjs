@@ -10,21 +10,15 @@
  * The driver belongs here rather than in every repository: the plugin is one of
  * the bundled defaults served from the shared brain, so one implementation
  * covers every registered project and every mesh node that resolves it. No host
- * runtime is required — this reads the project registry and shells out to the
- * `openwiki` CLI, which is the tool that owns page generation.
- *
- * Refreshing needs a model credential, so the key is read through the auth
- * plugin (`auth secret get`). The bare `secret` form is a dead end in some
- * releases; both are tried and the failure is explicit.
+ * runtime is required — this reads the project registry and measures each
+ * wiki against its repository. Pages are written by Metaharness jobs
+ * (src/jobs.mjs); this module holds no model, provider or credential.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { loadOpenWikiConfig } from './config.mjs';
-
-const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** Registry written by the core when a project is registered. */
 const RETENTION_NOTE = 'pages are a projection, not canonical memory';
@@ -279,116 +273,6 @@ export function staleness(root, { git = gitRun } = {}) {
   return { root, head, generationCommit, generationTime, generatedAt, generatedStatus, files, lastCodeChange, commitsSince, stale, mode: generationMode(root) };
 }
 
-/**
- * Resolve a model credential through the auth plugin.
- *
- * `total-recall secret get` is refused in releases where the bare name is
- * blocked, and the refusal exits 0 while printing advice, so an empty value is
- * the only symptom. Try the owning namespace, then the bare form for older
- * CLIs, and report failure rather than refreshing without a key.
- */
-export function resolveKey({ provider = null, keys = null, run = spawnSync } = {}) {
-  const activeProvider = provider || (typeof loadOpenWikiConfig === 'function' ? loadOpenWikiConfig().provider : 'openrouter');
-  const candidateKeys = keys || (activeProvider === 'google'
-    ? ['GOOGLE_API_KEY', 'GEMINI_API_KEY']
-    : ['OPENROUTER_API_KEY', 'JSN_OPENROUTER_API_KEY']);
-
-  for (const form of [['auth', 'secret', 'get'], ['secret', 'get']]) {
-    for (const name of candidateKeys) {
-      const result = run('total-recall', [...form, name], { encoding: 'utf8', timeout: 90_000 });
-      if (result.error || result.status !== 0) continue;
-      const value = String(result.stdout || '').trim().split('\n').pop()?.trim();
-      if (value && !/^Credential commands belong/.test(value)) return { key: value, from: `${form.join(' ')} ${name}` };
-    }
-  }
-  return { key: null, from: null };
-}
-
-/**
- * Refresh one project's pages.
- *
- * `openwiki --update` regenerates in place and needs a TTY: it is an Ink app,
- * so a headless run must be detached from stdio or it dies on raw mode. The
- * command is asserted to have rewritten the marker afterwards rather than
- * trusting its exit code, because the failure mode this replaces was a refresh
- * that reported success while changing nothing.
- */
-/**
- * Locate the page generator.
- *
- * `openwiki` is not installed on PATH on most machines — it is fetched or run
- * through npx — so assuming the bare name produced `spawnSync openwiki ENOENT`
- * for every project that did have pages.
- *
- * npx is the last resort, not the fallback: `npx openwiki` re-resolves against
- * the registry and a slow or unreachable network fails the whole refresh with
- * `spawnSync npx ETIMEDOUT`. A previously fetched copy already sits in the npx
- * cache, so use that before going to the network, and only reach for `--yes`
- * when nothing cached exists.
- */
-export function resolveGenerator({ pluginRoot = null, run = spawnSync, env = process.env, home = os.homedir(), targetVersion = null, requireBundled = false } = {}) {
-  const root = pluginRoot !== null ? pluginRoot : PLUGIN_ROOT;
-  if (root) {
-    const bundled = path.join(root, 'vendor', 'openwiki.mjs');
-    if (fs.existsSync(bundled)) {
-      return { command: process.execPath, args: [bundled], via: 'bundled plugin generator' };
-    }
-    if (requireBundled) return { command: null, args: [], via: null };
-    const candidate = path.join(root, 'node_modules', '.bin', 'openwiki');
-    if (fs.existsSync(candidate)) return { command: candidate, args: [], via: 'plugin local node_modules/.bin' };
-  }
-
-  if (pluginRoot === null) {
-    const localBundled = path.join(process.cwd(), 'vendor', 'openwiki.mjs');
-    if (fs.existsSync(localBundled)) {
-      return { command: process.execPath, args: [localBundled], via: 'bundled plugin generator' };
-    }
-    const local = path.join(process.cwd(), 'node_modules', '.bin', 'openwiki');
-    if (fs.existsSync(local)) return { command: local, args: [], via: 'local node_modules/.bin' };
-  }
-
-  const onPath = run('which', ['openwiki'], { encoding: 'utf8' });
-  if (!onPath.error && onPath.status === 0) {
-    const found = String(onPath.stdout || '').trim().split('\n').pop();
-    if (found) return { command: found, args: [], via: 'PATH' };
-  }
-
-  // A cached npx install is a real binary and needs no network.
-  const cacheRoot = path.join(home, '.npm', '_npx');
-  try {
-    const entries = fs.readdirSync(cacheRoot, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => path.join(cacheRoot, e.name, 'node_modules', '.bin', 'openwiki'))
-      .filter((candidate) => fs.existsSync(candidate))
-      .map((candidate) => ({ candidate, mtime: fs.statSync(candidate).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    if (entries.length) return { command: entries[0].candidate, args: [], via: 'npx cache' };
-  } catch { /* no cache directory */ }
-
-  const npx = run('which', ['npx'], { encoding: 'utf8' });
-  if (!npx.error && npx.status === 0) {
-    const versionTag = targetVersion || '0.7.3';
-    return { command: 'npx', args: ['--yes', `openwiki@${versionTag}`], via: `npx openwiki@${versionTag} (network)` };
-  }
-  return { command: null, args: [], via: null };
-}
-
-/**
- * Which pages did the run actually rewrite?
- *
- * Byte comparison against the previous content is the only honest measure: the
- * marker advances when generation BEGINS, so it cannot distinguish a completed
- * refresh from one killed seconds later.
- */
-export function pagesWritten(before, after) {
-  if (!before.files || !after.files) return 0;
-  let n = 0;
-  for (const [name, content] of Object.entries(after.files)) {
-    if (before.files[name] !== content) n += 1;
-  }
-  return n;
-}
-
 /** Is a generation run still in progress, per its own run state? */
 export function stillGenerating(root) {
   try {
@@ -399,205 +283,18 @@ export function stillGenerating(root) {
   }
 }
 
-function writeReceipt(root, name, value) {
-  const dir = path.join(root, 'openwiki');
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, name);
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-    fs.renameSync(tmp, target);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-}
-
-export const CREDIT_REFUSAL = /\b402\b|insufficient credits|requires more credits|credit limit/i;
-
-export function redact(value, key) {
-  let text = String(value || '');
-  if (key) text = text.split(key).join('[REDACTED]');
-  return text.replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]').replace(/\bsk-[\w-]+/g, '[REDACTED]');
-}
-
-// The model is the operator's choice; models and prices change too often for a default here.
-export const NO_MODEL = 'No OpenWiki model is configured. Check current OpenRouter models and prices, then run: total-recall openwiki config set model <model-id>';
-
-export function buildGeneratorInvocation({ baseArgs = [], mode = 'update', config = {}, key = '' } = {}) {
-  const selectedModel = String(config.model || '').trim();
-  if (!selectedModel) throw new Error(NO_MODEL);
-  const selectedProvider = config.provider || 'openrouter';
-  const cmdArgs = [...baseArgs, `--${mode}`, '-p', '--modelId', selectedModel];
-  const childEnv = { ...process.env };
-  if (selectedProvider === 'google') {
-    childEnv.GOOGLE_API_KEY = key;
-    childEnv.GEMINI_API_KEY = key;
-    childEnv.OPENWIKI_PROVIDER = 'gemini';
-    delete childEnv.OPENAI_API_KEY;
-    delete childEnv.OPENROUTER_API_KEY;
-  } else {
-    childEnv.OPENROUTER_API_KEY = key;
-    childEnv.OPENWIKI_PROVIDER = 'openrouter';
-    if (config.max_tokens) {
-      childEnv.OPENWIKI_OPENROUTER_MAX_TOKENS = String(config.max_tokens);
-      childEnv.OPENWIKI_MAX_OUTPUT_TOKENS = String(config.max_tokens);
-    }
-    delete childEnv.OPENAI_API_KEY;
-  }
-  if (config.timeout_ms) {
-    childEnv.OPENWIKI_TIMEOUT = String(config.timeout_ms);
-  }
-  return { cmdArgs, childEnv, selectedModel, selectedProvider };
-}
-
-function finishRefresh(project, { before, result, git, key, mode, startedAt, via, clock }) {
-  const after = staleness(project.root, { git });
-  const exitCode = result.error ? (result.error.code || 1) : result.signal ? 1 : result.status;
-  const completedAt = new Date(clock()).toISOString();
-  const stdout = redact(result.stdout, key), stderr = redact(result.stderr, key);
-  const error = redact(result.error?.message, key);
-  const clean = text => String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
-    .map(line => line.trim().replace(/^\[ERR\]\s*/, '')).filter(line => line && line !== 'Error Diagnostics');
-  const errLines = clean(stderr), outLines = clean(stdout);
-  const diagnostic = [...errLines, ...outLines].find(line => /context_length_exceeded|Provider returned error|exited without|Could not restore|interrupted OpenWiki|fetch failed/.test(line));
-  // The generator's own first error line names the cause; a trailing "Status: 400" does not.
-  const reason = error || (result.signal ? `generator stopped by ${result.signal}` : diagnostic || errLines[0] || outLines.at(-1) || `exit ${exitCode}`);
-  const wrote = pagesWritten(before, after) || (!before.files && hasWiki(project.root) ? 1 : 0);
-  const advanced = after.generatedAt !== before.generatedAt;
-  let action, failureReason;
-  if (after.generatedStatus === 'interrupted' || stillGenerating(project.root)) {
-    action = 'partial';
-    failureReason = `${wrote} page(s) rewritten, but the run did not finish; it resumes on the next refresh (${reason})`;
-  } else if (exitCode !== 0) {
-    action = 'failed'; failureReason = reason;
-  } else if (!advanced && !wrote) {
-    action = 'failed'; failureReason = 'command exited 0 and no page changed';
-  } else if (!before.head) {
-    action = 'failed'; failureReason = 'Cannot record generation without a source commit';
-  } else {
-    action = mode === 'init' ? 'initialized' : 'refreshed';
-  }
-  const logPath = path.join(project.root, 'openwiki', '.refresh-attempt.json');
-  const report = { ...project, ...after, action, reason: failureReason, exitCode, signal: result.signal || null, from: before.generatedAt, to: after.generatedAt, durationMs: clock() - startedAt, via, mode, logPath };
-  try {
-    writeReceipt(project.root, '.refresh-attempt.json', { startedAt: new Date(startedAt).toISOString(), completedAt, sourceCommit: before.head || null, action, mode, exitCode, signal: result.signal || null, error, stdout, stderr });
-    if (action === 'initialized' || action === 'refreshed') {
-      writeReceipt(project.root, '.generation.json', { commit: before.head, completedAt });
-      report.generationCommit = before.head;
-      report.generationTime = completedAt;
-      report.commitsSince = after.head === before.head ? 0 : null;
-      report.stale = after.head !== before.head;
-    } else if (before.generationCommit && before.generationTime) {
-      // Init can replace openwiki/ before it fails. Retain the last success.
-      writeReceipt(project.root, '.generation.json', { commit: before.generationCommit, completedAt: before.generationTime });
-      report.generationCommit = before.generationCommit;
-      report.generationTime = before.generationTime;
-    }
-  } catch (error) {
-    report.action = 'failed'; report.reason = `Could not save refresh receipt: ${error.message}`;
-  }
-  return report;
-}
-
-export function refreshProject(project, {
-  key, model = null, provider = null, binary = null, binaryArgs = [], timeoutMs = 30 * 60 * 1000, run = spawnSync, now = Date.now(), clock = Date.now, targetVersion = null, pluginRoot = PLUGIN_ROOT,
-} = {}) {
-  const git = run === spawnSync ? gitRun : run;
-  if (!isGitRepo(project.root, { git })) {
-    return { ...project, action: 'skipped', reason: 'not a git repository' };
-  }
-  const before = staleness(project.root, { git });
-  const uninitialized = !hasWiki(project.root);
-  const mode = generationMode(project.root);
-
-  let command = binary, args = binaryArgs, via = binary ? 'explicit' : null;
-  if (!command) {
-    const resolved = resolveGenerator({ run, targetVersion, pluginRoot, requireBundled: uninitialized });
-    if (!resolved.command) {
-      const reason = uninitialized ? 'OpenWiki initialization requires the bundled plugin generator' : 'no openwiki generator available (no local .bin, no PATH entry, no npx)';
-      return { ...project, action: 'failed', reason, ...before };
-    }
-    ({ command, args, via } = resolved);
-  }
-
-  const config = loadOpenWikiConfig();
-  const { cmdArgs, childEnv } = buildGeneratorInvocation({
-    baseArgs: args,
-    mode,
-    config: { ...config, model: model || config.model, provider: provider || config.provider },
-    key,
-  });
-
-  ensureDefaultIgnores(project.root);
-  const startedAt = now;
-  writeReceipt(project.root, '.refresh-started.json', { startedAt: new Date(startedAt).toISOString(), sourceCommit: before.head || null });
-  const result = run(command, cmdArgs, {
-    cwd: project.root,
-    env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: timeoutMs,
-  });
-
-  return finishRefresh(project, { before, result, git, key, mode, startedAt, via, clock });
-}
-
-export async function refreshProjectAsync(project, {
-  key, model = null, provider = null, binary = null, binaryArgs = [], timeoutMs = 30 * 60 * 1000, now = Date.now(), clock = Date.now, targetVersion = null, pluginRoot = PLUGIN_ROOT, git = gitRun, spawnProcess = spawn,
-} = {}) {
-  if (!isGitRepo(project.root, { git })) {
-    return { ...project, action: 'skipped', reason: 'not a git repository' };
-  }
-  const before = staleness(project.root, { git });
-  const uninitialized = !hasWiki(project.root);
-  const mode = generationMode(project.root);
-  let command = binary, args = binaryArgs, via = binary ? 'explicit' : null;
-  if (!command) {
-    const resolved = resolveGenerator({ run: spawnSync, targetVersion, pluginRoot, requireBundled: uninitialized });
-    if (!resolved.command) {
-      const reason = uninitialized ? 'OpenWiki initialization requires the bundled plugin generator' : 'no openwiki generator available (no local .bin, no PATH entry, no npx)';
-      return { ...project, action: 'failed', reason, ...before };
-    }
-    ({ command, args, via } = resolved);
-  }
-
-  const config = loadOpenWikiConfig();
-  const { cmdArgs, childEnv } = buildGeneratorInvocation({
-    baseArgs: args,
-    mode,
-    config: { ...config, model: model || config.model, provider: provider || config.provider },
-    key,
-  });
-
-  ensureDefaultIgnores(project.root);
-  const startedAt = now;
-  writeReceipt(project.root, '.refresh-started.json', { startedAt: new Date(startedAt).toISOString(), sourceCommit: before.head || null });
-  const result = await new Promise((resolve) => {
-    const proc = spawnProcess(command, cmdArgs, {
-      cwd: project.root,
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: timeoutMs,
-    });
-    let stdout = '', stderr = '', error = null;
-    proc.stdout?.on('data', (d) => { stdout += d; });
-    proc.stderr?.on('data', (d) => { stderr += d; });
-    proc.on('error', (err) => { error = err; });
-    proc.on('close', (status, signal) => resolve({ error, status, signal, stdout, stderr }));
-  });
-  return finishRefresh(project, { before, result, git, key, mode, startedAt, via, clock });
-}
-
 /**
  * Start time (ms) of the latest generation attempt, or NaN when none is recorded.
- * `.refresh-started.json` is written before the generator runs, so an attempt
- * the task runner killed still counts; the other two are written by the
- * generator when it begins and by the driver when an attempt ends.
+ * `.refresh-started.json` is written when a job starts and `.refresh-attempt.json`
+ * when it is collected; `.last-update.json` when its pages are accepted.
  */
 export function lastAttemptStart(root, generatedAt = null) {
+  // A job Metaharness refused before launch is not an attempt.
+  const started = readJson(path.join(root, 'openwiki', '.refresh-started.json'));
+  const attempt = readJson(path.join(root, 'openwiki', '.refresh-attempt.json'));
   const times = [
-    readJson(path.join(root, 'openwiki', '.refresh-started.json'))?.startedAt,
-    readJson(path.join(root, 'openwiki', '.refresh-attempt.json'))?.startedAt,
+    started?.notStarted ? null : started?.startedAt,
+    attempt?.action === 'not-started' ? null : attempt?.startedAt,
     generatedAt,
   ].map((value) => (typeof value === 'string' ? Date.parse(value) : NaN)).filter(Number.isFinite);
   return times.length ? Math.max(...times) : NaN;
@@ -616,6 +313,8 @@ export function isDue(project, { lockMs = DEFAULT_LOCK_MS, now = Date.now(), git
   if (!isGitRepo(project.root, { git })) {
     return { due: false, skipped: true, reason: 'not a git repository' };
   }
+  const job = readJson(path.join(project.root, 'openwiki', '.refresh-started.json'));
+  if (job?.job && !job.collectedAt) return { due: false, running: true, job: job.job, reason: `job ${job.job} started ${job.startedAt} is not collected yet` };
   const state = staleness(project.root, { git });
   // Creating a wiki is the most expensive run there is, and a registered
   // repository may be someone else's code. Only an explicit `openwiki generate`

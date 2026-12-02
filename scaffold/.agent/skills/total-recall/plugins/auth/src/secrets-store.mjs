@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
 import YAML from 'yaml';
+import { credentialOrigin } from './credential-origin.mjs';
 import { authLedger, authLedgerTail, appendAuthMetadata, appendAuthMetadataAsync } from './metadata-state.mjs';
 import { resolveSecretsPath, resolveAuditPath, resolveUsagePath, secretsPassword, readTrEnvFilePassword, isPlainJsonStore, loadSecretsSync, saveSecretsSync, loadSecrets, saveSecrets, validateSecretsBuffer, replaceSecretsBufferAtomic, ensureMeta, appendAudit, appendAuditAsync, META_KEY } from './secrets-gateway.mjs';
 export * from './secrets-gateway.mjs';
@@ -82,6 +83,8 @@ export function mergeSecretMeta(prev = {}, patch = {}) {
   assign('notes', (v) => (v == null || v === '' ? null : String(v)));
   // The provider's id for the live key, so the next rotation can revoke it.
   assign('provider_key_id', (v) => (v == null || v === '' ? null : String(v)));
+  // When the provider last accepted this value; dead-key removal requires it.
+  assign('key_last_valid_at', (v) => (v == null || v === '' ? null : String(v)));
   // The app-facing name a production key stands in for: GRO_CRM_TICKETS_SIGNING_SECRET
   // provides TICKETS_SIGNING_SECRET to the repos it is bound to (see resolveSecretKey).
   assign('provides', (v) => (v == null || v === '' ? null : String(v)));
@@ -89,11 +92,9 @@ export function mergeSecretMeta(prev = {}, patch = {}) {
   // The one http(s) origin a connection credential may be sent to; fixed when the value is saved.
   assign('bound_origin', (v) => {
     if (v == null || v === '') return null;
-    try {
-      const url = new URL(String(v));
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol');
-      return url.origin;
-    } catch { throw new Error('bound_origin must be an http(s) origin'); }
+    const origin = credentialOrigin(v);
+    if (!origin) throw new Error('bound_origin must be an explicit http(s) origin without userinfo');
+    return origin;
   });
   assign('headscale_url', (v) => (v == null || v === '' ? null : String(v)));
   // Command that prints the headscale server log. Watch mode needs it because
@@ -322,6 +323,7 @@ export async function listSecretsMeta(brainDir) {
       usage_api: m.usage_api ?? null,
       subscription_api: m.subscription_api ?? null,
       key_valid: m.key_valid ?? null,
+      key_last_valid_at: m.key_last_valid_at || null,
       shared_value_ok: !!m.shared_value_ok,
     };
   });

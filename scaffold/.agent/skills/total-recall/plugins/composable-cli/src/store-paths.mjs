@@ -67,8 +67,10 @@ export function storeRoot() {
   const logicalBrain = globalBrain();
   // Total Recall supports relocating global skills through a linked skills directory.
   const brain = assertOutsideRepoAgent(logicalBrain);
-  const configured = process.env.TR_COMMAND_STORE ||
-    (process.env.TR_PLUGIN_STATE_DIR && path.join(process.env.TR_PLUGIN_STATE_DIR, 'commands'));
+  // A directory provider can run inside another plugin's process.
+  const { TR_PLUGIN_ID: pluginId, TR_PLUGIN_STATE_DIR: stateDir, TR_COMMAND_STORE: store } = process.env;
+  const ownStateDir = !pluginId || pluginId === 'composable-cli' ? stateDir : undefined;
+  const configured = store || (ownStateDir && path.join(ownStateDir, 'commands'));
   if (configured) {
     const absolute = path.resolve(configured);
     const target = inside(logicalBrain, absolute) ? path.join(brain, path.relative(logicalBrain, absolute)) : absolute;

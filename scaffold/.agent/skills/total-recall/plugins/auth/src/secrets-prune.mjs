@@ -7,19 +7,23 @@
  */
 
 /** @param {Array<{key:string, repos?:string[], tracking_status?:string|null, tracking_exempt?:boolean, fingerprint_full?:string|null, set?:boolean}>} rows */
+// listSecretsMeta reports `fingerprint`; `fingerprint_full` is accepted for older callers.
+const fingerprintOf = (row) => row.fingerprint_full || row.fingerprint || null;
+
 export function pruneCandidates(rows) {
   const byFingerprint = new Map();
   for (const row of rows) {
-    if (!row.set || !row.fingerprint_full) continue;
-    if (!byFingerprint.has(row.fingerprint_full)) byFingerprint.set(row.fingerprint_full, []);
-    byFingerprint.get(row.fingerprint_full).push(row.key);
+    const fp = fingerprintOf(row);
+    if (!row.set || !fp) continue;
+    if (!byFingerprint.has(fp)) byFingerprint.set(fp, []);
+    byFingerprint.get(fp).push(row.key);
   }
   const out = [];
   for (const row of rows) {
     const reasons = [];
     if (!(row.repos || []).length) reasons.push('unbound');
     if (row.tracking_status === 'error' && !row.tracking_exempt) reasons.push('error');
-    const twins = (byFingerprint.get(row.fingerprint_full) || []).filter((key) => key !== row.key);
+    const twins = (byFingerprint.get(fingerprintOf(row)) || []).filter((key) => key !== row.key);
     if (twins.length) reasons.push(`same value as ${twins.join(', ')}`);
     if (reasons.length) out.push({ key: row.key, reasons, provider: row.provider || null });
   }

@@ -692,6 +692,12 @@ function parseArgs(args) {
       case '--use-ai':
         out.use_ai = true;
         break;
+      case '--remove-dead':
+        out.removeDead = true;
+        break;
+      case '--due':
+        out.due = true;
+        break;
       case '--exempt':
         out.exempt = true;
         break;
@@ -1073,6 +1079,8 @@ export default async function secretCli(argv) {
         return;
       }
       console.log('\n  🔄 Live provider account/usage sync (all set secrets)…\n');
+      // Before the sync overwrites it: which keys their probe accepted at an earlier sync.
+      const prior = await listSecretsMeta(brainDir);
       const report = await syncAllSecretAccounts(brainDir, syncOpts);
       console.log(`  total=${report.total}  ok/exempt=${report.ok}  errors=${report.errors}`);
       console.log(`  ${report.healthy ? '✅' : '❌'} ${report.message}`);
@@ -1089,6 +1097,33 @@ export default async function secretCli(argv) {
       console.log(
         `\n  tracking-health: healthy=${health.healthy} ok=${health.ok} exempt=${health.exempt} errors=${health.errors}\n`,
       );
+      if (opts.removeDead) {
+        // The scheduled run: remove keys their provider rejected, report the rest once.
+        // Untracked keys are tracking-health's report, not this run's failure.
+        const { removeDeadKeys, deadKeyAlert } = await import('./provider-account-sync.mjs');
+        let leader = false;
+        try { leader = Boolean(await (await import('./leader-election.mjs')).isLeader()); } catch { /* no mesh: this store owns only its own keys */ }
+        const dead = await removeDeadKeys(brainDir, report.results, { leader, prior, ...(opts.dryRun ? { remove: async () => {} } : {}) });
+        if (opts.dryRun) {
+          console.log(`  DRY RUN — would remove: ${dead.removed.map((r) => r.key).join(', ') || 'none'}; left for leader: ${dead.left_for_leader.map((r) => r.key).join(', ') || 'none'}; kept: ${dead.kept.map((r) => `${r.key} (${r.reason})`).join('; ') || 'none'}\n`);
+          return;
+        }
+        const unknown = report.results.filter((r) => r.key_valid === null && r.http_statuses?.length).length;
+        console.log(`  dead keys: removed=${dead.removed.length} left-for-leader=${dead.left_for_leader.length} kept=${dead.kept.length}  (store ${leader ? 'is' : 'is not'} the mesh leader; ${unknown} probe(s) inconclusive, nothing removed for those)`);
+        for (const r of dead.removed) console.log(`    🗑  ${r.key}`);
+        for (const r of [...dead.left_for_leader, ...dead.kept]) console.log(`    ⚠️  ${r.key}: ${r.reason}`);
+        const alert = deadKeyAlert(dead, { node: os.hostname() });
+        if (alert) {
+          try {
+            execFileSync('total-recall', ['alerts', 'send', '--title', alert.title, '--message', alert.message, '--severity', alert.severity, '--source', 'auth', '--event-id', alert.eventId], { stdio: 'ignore', timeout: 60_000 });
+          } catch (error) {
+            console.error(`  ❌ dead-key alert not sent: ${error.message}`);
+            await exitAfterFlush(1);
+          }
+        }
+        console.log('');
+        return;
+      }
       if (!report.healthy) await exitAfterFlush(1);
       return;
     }
@@ -1348,7 +1383,7 @@ export default async function secretCli(argv) {
         await exitAfterFlush(1);
       }
       const fp = secretValueFingerprint(value);
-      const matches = (await listSecretsMeta(brainDir)).filter((row) => row.fingerprint_full === fp).map((row) => row.key);
+      const matches = (await listSecretsMeta(brainDir)).filter((row) => row.set && (row.fingerprint_full === fp || row.fingerprint === fp.slice(0, 12))).map((row) => row.key);
       const prefix = (value.match(/^(?:(?:sk|rk|pk)_(?:live|test)_|whsec_|ghp_|github_pat_|npm_|dop_v1_|sk-or-v1-|sk-ant-|AIza|tr_)/) || [null])[0];
       const r = { length: value.length, prefix, fingerprint: fp.slice(0, 12), whitespace: /\s/.test(value), store_matches: matches };
       const problems = [];
@@ -1585,6 +1620,29 @@ export default async function secretCli(argv) {
       });
       console.log(`  ✅ Rotated: ${opts.key}`);
       console.log(`     tip: add --export-env to push .env projections after rotate`);
+      return;
+    }
+
+    if (opts.command === 'rotate-auto' && opts.due && !opts.key) {
+      // The scheduled run. Only keys the operator marked --auto-rotate, and only by a method
+      // that needs no person (self-generated or the provider's key API): a browser rotation
+      // waits for a sign-in, and rotating an unmarked key can leave a server on the old value.
+      const { rotateDueKeys, rotationDueAlert } = await import('./secrets-rotate.mjs');
+      const r = await rotateDueKeys(brainDir);
+      console.log(`\n  🔐 Rotation due: ${r.due} key(s). Rotated ${r.rotated.length}, failed ${r.failed.length}, need a person ${r.manual.length}\n`);
+      for (const row of r.rotated) console.log(`    ✅ ${row.key} via ${row.method}`);
+      for (const row of r.failed) console.log(`    ❌ ${row.key}: ${row.error}`);
+      for (const row of r.manual) console.log(`    👤 ${row.key}: ${row.reason}`);
+      const alert = rotationDueAlert(r, { node: os.hostname() });
+      if (alert) {
+        try {
+          execFileSync('total-recall', ['alerts', 'send', '--title', alert.title, '--message', alert.message, '--severity', alert.severity, '--source', 'auth', '--event-id', alert.eventId], { stdio: 'ignore', timeout: 60_000 });
+        } catch (error) {
+          console.error(`  ❌ rotation alert not sent: ${error.message}`);
+          await exitAfterFlush(1);
+        }
+      }
+      if (r.failed.length) await exitAfterFlush(1);
       return;
     }
 

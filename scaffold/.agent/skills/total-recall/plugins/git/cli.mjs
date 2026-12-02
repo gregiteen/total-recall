@@ -356,7 +356,7 @@ export async function loadRegistry(dir = OPS_DIR) {
 function context(cwd, json) {
   return {
     cwd, env: process.env, json,
-    git: (args, options = {}) => spawnSync('git', args, { cwd, env: process.env, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER, ...options }),
+    git: (args, { binary = 'git', ...options } = {}) => spawnSync(binary, args, { cwd, env: process.env, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER, ...options }),
   };
 }
 

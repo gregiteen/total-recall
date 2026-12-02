@@ -2,24 +2,32 @@ import {describe,it,expect,vi} from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {updateGlobalBrainPackages} from './global-brain-updates.mjs';
 import {updateMeshBrainPackages} from './mesh-brain-updates.mjs';
 const versions={'total-recall-brain':'3.40.2','@gregiteen/ssss-cli':'0.11.2'};
 describe('automatic global and mesh package updates',()=>{
  it('verifies actual global installs after npm and refuses source checkout replacement',()=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-global-update-'));
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tr-global-update-'));
+  const root=path.join(base,'lib/node_modules');
   const installed=(name,version)=>{const dir=path.join(root,name);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({version}));};
   try{
    installed('total-recall-brain','3.40.1');fs.mkdirSync(path.join(root,'total-recall-brain/.git'));
-   const exec=vi.fn((_binary,args)=>{
+   // The update stages the CLI in a private prefix; the fake npm writes a runnable package there.
+   const exec=vi.fn((binary,args,options)=>{
+    if(binary!=='npm')return spawnSync(binary,args,options);
     if(args[0]==='root')return {status:0,stdout:root};
-    installed('@gregiteen/ssss-cli',versions['@gregiteen/ssss-cli']);return {status:0};
+    const staged=path.join(args[args.indexOf('--prefix')+1],'lib/node_modules/@gregiteen/ssss-cli');
+    fs.mkdirSync(path.join(staged,'bin'),{recursive:true});
+    fs.writeFileSync(path.join(staged,'bin/ssss.mjs'),`console.log(${JSON.stringify(versions['@gregiteen/ssss-cli'])});`,{mode:0o755});
+    fs.writeFileSync(path.join(staged,'package.json'),JSON.stringify({name:'@gregiteen/ssss-cli',version:versions['@gregiteen/ssss-cli'],bin:{ssss:'bin/ssss.mjs'}}));
+    return {status:0};
    });
    const result=updateGlobalBrainPackages({versions,exec,sourceUpdate:()=>({ok:false,error:'uncommitted changes'})});
    expect(result.failed).toBe(1);expect(result.results[0].error).toContain('Source checkout');
    expect(result.results[1].status).toBe('updated');
    expect(exec.mock.calls[1][1]).not.toContain('total-recall-brain@3.40.2');
-  }finally{fs.rmSync(root,{recursive:true,force:true});}
+  }finally{fs.rmSync(base,{recursive:true,force:true});}
  });
  it('does not verify a peer whose server still runs an old release, and does not dispatch again',async()=>{
   const versions={'total-recall-brain':'3.43.2','@gregiteen/ssss-cli':'0.14.4'};

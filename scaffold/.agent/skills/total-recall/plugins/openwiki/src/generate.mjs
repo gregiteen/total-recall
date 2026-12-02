@@ -1,14 +1,15 @@
 /**
  * Targeted On-Demand Generator for OpenWiki.
  *
- * Generates or regenerates documentation for a specific repository or workspace
- * using the hermetic bundled generator `vendor/openwiki.mjs`.
+ * Starts a background Metaharness wiki job for one repository: init when it has
+ * no wiki (or with --force), update otherwise. The next `refresh --apply`
+ * collects the job and brings its pages into the checkout.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { loadOpenWikiConfig } from './config.mjs';
-import { buildGeneratorInvocation, ensureDefaultIgnores, readProjects, redact, resolveGenerator, resolveKey } from './refresh.mjs';
+import { hasWiki, readProjects } from './refresh.mjs';
+import { DEFAULT_JOB_TIMEOUT_MS, pendingJob, resolveRunner, startJob } from './jobs.mjs';
 import { execOnMeshNode, getMeshNodes } from './mesh-vaults.mjs';
 
 export async function generateWiki({
@@ -90,78 +91,17 @@ export async function generateWiki({
     };
   }
 
+  const pending = pendingJob(resolvedTarget);
+  if (pending) throw new Error(`A wiki job for ${repoName} is already running (${pending.job}); collect it with: total-recall openwiki refresh --repo ${repoName} --apply`);
+  const runner = resolveRunner();
   const config = loadOpenWikiConfig();
-  const { key, from } = resolveKey({ provider: config.provider });
-  if (!key) {
-    const keyName = config.provider === 'google' ? 'GOOGLE_API_KEY' : 'OPENROUTER_API_KEY';
-    throw new Error(`No API credential found for provider '${config.provider}'. Save via: total-recall auth secret set ${keyName} --stdin`);
-  }
-
-  const gen = resolveGenerator();
-  if (!gen.command) {
-    throw new Error('No openwiki generator available (missing bundled generator, local .bin, PATH entry, or npx)');
-  }
-
-  const mode = (!fs.existsSync(outPath) || force) ? 'init' : 'update';
-  const timeoutMs = config.timeout_ms || 300000;
-  const { cmdArgs, childEnv } = buildGeneratorInvocation({
-    baseArgs: gen.args,
-    mode,
-    config,
-    key,
-  });
-  ensureDefaultIgnores(resolvedTarget);
-
-  const startedAt = Date.now();
-  if (typeof onProgress === 'function') {
-    onProgress(`Starting generator for ${repoName} (${gen.via}, ${mode})...`);
-  }
-
-  return new Promise((resolve, reject) => {
-    const child = spawn(gen.command, cmdArgs, {
-      cwd: resolvedTarget,
-      env: childEnv,
-      timeout: timeoutMs,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout.on('data', (chunk) => {
-      const str = chunk.toString();
-      stdout += str;
-      if (typeof onProgress === 'function') {
-        onProgress(redact(str.trim(), key));
-      }
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    child.on('close', (code, signal) => {
-      const durationMs = Date.now() - startedAt;
-      if (code === 0) {
-        resolve({
-          ok: true,
-          repoName,
-          targetPath: resolvedTarget,
-          outputDir: outPath,
-          generatorVia: gen.via,
-          mode,
-          durationMs,
-          credential: from,
-          stdout: redact(stdout.trim(), key),
-        });
-      } else {
-        const detail = redact(stderr || stdout || (signal ? `terminated by ${signal}` : 'Unknown error'), key);
-        reject(new Error(`Generator exited with code ${code ?? signal ?? 1}: ${detail}`));
-      }
-    });
-
-    child.on('error', (err) => {
-      reject(new Error(`Failed to spawn generator: ${redact(err.message, key)}`));
-    });
-  });
+  const mode = force || !hasWiki(resolvedTarget) ? 'init' : 'update';
+  if (typeof onProgress === 'function') onProgress(`Starting a ${mode} job for ${repoName} on ${runner.agent} ${runner.model}...`);
+  const result = startJob({ name: repoName, root: resolvedTarget }, { mode, runner, timeoutMs: Number.isInteger(config.timeout_ms) ? config.timeout_ms : DEFAULT_JOB_TIMEOUT_MS });
+  if (result.action !== 'dispatched') throw new Error(result.reason || `${repoName}: ${result.action}`);
+  return {
+    ok: true, repoName, targetPath: resolvedTarget, outputDir: outPath, mode,
+    job: result.job, log: result.log, agent: result.agent, model: result.model,
+    next: `total-recall openwiki refresh --repo ${repoName} --apply collects the job when it finishes`,
+  };
 }

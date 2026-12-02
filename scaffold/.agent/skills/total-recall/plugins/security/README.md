@@ -1,5 +1,29 @@
 # Security Assessments
 
+## Quick start
+
+Security Assessments separates native host observations, bounded device checks, and manual evidence.
+
+### First check
+
+```sh
+total-recall security platforms --json
+```
+
+Use the inventory to choose a supported platform. It reports native and guided coverage separately, before any assessment runs.
+
+### Next workflow
+
+```sh
+total-recall security device --platform iphone --device "Demo iPhone" --json
+```
+
+Start a manual review with a fictional device label. Expect a checklist with unverified checks. Only report actual observations from your own device. Even a completed guided review stays user-attested.
+
+Local machine and device guidance can be reviewed without a signing key. Permission repair is a separate explicit write. Fleet assessment and website probes contact configured or named targets and require authorized scope.
+
+[Local quick-start evidence](docs/projects/in-progress/SECURITY_CARD/evidence/local-quick-start.md)
+
 Security plugin for Total Recall. Audit machines and mesh fleets, review network exposure, repair local SSH permissions, audit installed plugins and inspect websites.
 
 ```sh

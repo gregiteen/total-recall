@@ -42,7 +42,6 @@ const LOCALITY = {
   local: { tone: 'ok', label: 'Local', note: 'Text sent for embedding stays on this machine.' },
   remote: { tone: 'warn', label: 'Remote', note: 'The endpoint or the selected model runs on another machine, so vault text leaves this host.' },
   unknown: { tone: 'warn', label: 'Unknown', note: 'No local model qualifies. Total Recall may try a hosted provider, which would send vault text off this machine.' },
-  disabled: { tone: 'muted', label: 'Disabled', note: 'Embeddings are turned off for this brain.' },
 };
 
 export class EmbeddingsHome extends HTMLElement {

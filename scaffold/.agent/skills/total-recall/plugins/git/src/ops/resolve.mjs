@@ -1,6 +1,50 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, trJSON, commitContext, operation, output } from '../lib/context.mjs';
+import { git, tr, commitContext, operation, output } from '../lib/context.mjs';
+
+const profileSetup = 'total-recall ai-models profile set --app decision --use default --provider openrouter --model <model-id>';
+const decisionErrors = {
+  profile_missing: `No model configured. Create the decision/default profile with: ${profileSetup}`,
+  profile_invalid: `The decision/default profile must have an OpenAI or OpenRouter primary model. Update it with: ${profileSetup}`,
+  profile_unavailable: 'Could not read the decision/default profile. Check: total-recall ai-models profile get --app decision --use default',
+  config_invalid: 'Invalid saved Decision configuration',
+  credential_missing: 'No configured Decision credential found in Auth',
+  auth_unavailable: 'Could not read the configured Decision credential from Auth',
+  credential_invalid: 'Invalid credential name',
+  credential_endpoint: 'The OpenRouter credential is only available to the official Decisions endpoint',
+  provider_invalid: 'Decision provider must be openai or openrouter',
+  timeout_invalid: 'Invalid decision timeout',
+  endpoint_invalid: 'Decision endpoint must be an HTTPS URL without credentials, a query or a fragment',
+  endpoint_override: 'Decision endpoint override is outside the configured provider',
+  openai_endpoint_override: 'The OpenAI provider uses its documented endpoint only',
+  option_value_required: 'A Decision option requires a value',
+  question_set_unreadable: 'Could not read the Decision question set',
+  question_set_missing: 'Decision question set not found',
+  questions_json_invalid: 'Invalid --questions (must be JSON or file path)',
+  state_json_invalid: 'Invalid --state (must be JSON or file path)',
+  questions_invalid: 'Supply a non-empty map of typed questions with --questions or --set',
+  state_invalid: 'State must be a JSON object',
+  provider_failed: 'Decision request failed or timed out',
+  ledger_write_failed: 'Could not record the Decision outcome',
+  run_failed: 'Decision could not complete the request',
+};
+
+function resolveDecision(ctx, state, questions) {
+  const result = tr(ctx, ['decision', 'run', '--state', JSON.stringify(state), '--questions', JSON.stringify(questions), '--json']);
+  const generic = 'Total Recall decision failed';
+  if (result.error) throw new Error(generic);
+  let response;
+  try { response = JSON.parse(result.stdout); }
+  catch { throw new Error(result.status === 0 ? 'Total Recall decision returned invalid JSON' : generic); }
+  if (response?.ok === false) {
+    // The owner supplies a code. Translate it to safe text without relaying stdout or stderr.
+    const code = response.error_code;
+    const reason = typeof code === 'string' && Object.hasOwn(decisionErrors, code) ? decisionErrors[code] : null;
+    throw new Error(reason ? `${generic}: ${reason}` : generic);
+  }
+  if (response?.ok !== true || (result.status !== 0 && result.status !== 4)) throw new Error(generic);
+  return response;
+}
 
 export const operations = {
   resolve: operation('Propose a conflict resolution from recorded intent', 'resolve [--apply] [--json]', async (args, ctx) => {
@@ -33,7 +77,7 @@ export const operations = {
         if (sides[name]?.includes('\0') || sides[name]?.includes('\ufffd')) throw new Error('Binary conflicts need manual resolution');
       }
       const original = fs.existsSync(target) ? fs.readFileSync(target) : null;
-      const response = trJSON(ctx, ['decision', 'run', '--state', JSON.stringify({ file, intents, sides }), '--questions', JSON.stringify(questions), '--json']);
+      const response = resolveDecision(ctx, { file, intents, sides }, questions);
       const answer = response.answers?.resolution;
       const choice = response.ok === true && response.act === true && answer?.act !== false && Number.isFinite(answer?.confidence) && answer.confidence >= 0.8 && answer.confidence <= 1 && ['ours', 'theirs'].includes(answer.choice) ? answer.choice : 'manual';
       proposals.push({ file, choice, confidence: answer?.confidence ?? null, content: choice === 'manual' ? null : sides[choice], delete: choice !== 'manual' && sides[choice] === null, original, target });

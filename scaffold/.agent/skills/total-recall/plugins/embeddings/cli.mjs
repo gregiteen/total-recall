@@ -163,10 +163,6 @@ export function chooseModel(rows, preferred = null) {
  * is reported as unknown rather than guessed from environment variable names.
  */
 async function providerReport() {
-  if (process.env.TR_EMBEDDINGS_DISABLED === '1') {
-    return { provider: 'disabled', locality: 'disabled', endpoint: null, selected_model: null, dims: null,
-      attempts: [], models: [], hosted_fallback: 'not-used', reason: 'TR_EMBEDDINGS_DISABLED=1' };
-  }
   const endpoint = await resolveEndpoint();
   if (!endpoint.url) {
     return { provider: 'hosted-fallback', locality: 'unknown', endpoint: null, selected_model: null, dims: null,
@@ -352,7 +348,7 @@ IMPLEMENTED.status = async (args) => {
     brain: brain ? { dir: brain, ...(await coverage(brain)) } : null,
   };
   if (json) { console.log(JSON.stringify(report, null, 1)); return; }
-  const where = { local: 'yes — on this machine', remote: 'NO — the endpoint or selected model uses another machine', disabled: 'embeddings disabled', unknown: 'unknown — hosted fallback resolved by the auth owner' };
+  const where = { local: 'yes — on this machine', remote: 'NO — the endpoint or selected model uses another machine', unknown: 'unknown — hosted fallback resolved by the auth owner' };
   console.log(`Embeddings v${PLUGIN_VERSION}`);
   for (const a of provider.attempts) console.log(`  endpoint:   ${a.url} ${a.reachable ? '(reachable)' : `(unreachable: ${a.reason})`}`);
   console.log(`  model:      ${provider.selected_model ? `${provider.selected_model} (${provider.dims} dims)` : `none${provider.reason ? ` — ${provider.reason}` : ''}`}`);

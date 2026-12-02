@@ -1,5 +1,7 @@
 # Embeddings
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 Inspect a configured embedding endpoint, manage a local model installation, and report index coverage.
 
 ## Sharing

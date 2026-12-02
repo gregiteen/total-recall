@@ -103,7 +103,8 @@ export function syncScaffoldPlugins({ root, ids, write = false, run = spawnSync,
 /**
  * The owner repository of each plugin, from the folders beside this one. A machine's installed
  * copy of a plugin can be older than its repository, and syncing from it would put old code
- * into the release, so an owner repository wins wherever one exists.
+ * into the release, so an owner repository wins wherever one exists. A linked git worktree
+ * is one branch of an owner, such as a review candidate, and is never the owner.
  * @returns {Map<string, string>} plugin id to folder
  */
 export function findOwnerRepos(root) {
@@ -114,6 +115,7 @@ export function findOwnerRepos(root) {
   for (const name of names) {
     const dir = path.join(parent, name);
     if (dir === path.resolve(root)) continue;
+    if (fs.statSync(path.join(dir, '.git'), { throwIfNoEntry: false })?.isFile()) continue;
     try {
       const id = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')).id;
       if (id && !owners.has(id)) owners.set(id, dir);

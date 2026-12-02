@@ -1,24 +1,24 @@
 /**
  * OpenWiki Configuration Management
- * Handles persistent settings for documentation generation, provider selection, and cheap model routing.
+ *
+ * OpenWiki keeps no model, provider or credential: wiki jobs take their model
+ * from the ai-models profile openwiki/wiki and run through Metaharness. This file
+ * holds only the job timeout and the repositories never documented.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// No model default: models and prices change too often to fix one in code, and a stale
-// default (deepseek/deepseek-chat) cost about 5x a current model of the same family.
-// A refresh with no configured model stops before it calls a provider.
+// timeout_ms is how long one wiki job may run. Metaharness accepts up to 90
+// minutes for a local background job.
 //
 // exclude lists repository roots the refresh never touches: upstream clones,
 // forks, backups and test probes. Registering a repository with Total Recall
 // gives it a brain; it does not make its code something to document.
+export const TIMEOUT_MIN_MS = 60000;
+export const TIMEOUT_MAX_MS = 5400000;
 export const DEFAULT_OPENWIKI_CONFIG = Object.freeze({
-  provider: 'openrouter',
-  model: null,
-  fallback_model: null,
-  max_tokens: 4096,
-  timeout_ms: 300000,
+  timeout_ms: 1800000,
   exclude: Object.freeze([])
 });
 
@@ -31,19 +31,9 @@ export function normalizeExclude(list) {
   return [...new Set(roots)].sort();
 }
 
-export const ALLOWED_CONFIG_KEYS = Object.freeze([
-  'provider',
-  'model',
-  'fallback_model',
-  'max_tokens',
-  'timeout_ms'
-]);
+export const ALLOWED_CONFIG_KEYS = Object.freeze(['timeout_ms']);
 
-export const ALLOWED_PROVIDERS = Object.freeze([
-  'openrouter',
-  'google',
-  'custom'
-]);
+const validTimeout = (value) => Number.isInteger(value) && value >= TIMEOUT_MIN_MS && value <= TIMEOUT_MAX_MS;
 
 /** Resolve the active configuration file path. */
 export function resolveConfigPath(options = {}) {
@@ -53,28 +43,15 @@ export function resolveConfigPath(options = {}) {
   return path.join(home, '.agent', 'skills', 'total-recall', 'config', 'openwiki.json');
 }
 
-/** Load current OpenWiki configuration merged with defaults. */
+/** Load current OpenWiki configuration merged with defaults. Keys this version no longer has are dropped. */
 export function loadOpenWikiConfig(options = {}) {
   const filePath = resolveConfigPath(options);
   try {
-    if (!fs.existsSync(filePath)) {
-      return { ...DEFAULT_OPENWIKI_CONFIG, exclude: [] };
-    }
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') {
-      return { ...DEFAULT_OPENWIKI_CONFIG, exclude: [] };
-    }
+    if (!fs.existsSync(filePath)) return { ...DEFAULT_OPENWIKI_CONFIG, exclude: [] };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_OPENWIKI_CONFIG, exclude: [] };
     return {
-      provider: typeof parsed.provider === 'string' && parsed.provider ? parsed.provider : DEFAULT_OPENWIKI_CONFIG.provider,
-      model: typeof parsed.model === 'string' && parsed.model ? parsed.model : DEFAULT_OPENWIKI_CONFIG.model,
-      fallback_model: typeof parsed.fallback_model === 'string' && parsed.fallback_model ? parsed.fallback_model : DEFAULT_OPENWIKI_CONFIG.fallback_model,
-      max_tokens: Number.isInteger(parsed.max_tokens) && parsed.max_tokens >= 512 && parsed.max_tokens <= 131072
-        ? parsed.max_tokens
-        : DEFAULT_OPENWIKI_CONFIG.max_tokens,
-      timeout_ms: Number.isInteger(parsed.timeout_ms) && parsed.timeout_ms >= 30000 && parsed.timeout_ms <= 1800000
-        ? parsed.timeout_ms
-        : DEFAULT_OPENWIKI_CONFIG.timeout_ms,
+      timeout_ms: validTimeout(parsed.timeout_ms) ? parsed.timeout_ms : DEFAULT_OPENWIKI_CONFIG.timeout_ms,
       exclude: normalizeExclude(parsed.exclude)
     };
   } catch {
@@ -85,24 +62,12 @@ export function loadOpenWikiConfig(options = {}) {
 /** Save configuration atomically to disk. */
 export function saveOpenWikiConfig(config, options = {}) {
   const filePath = resolveConfigPath(options);
+  const timeout = Number(config.timeout_ms);
   const validated = {
-    provider: String(config.provider || DEFAULT_OPENWIKI_CONFIG.provider).toLowerCase(),
-    model: config.model ? String(config.model).trim() || null : null,
-    fallback_model: config.fallback_model ? String(config.fallback_model).trim() || null : null,
-    max_tokens: Number.isInteger(Number(config.max_tokens)) ? Math.max(512, Math.min(131072, Number(config.max_tokens))) : DEFAULT_OPENWIKI_CONFIG.max_tokens,
-    timeout_ms: Number.isInteger(Number(config.timeout_ms)) ? Math.max(30000, Math.min(1800000, Number(config.timeout_ms))) : DEFAULT_OPENWIKI_CONFIG.timeout_ms,
+    timeout_ms: Number.isInteger(timeout) ? Math.max(TIMEOUT_MIN_MS, Math.min(TIMEOUT_MAX_MS, timeout)) : DEFAULT_OPENWIKI_CONFIG.timeout_ms,
     exclude: normalizeExclude(config.exclude)
   };
-
-  if (!ALLOWED_PROVIDERS.includes(validated.provider)) {
-    throw new Error(`Invalid provider: ${validated.provider}. Allowed: ${ALLOWED_PROVIDERS.join(', ')}`);
-  }
-
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp.${Date.now()}`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(validated, null, 2)}\n`, 'utf8');
   fs.renameSync(tmpPath, filePath);
@@ -112,37 +77,14 @@ export function saveOpenWikiConfig(config, options = {}) {
 /** Update a single configuration key. */
 export function setOpenWikiConfigValue(key, value, options = {}) {
   if (!ALLOWED_CONFIG_KEYS.includes(key)) {
-    throw new Error(`Unknown configuration key: ${key}. Allowed: ${ALLOWED_CONFIG_KEYS.join(', ')}`);
+    throw new Error(`Unknown configuration key: ${key}. Allowed: ${ALLOWED_CONFIG_KEYS.join(', ')}. The model is the ai-models profile openwiki/wiki.`);
   }
-
-  const current = loadOpenWikiConfig(options);
-  let coercedValue = value;
-
-  if (key === 'max_tokens' || key === 'timeout_ms') {
-    const num = Number(value);
-    if (!Number.isInteger(num)) {
-      throw new Error(`${key} must be an integer`);
-    }
-    coercedValue = num;
-  } else if (key === 'provider') {
-    const p = String(value).toLowerCase().trim();
-    if (!ALLOWED_PROVIDERS.includes(p)) {
-      throw new Error(`Invalid provider: ${p}. Allowed: ${ALLOWED_PROVIDERS.join(', ')}`);
-    }
-    coercedValue = p;
-  } else {
-    coercedValue = String(value).trim();
-    if (!coercedValue) throw new Error(`${key} cannot be empty`);
-  }
-
-  current[key] = coercedValue;
-  return saveOpenWikiConfig(current, options);
+  const num = Number(value);
+  if (!validTimeout(num)) throw new Error(`timeout_ms must be an integer from ${TIMEOUT_MIN_MS} to ${TIMEOUT_MAX_MS}`);
+  return saveOpenWikiConfig({ ...loadOpenWikiConfig(options), timeout_ms: num }, options);
 }
 
-/**
- * Reset the generator settings to defaults. The exclude list is kept: a reset
- * must not put clones and backups back into a paid refresh.
- */
+/** Reset to defaults. The exclude list is kept: a reset must not put clones and backups back into the refresh. */
 export function resetOpenWikiConfig(options = {}) {
   const { exclude } = loadOpenWikiConfig(options);
   return saveOpenWikiConfig({ ...DEFAULT_OPENWIKI_CONFIG, exclude }, options);

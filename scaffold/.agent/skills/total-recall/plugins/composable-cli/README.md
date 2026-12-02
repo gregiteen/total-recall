@@ -58,13 +58,14 @@ Commands of class `money`, `dns-cert`, `production-deploy`, or `secret-revoke` r
 ### Registry
 The command store is `<global agent directory>/skills/total-recall/plugin-state/composable-cli/commands/`. Each command has a sibling `cli_command` SSSS document (`<name>.md`) with its project or group, risk, version, and optional node targets. Add a repeatable `--node <id>` when creating or updating a command. Without node targets, the command is eligible everywhere. Tests, history, background reports and SSSS state live in the store.
 
-Project commands match the checkout's Git origin or Total Recall project ID. If both are absent, the command belongs to that project's canonical path. Background reports live in the command owner's `reports/` directory.
+Project commands match the Git origin, then the `package.json` repository, then the Total Recall project ID, then the project's canonical path. A deployed package can match commands from its Git checkout through the repository field. Background reports live in the command owner's `reports/` directory.
 
 Set the plugin's `homeNode` configuration to the home node ID. Registrations on other nodes remain locally available and carry `released: false`.
 
 Within each scope the plugin resolves local store entries first, followed by released entries and legacy folders. Core dispatch and compiled catalogs require the core adoption tracked in the [command store project](docs/projects/in-progress/COMPOSABLE_CLI_COMMAND_STORE/COMPOSABLE_CLI_COMMAND_STORE_PROJECT_TRACKER.md). Keep legacy commands available through that rollout.
 
 - `total-recall command migrate --dry-run` previews legacy imports. Run `migrate` to import and report conflicts. After core adoption, `--remove-legacy` can remove eligible folders once the store resolves every source with a matching hash.
+- `total-recall command rekey [--from <previous-identity>] [--json]` moves local registrations from the current brain ID and path to the active project identity and records each move in history. Use `--from` for an additional prior identity. Conflicts leave both entries intact.
 - `total-recall command release --json` builds a local SHA-256 bundle and reports its path and digest. Mesh distribution is a separate rollout step.
 - `total-recall command sync <bundle> [--node <id>] [--sha256 <digest>]` verifies every hash and installs the applicable commands read-only. The node defaults to `TR_NODE_ID` or the hostname. Pass the digest from `release` to pin the bundle independently.
 

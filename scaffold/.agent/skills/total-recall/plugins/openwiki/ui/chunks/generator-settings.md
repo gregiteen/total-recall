@@ -2,17 +2,17 @@
 type: ui-chunk:chunk
 plugin: openwiki
 id: generator-settings
-title: Inspect generator configuration
-description: Review the configured provider, model routing, token bound and timeout.
-timestamp: "2026-11-08T09:14:38Z"
-intents: [inspect OpenWiki configuration, review generation limits, change wiki generator settings]
+title: Wiki job settings
+description: Review the wiki job timeout and where the job model comes from.
+timestamp: "2026-11-29T19:40:00Z"
+intents: [inspect OpenWiki configuration, review wiki job timeout, change wiki job settings]
 surfaces: [page, right]
 operations: [config]
-data: ["config:/config/provider", "config:/config/max_tokens", "config:/config/timeout_ms"]
+data: ["config:/config/timeout_ms"]
 ---
 
 <section>
-  <h2>Inspect generator configuration</h2>
-  <p>Run <code>total-recall openwiki config show --json</code> to inspect the active provider, routing, token bound and timeout.</p>
-  <p>Use <code>config get</code> for an individual setting. An explicit <code>config set</code> changes the chosen setting for future generation.</p>
+  <h2>Wiki job settings</h2>
+  <p>Run <code>total-recall openwiki config show --json</code> to read how long one wiki job may run. <code>config set timeout_ms &lt;ms&gt;</code> changes it, up to 90 minutes.</p>
+  <p>The harness and model come from the ai-models profile <code>openwiki/wiki</code>: <code>total-recall ai-models profile get --app openwiki --use wiki</code>.</p>
 </section>

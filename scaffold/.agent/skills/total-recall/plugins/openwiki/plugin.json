@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "openwiki",
   "name": "OpenWiki",
-  "version": "0.4.2",
+  "version": "0.5.1",
   "description": "Multi-repo knowledge graph and documentation wiki engine for Total Recall.",
   "license": "MIT",
   "runtime": {
@@ -12,15 +12,10 @@
   },
   "tasks": [
     {
-      "intent": "Watch upstream OpenWiki repository and announce/propagate updates",
-      "schedule": "0 */4 * * *",
-      "command": "watch"
-    },
-    {
-      "intent": "Refresh OpenWiki documentation nightly for repositories with real code changes, on the selected node",
+      "intent": "Each night on the selected node, collect finished wiki jobs and start a background Metaharness job for each repository with real code changes",
       "schedule": "20 1-5 * * *",
       "command": "auto-refresh",
-      "timeout_ms": 600000,
+      "timeout_ms": 300000,
       "placement": "selected-node"
     }
   ],
@@ -30,18 +25,6 @@
     "badge": "Knowledge Graph",
     "font": "newsreader"
   },
-  "secrets": [
-    {
-      "key": "OPENROUTER_API_KEY",
-      "description": "Platform OpenRouter API key for cheap model documentation generation",
-      "required": false
-    },
-    {
-      "key": "GOOGLE_API_KEY",
-      "description": "Platform Google Gemini API key for direct Gemini model documentation generation",
-      "required": false
-    }
-  ],
   "ssss_schemas": {
     "categories": [
       {
@@ -182,10 +165,10 @@
       },
       {
         "name": "generate",
-        "description": "Generate documentation for the selected registered repository or current workspace",
+        "description": "Start a background wiki job for the selected registered repository or current workspace; refresh --apply collects it",
         "effect": "write",
         "output": "json",
-        "timeout_ms": 600000,
+        "timeout_ms": 300000,
         "args": [
           {
             "name": "repo",
@@ -210,52 +193,6 @@
             "label": "Describe generation without writing",
             "type": "boolean",
             "flag": "--dry-run"
-          },
-          {
-            "name": "json",
-            "label": "JSON output",
-            "type": "boolean",
-            "flag": "--json"
-          }
-        ]
-      },
-      {
-        "name": "token",
-        "description": "Inspect provider credential status or save a provider key through the shared auth owner",
-        "effect": "write",
-        "output": "json",
-        "args": [
-          {
-            "name": "action",
-            "label": "Credential action",
-            "type": "choice",
-            "options": [
-              "status",
-              "set"
-            ],
-            "positional": true
-          },
-          {
-            "name": "provider",
-            "label": "Credential provider",
-            "type": "choice",
-            "options": [
-              "openrouter",
-              "google"
-            ],
-            "positional": true
-          },
-          {
-            "name": "value",
-            "label": "Secret value through stdin",
-            "type": "string",
-            "secret": true
-          },
-          {
-            "name": "stdin",
-            "label": "Read secret from stdin",
-            "type": "boolean",
-            "flag": "--stdin"
           },
           {
             "name": "json",
@@ -408,8 +345,8 @@
       },
       {
         "name": "refresh",
-        "description": "Report which registered projects' generated OpenWiki pages are stale; --apply updates existing wikis (openwiki/ only), never creates one, and skips excluded repositories",
-        "timeout_ms": 600000,
+        "description": "Report which registered projects' OpenWiki pages are stale; --apply collects finished wiki jobs and starts a background Metaharness job per stale wiki (openwiki/ only), never creates a wiki, and skips excluded repositories",
+        "timeout_ms": 300000,
         "effect": "write",
         "output": "json",
         "args": [
@@ -432,9 +369,9 @@
             "type": "boolean"
           },
           {
-            "name": "budgetMs",
-            "flag": "--budget-ms",
-            "label": "Start no generation that cannot finish within this many milliseconds",
+            "name": "concurrency",
+            "flag": "--concurrency",
+            "label": "Wiki jobs running at once (default 2)",
             "type": "number"
           },
           {
@@ -447,8 +384,8 @@
       },
       {
         "name": "auto-refresh",
-        "description": "Daemon automated check and regeneration for stale OpenWiki documentation across registered repositories",
-        "timeout_ms": 600000,
+        "description": "Nightly run: collect finished wiki jobs and start new ones for stale wikis across registered repositories",
+        "timeout_ms": 300000,
         "effect": "write",
         "output": "json",
         "args": [
@@ -462,71 +399,6 @@
             "name": "force",
             "flag": "--force",
             "label": "Force regeneration",
-            "type": "boolean"
-          },
-          {
-            "name": "json",
-            "flag": "--json",
-            "label": "JSON output",
-            "type": "boolean"
-          }
-        ]
-      },
-      {
-        "name": "watch",
-        "description": "Watch upstream OpenWiki repository, announce new releases, and trigger propagation",
-        "effect": "write",
-        "output": "json",
-        "args": [
-          {
-            "name": "checkOnly",
-            "flag": "--check-only",
-            "label": "Check without announcing or propagating",
-            "type": "boolean"
-          },
-          {
-            "name": "announce",
-            "flag": "--announce",
-            "label": "Dispatch operator announcement",
-            "type": "boolean"
-          },
-          {
-            "name": "propagate",
-            "flag": "--propagate",
-            "label": "Execute fleet propagation",
-            "type": "boolean"
-          },
-          {
-            "name": "json",
-            "flag": "--json",
-            "label": "JSON output",
-            "type": "boolean"
-          }
-        ]
-      },
-      {
-        "name": "propagate",
-        "description": "Propagate updated OpenWiki generator across registered user repositories",
-        "effect": "write",
-        "output": "json",
-        "timeout_ms": 600000,
-        "args": [
-          {
-            "name": "repo",
-            "flag": "--repo",
-            "label": "Target repository",
-            "type": "string"
-          },
-          {
-            "name": "force",
-            "flag": "--force",
-            "label": "Force regeneration",
-            "type": "boolean"
-          },
-          {
-            "name": "dryRun",
-            "flag": "--dry-run",
-            "label": "Preview without writing",
             "type": "boolean"
           },
           {
@@ -539,7 +411,7 @@
       },
       {
         "name": "config",
-        "description": "Configure OpenWiki generator model routing, token bounds, and timeout",
+        "description": "Configure the wiki job timeout; the model is the ai-models profile openwiki/wiki",
         "effect": "write",
         "output": "json",
         "args": [
@@ -571,10 +443,16 @@
       },
       {
         "name": "schedule",
-        "description": "Show or choose the node that runs the nightly wiki refresh (task auto-refresh)",
+        "description": "Show or choose the node for the nightly wiki refresh, and the harness and model its jobs use",
         "effect": "write",
         "output": "json",
         "args": [
+          {
+            "name": "task",
+            "flag": "--task",
+            "label": "Scheduled task (auto-refresh)",
+            "type": "string"
+          },
           {
             "name": "node",
             "flag": "--node",
@@ -584,7 +462,7 @@
           {
             "name": "off",
             "flag": "--off",
-            "label": "Stop the nightly refresh on every node",
+            "label": "Stop the selected task on every node",
             "type": "boolean"
           },
           {
@@ -663,7 +541,9 @@
   },
   "reuse": {
     "commands": [
-      "total-recall auth secret",
+      "total-recall meta-harness dispatch",
+      "total-recall ai-models profile",
+      "total-recall ai-models validate",
       "total-recall ssss status"
     ],
     "owned": "Documentation hub discovery, wiki page auditing, staleness tracking, and OpenWiki knowledge ingestion."

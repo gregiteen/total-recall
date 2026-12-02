@@ -7,15 +7,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runBootstrapCommand } from './src/bootstrap.mjs';
-import { CREDIT_REFUSAL, NO_MODEL, describeRetention, hasWiki, isDue, readProjects, refreshProject, refreshProjectAsync, resolveKey, staleness } from './src/refresh.mjs';
+import { describeRetention, hasWiki, isDue, readProjects, staleness } from './src/refresh.mjs';
+import { DEFAULT_JOB_TIMEOUT_MS, breakerHeadroom, collectJob, resolveRunner, startJob } from './src/jobs.mjs';
 
 const DEFAULT_REPO_CONCURRENCY = 2;
-import { watchUpstream, propagateUpdates, readUpstreamState, bundledGeneratorVersion } from './src/upstream-watcher.mjs';
-import { loadOpenWikiConfig, setOpenWikiConfigValue, resetOpenWikiConfig, resolveConfigPath, setExcludedRoots, ALLOWED_CONFIG_KEYS, ALLOWED_PROVIDERS } from './src/config.mjs';
+import { loadOpenWikiConfig, setOpenWikiConfigValue, resetOpenWikiConfig, resolveConfigPath, setExcludedRoots, ALLOWED_CONFIG_KEYS } from './src/config.mjs';
 import { discoverAllHubs } from './src/mesh-vaults.mjs';
 import { searchWikiHubs } from './src/search.mjs';
 import { buildKnowledgeGraph } from './src/graph.mjs';
-import { getTokenStatus, setTokenValue } from './src/token.mjs';
 import { lintWikiHubs } from './src/lint.mjs';
 import { generateWiki } from './src/generate.mjs';
 import { retrieveContext } from './src/context-provider.mjs';
@@ -26,17 +25,16 @@ import { refreshDiagnostics } from './src/refresh-diagnostics.mjs';
  *
  * Fleet-wide by design: the plugin ships from the shared brain, so one
  * implementation covers every repository and every node that resolves it.
- * Defaults to a report; --apply performs the refreshes, because regenerating a
+ * Defaults to a report. --apply first collects finished wiki jobs, then starts a
+ * background Metaharness job for each due wiki, because regenerating a
  * repository's documentation is a write to that repository.
  */
-// OpenRouter answers 402 when the balance cannot cover a request.
-
 export async function refreshCommand(args, {
-  read = readProjects, dueFor = isDue, refresh = refreshProjectAsync,
-  getKey = resolveKey, configFor = loadOpenWikiConfig, clock = Date.now,
+  read = readProjects, dueFor = isDue, collect = collectJob, start = startJob,
+  resolve = resolveRunner, configFor = loadOpenWikiConfig, budget = breakerHeadroom,
 } = {}) {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: total-recall openwiki refresh [--repo <name>] [--apply [--budget-ms <n>]] [--force] [--diagnostics [--slot <local-minute>]] [--json]');
+    console.log('Usage: total-recall openwiki refresh [--repo <name>] [--apply [--concurrency <n>]] [--force] [--diagnostics [--slot <local-minute>]] [--json]');
     return;
   }
   const json = args.includes('--json');
@@ -75,6 +73,12 @@ export async function refreshCommand(args, {
 
   const reports = [];
   for (const project of projects) {
+    if (apply) {
+      let collected = null;
+      try { collected = collect(project); } catch (err) { collected = { ...project, action: 'failed', reason: `could not collect the wiki job: ${err.message}` }; }
+      // A job refused before launch was not an attempt: the project is selected again below.
+      if (collected && collected.action !== 'not-started') { reports.push(collected); continue; }
+    }
     let state;
     try {
       state = dueFor(project, { force });
@@ -83,7 +87,9 @@ export async function refreshCommand(args, {
       continue;
     }
     if (!state.due) {
-      if (state.excluded) {
+      if (state.running) {
+        reports.push({ ...project, action: 'running', job: state.job, reason: state.reason });
+      } else if (state.excluded) {
         reports.push({ ...project, action: 'excluded', reason: state.reason });
       } else if (state.skipped) {
         reports.push({ ...project, action: 'skipped', reason: state.reason });
@@ -110,100 +116,70 @@ export async function refreshCommand(args, {
   }
 
   const due = reports.filter((r) => r.action === 'due');
-  let payloadBudgetNote = null;
-  if (apply && due.length) {
-    const config = configFor();
-    if (!String(config.model || '').trim()) {
-      if (json) console.log(JSON.stringify({ ok: false, error: NO_MODEL, reports }));
-      else console.error(`OpenWiki refresh: ${NO_MODEL}`);
-      process.exitCode = 1;
-      return;
-    }
-    const { key, from } = getKey({ provider: config.provider });
-    if (!key) {
-      const keyName = config.provider === 'google' ? 'GOOGLE_API_KEY' : 'OPENROUTER_API_KEY';
-      const error = `No model credential for provider '${config.provider}'. Save via: total-recall auth secret set ${keyName} --stdin`;
-      if (json) console.log(JSON.stringify({ ok: false, error, reports }));
-      else console.error(`OpenWiki refresh: ${error}`);
-      process.exitCode = 1;
-      return;
-    }
-    // Repositories refreshed at once. Each one is a separate paid generator run, so
-    // the default stays low; OpenWiki's own page concurrency is left at its default.
+  let note = null;
+  let runError = null;
+  let budgetDeferred = false;
+  if (apply) {
+    const running = reports.filter((r) => r.action === 'running').length;
+    // Wiki jobs run in the background on included usage; the default keeps two at once.
     const concurrencyArg = args.find((a) => a.startsWith('--concurrency='));
     const concurrencyIndex = args.indexOf('--concurrency');
     const concurrency = Math.max(1, parseInt(
       concurrencyArg ? concurrencyArg.slice('--concurrency='.length) : (concurrencyIndex >= 0 ? args[concurrencyIndex + 1] : String(DEFAULT_REPO_CONCURRENCY)),
       10
     ) || DEFAULT_REPO_CONCURRENCY);
-
-    // A scheduled run passes the time it has left before the task runner kills
-    // it. A generation started without room to finish is killed part-way, marked
-    // interrupted and paid for again on the next attempt, so none is started.
-    const budgetArg = args.find((a) => a.startsWith('--budget-ms='));
-    const budgetIndex = args.indexOf('--budget-ms');
-    const budgetMs = Number(budgetArg ? budgetArg.slice('--budget-ms='.length) : (budgetIndex >= 0 ? args[budgetIndex + 1] : NaN));
-    const generationMs = Number.isInteger(config.timeout_ms) ? config.timeout_ms : 300000;
-    const dispatchStarted = clock();
-    let stopReason = null;
-
-    if (!json) {
-      console.log(`OpenWiki refresh (apply): dispatching ${due.length} projects with concurrency ${concurrency}${Number.isFinite(budgetMs) ? ` within ${Math.round(budgetMs / 1000)}s` : ''}`);
+    let slots = Math.max(0, concurrency - running);
+    let runner = null;
+    // Start no job the Metaharness circuit breaker would refuse: it is open, or the
+    // hour's background token budget cannot cover another wiki job.
+    const headroom = due.length && slots ? budget() : null;
+    const budgetReason = headroom && headroom.slots < slots ? headroom.reason : null;
+    if (headroom) slots = Math.min(slots, headroom.slots);
+    if (due.length && slots) {
+      try { runner = resolve(); } catch (error) { runError = error.message; }
     }
-
-    let queueIndex = 0;
-    let completedCount = 0;
-    const worker = async () => {
-      while (queueIndex < due.length) {
-        if (!stopReason && Number.isFinite(budgetMs) && clock() - dispatchStarted + generationMs > budgetMs) {
-          stopReason = `not started: fewer than ${Math.round(generationMs / 1000)}s left in this run's ${Math.round(budgetMs / 1000)}s budget`;
-        }
-        if (stopReason) break;
-        const itemIndex = queueIndex++;
-        const entry = due[itemIndex];
-        const mode = entry.mode || (entry.uninitialized ? 'init' : 'update');
-        if (!json) {
-          console.log(`[${itemIndex + 1}/${due.length}] ▶ ${entry.name.padEnd(28)} starting ${mode}...`);
-        }
-        let result;
-        try {
-          result = await refresh(
-            { name: entry.name, root: entry.root },
-            { key, model: config.model, provider: config.provider, timeoutMs: config.timeout_ms }
-          );
-        } catch (error) {
-          result = { action: 'failed', reason: error.message.split(key).join('[REDACTED]') };
-        }
-        completedCount++;
-        if (!stopReason && CREDIT_REFUSAL.test(String(result.reason || ''))) {
-          stopReason = `not started: the provider refused ${entry.name} for credit; add credit, then refresh again`;
-        }
-        const index = reports.findIndex((r) => r.root === entry.root);
-        reports[index] = { ...reports[index], ...result, credential: from };
-        if (!json) {
-          const duration = Math.round((result.durationMs || 0) / 1000);
-          const icon = ['failed', 'partial'].includes(result.action) ? '✖' : '✔';
-          console.log(`[${completedCount}/${due.length}] ${icon} ${entry.name.padEnd(28)} ${result.action} (${duration}s)${result.reason ? ` — ${result.reason}` : ''}`);
-        }
-      }
-    };
-
-    const workers = Array.from({ length: Math.min(concurrency, due.length) }, () => worker());
-    await Promise.all(workers);
-    for (const entry of due.slice(queueIndex)) {
+    const config = configFor();
+    const timeoutMs = Number.isInteger(config.timeout_ms) ? config.timeout_ms : DEFAULT_JOB_TIMEOUT_MS;
+    let started = 0;
+    for (const entry of due) {
       const index = reports.findIndex((r) => r.root === entry.root);
-      reports[index] = { ...reports[index], action: 'deferred', reason: stopReason };
+      if (!runner) {
+        reports[index] = { ...reports[index], action: 'deferred', reason: runError || budgetReason || `waiting for a free job slot (${running} of ${concurrency} running)` };
+        continue;
+      }
+      if (started >= slots) {
+        reports[index] = { ...reports[index], action: 'deferred', reason: budgetReason || `waiting for a free job slot (${concurrency} running)` };
+        continue;
+      }
+      let result;
+      try {
+        result = start({ name: entry.name, root: entry.root }, { mode: entry.mode, runner, timeoutMs });
+      } catch (error) {
+        result = { action: 'failed', reason: error.message };
+      }
+      if (result.action === 'dispatched') started += 1;
+      reports[index] = { ...reports[index], ...result };
+      if (!json) {
+        console.log(`  ${result.action === 'dispatched' ? '▶' : '✖'} ${entry.name.padEnd(28)} ${result.action}${result.job ? ` job ${result.job} (${result.agent} ${result.model})` : ''}${result.reason ? ` — ${result.reason}` : ''}`);
+      }
     }
-    if (stopReason && queueIndex < due.length) payloadBudgetNote = `${due.length - queueIndex} project(s) ${stopReason}.`;
+    const deferred = reports.filter((r) => r.action === 'deferred').length;
+    if (deferred) note = `${deferred} due project(s) wait for a later run.${budgetReason ? ` ${budgetReason}.` : ''}`;
+    budgetDeferred = Boolean(budgetReason);
   }
 
-  const failed = reports.filter((r) => r.action === 'failed');
-  const partial = reports.filter((r) => r.action === 'partial');
+  const failed = reports.filter((r) => r.action === 'failed' || r.commitError);
+  const dispatched = reports.filter((r) => r.action === 'dispatched').length;
+  const running = reports.filter((r) => r.action === 'running').length;
+  // Due work that starts nothing while no job runs is a failed run, not a quiet success,
+  // unless the Metaharness budget held it (the breaker raises its own alert; the note says so).
+  const stalled = apply && due.length > 0 && dispatched === 0 && running === 0 && !budgetDeferred;
   const payload = {
-    ok: failed.length === 0 && partial.length === 0,
+    ok: failed.length === 0 && !stalled && !runError,
+    error: runError || (stalled ? `${due.length} project(s) due and no job started` : undefined),
     applied: apply,
     retention: describeRetention(),
-    note: payloadBudgetNote,
+    note,
     counts: {
       registered: projects.length,
       withPages: reports.filter((r) => !['skipped', 'excluded'].includes(r.action) && !r.uninitialized).length,
@@ -211,8 +187,9 @@ export async function refreshCommand(args, {
       uninitialized: reports.filter((r) => r.uninitialized).length,
       excluded: reports.filter((r) => r.action === 'excluded').length,
       refreshed: reports.filter((r) => r.action === 'refreshed' || r.action === 'initialized').length,
+      dispatched,
+      running,
       failed: failed.length,
-      partial: partial.length,
       held: reports.filter((r) => r.action === 'held').length,
       deferred: reports.filter((r) => r.action === 'deferred').length,
       skipped: reports.filter((r) => r.action === 'skipped').length,
@@ -224,13 +201,15 @@ export async function refreshCommand(args, {
   else {
     console.log(`OpenWiki refresh (${apply ? 'apply' : 'report'}): ${payload.counts.registered} registered, ${payload.counts.due} due, ${payload.counts.uninitialized} without a finished wiki, ${payload.counts.excluded} excluded`);
     // Put failures last so bounded scheduler tails retain their causes.
-    for (const r of [...reports].sort((a, b) => Number(['failed', 'partial'].includes(a.action)) - Number(['failed', 'partial'].includes(b.action)))) {
+    for (const r of [...reports].sort((a, b) => Number(a.action === 'failed') - Number(b.action === 'failed'))) {
       if (r.action === 'current' || r.action === 'excluded') continue;
       const age = r.action === 'skipped' ? 'outside repository generation' : r.generationTime ? `generated ${r.generationTime} at ${r.generationCommit}` : r.uninitialized ? 'no finished wiki' : (r.generatedAt ? `last attempt ${r.generatedAt}; generation commit unknown` : 'never generated');
       console.log(`  ${r.action.padEnd(9)} ${r.name.padEnd(28)} ${age}${Number.isFinite(r.commitsSince) && r.commitsSince !== Infinity ? `, ${r.commitsSince} commits since` : ''}${r.reason ? ` — ${r.reason}` : ''}`);
     }
-    if (payloadBudgetNote) console.log(payloadBudgetNote);
-    if (!apply && due.length) console.log('Re-run with --apply to regenerate. Pages are a projection; vault content is never touched.');
+    if (note) console.log(note);
+    // Printed last so the scheduler's bounded output tail keeps the cause.
+    if (payload.error) console.error(`OpenWiki refresh failed: ${payload.error}`);
+    if (!apply && due.length) console.log('Re-run with --apply to start a wiki job for each due project. Pages are a projection; vault content is never touched.');
   }
   if (!payload.ok) process.exitCode = 1;
   return payload;
@@ -374,46 +353,6 @@ async function graphCommand(args) {
   }
 }
 
-async function tokenCommand(args) {
-  const json = args.includes("--json");
-  const verb = args.find((a) => !a.startsWith('--')) || 'status';
-
-  try {
-    if (verb === 'status') {
-      const res = getTokenStatus();
-      if (json) {
-        console.log(JSON.stringify(res, null, 2));
-      } else {
-        console.log('\nOpenWiki Token Status (Total Recall Auth Store):');
-        for (const [provider, t] of Object.entries(res.tokens)) {
-          const icon = t.configured ? '✔' : '✖';
-          console.log(`  ${icon} ${provider.padEnd(12)} : ${t.key} (${t.status})`);
-        }
-        console.log('\nTo set a token: total-recall openwiki token set <openrouter|google> --stdin\n');
-      }
-      return;
-    }
-
-    if (verb === 'set') {
-      const [, provider, ...extra] = args.filter(arg => arg !== '--json' && arg !== '--stdin');
-      if (!args.includes('--stdin') || !provider || extra.length) {
-        throw new Error('Use openwiki token set <provider> --stdin with the credential on standard input');
-      }
-      const value = fs.readFileSync(0, 'utf8');
-      const res = setTokenValue(provider, value);
-      if (json) console.log(JSON.stringify(res, null, 2));
-      else console.log(`✔ ${res.message}`);
-      return;
-    }
-
-    throw new Error(`Unknown token action '${verb}'. Supported: status, set`);
-  } catch (err) {
-    if (json) console.log(JSON.stringify({ ok: false, error: err.message }));
-    else console.error(`OpenWiki token error: ${err.message}`);
-    process.exitCode = 1;
-  }
-}
-
 async function lintCommand(args) {
   const json = args.includes("--json");
   const allVaults = args.includes("--all-vaults") || args.includes("--all");
@@ -485,8 +424,9 @@ async function generateCommand(args) {
     } else if (res.dryRun) {
       console.log(`\n${res.message}\n`);
     } else {
-      console.log(`\n✔ Generated documentation for ${res.repoName} (${Math.round((res.durationMs || 0)/1000)}s) via ${res.generatorVia}`);
-      console.log(`  Output: ${res.outputDir}\n`);
+      console.log(`\n✔ Started ${res.mode} job ${res.job} for ${res.repoName} on ${res.agent} ${res.model}`);
+      console.log(`  Log: ${res.log}`);
+      console.log(`  Then: ${res.next}\n`);
     }
   } catch (err) {
     if (json) console.log(JSON.stringify({ ok: false, error: err.message }));
@@ -511,98 +451,8 @@ async function ingestCommand(args) {
 }
 
 /**
- * Surveillance command for monitoring the upstream open-source OpenWiki package.
- */
-async function watchCommand(args) {
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: total-recall openwiki watch [--check-only] [--announce|--no-announce] [--propagate] [--json]');
-    return;
-  }
-  const json = args.includes('--json');
-  const checkOnly = args.includes('--check-only');
-  const announce = args.includes('--announce') || (!checkOnly && !args.includes('--no-announce'));
-  const propagate = args.includes('--propagate');
-
-  const payload = await watchUpstream({ checkOnly, announce, propagate });
-  const { status, announcement, propagation } = payload;
-
-  if (json) {
-    console.log(JSON.stringify(payload, null, 2));
-  } else {
-    console.log('\nOpenWiki Upstream Watcher:');
-    console.log(`  Active Recorded Version : v${status.currentVersion}`);
-    console.log(`  Latest Upstream Version : v${status.latestVersion}`);
-    console.log(`  Update Available        : ${status.updateAvailable ? 'YES (Increment Detected)' : 'No (Current)'}`);
-    if (status.releaseNotesUrl) {
-      console.log(`  Release Notes           : ${status.releaseNotesUrl}`);
-    }
-    if (announcement?.announced) {
-      console.log(`  Operator Announcement   : Accepted by alert owner`);
-    }
-    if (status.error) console.log(`  Upstream Check          : ${status.error}`);
-    if (announcement?.error) console.log(`  Operator Announcement   : Failed (${announcement.error})`);
-    if (propagation) {
-      console.log(`  Fleet Propagation       : ${propagation.ok ? 'Completed' : 'Failed'} (${propagation.updatedCount} projects updated)`);
-      if (propagation.error) console.log(`  Propagation Error       : ${propagation.error}`);
-    }
-    console.log('');
-  }
-
-  if (!payload.ok) process.exitCode = 1;
-}
-
-/**
- * Propagate updated generator across registered repositories.
- */
-async function propagateCommand(args) {
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(`
-  Usage:
-    total-recall openwiki propagate [options]
-
-  Options:
-    --repo <name>    Limit propagation to a specific repository
-    --force          Force regeneration even if not due
-    --dry-run        Preview propagation actions without writing
-    --json           Output result as JSON
-    --help, -h       Show this help
-`);
-    return;
-  }
-  const json = args.includes('--json');
-  const force = args.includes('--force');
-  const dryRun = args.includes('--dry-run');
-  const repoIndex = args.indexOf('--repo');
-  const onlyArg = args.find((a) => a.startsWith('--repo='));
-  const repo = onlyArg
-    ? onlyArg.slice('--repo='.length)
-    : (repoIndex >= 0 && args[repoIndex + 1] && !args[repoIndex + 1].startsWith('--') ? args[repoIndex + 1] : null);
-
-  const result = await propagateUpdates({ repo, force, dryRun });
-
-  if (json) {
-    console.log(JSON.stringify(result, null, 2));
-  } else {
-    console.log(`\nOpenWiki Fleet Propagation (${dryRun ? 'DRY RUN' : 'APPLY'}):`);
-    console.log(`  Eligible Repositories : ${result.eligibleCount || 0}`);
-    console.log(`  Updated Repositories  : ${result.updatedCount || 0}`);
-    console.log(`  Failed Repositories   : ${result.failedCount || 0}`);
-    console.log(`  Partial Repositories  : ${result.partialCount || 0}`);
-    console.log(`  Incomplete Repositories: ${result.incompleteCount || 0}`);
-    if (result.error) console.log(`  Error                 : ${result.error}`);
-    if (Array.isArray(result.reports)) {
-      for (const r of result.reports) {
-        console.log(`  • ${r.name}: ${r.action}${r.reason ? ` — ${r.reason}` : ''}`);
-      }
-    }
-    console.log('');
-  }
-
-  if (!result.ok) process.exitCode = 1;
-}
-
-/**
- * Configure OpenWiki generation parameters and cheap model routing.
+ * OpenWiki's own settings: the wiki job timeout and the exclusion list. The model
+ * is the ai-models profile openwiki/wiki.
  */
 async function configCommand(args) {
   const json = args.includes('--json');
@@ -617,11 +467,9 @@ async function configCommand(args) {
       if (json) console.log(JSON.stringify(payload, null, 2));
       else {
         console.log(`\nOpenWiki Configuration (${configPath}):`);
-        console.log(`  Provider        : ${config.provider}`);
-        console.log(`  Model           : ${config.model || 'not set (refreshes stop until one is chosen)'}`);
-        console.log(`  Fallback Model  : ${config.fallback_model || 'not set'}`);
-        console.log(`  Max Tokens      : ${config.max_tokens}`);
-        console.log(`  Timeout (ms)    : ${config.timeout_ms}\n`);
+        console.log(`  Job timeout (ms): ${config.timeout_ms}`);
+        console.log(`  Excluded roots  : ${(config.exclude || []).length}`);
+        console.log('  Model           : ai-models profile openwiki/wiki (total-recall ai-models profile get --app openwiki --use wiki)\n');
       }
       return;
     }
@@ -670,20 +518,6 @@ async function configCommand(args) {
   }
 }
 
-/**
- * The scheduled run. The Automations runner kills it at the task's declared
- * timeout_ms, so it dispatches only generations that can finish a minute
- * before that.
- */
-export function autoRefreshBudgetMs(manifestPath = new URL('./plugin.json', import.meta.url)) {
-  let timeout = null;
-  try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    timeout = manifest.tasks?.find((task) => task.command === 'auto-refresh')?.timeout_ms ?? null;
-  } catch { /* no readable manifest: use the runner's own limit */ }
-  return Math.max(60000, (Number.isInteger(timeout) ? timeout : 600000) - 60000);
-}
-
 async function loadScheduleCore() {
   const root = process.env.TR_PACKAGE_ROOT;
   if (!root) throw new Error('Run through total-recall openwiki schedule');
@@ -697,36 +531,41 @@ async function loadScheduleCore() {
  * task_nodes['auto-refresh'] in this plugin's record; with none, the task stays idle.
  * Pick the node that holds the repository checkouts.
  */
-export async function scheduleCommand(args = [], { core = null, config = loadOpenWikiConfig } = {}) {
+export async function scheduleCommand(args = [], { core = null, runner = resolveRunner } = {}) {
   const json = args.includes('--json');
-  const usage = 'Usage: total-recall openwiki schedule [--node <mesh hostname>|--node self|--off] [--json]';
+  const usage = 'Usage: total-recall openwiki schedule [--task auto-refresh] [--node <mesh hostname>|--node self|--off] [--json]';
   try {
     if (args.includes('--help') || args.includes('-h')) { console.log(usage); return; }
     const nodeIndex = args.indexOf('--node');
     const nodeArg = nodeIndex >= 0 ? args[nodeIndex + 1] : null;
     if (nodeIndex >= 0 && (!nodeArg || nodeArg.startsWith('--'))) throw new Error(usage);
+    const taskIndex = args.indexOf('--task');
+    const taskName = taskIndex < 0 ? 'auto-refresh' : args[taskIndex + 1];
+    if (taskName !== 'auto-refresh') throw new Error(usage);
     const off = args.includes('--off');
     if (off && nodeArg) throw new Error(usage);
     const owner = core || await loadScheduleCore();
     const plugin = owner.getPlugin('openwiki');
     if (!plugin?.valid) throw new Error('Install a valid OpenWiki plugin first');
     const record = owner.readPluginRecord(plugin) || {};
-    const task = plugin.manifest?.tasks?.find((entry) => entry.command === 'auto-refresh') || null;
-    let node = record.task_nodes?.['auto-refresh'] || null;
+    const task = plugin.manifest?.tasks?.find((entry) => entry.command === taskName) || null;
+    let node = record.task_nodes?.[taskName] || null;
     if (off || nodeArg) {
       node = off ? null : nodeArg === 'self' ? owner.getMeshSelf()?.hostname || null : nodeArg;
       if (!off && !node) throw new Error('This machine has no mesh hostname; name the node with --node <hostname>');
       const taskNodes = { ...(record.task_nodes || {}) };
-      if (node) taskNodes['auto-refresh'] = node;
-      else delete taskNodes['auto-refresh'];
+      if (node) taskNodes[taskName] = node;
+      else delete taskNodes[taskName];
       await owner.patchPluginRecord(plugin, { task_nodes: taskNodes });
     }
-    const model = config().model || null;
-    const payload = { ok: true, task: 'auto-refresh', schedule: task?.schedule || null, placement: task?.placement || null, node, model, ready: Boolean(node && model) };
+    let selected = null, runnerError = null;
+    try { selected = runner(); } catch (error) { runnerError = error.message; }
+    const payload = { ok: true, task: taskName, schedule: task?.schedule || null, placement: task?.placement || null, node,
+      agent: selected?.agent || null, model: selected?.model || null, ...(runnerError ? { runnerError } : {}), ready: Boolean(node && selected) };
     if (json) console.log(JSON.stringify(payload, null, 2));
     else {
       console.log(`OpenWiki nightly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
-      console.log(`  Model: ${model || `not set — ${NO_MODEL}`}`);
+      console.log(`  Wiki jobs: ${selected ? `${selected.agent} ${selected.model}` : runnerError}`);
     }
   } catch (err) {
     if (json) console.log(JSON.stringify({ ok: false, error: err.message }));
@@ -776,11 +615,7 @@ export async function excludeCommand(args = [], { read = readProjects, load = lo
 }
 
 async function autoRefreshCommand(args = []) {
-  const forwardArgs = args.includes('--apply') ? [...args] : ['--apply', ...args];
-  if (!forwardArgs.some((a) => a === '--budget-ms' || a.startsWith('--budget-ms='))) {
-    forwardArgs.push(`--budget-ms=${autoRefreshBudgetMs()}`);
-  }
-  return refreshCommand(forwardArgs);
+  return refreshCommand(args.includes('--apply') ? [...args] : ['--apply', ...args]);
 }
 
 const IMPLEMENTED = {};
@@ -801,14 +636,11 @@ IMPLEMENTED.bootstrap = runBootstrapCommand;
 IMPLEMENTED.refresh = refreshCommand;
 IMPLEMENTED['auto-refresh'] = autoRefreshCommand;
 IMPLEMENTED.autorefresh = autoRefreshCommand;
-IMPLEMENTED.watch = watchCommand;
-IMPLEMENTED.propagate = propagateCommand;
 IMPLEMENTED.config = configCommand;
 IMPLEMENTED.schedule = scheduleCommand;
 IMPLEMENTED.exclude = excludeCommand;
 IMPLEMENTED.search = searchCommand;
 IMPLEMENTED.graph = graphCommand;
-IMPLEMENTED.token = tokenCommand;
 IMPLEMENTED.lint = lintCommand;
 IMPLEMENTED.generate = generateCommand;
 
@@ -827,23 +659,15 @@ export async function run(argv = process.argv) {
   const json = rawArgs.includes("--json");
 
   if (sub === "status") {
-    const upstream = readUpstreamState();
     const status = {
       plugin: "openwiki",
       implemented: Object.keys(IMPLEMENTED),
-      generatorVersion: bundledGeneratorVersion(),
-      upstream: {
-        recordedVersion: upstream.currentRecordedVersion,
-        latestVersion: upstream.latestKnownVersion,
-        lastChecked: upstream.lastCheckedAt,
-        lastPropagated: upstream.lastPropagatedAt
-      }
+      generation: 'Metaharness background jobs; model from the ai-models profile openwiki/wiki',
     };
     if (json) console.log(JSON.stringify(status, null, 2));
     else {
       console.log(`OpenWiki: implemented subcommands: ${status.implemented.join(", ")}`);
-      console.log(`Bundled generator: ${status.generatorVersion || 'unavailable'}`);
-      console.log(`Upstream Status: recorded v${status.upstream.recordedVersion}, latest v${status.upstream.latestVersion}`);
+      console.log(`Generation: ${status.generation}`);
     }
     return;
   }
@@ -856,7 +680,7 @@ export async function run(argv = process.argv) {
     total-recall openwiki <subcommand> [options]
 
   Subcommands:
-    status                    Show OpenWiki plugin and upstream status
+    status                    Show OpenWiki plugin status
     probe [--json]            Check subsystem health
     hubs [--all-vaults] [--node <node>] [--json]
                               List indexed documentation hubs across workspace, all vaults, or mesh
@@ -866,28 +690,26 @@ export async function run(argv = process.argv) {
     graph [--all-vaults] [--node <node>] [--format json|mermaid|dot] [--json]
                               Extract knowledge graph topology, nodes, and inter-hub links
     generate [--repo <name>] [--force] [--dry-run] [--node <node>] [--json]
-                              Targeted on-demand documentation generation
-    token [status|set <provider> --stdin] [--json]
-                              Check or securely configure Total Recall secrets store keys
+                              Start a background wiki job (creates the wiki when there is none);
+                              the next refresh --apply collects it
     lint [--all-vaults] [--node <node>] [--json]
                               Validate link integrity, dead targets, and orphaned hubs
     ingest <path> [options]   Ingest Markdown files into knowledge graph
     bootstrap --brain <path> [--project-root <path>] [--dry-run] [--json]
                               Create missing plugin-owned documentation pages
-    refresh [--repo <name>] [--apply] [--force] [--json]
+    refresh [--repo <name>] [--apply [--concurrency <n>]] [--force] [--json]
                               Report which registered projects' generated pages are stale;
-                              --apply regenerates stale pages (writes openwiki/ only).
-                              Never creates a wiki: use generate for that
+                              --apply collects finished wiki jobs and starts one for each
+                              stale wiki (writes openwiki/ only). Never creates a wiki: use generate
     exclude [<name|path>...] [--remove] [--json]
                               List, add or remove repositories the refresh never touches
     auto-refresh [--repo <name>] [--force] [--json]
                               Automated daemon trigger to regenerate stale pages across repositories
     config [show|get <key>|set <key> <value>|reset] [--json]
-                              Configure generator provider, model, tokens, and timeout
-    watch [--check-only] [--announce] [--propagate] [--json]
-                              Watch upstream OpenWiki repository and announce new versions
-    propagate [--repo <name>] [--force] [--dry-run] [--json]
-                              Propagate updated generator across registered repositories
+                              Configure the wiki job timeout (the model is the ai-models
+                              profile openwiki/wiki)
+    schedule [--node <node>|--off] [--json]
+                              Choose the node that runs the nightly refresh
 `);
     return;
   }

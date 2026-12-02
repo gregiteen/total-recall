@@ -1,5 +1,7 @@
 # OpenWiki
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 > Multi-repo knowledge graph and documentation wiki engine for Total Recall
 
 ## Sharing
@@ -30,7 +32,11 @@ total-recall openwiki bootstrap --brain /absolute/path/to/brain \
 - **CLI Command**: `npx total-recall openwiki`
 - **UI**: `ui/panel.js` custom element with DESIGN.md tokens
 
-Open **OpenWiki** from the dashboard's Plugins folder to search workspace passages, browse indexed Markdown pages, and inspect the links between them. The atlas reads local wiki files and recorded upstream status. Customize its theme in the root `DESIGN.md`. The 16 owner blocks in `ui/chunks/` can be composed into pages or drawers. Use Settings for write-only credential entry or run `total-recall openwiki token set <provider> --stdin` in the terminal.
+Open **OpenWiki** from the dashboard's Plugins folder to search workspace passages, browse indexed Markdown pages, and inspect the links between them. The atlas reads local wiki files and how this install generates them. Customize its theme in the root `DESIGN.md`. The 13 owner blocks in `ui/chunks/` can be composed into pages or drawers.
+
+## How wikis are written
+
+Pages are written by background Metaharness jobs on included Claude/Codex usage, on the model from the ai-models profile `openwiki/wiki`. OpenWiki keeps no model, provider or credential. `refresh --apply` and the nightly `auto-refresh` collect finished jobs and start one per stale wiki; accepted pages are committed on their own, leaving any other uncommitted work as it was. See the [skill](skills/openwiki/SKILL.md) for the acceptance rules.
 
 ## Use it two ways
 
@@ -42,9 +48,9 @@ This plugin is a reusable brick, so a new project does not start from zero.
 total-recall plugin vendor https://github.com/gregiteen/tr-plugin-openwiki.git 
 ```
 
-This copies the reduced capability and package metadata into `bricks/openwiki` and records it in `tr-bricks.json`. The [brick contract](capability/BRICK.md) covers local hub discovery, inspection, bootstrap and planning helpers. The full host CLI, generator, ingestion, UI and scheduled tasks are part of the installed plugin. See the [owner tracker](docs/projects/in-progress/OPENWIKI_RADICAL_UTILITY/OPENWIKI_RADICAL_UTILITY_PROJECT_TRACKER.md) for outstanding runtime and CLI acceptance.
+This copies the reduced capability and package metadata into `bricks/openwiki` and records it in `tr-bricks.json`. The [brick contract](capability/BRICK.md) covers local hub discovery, inspection, bootstrap and planning helpers. The full host CLI, wiki jobs, ingestion, UI and scheduled tasks are part of the installed plugin. See the [owner tracker](docs/projects/in-progress/OPENWIKI_RADICAL_UTILITY/OPENWIKI_RADICAL_UTILITY_PROJECT_TRACKER.md) for outstanding runtime and CLI acceptance.
 
-**Use it directly with Total Recall (for your own machines and workflow).** Install it with `total-recall plugin install https://github.com/gregiteen/tr-plugin-openwiki.git` and run `total-recall openwiki`. Manage its credentials with `total-recall auth secret` and its skills with `total-recall skill`.
+**Use it directly with Total Recall (for your own machines and workflow).** Install it with `total-recall plugin install https://github.com/gregiteen/tr-plugin-openwiki.git` and run `total-recall openwiki`. Choose its job model with `total-recall ai-models profile set --app openwiki --use wiki ...` and manage its skills with `total-recall skill`.
 
 ## Using this from an agent
 

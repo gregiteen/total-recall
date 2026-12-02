@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSecretsSync, META_KEY } from './secrets-gateway.mjs';
+import { credentialOrigin } from './credential-origin.mjs';
 
 /** Runtime field -> canonical Auth store key. The settings and deploy writers use these exact keys. */
 export const RUNTIME_CREDENTIAL_KEYS = Object.freeze({
@@ -22,13 +23,6 @@ export function runtimeConfiguration({ brainDir }) {
   if (!brainDir) throw new Error('Select an auth store');
   const secrets = loadSecretsSync(brainDir);
   return Object.fromEntries(Object.entries(RUNTIME_CREDENTIAL_KEYS).map(([field, key]) => [field, secrets[key]]));
-}
-
-function originOf(value) {
-  try {
-    const url = new URL(String(value));
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
-  } catch { return null; }
 }
 
 /** A legacy brain.json is read in place, only when it is a standalone regular file. Nothing is written. */
@@ -58,8 +52,8 @@ function authBinding(secrets, key) {
  */
 export async function saveConnectionToken({ brainDir, url, token, actor = 'configuration' } = {}) {
   if (!brainDir) throw new Error('Select an auth store');
-  const origin = originOf(url);
-  if (!origin) throw new Error('A connection token needs an http(s) backend URL to bind to');
+  const origin = credentialOrigin(url);
+  if (!origin) throw new Error('A connection token needs an explicit http(s) backend URL without userinfo');
   if (typeof token !== 'string' || !token.trim()) throw new Error('A connection token must be a non-empty string');
   const { setSecret } = await import('./secrets-store.mjs');
   await setSecret(brainDir, 'TOTAL_RECALL_TOKEN', token, { actor, bound_origin: origin });
@@ -72,11 +66,11 @@ export async function saveConnectionToken({ brainDir, url, token, actor = 'confi
  * only read, never changed.
  */
 export function assertLegacyTokenNotRebound({ file, url }) {
+  const next = credentialOrigin(url);
+  if (!next) throw new Error('The backend URL must be an explicit http(s) URL without userinfo');
   const cfg = readLegacyBrainJson(file);
   if (!cfg || typeof cfg.token !== 'string' || !cfg.token) return { ok: true };
-  const current = typeof cfg.url === 'string' ? originOf(cfg.url) : null;
-  const next = originOf(url);
-  if (!next) throw new Error('The backend URL must be http(s)');
+  const current = credentialOrigin(cfg.url);
   if (current === next) return { ok: true };
   throw new Error('This brain.json holds a legacy token for its current endpoint; clear it before changing the endpoint');
 }
@@ -84,7 +78,7 @@ export function assertLegacyTokenNotRebound({ file, url }) {
 /**
  * The backend connection token for one endpoint.
  *
- * The Auth store is mandatory and its failures propagate: a missing password, a plaintext or
+ * For valid lookup inputs the Auth store is mandatory and its failures propagate: a missing password, a plaintext or
  * undecryptable store never falls back to a legacy file. An Auth token is returned only for the
  * origin it was bound to when saved (see saveConnectionToken); a token with no binding is never
  * forwarded. `legacyBrainJson` lists explicit brain.json files of the brain context, in precedence
@@ -97,20 +91,24 @@ export function assertLegacyTokenNotRebound({ file, url }) {
 export function connectionToken({ brainDir, url = null, legacyBrainJson = [] } = {}) {
   if (!brainDir) throw new Error('Select an auth store');
   if (!Array.isArray(legacyBrainJson)) throw new Error('legacyBrainJson must be a list of brain.json paths');
-  // Auth first, so a failed store stops here before any legacy file is consulted.
+  const explicitOrigin = url == null ? null : credentialOrigin(url);
+  if (url != null && !explicitOrigin) {
+    return { token: null, source: null, origin: null, reason: 'origin-mismatch' };
+  }
+  // Auth first for valid input, so a failed store stops before legacy files.
   const secrets = loadSecretsSync(brainDir);
   let configured = null;
   let legacyToken = null;
   for (const file of legacyBrainJson) {
     const cfg = readLegacyBrainJson(file);
-    const origin = cfg && typeof cfg.url === 'string' ? originOf(cfg.url) : null;
+    const origin = credentialOrigin(cfg?.url);
     if (!origin) continue;
     configured = origin;
     legacyToken = typeof cfg.token === 'string' && cfg.token ? cfg.token : null;
     break;
   }
-  const requested = url == null ? configured : originOf(url);
-  if (!requested) return { token: null, source: null, origin: configured, reason: configured ? 'origin-mismatch' : 'no-configured-endpoint' };
+  const requested = explicitOrigin ?? configured;
+  if (!requested) return { token: null, source: null, origin: null, reason: 'no-configured-endpoint' };
   const authToken = typeof secrets.TOTAL_RECALL_TOKEN === 'string' && secrets.TOTAL_RECALL_TOKEN ? secrets.TOTAL_RECALL_TOKEN : null;
   let reason = 'no-saved-token';
   if (authToken) {

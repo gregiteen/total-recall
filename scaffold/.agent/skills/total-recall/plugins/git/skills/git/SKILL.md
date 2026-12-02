@@ -1,7 +1,7 @@
 ---
 name: git
 description: "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change."
-version: 2.3.0
+version: 2.3.8
 repo_scoped: false
 ---
 
@@ -30,6 +30,9 @@ total-recall git unmerged  # Branches with commits not in the default branch, wo
 total-recall git where  # Machines and checkouts that contain a commit
 total-recall git why  # Blame one line plus the session, tracker item, decision and rules recorded when it was committed
 ```
+
+On macOS, `git cli update` verifies Homebrew Git through its formula prefix
+when Apple Git comes first on PATH. `git cli` reports the executable on PATH.
 
 ## Owned Raw Commands
 

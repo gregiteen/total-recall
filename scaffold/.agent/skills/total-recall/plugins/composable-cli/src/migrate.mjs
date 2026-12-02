@@ -137,9 +137,22 @@ function archiveExtras(source, extras) {
   }
 }
 
+// A release that links its .agent to one shared project brain (blue/green deploys) reaches its legacy
+// commands through that link. Remove the real folder only when it is itself a project .agent/commands
+// directory, the commands folder is not a link of its own, and it is not the global legacy folder.
+function removableTarget(source, globalDir) {
+  const real = fs.realpathSync(source.dir);
+  if (real === source.dir) return real;
+  if (source.scope !== 'project' || !fs.lstatSync(source.dir).isDirectory()) return null;
+  if (path.basename(real) !== 'commands' || path.basename(path.dirname(real)) !== '.agent') return null;
+  const globalReal = fs.existsSync(globalDir) ? fs.realpathSync(globalDir) : globalDir;
+  return real === globalReal ? null : real;
+}
+
 function cleanupSource(source, files, imports, { roots, globalDir }) {
   if (!files.length || imports.length !== files.length) return false;
-  if (fs.realpathSync(source.dir) !== source.dir) return false;
+  const target = removableTarget(source, globalDir);
+  if (!target) return false;
   const entries = directoryEntries(source.dir);
   if (source.dir === globalDir && directoryEntries(path.join(globalDir, 'groups')).length) return false;
   if (source.integration && entries.some(entry => entry.isFile() && entry.name.endsWith('.md') &&
@@ -155,7 +168,7 @@ function cleanupSource(source, files, imports, { roots, globalDir }) {
     if (incoming.test?.equals(companion(path.dirname(matched.path), name, '.test.mjs') ?? Buffer.alloc(0))) removable.add(`${name}.test.mjs`);
   }
   archiveExtras(source, entries.filter(entry => !removable.has(entry.name)));
-  fs.rmSync(source.dir, { recursive: true });
+  fs.rmSync(target, { recursive: true });
   return true;
 }
 

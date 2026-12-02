@@ -14,11 +14,18 @@ const compare = (a, b) => {
 };
 
 export function executable(name, ctx) {
-  for (const dir of (ctx.env.PATH || '').split(path.delimiter)) {
-    const file = path.resolve(ctx.cwd, dir, name);
+  const files = path.isAbsolute(name) ? [name] : (ctx.env.PATH || '').split(path.delimiter).map(dir => path.resolve(ctx.cwd, dir, name));
+  for (const file of files) {
     try { accessSync(file, constants.X_OK); if (statSync(file).isFile()) return file; } catch { /* try next PATH entry */ }
   }
   return null;
+}
+
+function homebrewGit(ctx) {
+  const prefix = tool('brew', ['--prefix', 'git'], ctx);
+  const directory = prefix.stdout?.trim();
+  if (prefix.status !== 0 || !directory || !path.isAbsolute(directory)) return null;
+  return executable(path.join(directory, 'bin', 'git'), ctx);
 }
 
 function tool(name, args, ctx, timeout = 15000) {
@@ -40,14 +47,14 @@ function installSource(file, build, ctx) {
   return 'other';
 }
 
-async function upstream(ctx, force) {
+async function upstream(ctx, force, binary) {
   const store = await stateStore(ctx, 'upstream.json');
   const cached = store.read(null);
   const age = Date.now() - Date.parse(cached?.checked_at);
   if (!force && age >= 0 && age < DAY && Array.isArray(cached?.versions) && cached.versions.length &&
     cached.versions.every(v => /^\d+\.\d+\.\d+$/.test(v))) return { ...cached, cached: true, stale: false };
   const result = ctx.git(['ls-remote', '--tags', '--refs', UPSTREAM], {
-    env: { ...await authGitEnv(ctx), GIT_TERMINAL_PROMPT: '0' }, timeout: 30000,
+    binary, env: { ...await authGitEnv(ctx), GIT_TERMINAL_PROMPT: '0' }, timeout: 30000,
   });
   const versions = [...new Set((result.stdout || '').split('\n').flatMap(line => {
     const match = line.match(/^[0-9a-f]+\s+refs\/tags\/v(\d+\.\d+\.\d+)$/);
@@ -61,15 +68,15 @@ async function upstream(ctx, force) {
   return { ...value, cached: false, stale: false };
 }
 
-export async function collectCli(ctx, { force = false } = {}) {
-  const command = executable('git', ctx);
+export async function collectCli(ctx, { force = false, binary = 'git' } = {}) {
+  const command = executable(binary, ctx);
   if (!command) throw new Error('Git executable was not found in PATH');
   const resolved = realpathSync(command);
-  const versionRow = ctx.git(['--version']);
-  const build = ctx.git(['version', '--build-options']);
+  const versionRow = ctx.git(['--version'], { binary: resolved });
+  const build = ctx.git(['version', '--build-options'], { binary: resolved });
   const version = versionRow.status === 0 && versionRow.stdout?.match(/^git version (\d+\.\d+\.\d+)(?:\D.*)?\s*$/)?.[1];
   if (!version || build.status !== 0) throw new Error('Cannot read the Git version and build options');
-  const releases = await upstream(ctx, force);
+  const releases = await upstream(ctx, force, resolved);
   const latest = releases.versions.at(-1) ?? null;
   const hostname = os.hostname();
   const report = {
@@ -109,7 +116,8 @@ async function allNodes(ctx) {
 }
 
 async function update(ctx) {
-  const before = await collectCli(ctx, { force: true });
+  const brewGit = executable('git', ctx) === '/usr/bin/git' ? homebrewGit(ctx) : null;
+  const before = await collectCli(ctx, { force: true, binary: brewGit ?? undefined });
   if (before.error) throw new Error(before.error);
   if (before.versions_behind === 0) return { ok: true, updated: false, cli: before };
   let result;
@@ -122,7 +130,10 @@ async function update(ctx) {
     default: throw new Error('Git install source is other; no supported updater is available');
   }
   if (result.status !== 0 || result.error || result.signal) throw new Error('The Git installer failed; check installer permissions and configured sources');
-  const after = await collectCli(ctx);
+  const replacedAppleGit = before.install_source === 'apple-clt';
+  const binary = replacedAppleGit ? homebrewGit(ctx) : brewGit;
+  if (replacedAppleGit && !binary) throw new Error('Homebrew did not provide a Git executable after installing it');
+  const after = await collectCli(ctx, { binary: binary ?? undefined });
   if (after.error || after.versions_behind !== 0) throw new Error('Git is still behind upstream; the configured source or PATH has no current Git');
   return { ok: true, updated: after.version !== before.version, previous_version: before.version, cli: after };
 }
@@ -136,18 +147,19 @@ export const operations = {
       ctx = { ...ctx, json };
       const rest = args.filter(a => a !== '--json');
       const isUpdate = rest[0] === 'update';
+      const scheduled = isUpdate && rest.length === 2 && rest[1] === '--scheduled';
       try {
         let report;
         if (!rest.length) report = await collectCli(ctx);
         else if (rest.length === 1 && rest[0] === '--all-nodes') report = await allNodes(ctx);
-        else if (isUpdate && (rest.length === 1 || (rest.length === 2 && rest[1] === '--scheduled'))) report = await update(ctx);
+        else if (isUpdate && (rest.length === 1 || scheduled)) report = await update(ctx);
         else throw new Error('Use cli [--all-nodes] or cli update [--scheduled]');
         emit(ctx, report, JSON.stringify(report, null, 2));
         return report.error || report.ok === false ? 1 : 0;
       } catch (error) {
         const reason = error.message;
         emit(ctx, { ok: false, error: reason, checked_at: new Date().toISOString(), hostname: os.hostname() }, `Git CLI check failed: ${reason}`);
-        if (isUpdate) {
+        if (isUpdate && rest.length === 1) {
           // Fixed message only. Installer and service output can contain private data.
           const alert = tr(['alerts', 'send', '--title', 'Git update failed', '--message', 'Git remains out of date. Run total-recall git cli --json for details.'], ctx);
           if (alert.status !== 0) console.error('The operator alert could not be delivered');

@@ -1,7 +1,7 @@
 ---
 name: composable-cli
 description: "Total Recall composable CLI plugin: create, compose, register, test and safely run custom verbs; every command listed in the instruction surfaces."
-version: 0.2.0
+version: 0.4.4
 ---
 
 # Composable CLI
@@ -31,11 +31,14 @@ total-recall command show <name> [--json]
 total-recall command history <name>
 total-recall command rollback <name> <version>
 total-recall command migrate [--dry-run] [--remove-legacy] [--json]
+total-recall command rekey [--from <previous-identity>] [--json]
 total-recall command release [--json]
 total-recall command sync <bundle> [--node <id>] [--sha256 <digest>] [--json]
 ```
 
-The composable-cli plugin-state directory holds the shared store, including SSSS records, history and background reports. Project commands match the normalized Git origin, then the brain's project ID, then the project's canonical path. Set repeatable `--node <id>` flags on create or update to limit visibility.
+The composable-cli plugin-state directory holds the shared store, including SSSS records, history and background reports. Project commands match the normalized Git origin, then the normalized package repository, then the brain's project ID, then the project's canonical path. Run `rekey` from the project to update prior local registrations and record the move in history. Set repeatable `--node <id>` flags on create or update to limit visibility.
+
+When another plugin calls into Composable CLI, the caller's state directory does not select the command store.
 
 `total-recall composable-cli list --json` includes the source file for each match. `total-recall command list --json` returns one row per effective command with its shadowed scopes. Native command failures send diagnostics to stderr even when `--json` is set.
 

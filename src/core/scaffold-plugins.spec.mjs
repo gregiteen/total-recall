@@ -100,6 +100,12 @@ describe('findOwnerRepos', () => {
     expect(owners.get('auth')).toBe(path.join(parent, 'tr-plugin-auth'));
     expect(owners.get('meta-harness')).toBe(path.join(parent, 'tr-plugin-cli-agents'));
   });
+  it('never takes a linked worktree that sorts before the owner repository', () => {
+    write(parent, '.auth-review/plugin.json', '{"id":"auth"}');
+    write(parent, '.auth-review/.git', 'gitdir: ../tr-plugin-auth/.git/worktrees/review');
+    fs.mkdirSync(path.join(parent, 'tr-plugin-auth/.git'));
+    expect(findOwnerRepos(path.join(parent, 'this-repo')).get('auth')).toBe(path.join(parent, 'tr-plugin-auth'));
+  });
   it('skips the repository itself, folders without a plugin and unreadable manifests', () => {
     expect([...findOwnerRepos(path.join(parent, 'this-repo')).keys()].sort()).toEqual(['auth', 'meta-harness']);
   });

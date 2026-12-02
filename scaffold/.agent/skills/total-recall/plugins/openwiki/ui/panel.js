@@ -205,17 +205,10 @@ class OpenWikiPanel extends HTMLElement {
   async #loadStatus() {
     try {
       const result = await this.host.run('status');
-      if (result?.plugin !== 'openwiki' || !result.upstream) throw new Error('Invalid OpenWiki status');
-      const { latestVersion, lastChecked } = result.upstream;
-      const version = typeof result.generatorVersion === 'string'
-        ? `Bundled generator ${result.generatorVersion}` : 'Bundled generator unavailable';
-      const checked = Date.parse(lastChecked);
-      const note = typeof latestVersion === 'string' && Number.isFinite(checked)
-        ? ` · Latest upstream observation ${latestVersion} on ${new Date(checked).toISOString().slice(0, 10)}`
-        : ' · Upstream check pending';
-      this.#state('upstream', version + note);
+      if (result?.plugin !== 'openwiki' || typeof result.generation !== 'string') throw new Error('Invalid OpenWiki status');
+      this.#state('upstream', `Wiki generation: ${result.generation}`);
     } catch {
-      this.#state('upstream', 'Recorded upstream status unavailable.', true);
+      this.#state('upstream', 'OpenWiki status unavailable.', true);
     }
   }
 

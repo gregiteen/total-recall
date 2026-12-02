@@ -19,8 +19,40 @@
  * - Brave/Serper/Tavily/Exa: validity only — no balance on search key → ERROR
  */
 
-import { throttledFetch } from './throttled-fetch.mjs';
-import { getSecret, listSecretsMeta, updateSecretMeta, recordUsageAsync } from './secrets-store.mjs';
+import { throttledFetch as rawFetch } from './throttled-fetch.mjs';
+import { getSecret, listSecretsMeta, updateSecretMeta, recordUsageAsync, deleteSecret, loadSecrets, META_KEY } from './secrets-store.mjs';
+
+/**
+ * HTTP statuses seen by the probe that is running. A probe reports `key_valid: false`
+ * on any non-2xx answer, but only a 401 proves the provider rejected the key: 403 can
+ * mean a missing scope, and 429, 5xx and network failures say nothing about the key.
+ */
+let probeStatuses = null;
+async function throttledFetch(...args) {
+  const res = await rawFetch(...args);
+  probeStatuses?.push(res.status);
+  return res;
+}
+
+/** Run one probe and settle `key_valid`: false only on a 401, otherwise unknown (null). */
+export async function runProbe(probe, value, { fetchStatuses = null } = {}) {
+  probeStatuses = fetchStatuses || [];
+  try {
+    const result = await probe(value);
+    const seen = probeStatuses;
+    if (result.key_valid === false) {
+      result.rejected = seen.includes(401);
+      if (!result.rejected) {
+        result.key_valid = null;
+        result.error = `${result.error || 'probe failed'} (not a rejection: HTTP ${seen.join(', ') || 'none'})`;
+      }
+    } else result.rejected = false;
+    result.http_statuses = seen;
+    return result;
+  } finally {
+    probeStatuses = null;
+  }
+}
 import { logger } from './logger.mjs';
 import { providerForKeyName } from './provider-catalog.mjs';
 
@@ -987,7 +1019,7 @@ export async function syncSecretAccount(brainDir, key, opts = {}) {
 
   let result;
   try {
-    result = await PROBES[probeName](got.value);
+    result = await runProbe(PROBES[probeName], got.value);
     if (result.tracking_status !== 'ok' && probeName === 'openai' && key !== 'OPENAI_ADMIN_API_KEY') {
       const admin = await getSecret(brainDir, 'OPENAI_ADMIN_API_KEY', { action: 'use', actor: 'provider-account-sync' });
       if (admin.found && admin.value) {
@@ -1077,6 +1109,8 @@ async function persistTracking(brainDir, key, result, meta = {}) {
     usage_api: !!result.usage_api,
     subscription_api: !!result.subscription_api,
     key_valid: result.key_valid,
+    // Kept across syncs: proof the probe once accepted this value, which dead-key removal requires.
+    ...(result.key_valid === true ? { key_last_valid_at: result.synced_at } : {}),
   };
   if (result.subscription?.credit_limit != null && meta.monthly_cap_usd == null) {
     patch.monthly_cap_usd = result.subscription.credit_limit;
@@ -1140,6 +1174,60 @@ export async function syncAllSecretAccounts(brainDir, opts = {}) {
   }
 
   return report;
+}
+
+/**
+ * Remove keys their provider rejected (rule invariants-171ba7d3).
+ *
+ * A key is removed only when its probe accepted it at an earlier sync, a second probe in
+ * this run also answers 401, its value is
+ * not shared with another store key, and this store owns it: the mesh leader owns every
+ * key it holds (followers drop a key the leader stops granting on their next sync), and
+ * a follower owns only keys it did not receive from the leader (`mesh_synced`), because
+ * deleting a granted copy there would come back on the next sync.
+ */
+export async function removeDeadKeys(brainDir, results, { leader = false, prior = null, confirm = (key) => syncSecretAccount(brainDir, key, {}), remove = (key) => deleteSecret(brainDir, key, { actor: 'account-sync' }) } = {}) {
+  const rejected = results.filter((r) => r?.rejected === true);
+  const out = { removed: [], left_for_leader: [], kept: [] };
+  if (!rejected.length) return out;
+  const meta = await listSecretsMeta(brainDir);
+  const store = await loadSecrets(brainDir);
+  const synced = new Set(Array.isArray(store?.[META_KEY]?.mesh_synced) ? store[META_KEY].mesh_synced : []);
+  for (const { key } of rejected) {
+    const row = meta.find((m) => m.key === key);
+    const sharers = row?.fingerprint ? meta.filter((m) => m.set && m.key !== key && m.fingerprint === row.fingerprint).map((m) => m.key) : [];
+    if (sharers.length) { out.kept.push({ key, reason: `value shared with ${sharers.join(', ')}` }); continue; }
+    // Only a key this probe accepted before is known to be a credential of that provider. A
+    // value it never accepted may not be a credential at all (a phone number, a profile ID or
+    // a public key matched to a probe by its name): a person checks it.
+    const before = prior?.find((m) => m.key === key);
+    if (!(before?.key_last_valid_at || before?.key_valid === true || before?.tracking_status === 'ok')) { out.kept.push({ key, reason: 'never validated by its probe; it may not be a credential, check and delete it by hand' }); continue; }
+    let again;
+    try { again = await confirm(key); } catch (error) { again = { rejected: false, error: error.message }; }
+    if (again?.rejected !== true) { out.kept.push({ key, reason: `second probe did not confirm the rejection${again?.error ? ` (${again.error})` : ''}` }); continue; }
+    if (!leader && synced.has(key)) { out.left_for_leader.push({ key, reason: 'granted by the mesh leader; the leader removes it' }); continue; }
+    await remove(key);
+    out.removed.push({ key, provider: again.provider || null });
+  }
+  return out;
+}
+
+/** One operator alert per run that removed or found dead keys. Names only, never values. */
+export function deadKeyAlert(report, { node = null } = {}) {
+  const { removed = [], left_for_leader: left = [], kept = [] } = report || {};
+  if (!removed.length && !left.length && !kept.length) return null;
+  const lines = [
+    removed.length ? `Removed (provider rejected them): ${removed.map((r) => r.key).join(', ')}.` : '',
+    left.length ? `Rejected, left for the mesh leader to remove: ${left.map((r) => r.key).join(', ')}.` : '',
+    kept.length ? `Rejected but kept: ${kept.map((r) => `${r.key} (${r.reason})`).join('; ')}.` : '',
+    'Replace any of these the apps still need: total-recall auth secret set <KEY> --stdin',
+  ].filter(Boolean);
+  return {
+    title: `Auth: ${removed.length + left.length + kept.length} dead key(s)${node ? ` on ${node}` : ''}`,
+    message: lines.join(' '),
+    severity: kept.length || left.length ? 'high' : 'info',
+    eventId: `auth-dead-keys-${[...removed, ...left, ...kept].map((r) => r.key).sort().join('-').slice(0, 80)}`,
+  };
 }
 
 /**

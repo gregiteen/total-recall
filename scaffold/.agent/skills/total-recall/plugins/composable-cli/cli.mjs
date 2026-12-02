@@ -31,6 +31,7 @@ import { deleteCommandDocument, withCommandStoreLease } from './src/ssss-documen
 import { assertOutsideRepoAgent, assertStoreWrite, atomicStoreWrite, bucketFor, groupIdPattern, storeRoot } from './src/store-paths.mjs';
 import { groupIds, legacyGroupDir, projectIdentity, projectRoot, resolveStoreCommand } from './src/store.mjs';
 import { migrateCommands } from './src/migrate.mjs';
+import { rekeyCommands } from './src/rekey.mjs';
 import { releaseCommands, syncCommands } from './src/release.mjs';
 import { isNativeCommandInvocation, nativeCommands, nativeList, parseNativeCommand, printCommandHelp, printPluginOperationHelp, usageError } from './src/native-command.mjs';
 
@@ -432,6 +433,16 @@ const IMPLEMENTED = {
     if (result.errors.length) process.exitCode = EXIT_CODES.ERROR;
     return result;
   },
+  rekey: async (args) => {
+    const flags = args.filter(arg => arg !== '--json');
+    if (flags.length && (flags.length !== 2 || flags[0] !== '--from' ||
+        !flags[1].trim() || flags[1].startsWith('--'))) {
+      throw usageError('Usage: command rekey [--from <previous-identity>] [--json]');
+    }
+    const result = rekeyCommands({ from: flags[1] });
+    if (result.errors.length) process.exitCode = EXIT_CODES.ERROR;
+    return result;
+  },
   release: async () => releaseCommands(),
   sync: async (args) => {
     if (!args[0] || args[0].startsWith('--')) throw Object.assign(new Error('Usage: command sync <bundle> [--node <id>] [--sha256 <digest>]'), { exitCode: EXIT_CODES.USAGE });
@@ -446,7 +457,7 @@ const IMPLEMENTED = {
   },
 };
 
-const STORE_MUTATIONS = new Set(['create', 'update', 'remove', 'rollback', 'migrate', 'release', 'sync']);
+const STORE_MUTATIONS = new Set(['create', 'update', 'remove', 'rollback', 'migrate', 'rekey', 'release', 'sync']);
 
 function validateNativeCommand({ sub, name, code, named }) {
   const riskIndex = named.indexOf('--risk');
@@ -519,6 +530,11 @@ export async function run(argv = [], dependencies = {}) {
         for (const conflict of result.conflicts) console.log(`Conflict: ${conflict.path} — kept ${conflict.kept}, archived ${conflict.archived}`);
       }
       if (nativeJson || !json) for (const error of result.errors) console.error(`${error.path}: ${error.error}`);
+    }
+    if (sub === 'rekey') {
+      if (json && (!nativeJson || !result.errors.length)) console.log(JSON.stringify({ ok: result.errors.length === 0, ...result }));
+      if (!json) console.log(`Moved ${result.moved} command(s) to ${result.to}.`);
+      if (nativeJson || !json) for (const error of result.errors) console.error(`${error.name}: ${error.error}`);
     }
     if (sub === 'release') console.log(json ? JSON.stringify({ ok: true, ...result }) : `Wrote ${result.commands} command(s) to ${result.bundle} (SHA-256 ${result.bundle_sha256}, published: false)`);
     if (sub === 'sync') console.log(json ? JSON.stringify({ ok: true, ...result }) : `Installed ${result.installed} released command(s) for ${result.node}`);

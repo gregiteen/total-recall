@@ -17,6 +17,8 @@ import {
   rotateSecret,
   getSecret,
   updateSecretMeta,
+  loadSecrets,
+  META_KEY,
 } from './secrets-store.mjs';
 import { exportEnvToProject, exportEnvToRegistry, loadProjectRegistry, projectSlugFromPath } from './secrets-env-export.mjs';
 import { getProvider, providerForKeyName } from './provider-catalog.mjs';
@@ -491,6 +493,54 @@ export async function rotateAuto(brainDir, key, opts = {}) {
     method: 'manual',
     error: plan.reason,
     console_url: plan.console_url,
+  };
+}
+
+/**
+ * The scheduled rotation (`rotate-auto --due`). Every overdue key is reported; a key is
+ * rotated only when the operator marked it --auto-rotate, its class rotates without a
+ * person (self-generated, or a provider key API), and this store owns it (a follower's
+ * copy of a leader-granted key would be overwritten by the next grant sync).
+ */
+export async function rotateDueKeys(brainDir, { rotate = rotateAuto, leader = null, listDue = listRotationDue, load = loadSecrets } = {}) {
+  const due = await listDue(brainDir, { autoOnly: false });
+  if (leader === null) {
+    try { leader = Boolean(await (await import('./leader-election.mjs')).isLeader()); } catch { leader = false; }
+  }
+  const store = await load(brainDir);
+  const synced = new Set(Array.isArray(store?.[META_KEY]?.mesh_synced) ? store[META_KEY].mesh_synced : []);
+  const out = { due: due.length, rotated: [], failed: [], manual: [] };
+  for (const row of due) {
+    const plan = getRotationPlan(row.key, row);
+    const unattended = plan.class === 'self_generated' || (plan.class === 'provider_api' && Boolean((row.provider ? getProvider(row.provider) : providerForKeyName(row.key))?.rotation?.api?.create));
+    if (!row.auto_rotate) { out.manual.push({ key: row.key, reason: `not marked --auto-rotate (${plan.class})`, console_url: plan.console_url || null }); continue; }
+    if (!unattended) { out.manual.push({ key: row.key, reason: `${plan.class} rotation needs a person${plan.reason ? `: ${plan.reason}` : ''}`, console_url: plan.console_url || null }); continue; }
+    if (!leader && synced.has(row.key)) { out.manual.push({ key: row.key, reason: 'granted by the mesh leader; the leader rotates it' }); continue; }
+    try {
+      const r = await rotate(brainDir, row.key, { exportEnv: true });
+      if (r.ok) out.rotated.push({ key: row.key, method: r.method, revoked: r.revoked ?? null });
+      else out.failed.push({ key: row.key, error: r.error || 'rotation failed' });
+    } catch (error) {
+      out.failed.push({ key: row.key, error: error.message });
+    }
+  }
+  return out;
+}
+
+/** One alert per run that has due keys. Names only, never values. */
+export function rotationDueAlert(report, { node = null } = {}) {
+  const { rotated = [], failed = [], manual = [] } = report || {};
+  if (!rotated.length && !failed.length && !manual.length) return null;
+  const lines = [
+    rotated.length ? `Rotated: ${rotated.map((r) => r.key).join(', ')}.` : '',
+    failed.length ? `Rotation failed: ${failed.map((r) => `${r.key} (${r.error})`).join('; ')}.` : '',
+    manual.length ? `Overdue, need you: ${manual.map((r) => r.key).join(', ')}. Run: total-recall auth secret rotate-auto <KEY>` : '',
+  ].filter(Boolean);
+  return {
+    title: `Auth: ${rotated.length + failed.length + manual.length} key(s) due for rotation${node ? ` on ${node}` : ''}`,
+    message: lines.join(' '),
+    severity: failed.length ? 'high' : 'info',
+    eventId: `auth-rotation-due-${new Date().toISOString().slice(0, 10)}`,
   };
 }
 

@@ -1,5 +1,7 @@
 # SSSS
 
+[Quick start and local verification](docs/QUICKSTART.md)
+
 Required SSSS integration for Total Recall. The canonical engine remains in the [SSSS package](https://github.com/gregiteen/ssss). This plugin provides its installation checks, full project scaffold, validators and workbench.
 
 Initialization and upgrades use the bundled owner hook to install the portable skill and complete starter project. The shared plugin is installed once per machine. Each initialized brain exposes its own checked scaffold under its Total Recall skill directory. Existing skill wrappers are preserved.
