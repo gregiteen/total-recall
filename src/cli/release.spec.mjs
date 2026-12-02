@@ -13,6 +13,7 @@ import {
   consumerState,
   verifyConsumers,
   verifyRunningServer,
+  run,
   REGISTRY_WAIT,
 } from './release.mjs';
 
@@ -181,6 +182,76 @@ describe('awaitPublished', () => {
     const r = await awaitPublished('x', '2.0.0', { exec: fake, attempts: 2, delayMs: 0, sleep: async () => {}, tarball: async () => false });
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/tarball/);
+  });
+});
+
+describe('release command results', () => {
+  async function runJson(args, deps) {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const previousExit = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await run(['node', 'total-recall', 'release', ...args, '--json'], deps);
+      return { report: JSON.parse(log.mock.calls[0][0]), exitCode: process.exitCode };
+    } finally {
+      process.exitCode = previousExit;
+      log.mockRestore();
+    }
+  }
+
+  it('verifies the requested version on the registry even after latest advances', async () => {
+    const pkg = '@gregiteen/ssss-cli';
+    const root = fakeRepo({ deps: { [pkg]: '2.0.0' }, installed: '2.0.0' });
+    try {
+      const exec = vi.fn((_bin, args) => ({ status: 0, stdout: args.includes(`${pkg}@1.0.0`) ? '1.0.0' : '2.0.0' }));
+      const tarball = vi.fn(async () => true);
+      const { report, exitCode } = await runJson(['verify', pkg, '--version', '1.0.0', '--root', root], { exec, tarball });
+      expect(report.packages[pkg].registry).toMatchObject({ ok: true, version: '1.0.0' });
+      expect(tarball).toHaveBeenCalledWith(pkg, '1.0.0', expect.any(Object));
+      expect(report.packages[pkg].consumers).toMatchObject({ consumers: 1, failing: 1 });
+      expect(report.error).toContain('consumers not satisfied');
+      expect(exitCode).toBe(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a JSON propagation failure with a nonzero exit status', async () => {
+    const { report, exitCode } = await runJson(['propagate', '--apply'], {
+      updateAllBrains: async () => ({ failed: 1, results: [{ status: 'failed' }] }),
+    });
+    expect(report.ok).toBe(false);
+    expect(exitCode).toBe(1);
+  });
+
+  it('requires consumer coverage and a healthy version check after combined propagation', async () => {
+    const pkg = 'total-recall-brain';
+    const root = fakeRepo({ deps: { [pkg]: '1.0.0' } });
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+        name: pkg, version: '1.0.0', private: true, dependencies: { [pkg]: '1.0.0' },
+      }));
+      const deps = {
+        exec: () => ({ status: 0, stdout: '1.0.0' }),
+        tarball: async () => true,
+        updateAllBrains: async () => ({ failed: 0 }),
+        runningServerStatus: async () => ({ status: 'stale', reason: 'Server serves an earlier version' }),
+      };
+      const args = ['all', pkg, '--apply', '--root', root];
+      const empty = await runJson(args, { ...deps, scanRoots: [] });
+      expect(empty.report.error).toContain('found 0 consumers');
+      expect(empty.exitCode).toBe(1);
+      const stale = await runJson(args, { ...deps, scanRoots: [root] });
+      expect(stale.report.steps[0]).toMatchObject({ step: 'propagate' });
+      expect(stale.report.packages[pkg].registry.ok).toBe(true);
+      expect(stale.report.packages[pkg].running_server.status).toBe('stale');
+      expect(stale.exitCode).toBe(1);
+      const current = await runJson(args, { ...deps, scanRoots: [root], runningServerStatus: async () => ({ status: 'current' }) });
+      expect(current.report.ok).toBe(true);
+      expect(current.exitCode).toBe(0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

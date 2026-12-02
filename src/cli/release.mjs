@@ -73,7 +73,7 @@ function printHelp() {
     plan        Resolve the release version and report gate/consumer readiness. No writes.
     publish     Run npm publish with the package's lifecycle checks enabled. Requires --apply.
     propagate   Pin the published version across every registered consumer (update --all-brains).
-    verify      Independently confirm the registry artifact, each consumer's resolved install,
+    verify      Independently confirm the requested registry version and tarball, each consumer's resolved install,
                 and that the server on this host runs the release.
     all         plan → publish → propagate → verify, stopping at the first failure.
 
@@ -117,7 +117,7 @@ export function readSourcePackage(root, pkg) {
 
 /** npm registry read. This is the independent source of truth for "published". */
 export function publishedVersion(pkg, { exec = spawnSync } = {}) {
-  const res = exec('npm', ['view', pkg, 'version'], { encoding: 'utf8', timeout: 60000 });
+  const res = exec('npm', ['view', pkg, 'version', '--prefer-online'], { encoding: 'utf8', timeout: 60000 });
   if (res.status !== 0) return { ok: false, version: null, error: (res.stderr || '').trim() || 'npm view failed' };
   return { ok: true, version: (res.stdout || '').trim(), error: null };
 }
@@ -127,7 +127,7 @@ export const alreadyPublishedRefusal = (output = '') => /cannot publish over the
 
 /** True once the registry serves this version's tarball. The listing appears minutes before the file does. */
 export async function tarballServed(pkg, version, { exec = spawnSync, fetchImpl = globalThis.fetch } = {}) {
-  const res = exec('npm', ['view', `${pkg}@${version}`, 'dist.tarball'], { encoding: 'utf8', timeout: 60000 });
+  const res = exec('npm', ['view', `${pkg}@${version}`, 'dist.tarball', '--prefer-online'], { encoding: 'utf8', timeout: 60000 });
   const url = (res.stdout || '').trim();
   if (res.status !== 0 || !url) return false;
   try {
@@ -144,11 +144,15 @@ export async function tarballServed(pkg, version, { exec = spawnSync, fetchImpl 
 /** npm has taken 8 and then 23 minutes to serve an accepted publish, so a shorter wait reports failure on a good release. */
 export const REGISTRY_WAIT = Object.freeze({ attempts: 120, delayMs: 20000 });
 
-export async function awaitPublished(pkg, version, { attempts = REGISTRY_WAIT.attempts, delayMs = REGISTRY_WAIT.delayMs, exec = spawnSync, sleep, tarball = tarballServed } = {}) {
+export async function awaitPublished(pkg, version, {
+  attempts = REGISTRY_WAIT.attempts, delayMs = REGISTRY_WAIT.delayMs, requireLatest = true,
+  exec = spawnSync, sleep, tarball = tarballServed,
+} = {}) {
   const pause = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const spec = requireLatest ? pkg : `${pkg}@${version}`;
   let last = null;
   for (let i = 0; i < attempts; i++) {
-    const read = publishedVersion(pkg, { exec });
+    const read = publishedVersion(spec, { exec });
     last = read;
     if (read.ok && read.version === version) {
       if (await tarball(pkg, version, { exec })) return { ok: true, version: read.version, attempts: i + 1 };
@@ -327,6 +331,42 @@ function doPublish(dir, { otp, exec = spawnSync, timeoutMs } = {}) {
   return { ok: res.status === 0, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
 }
 
+async function verifyRelease(entry, { consumerRoot, log, deps }) {
+  const { pkg, version } = entry;
+  const label = `${pkg}@${version}`;
+  const reg = await awaitPublished(pkg, version, {
+    ...deps, attempts: 1, delayMs: 0, requireLatest: false,
+  });
+  entry.registry = reg;
+  const consumers = verifyConsumers(pkg, version, {
+    roots: consumerRoot ? [consumerRoot] : [],
+    scanRoots: deps.scanRoots,
+  });
+  entry.consumers = consumers;
+  if (!reg.ok) return `${label} is not readable from the npm registry (${reg.error}).`;
+  if (consumers.consumers === 0) {
+    return `${label}: found 0 consumers in ${consumers.roots_considered} root(s), so nothing was verified. Pass --root <repo> to verify a specific consumer or register the consumers.`;
+  }
+  if (consumers.failing > 0) {
+    const first = consumers.failures[0];
+    return `${label}: ${consumers.failing}/${consumers.consumers} consumers not satisfied. First: ${first.root} (${first.installed ?? 'not installed'}).`;
+  }
+  const running = await verifyRunningServer(pkg, version, {
+    check: deps.runningServerStatus, explicitRoot: Boolean(consumerRoot),
+  });
+  entry.running_server = running.server || null;
+  if (!running.ok) {
+    return `${label}: ${running.server.reason} Replace it with: total-recall deploy release ${version} --adapter-secret <DEPLOY_MESH_REFERENCE>, or restart it on a host that is not production.`;
+  }
+  if (running.server?.status === 'current') log(`  ✓ the server on this host runs ${version}`);
+  else if (running.server?.status === 'unknown') log(`    The server on this host could not be read: ${running.server.reason}`);
+  log(`  ✓ ${label} verified: registry + ${consumers.consumers}/${consumers.consumers} consumers`);
+  if (consumers.pin_behind.length) log(`    ${consumers.pin_behind.length} run it with an older pin in package.json, such as ${consumers.pin_behind[0].root}`);
+  if (consumers.dev_not_installed.length) log(`    ${consumers.dev_not_installed.length} keep no dev copy of it and run under the shared install`);
+  if (consumers.pin_only.length) log(`    ${consumers.pin_only.length} have nothing installed and pin the release, such as ${consumers.pin_only[0]}`);
+  return null;
+}
+
 /**
  * @param {string[]} argv full process argv (bin convention)
  */
@@ -362,10 +402,10 @@ export async function run(argv = process.argv, deps = {}) {
     const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun });
     report.steps.push({ step: 'propagate', dryRun, summary });
     report.ok = (summary.failed || 0) === 0;
+    if (!report.ok) process.exitCode = 1;
     if (opts.json) { emit(report); return; }
     log(`\n  roots: ${summary.root_count ?? '—'}  consumers: ${summary.consumer_count ?? '—'}  failed: ${summary.failed ?? 0}`);
     if (dryRun) log('  Run with --apply to install.\n');
-    if (!report.ok) process.exitCode = 1;
     return;
   }
 
@@ -382,28 +422,8 @@ export async function run(argv = process.argv, deps = {}) {
       const version = opts.version || source?.pkgJson?.version;
       if (!version) return fail(`${pkg}: no --version and no source package.json found under ${root}`);
       entry.version = version;
-      const reg = await awaitPublished(pkg, version, { attempts: 1, delayMs: 0 });
-      entry.registry = reg;
-      const consumers = verifyConsumers(pkg, version, { roots: opts.root ? [opts.root] : [] });
-      entry.consumers = consumers;
-      if (!reg.ok) return fail(`${pkg}@${version} is not readable from the npm registry (${reg.error}).`);
-      if (!opts.root && consumers.consumers === 0) {
-        return fail(`${pkg}@${version}: found 0 consumers in ${consumers.roots_considered} root(s), so nothing was verified. Pass --root <repo> or register the consumers.`);
-      }
-      if (consumers.failing > 0) {
-        return fail(`${pkg}@${version}: ${consumers.failing}/${consumers.consumers} consumers not satisfied. First: ${consumers.failures[0].root} (${consumers.failures[0].installed ?? 'not installed'}).`);
-      }
-      const running = await verifyRunningServer(pkg, version, { check: deps.runningServerStatus, explicitRoot: Boolean(opts.root) });
-      entry.running_server = running.server || null;
-      if (!running.ok) {
-        return fail(`${pkg}@${version}: ${running.server.reason} Replace it with: total-recall deploy release ${version} --adapter-secret <DEPLOY_MESH_REFERENCE>, or restart it on a host that is not production.`);
-      }
-      if (running.server?.status === 'current') log(`  ✓ the server on this host runs ${version}`);
-      else if (running.server?.status === 'unknown') log(`    The server on this host could not be read: ${running.server.reason}`);
-      log(`  ✓ ${pkg}@${version} verified: registry + ${consumers.consumers}/${consumers.consumers} consumers`);
-      if (consumers.pin_behind.length) log(`    ${consumers.pin_behind.length} run it with an older pin in package.json, such as ${consumers.pin_behind[0].root}`);
-      if (consumers.dev_not_installed.length) log(`    ${consumers.dev_not_installed.length} keep no dev copy of it and run under the shared install`);
-  if (consumers.pin_only?.length) log(`    ${consumers.pin_only.length} have nothing installed and pin the release, such as ${consumers.pin_only[0]}`);
+      const error = await verifyRelease(entry, { consumerRoot: opts.root, log, deps });
+      if (error) return fail(error);
       continue;
     }
 
@@ -450,12 +470,8 @@ export async function run(argv = process.argv, deps = {}) {
       const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun });
       report.steps.push({ step: 'propagate', pkg, summary });
       if ((summary.failed || 0) > 0) return fail(`${pkg}: propagation reported ${summary.failed} failure(s).`);
-      const consumers = verifyConsumers(pkg, version, {});
-      entry.consumers = consumers;
-      if (consumers.failing > 0) {
-        return fail(`${pkg}@${version}: ${consumers.failing}/${consumers.consumers} consumers still not satisfied after propagation.`);
-      }
-      log(`  ✓ ${pkg}@${version}: registry + ${consumers.consumers}/${consumers.consumers} consumers`);
+      const error = await verifyRelease(entry, { log, deps });
+      if (error) return fail(error);
     }
   }
 
