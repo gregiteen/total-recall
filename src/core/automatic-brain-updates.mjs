@@ -67,7 +67,7 @@ export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false
       // release installed just now refreshes them with its own code and bundled copies, this pass.
       const defaults=await defaultsHandoff({global,sources});
       // The shared plugin folder follows the source each plugin was installed from (git, mesh peer, directory).
-      const plugins=await pluginUpdate({roots:[path.resolve(brainDir,'../../..')]});
+      const plugins=await pluginUpdate({roots:[path.resolve(brainDir,'../../..')],automatic:true});
       const mesh=fleet && summary.versions?await meshUpdate({versions:summary.versions,version:summary.versions['total-recall-brain']}):{failed:0,results:[],scope:'local-only'};
       const changed=summary.updated>0 || plugins.updated>0 || defaults.status==='refreshed' || global.results.some(row=>row.status==='updated') || sources.results.some(row=>row.status==='updated') || JSON.stringify(saved?.versions)!==JSON.stringify(summary.versions);
       const skills=await skillMaintenance({brainDir});

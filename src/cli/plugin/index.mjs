@@ -62,11 +62,11 @@ Commands:
                               --replace     Replace an install, retain previous source and restore on failure
                             Every plugin installs into the shared folder for all repositories;
                             a repository switches it with 'plugin on|off <id>'.
-  update [--check] [--json]  Reinstall every plugin whose git repo, mesh peer or source
-                            directory moved ahead (--check only reports; also runs hourly
-                            in 'update --automatic'). A linked git checkout is never
-                            replaced: it is fast-forwarded only when it is clean, on its
-                            upstream's default branch, has nothing unpushed and is behind
+  update [--check] [--json]  Update plugins whose recorded git repo, mesh peer or source
+                            directory moved ahead. Use --check to preview.
+                            Git installs of bundled plugin IDs require a manual update.
+                            A linked git checkout fast-forwards only when it is clean,
+                            follows the upstream default branch, and is only behind.
    share <id>                Offer an installed plugin by direct link and mesh
   unshare <id>              Stop offering it
   publish <id>              Publish plugin to the Store and lock release (--no-lock)

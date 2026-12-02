@@ -89,7 +89,7 @@ export function defaultPackageState(plugin, bundled = listBundledPlugins) {
  * Decide whether one installed plugin is behind its source.
  * Returns { status, install? } where install is the source to reinstall from.
  */
-export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins, linkedCheckout = inspectLinkedCheckout } = {}) {
+export async function checkPlugin(plugin, { automatic = false, gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins, linkedCheckout = inspectLinkedCheckout } = {}) {
   const { id, source } = plugin;
   // The filesystem decides, not the record: a linked plugin is its owner's checkout (often
   // recorded long ago as a copy). It is never replaced; a clean checkout that is only behind its
@@ -99,11 +99,11 @@ export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = 
     const state = await linkedCheckout(plugin.dir);
     return state.behind ? { status: 'linked-behind', ref, behind: state.behind, from: state.from, to: state.to } : { status: 'linked', ref, reason: state.reason };
   }
-  // Default plugins are refreshed in every brain by ensureRequiredPlugins with the package.
-  // The status stays `package` (nothing here reinstalls them); `package_state` says whether
-  // this copy matches the bundle the running package ships, so a default that failed to
-  // refresh is no longer indistinguishable from a current one.
-  if (DEFAULT_PLUGIN_IDS.includes(id)) return { status: 'package', ...defaultPackageState(plugin, bundled) };
+  if (DEFAULT_PLUGIN_IDS.includes(id)) {
+    // Bundled defaults report package drift. Explicit Git installs keep their source.
+    if (source?.kind !== 'git') return { status: 'package', ...defaultPackageState(plugin, bundled) };
+    if (automatic) return { status: 'held', ref: source.ref, reason: 'Git-sourced defaults require an explicit plugin update' };
+  }
   // A copy that records itself (or nothing) as its source has no upstream to follow.
   if (!source?.ref || (source.kind === 'local' && path.resolve(source.ref) === path.resolve(plugin.dir))) {
     return { status: 'unmanaged', error: 'No install source recorded; reinstall it from its git repository or a mesh peer with --replace to keep it updated' };
@@ -140,7 +140,7 @@ export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = 
  * Check every installed plugin under the given roots and reinstall the ones that
  * are behind. Surfaces are compiled once by the caller, not once per plugin.
  */
-export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun = false, check = checkPlugin, install, discover = discoverPlugins, describe = describePlugin } = {}) {
+export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun = false, automatic = false, check = checkPlugin, install, discover = discoverPlugins, describe = describePlugin } = {}) {
   if (!install) ({ installPlugin: install } = await import('./plugin-distribution.mjs'));
   const seen = new Set();
   const results = [];
@@ -157,7 +157,7 @@ export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun =
         const plugin = describe(found);
         row.version = plugin.version;
         row.source = plugin.source?.kind || null;
-        const verdict = await check(plugin);
+        const verdict = await check(plugin, { automatic });
         Object.assign(row, verdict);
         delete row.install;
         if (verdict.status === 'linked-behind' && !dryRun) {

@@ -3,13 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { installPlugin } from './plugin-distribution.mjs';
-import { readPluginRecord } from './plugin-store.mjs';
+import { readPluginRecord, reconcileBundledDefaultRecords } from './plugin-store.mjs';
 import { discoverPlugins, globalPluginsDir } from './plugin-loader.mjs';
 import { updateInstalledPlugins } from './plugin-updates.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
+const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/total-recall.mjs');
 
 describe('automatic plugin updates', () => {
   let tmp;
@@ -43,10 +45,15 @@ describe('automatic plugin updates', () => {
     return { work, remote };
   }
 
-  function release(work, id, version) {
+  function release(work, id, version, { tag = false } = {}) {
     writeFixturePlugin(work, { id, name: id, version, description: 'Fixture' }, { fs, path });
     git(work, 'commit', '-q', '-am', version);
-    git(work, 'push', '-q', 'origin', 'HEAD');
+    const refs = ['HEAD'];
+    if (tag) {
+      git(work, 'tag', `v${version}`);
+      refs.push(`refs/tags/v${version}`);
+    }
+    git(work, 'push', '-q', 'origin', ...refs);
     return git(work, 'rev-parse', 'HEAD');
   }
 
@@ -73,6 +80,67 @@ describe('automatic plugin updates', () => {
     const second = await updateInstalledPlugins({ roots: [proj] });
     expect(second.results.find(r => r.id === 'maps')).toMatchObject({ status: 'current', commit: head });
     expect(second.updated).toBe(0);
+  });
+
+  it('updates a default plugin from its recorded git remote after tagged releases', async () => {
+    const { work, remote } = gitPlugin('git', '2.3.5');
+    await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const original = record('git').source.commit;
+    release(work, 'git', '2.3.6', { tag: true });
+    const head = release(work, 'git', '2.3.7', { tag: true });
+
+    const update = (...flags) => JSON.parse(execFileSync(process.execPath, [
+      cli, 'plugin', 'update', '--json', ...flags,
+    ], {
+      cwd: proj,
+      env: { ...process.env, HOME: tmp, AGENT_DIR: process.env._TR_TEST_AGENT_DIR },
+      encoding: 'utf8',
+      timeout: 15_000,
+    }));
+    const preview = update('--check');
+    expect(preview.results).toEqual([expect.objectContaining({
+      id: 'git', source: 'git', status: 'behind', version: '2.3.5', from: original, to: head,
+    })]);
+    expect(record('git').source.commit).toBe(original);
+
+    const unattended = await updateInstalledPlugins({ roots: [proj], automatic: true });
+    expect(unattended.updated).toBe(0);
+    expect(unattended.results[0]).toMatchObject({ id: 'git', status: 'held' });
+
+    const applied = update();
+    expect(applied).toMatchObject({
+      updated: 1, failed: 0,
+      results: [{ id: 'git', status: 'updated', previous_version: '2.3.5', version: '2.3.7', to: head }],
+    });
+    expect(discoverPlugins(proj).find(plugin => plugin.id === 'git').manifest.version).toBe('2.3.7');
+    expect(record('git').source).toEqual({ kind: 'git', ref: remote, commit: head });
+    expect(update('--check').results[0]).toMatchObject({ id: 'git', status: 'current', commit: head });
+  });
+
+  it('leaves a package-sourced default on the package update path', async () => {
+    await installPlugin('git', { projectRoot: proj, recompile: false });
+    const report = await updateInstalledPlugins({ roots: [proj] });
+    expect(report.updated).toBe(0);
+    expect(report.results[0]).toMatchObject({ id: 'git', source: 'bundled', status: 'package' });
+  });
+
+  it('retains the git source until the installed files are replaced by the package', async () => {
+    const { remote } = gitPlugin('git', '2.3.5');
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const bundle = path.join(tmp, 'bundle');
+    const bundledCopy = path.join(bundle, 'git');
+    fs.mkdirSync(bundledCopy, { recursive: true });
+    writeFixturePlugin(bundledCopy, { id: 'git', name: 'git', version: '2.3.5', description: 'Fixture' }, { fs, path });
+    const options = { sourceDir: bundle, ids: ['git'] };
+
+    expect(await reconcileBundledDefaultRecords(options)).toEqual([]);
+    expect(record('git').source).toEqual(installed.source);
+
+    const next = { id: 'git', name: 'git', version: '2.3.6', description: 'Fixture' };
+    writeFixturePlugin(bundledCopy, next, { fs, path });
+    writeFixturePlugin(installed.plugin.dir, next, { fs, path });
+    expect(await reconcileBundledDefaultRecords(options)).toEqual(['git']);
+    expect(record('git')).toMatchObject({ version: '2.3.6', source: { kind: 'bundled', ref: 'git' } });
   });
 
   it('upgrades a git install recorded before commits were tracked', async () => {

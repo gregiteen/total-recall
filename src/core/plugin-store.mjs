@@ -240,10 +240,10 @@ export async function syncAllPluginRecords(projectRoot = process.cwd()) {
  *
  * `ensureRequiredPlugins` seeds and refreshes the defaults straight from the
  * bundled copies, outside this store, so their records kept an earlier source
- * and hash and `plugin info` called them changed. A default whose tree equals
- * the bundled source is that bundled release, and is recorded so. A tree that
- * differs from the bundle, or a link, is left alone: a hand-edited plugin is
- * never blessed.
+ * and hash and `plugin info` called them changed. When the tree matches the
+ * bundle, keep an explicit Git source if the installed hash still matches its
+ * record. Otherwise record the bundled release. Leave links and trees that
+ * differ from the bundle alone.
  *
  * @param {{ pluginsDir?: string, sourceDir?: string, ids?: string[] }} [options]
  * @returns {Promise<string[]>} the ids whose records were rewritten
@@ -263,6 +263,7 @@ export async function reconcileBundledDefaultRecords({ pluginsDir = globalPlugin
     try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')); } catch { continue; }
     const sha256 = hashPluginDir(dir).sha256;
     const previous = findVfsDocumentByPath(recordPath(id), vaultRoot);
+    if (previous?.source?.kind === 'git' && previous.sha256 === sha256) continue;
     if (previous?.source?.kind === 'bundled' && previous?.sha256 === sha256 && previous?.version === manifest.version) continue;
     await writeRecord({ id, manifest, scope: 'global', pluginsDir, source: { kind: 'bundled', ref: id }, sha256, shared: previous?.shared || false });
     updated.push(id);

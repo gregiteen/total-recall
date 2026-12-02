@@ -110,7 +110,7 @@ describe('daemon automatic package maintenance',()=>{
     const compile=vi.fn().mockResolvedValue({ok:true,results:[]});
     const pluginUpdate=vi.fn().mockResolvedValue({updated:1,failed:1,results:[{id:'maps',status:'updated'},{id:'gone',status:'failed',error:'source missing'}]});
     const report=await runAutomaticBrainUpdates({brainDir,update,compile,pluginUpdate,now:()=>10000000});
-    expect(pluginUpdate).toHaveBeenCalledWith({roots:[path.resolve(brainDir,'../../..')]});
+    expect(pluginUpdate).toHaveBeenCalledWith({roots:[path.resolve(brainDir,'../../..')],automatic:true});
     expect(report.plugins.updated).toBe(1);
     expect(report.failed).toBe(1);
   });
