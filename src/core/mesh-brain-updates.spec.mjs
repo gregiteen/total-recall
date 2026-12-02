@@ -54,7 +54,7 @@ describe('updateMeshBrainPackages', () => {
 
   it('verifies a current peer and keeps a dispatched one visible as not yet verified', async () => {
     const current = { checkedAt: 900, local_failed: 0, versions };
-    const verified = await run([self, linux()], vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify({ last: current }) }));
+    const verified = await run([self, linux()], vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify({ last: current, default_plugin_gaps: [] }) }));
     expect(verified.results[0].status).toBe('verified');
     expect(verified.failed).toBe(0);
 
@@ -97,16 +97,31 @@ describe('updateMeshBrainPackages', () => {
 
   it('does not dispatch again when a capable peer has an independently verified report', async () => {
     const exec = vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify({
-      capabilities: { automaticLocalUpdate: true }, last: { checkedAt: 900, local_failed: 0, versions },
+      capabilities: { automaticLocalUpdate: true }, last: { checkedAt: 900, local_failed: 0, versions }, default_plugin_gaps: [],
     }) });
     expect((await run([self, linux()], exec)).failed).toBe(0);
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
+  it('retries macOS and Linux peers whose current default inventory contradicts a successful maintenance report', async () => {
+    const peers = [linux(), linux({ ip: '100.64.0.12', os: 'macOS' })];
+    const exec = vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify({
+      capabilities: { automaticLocalUpdate: true }, last: { checkedAt: 900, local_failed: 0, versions },
+      default_plugin_gaps: [{ id: 'ai-models', status: 'missing', error: 'Default plugin ai-models is missing from the shared installation' }],
+    }) });
+    const startJob = job();
+    const report = await run([self, ...peers], exec, startJob);
+    expect(report.failed).toBe(2);
+    for (const [index, peer] of peers.entries()) {
+      expect(startJob).toHaveBeenNthCalledWith(index + 1, peer.ip, 'cd "$HOME" && total-recall update --automatic --local-only --json');
+      expect(report.results[index]).toMatchObject({ node: peer.ip, status: 'dispatched', error: expect.stringContaining('ai-models') });
+    }
+  });
+
   it('keeps a verified report with a stale serving process failed without dispatching again', async () => {
     const exec = vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify({
       capabilities: { automaticLocalUpdate: true }, last: { checkedAt: 900, local_failed: 0, versions },
-      server: { status: 'stale', reason: 'old serving process' },
+      server: { status: 'stale', reason: 'old serving process' }, default_plugin_gaps: [],
     }) });
     const report = await run([self, linux()], exec);
     expect(report.results[0]).toMatchObject({ status: 'failed', error: 'old serving process' });

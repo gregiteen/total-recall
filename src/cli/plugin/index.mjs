@@ -28,7 +28,7 @@ Commands:
   import <source> --output <fresh-vault>
                             Passively import plugin formats into validated SSSS. Use
                             import --help for inspect, export, compose and invoke.
-  list                      Installed plugins (project & global) with source and sharing
+  list                      Installed plugins with source, sharing and shared default gaps
   library [--plugin ID]      Installed CLI operation library (--json for agents)
   chunks [query]            Search installed SSSS UI chunks and validate owner files
   connection <id>           Owner-reported provider connection from cached evidence only

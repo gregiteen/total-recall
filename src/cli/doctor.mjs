@@ -18,7 +18,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { getGlobalBrainDir } from './agent-dir.mjs';
 import { processIdentity, verifyListener } from '../core/startup-health.mjs';
 import { loadKnownRepoRoots } from '../core/skills-registry.mjs';
-import { inspectRequiredPlugins } from '../core/required-plugins.mjs';
+import { findDefaultPluginGaps, inspectRequiredPlugins } from '../core/required-plugins.mjs';
 import { localServerUrl, observeRunningServer } from '../core/running-server.mjs';
 
 // ─── Formatting & UI Helpers ────────────────────────────────────────────────
@@ -88,7 +88,7 @@ export default async function doctor(args = [], { observe = observeRunningServer
     console.log(`
   total-recall doctor — Diagnose this machine's Total Recall runtime
 
-  Checks hardware, required plugins, services and the brain, and reports warnings and failures.
+  Checks hardware, default and required plugins, services and the brain, and reports warnings and failures.
 
     total-recall doctor
 `);
@@ -103,6 +103,12 @@ export default async function doctor(args = [], { observe = observeRunningServer
 
   let warnings = 0;
   let failures = 0;
+  const defaultGaps = findDefaultPluginGaps();
+  for (const gap of defaultGaps) logFail(gap.error);
+  if (defaultGaps.length) {
+    log('     Repair shared defaults with: total-recall update --defaults');
+    failures += defaultGaps.length;
+  }
   const { resolveBrainDir } = await import('./agent-dir.mjs');
   for (const brain of new Set([getGlobalBrainDir(), resolveBrainDir()])) {
     const required = inspectRequiredPlugins(brain);

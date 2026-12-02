@@ -10,7 +10,10 @@ import child_process from 'node:child_process';
 import * as startupHealth from '../core/startup-health.mjs';
 import doctor, { isOwnedServerPort } from './doctor.mjs';
 import { inspectRequiredPlugins } from '../core/required-plugins.mjs';
-vi.mock('../core/required-plugins.mjs', () => ({ inspectRequiredPlugins: vi.fn(() => ({ status: 'ready', errors: [] })) }));
+vi.mock('../core/required-plugins.mjs', () => ({
+  inspectRequiredPlugins: vi.fn(() => ({ status: 'ready', errors: [] })),
+  findDefaultPluginGaps: () => [],
+}));
 // The machine running these specs has its own Claude Code settings; the specs choose the state.
 const autoMemory = vi.hoisted(() => ({ state: { installed: false, enabled: false, files: 0 } }));
 vi.mock('../core/claude-hooks.mjs', () => ({ claudeAutoMemoryState: () => autoMemory.state }));

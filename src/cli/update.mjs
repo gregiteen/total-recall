@@ -99,7 +99,7 @@ function printHelp() {
         Exit 1 when any brain fails.
     total-recall update --status [--json]
         Read the actual last automatic maintenance report without starting work.
-        Also reports what the server on this host runs against the release.
+        Reports live shared default plugin gaps and the version served by this host.
 
   This brain's own checkout (git):
     total-recall update --install-autopull [--port N] [--no-build] [--dry-run]

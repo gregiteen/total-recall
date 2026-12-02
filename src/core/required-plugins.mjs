@@ -15,7 +15,7 @@ import { DEFAULT_PLUGIN_IDS, REQUIRED_INSTALLATION_PLUGIN_IDS } from './default-
 import { comparePackageVersions } from './package-version.mjs';
 import { preparePluginDependencies } from './plugin-dependencies.mjs';
 import { resolveRelocatedGlobalBrainDir } from './global-brain-relocation.mjs';
-import { replacePluginAtomic, recoverInterruptedReplace } from './plugin-bundle.mjs';
+import { copyPluginAtomic, replacePluginAtomic, recoverInterruptedReplace } from './plugin-bundle.mjs';
 
 const require = createRequire(import.meta.url);
 export const BUNDLED_PLUGIN_DIR = bundledPluginsDir();
@@ -59,6 +59,27 @@ export function resolveRequiredInstallationPaths(brainDir, sharedBrainDir = path
   const localSkillsDirs = ['.agent', '.agents'].map(dir => path.join(projectRoot, dir, 'skills'));
   if (!localSkillsDirs.includes(realSkillsDir)) throw new Error('Unsafe project skills link: ' + skillsDir);
   return { brainDir: path.join(realSkillsDir, path.basename(selected)), sharedBrainDir: shared };
+}
+
+/** Inspect the shared installation itself. The CLI can also discover scaffold fallbacks. */
+export function findDefaultPluginGaps(pluginsDir = globalPluginsDir()) {
+  const installed = new Map(readPluginsDir(pluginsDir, 'global').map(plugin => [path.basename(plugin.dir), plugin]));
+  const gaps = [];
+  for (const id of DEFAULT_PLUGIN_IDS) {
+    const plugin = installed.get(id);
+    if (!plugin) {
+      gaps.push({ id, status: 'missing', error: `Default plugin ${id} is missing from the shared installation` });
+      continue;
+    }
+    try {
+      if (plugin.id !== id) throw new Error(`manifest declares ${plugin.id}`);
+      if (!plugin.valid) throw new Error(plugin.errors.join('; '));
+      if (plugin.manifest.cli) resolvePluginFile(plugin.dir, plugin.manifest.cli.handler);
+    } catch (error) {
+      gaps.push({ id, status: 'invalid', error: `Default plugin ${id} is invalid in the shared installation: ${error.message}` });
+    }
+  }
+  return gaps;
 }
 
 /**
@@ -181,23 +202,23 @@ export function ensureRequiredPlugins(brainDir, { sourceDir = BUNDLED_PLUGIN_DIR
   }
   // The files changed without the plugin store: callers that can write records
   // pass this to reconcileBundledDefaultRecords so no record goes stale.
-  return { ...inspectRequired(selected, { sharedBrainDir: shared }), refreshed };
+  const required = inspectRequired(selected, { sharedBrainDir: shared });
+  const gaps = findDefaultPluginGaps(path.join(shared, 'plugins'));
+  if (gaps.length) throw new Error(gaps.map(gap => gap.error).join('; '));
+  return { ...required, refreshed };
 }
 
 /** Seed or refresh the default plugins inside one brain. Returns the ids whose files changed. */
 function installDefaultsInto(brainDir, sourceDir) {
   const refreshed = [];
+  const pluginsDir = path.join(brainDir, 'plugins');
   for (const id of DEFAULT_PLUGIN_IDS) {
-    const target = path.join(brainDir, 'plugins', id);
+    const target = path.join(pluginsDir, id);
     const source = bundledPluginSource(id, sourceDir);
     // A refresh that died between its renames left the last complete copy set aside.
-    recoverInterruptedReplace(path.dirname(target), id);
-    if (!fs.existsSync(target)) {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.cpSync(source, target, {
-        recursive: true, force: false, errorOnExist: true,
-        filter: file => file !== path.join(source, 'node_modules'),
-      });
+    recoverInterruptedReplace(pluginsDir, id);
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })) {
+      copyPluginAtomic(source, pluginsDir, id);
       refreshed.push(id);
     } else if (isStaleInstall(id, target, source)) {
       // Staged and renamed into place, keeping installed dependencies; a failure restores the previous copy.

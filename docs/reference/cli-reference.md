@@ -694,6 +694,8 @@ agents:
 
 ### What a server runs after an update
 
+`total-recall update --defaults` provisions the package's default plugins in the machine's shared installation. `doctor` and `plugin list` identify missing or invalid shared defaults. Affected rows in `plugin list --json` include `default_installation` with the status, error and repair command. `update --status` reports the live `default_plugin_gaps` array so fleet maintenance can retry a peer whose install has drifted.
+
 Files moving does not replace a running process. `total-recall update --status` and each `update --automatic` report list what the server on this host runs against the release (`current`, `stale`, `ahead`, `down`, `none` or `unknown`). `total-recall release verify total-recall-brain` fails while it lags. Automatic maintenance never rewrites a checkout a live server runs from: it reports `serving` and leaves the files alone.
 
 `total-recall release verify <package> --version <version>` checks the requested version and its tarball even after npm's `latest` tag has advanced. The result also reports whether consumer packages resolve that exact version. `release all` runs these same checks after propagation. A failed `release propagate --json` also returns a nonzero exit status.

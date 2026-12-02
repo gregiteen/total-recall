@@ -96,12 +96,24 @@ describe('daemon automatic package maintenance',()=>{
     expect(first.failed).toBe(3);
     expect(first.local_failed).toBe(0);
     const tenMinutes=start+10*60*1000;
-    expect((await runAutomaticBrainUpdates({brainDir,update,compile,meshUpdate,fleet:true,now:()=>tenMinutes})).reason).toBe('throttled');
+    expect((await runAutomaticBrainUpdates({brainDir,update,compile,meshUpdate,fleet:true,inspectDefaults:()=>[],now:()=>tenMinutes})).reason).toBe('throttled');
     const local=vi.fn().mockResolvedValue({versions:{'total-recall-brain':'3.40.2'},failed:1,results:[]});
     const later=start+2*60*60*1000;
     expect((await runAutomaticBrainUpdates({brainDir,update:local,compile,meshUpdate,fleet:true,now:()=>later})).local_failed).toBe(1);
     const retried=await runAutomaticBrainUpdates({brainDir,update,compile,meshUpdate,fleet:true,now:()=>later+6*60*1000});
     expect(retried.reason).toBeUndefined();
+  });
+
+  it('repairs observed default drift even while a successful receipt is still fresh', async () => {
+    const brainDir=brain();
+    const compile=vi.fn().mockResolvedValue({ok:true,results:[]});
+    const update=vi.fn().mockResolvedValue({versions:{'total-recall-brain':'3.40.2'},failed:0,results:[]});
+    await runAutomaticBrainUpdates({brainDir,update,compile,now:()=>10000000});
+    const result=await runAutomaticBrainUpdates({brainDir,update,compile,now:()=>10000001,
+      inspectDefaults:()=>[{id:'ai-models',status:'missing'}]});
+    expect(result.failed).toBe(0);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith({brainDir,dryRun:false,ensureDefaults:true});
   });
 
   it('updates the shared plugin folder and counts their failures',async()=>{

@@ -15,11 +15,13 @@ import { updateInstalledPlugins } from './plugin-updates.mjs';
 import { runningServerStatus } from './running-server.mjs';
 import { replaceStaleServer } from './server-restart.mjs';
 import { handOffDefaultsToRelease } from './release-defaults-handoff.mjs';
+import { findDefaultPluginGaps } from './required-plugins.mjs';
 
 export function automaticUpdateStatus(brainDir) {
   let last;
   try { last=JSON.parse(fs.readFileSync(path.join(brainDir,'memory-derived/automatic-brain-updates.json'),'utf8')); } catch {}
-  return {enabled:isPackageAutoUpdateEnabled(), intervalMs:60*60*1000, capabilities:{automaticLocalUpdate:true}, last:last || null};
+  return {enabled:isPackageAutoUpdateEnabled(), intervalMs:60*60*1000, capabilities:{automaticLocalUpdate:true},
+    default_plugin_gaps:findDefaultPluginGaps(), last:last || null};
 }
 
 // Keep synchronous package-manager work outside the daemon's event loop. This
@@ -39,14 +41,17 @@ export function startAutomaticBrainUpdates({brainDir,intervalMs=60*60*1000,run=r
   return {tick,stop(){stopped=true;clearInterval(timer);}};
 }
 
-export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false,skipThrottle=false,intervalMs=60*60*1000,update=updateAllBrains,compile=maintainCliSurfaces,globalUpdate=updateGlobalBrainPackages,meshUpdate=updateMeshBrainPackages,sourceUpdate=updateSourceBrainPackages,pluginUpdate=updateInstalledPlugins,defaultsHandoff=handOffDefaultsToRelease,skillMaintenance=maintainPortableSkills,serverCheck=runningServerStatus,replaceServer=replaceStaleServer,now=Date.now}={}) {
+export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false,skipThrottle=false,intervalMs=60*60*1000,update=updateAllBrains,compile=maintainCliSurfaces,globalUpdate=updateGlobalBrainPackages,meshUpdate=updateMeshBrainPackages,sourceUpdate=updateSourceBrainPackages,pluginUpdate=updateInstalledPlugins,defaultsHandoff=handOffDefaultsToRelease,skillMaintenance=maintainPortableSkills,serverCheck=runningServerStatus,replaceServer=replaceStaleServer,inspectDefaults=findDefaultPluginGaps,now=Date.now}={}) {
   if(!force && !isPackageAutoUpdateEnabled())return {skipped:true,reason:'disabled',results:[]};
   const file=path.join(brainDir,'memory-derived/automatic-brain-updates.json');
   let saved;try{saved=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
   // Fast retry is for this machine's own failures. A peer with no update transport fails every
   // run, and counting it made maintenance run back to back forever.
-  const delay=(saved?.local_failed??saved?.failed)?Math.min(intervalMs,5*60*1000):intervalMs;
-  if(!force && !skipThrottle && saved?.checkedAt && now()>=saved.checkedAt && now()-saved.checkedAt<delay)return {skipped:true,reason:'throttled',results:[]};
+  const priorFailure=saved?.local_failed??saved?.failed;
+  const delay=priorFailure?Math.min(intervalMs,5*60*1000):intervalMs;
+  // New on-disk drift invalidates a successful receipt, while repeated failures retain backoff.
+  if(!force && !skipThrottle && saved?.checkedAt && now()>=saved.checkedAt && now()-saved.checkedAt<delay
+    && (priorFailure || inspectDefaults().length===0))return {skipped:true,reason:'throttled',results:[]};
   fs.mkdirSync(path.dirname(file),{recursive:true});
   const lock=`${file}.lock`;
   let fd;

@@ -32,7 +32,8 @@ export async function updateMeshBrainPackages({version,versions,listNodes,exec,s
       const observed=await exec(node.ip,'cd "$HOME" && total-recall update --status --json',{timeoutMs:20000});
       let status,report,serving;try{status=JSON.parse(observed.stdout);report=status?.last;serving=status?.server;}catch{}
       const localFailed=report?(report.local_failed ?? Math.max(0,(report.failed || 0)-(report.mesh?.failed || 0))):null;
-      const current=observed.success && report && localFailed===0 && now()>=report.checkedAt && now()-report.checkedAt<2*60*60*1000 && report.versions?.['total-recall-brain']===version && (!versions?.['@gregiteen/ssss-cli'] || report.versions?.['@gregiteen/ssss-cli']===versions['@gregiteen/ssss-cli']);
+      const defaultGaps=Array.isArray(status?.default_plugin_gaps)?status.default_plugin_gaps:null;
+      const current=observed.success && report && localFailed===0 && now()>=report.checkedAt && now()-report.checkedAt<2*60*60*1000 && report.versions?.['total-recall-brain']===version && (!versions?.['@gregiteen/ssss-cli'] || report.versions?.['@gregiteen/ssss-cli']===versions['@gregiteen/ssss-cli']) && defaultGaps?.length===0;
       // Maintenance could not fix this server, or it would have reported a local failure above and
       // been dispatched again, so this is reported. One that lags since the last run waits for that run's report to age.
       if(current && serving?.status==='stale'){row.status='failed';row.report=report;row.server=serving;row.error=serving.reason;continue;}
@@ -45,7 +46,8 @@ export async function updateMeshBrainPackages({version,versions,listNodes,exec,s
       // A mesh job, not `nohup … &`: it outlives this session and records its own log and exit status.
       const job=await startJob(node.ip,`cd "$HOME" && ${maintenance}`);
       row.status='dispatched';row.job=job.job;row.log=job.log;
-      row.error=localFailed?`Peer reports ${localFailed} local maintenance failure(s); re-dispatched`
+      row.error=defaultGaps?.length?`Peer default plugins need repair: ${defaultGaps.map(gap=>gap.id).join(', ')}`
+        :localFailed?`Peer reports ${localFailed} local maintenance failure(s); re-dispatched`
         :'Awaiting independently verified remote report';
     }catch(error){row.status='failed';row.error=error.message;}
   }
