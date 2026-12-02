@@ -1,3 +1,7 @@
+## 3.52.19 — 2026-12-01
+
+- Recognize the old local server after an atomic global package update so maintenance can restart its verified LaunchAgent.
+
 ## 3.52.18 — 2026-12-02
 
 - `rules draft --propose` queues an included-plan applicability review and writes its proposed policy for operator review. It reports the read-task rule count before and after and applies nothing.

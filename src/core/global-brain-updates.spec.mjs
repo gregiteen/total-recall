@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { updateGlobalBrainPackages, findLinkedSourceCheckout } from './global-brain-updates.mjs';
+import { planServerReplacement } from './server-restart.mjs';
 
 function fakeGlobalRoot() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-global-'));
@@ -73,20 +75,29 @@ describe('updateGlobalBrainPackages', () => {
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 
-  it('stages both packages while the old entrypoint runs, then exchanges a real nonempty directory', () => {
+  it('stages both packages and identifies the old server after a real directory exchange', async () => {
     const { base, root } = fakeGlobalRoot();
     const live = path.join(root, 'total-recall-brain');
     const bin = path.join(base, 'bin', 'total-recall');
+    const serverEntry = 'src/server/index.mjs';
+    let server;
     const version = file => spawnSync(process.execPath, [file, '--version'], { encoding: 'utf8' }).stdout.trim();
     const write = (directory, name, release, cliName) => {
       fs.mkdirSync(path.join(directory, 'src/core'), { recursive: true });
       fs.writeFileSync(path.join(directory, 'src/core/daemon-loop.mjs'), '');
+      fs.mkdirSync(path.join(directory, 'src/server'));
+      fs.writeFileSync(path.join(directory, serverEntry), `console.log(${JSON.stringify(release)}); setInterval(() => {}, 1000);`);
       fs.mkdirSync(path.join(directory, 'bin'), { recursive: true });
       fs.writeFileSync(path.join(directory, 'bin/cli.mjs'), `console.log(${JSON.stringify(release)});`, { mode: 0o755 });
       fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name, version: release, bin: { [cliName]: 'bin/cli.mjs' } }));
     };
     try {
       write(live, 'total-recall-brain', '3.52.16', 'total-recall');
+      server = spawn(process.execPath, [serverEntry], { cwd: live, stdio: ['ignore', 'pipe', 'inherit'] });
+      await once(server, 'spawn');
+      const [ready] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+      expect(ready.toString().trim()).toBe('3.52.16');
+      fs.writeFileSync(path.join(base, 'server.pid'), String(server.pid));
       fs.mkdirSync(path.dirname(bin));
       fs.symlinkSync(path.relative(path.dirname(bin), path.join(live, 'bin/cli.mjs')), bin);
       const versions = { 'total-recall-brain': '3.52.17', '@gregiteen/ssss-cli': '0.14.8' };
@@ -108,12 +119,25 @@ describe('updateGlobalBrainPackages', () => {
       expect(version(bin)).toBe('3.52.17');
       expect(version(path.join(base, 'bin/ssss'))).toBe('0.14.8');
 
+      const plan = planServerReplacement({
+        brainDir: base, globalRoot: root, latest: versions['total-recall-brain'], env: {},
+        supervisor: pid => ({ supervised: pid === server.pid, kind: 'launchd', label: 'com.totalrecall.server', scope: 'user' }),
+      });
+      expect(plan).toEqual({ method: 'restart', kind: 'launchd', label: 'com.totalrecall.server', pid: server.pid });
+
       const failed = updateGlobalBrainPackages({ versions: { ...versions, 'total-recall-brain': '3.52.18' }, exec: (_cmd, args) =>
         args[0] === 'root' ? { status: 0, stdout: `${root}\n` } : { status: 1, stderr: 'registry disconnected' } });
       expect(failed.results[0]).toMatchObject({ status: 'failed', error: 'registry disconnected', installed: '3.52.17' });
       expect(version(bin)).toBe('3.52.17');
       expect(fs.existsSync(path.join(live, 'src/core/daemon-loop.mjs'))).toBe(true);
       expect(fs.readdirSync(root).filter(name => name.startsWith('.total-recall-stage-'))).toEqual([]);
-    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+    } finally {
+      if (server?.pid && server.exitCode === null && server.signalCode === null) {
+        const closed = once(server, 'close');
+        server.kill();
+        await closed;
+      }
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });

@@ -206,6 +206,20 @@ describe('startup health truth and boundaries', () => {
       fs.mkdirSync(kept);
       expect(run(kept)).toMatchObject({ status: 'unknown', reason: 'process-entry-unavailable' });
     });
+    it('rejects similar directories and a staging prefix that still exists', () => {
+      const kept = path.join(parent, '.total-recall-stage-Kept12');
+      fs.mkdirSync(kept);
+      fs.mkdirSync(path.join(parent, 'foreign'));
+      for (const cwd of [
+        path.join(kept, 'lib/node_modules/total-recall-brain'),
+        path.join(parent, '.total-recall-stage-Old123/lib/node_modules/other-package'),
+        path.join(parent, '.total-recall-stage-Old123/opt/node_modules/total-recall-brain'),
+        path.join(parent, 'foreign/.total-recall-stage-Old123/lib/node_modules/total-recall-brain'),
+        path.join(parent, '.other-stage-Old123/lib/node_modules/total-recall-brain'),
+      ]) {
+        expect(run(cwd), cwd).toMatchObject({ status: 'unknown', reason: 'process-entry-unavailable' });
+      }
+    });
   });
   it('startup consumes the same daemon observation as lifecycle and preserves identity details', async () => {
     const identity = (file, expected) => file.endsWith('daemon.pid')

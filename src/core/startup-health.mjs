@@ -103,10 +103,9 @@ export function processIdentity(pidFile, hint, { alive = pid => { try { process.
 }
 
 /**
- * True when a process started from this install still runs from the copy npm retired.
- * An upgrade renames the old package folder to `.<name>-<random>` beside the new one
- * and deletes it, so the process's working directory no longer exists. Its code is the
- * old release, and the process is this install's own, so lifecycle commands may replace it.
+ * True when the process still runs from this install's removed working directory.
+ * npm retires packages alongside the live install. The atomic global updater instead
+ * exchanges the package into its temporary npm prefix, then removes the entire prefix.
  */
 export function retiredInstall(base, script, hint) {
   if (!base || path.isAbsolute(script)) return false;
@@ -119,10 +118,18 @@ export function retiredInstall(base, script, hint) {
     if (!expected.endsWith(suffix)) return false;
     root = expected.slice(0, -suffix.length);
   } catch { return false; }
-  let parent;
-  try { parent = fs.realpathSync(path.dirname(gone)); } catch { return false; }
-  const name = path.basename(root).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return parent === path.dirname(root) && new RegExp(`^\\.${name}-[A-Za-z0-9]+$`).test(path.basename(gone));
+  const packageName = path.basename(root);
+  const stagingPrefix = path.dirname(path.dirname(path.dirname(gone)));
+  try {
+    if (gone === path.join(stagingPrefix, 'lib', 'node_modules', packageName)
+        && /^\.total-recall-stage-[A-Za-z0-9]{6}$/.test(path.basename(stagingPrefix))) {
+      return fs.realpathSync(path.dirname(stagingPrefix)) === path.dirname(root)
+        && !fs.lstatSync(stagingPrefix, { throwIfNoEntry: false });
+    }
+    const parent = fs.realpathSync(path.dirname(gone));
+    const name = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return parent === path.dirname(root) && new RegExp(`^\\.${name}-[A-Za-z0-9]+$`).test(path.basename(gone));
+  } catch { return false; }
 }
 
 /** The single installation-aware daemon observation for status and lifecycle. */
