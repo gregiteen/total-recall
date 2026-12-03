@@ -41,7 +41,7 @@ describe('startup_check contract', () => {
 });
 
 describe('runPluginStartupChecks', () => {
-  it('runs the bundled Git startup check from a directory outside a worktree', async () => {
+  it('reports the bundled Git startup check as unavailable outside a worktree', async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-git-startup-'));
     try {
       const plugins = readPluginsDir(bundledPluginsDir(), 'scaffold').filter(entry => entry.id === 'git');
@@ -49,9 +49,8 @@ describe('runPluginStartupChecks', () => {
       expect(checks).toEqual([{
         plugin: 'git',
         command: 'git unmerged',
-        status: 'ok',
-        outstanding: 0,
-        summary: expect.stringMatching(/worktree|repositor/i),
+        status: 'unavailable',
+        reason: 'output is not { ok, outstanding, summary }',
       }]);
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });

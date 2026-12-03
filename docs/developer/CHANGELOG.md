@@ -1,4 +1,10 @@
-## Unreleased
+## 3.52.21 — 2026-12-03
+
+- Verify exact published versions even after npm's latest tag advances. A failed JSON propagation report also returns a nonzero exit status.
+- Select approved models for lesson follow-up, fail over before a write job starts, and let Metaharness set the deadline for detached fixes.
+- Review prospective rule changes against related rules and routed skill instructions before activation. An unavailable review preserves the proposed change as a draft.
+- Report missing shared default plugins and keep explicit Git install sources available for manual updates. Bundle Git 2.4.1 for registry reporting and safe worktree cleanup.
+- Preflight documents and admits the Git owner's standalone literal search of tracked files after a Total Recall consultation.
 
 - Repository instructions require explicit sharing for global rules. Use a repository binding, the universal tag, a local policy grant, or a skill route to share a rule with the intended scope.
 - The bundled skills come from Skill Manager 1.2.5. The plugin skill (1.2.1) states that cards are retired, that every Home and block is hand-authored, and the branding rules. Its verify checklist names `code-quality plugin-check` again. The skill text is now authored in Skill Manager and the scaffold matches the pinned release.

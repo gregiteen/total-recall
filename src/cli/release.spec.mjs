@@ -82,7 +82,7 @@ describe('release publication lifecycle', () => {
       });
 
       expect(exec.mock.calls.map(([command, args]) => [command, args])).toEqual([
-        ['npm', ['view', 'fixture-release', 'version']],
+        ['npm', ['view', 'fixture-release', 'version', '--prefer-online']],
         ['npm', ['publish', '--ignore-scripts=false']],
       ]);
       const report = JSON.parse(log.mock.calls.at(-1)[0]);

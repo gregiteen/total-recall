@@ -27,6 +27,8 @@ const verdictSchema = z.object({
 }).strict();
 const recallTerms = text => {
   const terms = tokenize(text);
+  // The same release operation can be worded as deployment or as rolling out a release.
+  if (/\b(?:deploy\w*|roll\s+out|rollouts?|releases?)\b/i.test(text)) terms.add('deployment');
   // A terse choice such as "Use tabs" can oppose "Use spaces" without naming the subject.
   if (terms.size < 4 && /\buse\b/i.test(text)) terms.add('use');
   return terms;
