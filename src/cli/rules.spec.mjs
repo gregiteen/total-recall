@@ -13,8 +13,11 @@ const writes = [];
 const project = { brainDir: '/fixture/brain' };
 let brains = { project };
 let disabledBrain;
+let sharedNodes;
 vi.mock('./agent-dir.mjs', () => ({ getBothBrains: () => brains }));
-vi.mock('../core/vault-cache.mjs', () => ({ getNodes: () => nodes }));
+vi.mock('../core/vault-cache.mjs', () => ({
+  getNodes: dir => sharedNodes && dir === '/fixture/global/memory-vault' ? sharedNodes : nodes,
+}));
 vi.mock('../core/surface.mjs', () => ({
   mergeGlobalRuleNodes: (local, global) => [...local, ...global.map(node => ({ ...node, _layer: 'global' }))],
   legacyRuleContributions: () => [],
@@ -37,9 +40,25 @@ afterEach(() => {
   process.exitCode = undefined;
   brains = { project };
   disabledBrain = undefined;
+  sharedNodes = undefined;
 });
 
 describe('rules CLI', () => {
+  it('checks draft text using project rules and explicitly shared global rules', async () => {
+    brains = { project: { ...project, projectRoot: '/fixture/repository' }, global: { brainDir: '/fixture/global' } };
+    sharedNodes = [
+      { ...nodes[1], slug: 'shared', tags: ['context:universal'] },
+      { ...nodes[1], slug: 'private' },
+      { ...nodes[1], slug: 'other-repository', project: 'different-repo' },
+    ];
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await rules(['check', 'Keep copy plain.', '--json']);
+    const result = JSON.parse(log.mock.calls.at(-1)[0]);
+    expect(result.matches.map(({ id }) => id)).toEqual(['global:shared', 'project:dup-rule', 'project:short-rule']);
+    expect(result.matches.every(({ kind }) => kind === 'possible_equivalent')).toBe(true);
+    expect(writes).toEqual([]);
+  });
+
   it('drafts a scaffold with every rule, largest first, without a hand-written directive', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const out = tmp();

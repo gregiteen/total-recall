@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import { getBothBrains } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes } from '../core/surface.mjs';
@@ -17,6 +18,7 @@ import remember from './remember.mjs';
 import edit from './edit.mjs';
 import { readConfigValue } from './config.mjs';
 import { findRoot } from '../core/preflight-receipt.mjs';
+import { checkRuleDraft } from '../core/rule-check.mjs';
 
 const POLICY_SLUG = 'context-policy';
 const ALL_ACTIONS = [...CONTEXT_ACTIONS];
@@ -52,6 +54,7 @@ function help() {
   Usage: total-recall rules <command> [options]
 
     audit   [--budget N] [--top N] [--json]   Capsule size per action, largest rules, curation health
+    check   "<draft>" [--json]                Compare a draft with visible active rules using local text
     draft   [--all] [--actions a,b] [--out F]  Write an applicability policy scaffold
     draft   --propose [--out F] [--json]       Queue an included-plan review and write its proposed policy; applies nothing
     apply   <file> [--dry-run] [--allow-exclude]  Validate a policy file and merge it into this repo's policy node
@@ -117,6 +120,27 @@ function loadState({ allowGlobal = false } = {}) {
   return { own, global, projectRoot, globalScope, nodes: live, all, node, policy, health, ids, stale, orphan };
 }
 
+
+function check(args) {
+  const usage = 'Usage: total-recall rules check "<draft>" [--json]';
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true, options: { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  });
+  if (values.help) { console.log(usage); return; }
+  if (positionals.length !== 1 || !positionals[0].trim()) throw new Error(usage);
+
+  const { nodes, projectRoot, globalScope } = loadState({ allowGlobal: true });
+  const visible = selectRules(curatedRules(nodes), { projectRoot, globalScope });
+  const result = checkRuleDraft(positionals[0], visible);
+  if (values.json) { console.log(JSON.stringify(result, null, 2)); return; }
+  console.log(`Local text check scanned ${result.scanned_rules} active rules and found ${result.total_matches} candidates.`);
+  for (const row of result.matches) {
+    console.log(`  ${row.kind.replaceAll('_', ' ')} — ${row.id} (${row.source_hash.slice(0, 12)})`);
+    console.log(`    ${row.reason}`);
+    console.log(`    ${JSON.stringify(row.excerpt)}`);
+  }
+  if (result.total_matches > result.matches.length) console.log(`Showing the first ${result.matches.length} candidates.`);
+}
 
 function capsuleTokens(nodes, actions, projectRoot, globalScope = false) {
   const rules = selectRules(curatedRules(nodes), { actions, projectRoot, globalScope });
@@ -467,6 +491,7 @@ export default async function rules(args = []) {
   if (!cmd || cmd === '--help' || cmd === 'help') return help();
   if (cmd === 'concise') return concise(rest);
   if (cmd === 'audit') return audit(rest);
+  if (cmd === 'check') return check(rest);
   if (cmd === 'draft') return draft(rest);
   if (cmd === 'apply') return apply(rest);
   if (cmd === 'verify') return verify(rest);

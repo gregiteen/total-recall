@@ -164,6 +164,10 @@ Older hand-written directives have no effect on capsule wording.
 `verify` checks policy integrity and warns about growth. With an explicit
 `--budget` it also checks size. `prune` lists maintenance candidates.
 
+`rules check "<draft>" --json` compares a proposed rule with active rules visible
+in the current scope. It reports likely equivalents, conflicts, narrower
+exceptions and related wording using local text. The command writes no rules.
+
 ### `recall`
 Search local metadata and indexed full text across enabled memory layers.
 - **What it does**: Searches a disposable local index and reads only selected Markdown documents. Semantic enrichment is opt-in and exact hits bypass providers.
