@@ -54,6 +54,17 @@ const pluginPackages = discoverPlugins(fileURLToPath(new URL('.', import.meta.ur
   .filter(plugin => plugin.valid)
   .map(plugin => new RegExp('^' + fs.realpathSync(plugin.dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/'))
 
+// The bundled Auth owner is loaded from the scaffold by Core server modules.
+// Keep those server modules native ESM too, just like installed plugin roots,
+// so jsdom's asset transformer does not rewrite their file URLs.
+const bundledAuthDir = path.join(fileURLToPath(new URL('.', import.meta.url)), 'scaffold/.agent/skills/total-recall/plugins/auth')
+const nativeEsmPluginPackages = [
+  ...pluginPackages,
+  ...(fs.existsSync(bundledAuthDir)
+    ? [new RegExp('^' + fs.realpathSync(bundledAuthDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/')]
+    : []),
+]
+
 export default defineConfig({
   plugins: [react()],
   // The dashboard has its own lockfile; tests must share one React dispatcher.
@@ -61,7 +72,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     // Apply React deduplication to separately installed dashboard dependencies too.
-    server: { deps: { external: pluginPackages, inline: [/frontend[\/]node_modules/, 'react-router', 'react-router-dom'] } },
+    server: { deps: { external: nativeEsmPluginPackages, inline: [/frontend[\/]node_modules/, 'react-router', 'react-router-dom'] } },
     globals: true,
     // Default 5000ms is too tight for CPU-bound work (scrypt key derivation, module
     // imports doing real init) under contention from the rest of the suite running
