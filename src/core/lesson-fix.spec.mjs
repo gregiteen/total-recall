@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { queueLessonFixes, MAX_LESSON_FIXES } from './post-mortem.mjs';
 import { listTasks } from './task-envelope.mjs';
-import { isAutomaticLessonTask } from './internal-sessions.mjs';
+import { isAutomaticLessonTask, lessonsHeldUntil } from './internal-sessions.mjs';
+import { selectLessonRuntime } from './lesson-models.mjs';
 import { lessonFixPrompt, resolveExecutor, runLessonFix } from './task-executors.mjs';
 
 const dirs = [];
@@ -60,28 +61,73 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(prompt).not.toContain('commit, push and publish');
   });
 
-  it('launches a keyed included-plan job and checks its terminal receipt without dispatching again', async () => {
+  function dispatchFixture() {
     const cwd = tmp();
     const calls = [];
     const task = { slug: 'lesson-fix-test', payload: { problem: 'P', evidence: 'E', cwd } };
-    const ctx = { brainDir: cwd, runtimeConfig: { agents: [{ name: 'codex' }] } };
-    let observed = { state: 'missing' };
-    const loadOwner = async () => ({ inspectBackgroundDispatch: () => observed });
+    const runtimeConfig = { agents: [{ name: 'claude', model: 'haiku' }, { name: 'codex', model: 'gpt-6-luna' }] };
+    const ctx = { brainDir: cwd, runtimeConfig };
+    const outcomes = new Map();
+    const loadOwner = async () => ({ inspectBackgroundDispatch: id => outcomes.get(id) || { state: 'missing' } });
+    const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
     const spawn = (_cmd, args, options) => {
       const input = JSON.parse(options.input);
       calls.push({ args, input, cwd: options.cwd });
       return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
     };
-    const launch = await runLessonFix(task, ctx, { spawn, loadOwner });
-    expect(launch).toMatchObject({ success: false, job: expect.stringMatching(/^request-/), retryAt: expect.any(String) });
-    expect(calls[0]).toMatchObject({ cwd, input: { cwd, includedPlanOnly: true, queueIfExhausted: false } });
+    const now = () => Date.parse('2026-12-03T18:12:00Z');
+    const run = (patch = {}) => runLessonFix({ ...task, ...patch }, ctx, {
+      spawn, loadOwner, now, resolveRuntime: async config => selectLessonRuntime(config, profile),
+    });
+    const finish = (job, result) => outcomes.set(job, { state: 'finished', result });
+    return { calls, cwd, finish, now, outcomes, run };
+  }
+
+  it('switches to the next approved model after a quota refusal without holding reviews', async () => {
+    const { calls, cwd, finish, outcomes, run } = dispatchFixture();
+    const first = await run();
+    expect(first).toMatchObject({ success: false, job: expect.stringMatching(/^request-/), retryAt: expect.any(String) });
+    expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'claude', model: 'haiku', includedPlanOnly: true, queueIfExhausted: false } });
     expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
-    observed = { state: 'running' };
-    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ job: launch.job });
-    observed = { state: 'finished', result: { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' } };
-    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ error: 'Quota held', executionAttempt: 1 });
-    observed = { state: 'finished', result: { ok: true } };
-    expect(await runLessonFix(task, ctx, { spawn, loadOwner })).toMatchObject({ success: true, job: launch.job });
+    finish(first.job, { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' });
+    const fallback = await run({ execution_job: first.job });
+    expect(fallback.job).not.toBe(first.job);
+    expect(calls[1].input).toMatchObject({ agent: 'codex', model: 'gpt-6-luna' });
+    outcomes.set(fallback.job, { state: 'running' });
+    expect(await run({ execution_job: first.job })).toMatchObject({ job: fallback.job });
+    finish(fallback.job, { ok: true });
+    expect(await run({ execution_job: fallback.job })).toMatchObject({ success: true, job: fallback.job });
+    expect(calls).toHaveLength(2);
+    expect(lessonsHeldUntil(cwd)).toBeNull();
+  });
+
+  it('defers only the fix until the earliest reset when all approved harnesses are out of quota', async () => {
+    const { cwd, finish, run, now } = dispatchFixture();
+    const first = await run();
+    finish(first.job, { failureKind: 'quota', launchPrevented: true, resetsAt: '2026-12-03T22:10:00Z' });
+    const fallback = await run({ execution_job: first.job });
+    finish(fallback.job, { failureKind: 'quota', launchPrevented: true, resetsAt: '2026-12-03T19:10:00Z' });
+    expect(await run({ execution_job: fallback.job })).toMatchObject({
+      success: false, executionAttempt: 1, retryAt: '2026-12-03T19:10:00.000Z',
+    });
+    expect(lessonsHeldUntil(cwd, now())).toBeNull();
+  });
+
+  it('does not retry a writing job that already started and then ran out of quota', async () => {
+    const { calls, finish, run } = dispatchFixture();
+    const first = await run();
+    finish(first.job, { failureKind: 'quota', error: 'Stopped after editing files' });
+    expect(await run({ execution_job: first.job })).toMatchObject({
+      success: false, terminal: true, job: first.job, error: expect.stringContaining('Stopped after editing files'),
+    });
     expect(calls).toHaveLength(1);
+  });
+
+  it('excludes defaults, unapproved models and disabled harnesses from Lessons', () => {
+    const agent = { name: 'claude', model: 'haiku' };
+    const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
+    const other = [{ name: 'codex' }, { name: 'agy', model: 'frontier' }, { name: 'pi', model: 'gpt-6-luna', enabled: false }];
+    expect(selectLessonRuntime({ agents: [...other, agent] }, profile).agents).toEqual([agent]);
+    expect(() => selectLessonRuntime({ agents: other }, profile)).toThrow('explicit Metaharness model');
   });
 });

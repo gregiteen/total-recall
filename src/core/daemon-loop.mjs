@@ -27,13 +27,14 @@ import { agentDir, brainDir, detectProjectBrain } from './config.mjs';
 import { runCrons } from './crons.mjs';
 import { dispatchTask as registryDispatch } from './task-executors.mjs';
 import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
+import { globalBrainDirFor } from './brain-registry.mjs';
+import { nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
 const VAULT_DIR = path.join(BRAIN_DIR, 'memory-vault');
 const SKILLS_DIR = path.join(AGENT_DIR, 'skills');
 const DERIVED_DIR = path.join(BRAIN_DIR, 'memory-derived');
-const CONFLICTS_DIR = path.join(BRAIN_DIR, 'memory-inbox', 'conflicts');
 const SESSIONS_DIR = path.join(BRAIN_DIR, 'sessions');
 const QUEUE_DIR = path.join(BRAIN_DIR, 'scheduler', 'queue');
 // The surface is the workspace root's INSTRUCTIONS.md, which is NOT the agent
@@ -63,10 +64,15 @@ const EMPTY_SLEEP_MS = 30000;
 const CONCISE_TASK_INTERVAL = 4;
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
-export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const preferConcise = taskCount % CONCISE_TASK_INTERVAL === 0;
+  const review = () => nextProjectLessonReview(lessonScopes);
+  const earlyReview = !preferConcise && taskCount % 2 === 0 ? review() : undefined;
+  if (earlyReview) return earlyReview;
   const next = scheduler.next({ localOnly, ...(preferConcise && { preferConcise }) });
   if (!next.task) {
+    const pendingReview = review();
+    if (pendingReview) return pendingReview;
     const sleepMs = localOnly ? TASK_SLEEP_MS : EMPTY_SLEEP_MS;
     logger.info({ subsystem: 'daemon-loop', message: `Queue empty — sleeping ${sleepMs}ms` });
     await sleep(sleepMs);
@@ -74,25 +80,25 @@ export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, 
   return next;
 }
 
-function executorContext(runtimeConfig) {
+function executorContext(runtimeConfig, scope = BRAIN_DIR) {
   return {
-    brainDir: BRAIN_DIR,
-    vaultDir: VAULT_DIR,
+    brainDir: scope,
+    vaultDir: path.join(scope, 'memory-vault'),
     skillsDir: SKILLS_DIR,
-    derivedDir: DERIVED_DIR,
-    sessionsDir: SESSIONS_DIR,
-    queueDir: QUEUE_DIR,
-    conflictsDir: CONFLICTS_DIR,
+    derivedDir: path.join(scope, 'memory-derived'),
+    sessionsDir: path.join(scope, 'sessions'),
+    queueDir: path.join(scope, 'scheduler', 'queue'),
+    conflictsDir: path.join(scope, 'memory-inbox', 'conflicts'),
     instructionsFile: INSTRUCTIONS_FILE,
     runtimeConfig,
   };
 }
 
-async function dispatchTask(task) {
+async function dispatchTask(task, scope) {
   try {
     const { loadRuntimeConfig } = await import('./runtime.mjs');
     const runtimeConfig = await loadRuntimeConfig();
-    return await registryDispatch(task, executorContext(runtimeConfig));
+    return await registryDispatch(task, executorContext(runtimeConfig, scope));
   } catch (err) {
     logger.info({
       subsystem: 'daemon-loop',
@@ -647,7 +653,14 @@ async function main() {
         localOnly,
       });
 
-      const { task, source } = await nextDaemonTask(scheduler, { localOnly, taskCount });
+      let lessonScopes = [];
+      if (BRAIN_DIR === globalBrainDirFor()) {
+        try { lessonScopes = projectLessonScopes(BRAIN_DIR); }
+        catch (error) { logger.warn('daemon-loop', `Project lesson queues unavailable: ${error.message}`); }
+      }
+      const waitForReview = ms => waitForLessonQueueChange(ms, [QUEUE_DIR, ...lessonScopes.map(scope => scope.queueDir)]);
+      const { task, source, brainDir: taskBrain, queueDir: taskQueue = QUEUE_DIR } =
+        await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, sleep: waitForReview });
       if (!task) {
         if (localOnly) taskCount++;
         continue;
@@ -662,7 +675,7 @@ async function main() {
 
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
         try {
-          const claim = await updateTaskStatus(task, 'in-progress', QUEUE_DIR, null, { expectedStatus: task.status });
+          const claim = await updateTaskStatus(task, 'in-progress', taskQueue, null, { expectedStatus: task.status });
           if (!claim.success) {
             logger.info({ subsystem: 'daemon-loop', message: `Task claim skipped: ${claim.error}` });
             continue;
@@ -686,32 +699,32 @@ async function main() {
         }
       }
 
-      const result = await dispatchTask(task);
+      const result = await dispatchTask(task, taskBrain);
 
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
         try {
           if (result.skippedLLM || result.retryAt) {
-            await updateTaskStatus(task, result.job ? 'in-progress' : 'pending', QUEUE_DIR, result.error, {
+            await updateTaskStatus(task, result.job ? 'in-progress' : 'pending', taskQueue, result.error, {
               expectedStatus: 'in-progress', retryAt: result.retryAt, executionJob: result.job, executionAttempt: result.executionAttempt,
             });
             if (result.retryAt && result.error) logger.info('daemon-loop', `Task ${task.slug} deferred until ${result.retryAt}: ${result.error}`);
           } else if (result.cancelled) {
-            await updateTaskStatus(task, 'cancelled', QUEUE_DIR, null, {
+            await updateTaskStatus(task, 'cancelled', taskQueue, null, {
               expectedStatus: 'in-progress', cancellationReason: result.error, executionJob: result.job,
             });
           } else if (result.success) {
-            await updateTaskStatus(task, 'completed', QUEUE_DIR, null, { expectedStatus: 'in-progress', executionJob: result.job });
+            await updateTaskStatus(task, 'completed', taskQueue, null, { expectedStatus: 'in-progress', executionJob: result.job });
             if (task.executor === 'rule-concise') logger.info('daemon-loop', `Task ${task.slug} completed: ${result.output}`);
           } else {
             task.retry_count = (task.retry_count || 0) + 1;
             task.last_error = result.error || 'Unknown error';
             if (result.terminal || task.retry_count >= 3) {
               logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} moved to DLQ after ${task.retry_count} attempt(s): ${task.last_error}` });
-              await updateTaskStatus(task, 'failed', QUEUE_DIR, result.error || 'Unknown error', { expectedStatus: 'in-progress', executionJob: result.job });
+              await updateTaskStatus(task, 'failed', taskQueue, result.error || 'Unknown error', { expectedStatus: 'in-progress', executionJob: result.job });
             } else {
               const backoffMs = Math.min(Math.pow(2, task.retry_count) * 1000, 60000);
               logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} failed. Retry ${task.retry_count}/3 after ${backoffMs}ms backoff. Error: ${task.last_error}` });
-              await updateTaskStatus(task, 'pending', QUEUE_DIR, result.error || 'Unknown error', { expectedStatus: 'in-progress' });
+              await updateTaskStatus(task, 'pending', taskQueue, result.error || 'Unknown error', { expectedStatus: 'in-progress' });
               await new Promise(r => setTimeout(r, backoffMs));
             }
           }
@@ -787,7 +800,7 @@ async function main() {
         message: `Task #${taskCount} done: ${result.output || result.error || 'ok'}`,
       });
 
-      await new Promise(r => setTimeout(r, TASK_SLEEP_MS));
+      if (task.executor !== 'lesson-review' || result.skippedLLM) await waitForReview(TASK_SLEEP_MS);
 
     } catch (loopErr) {
       logger.info({
@@ -804,19 +817,26 @@ async function main() {
   process.exit(0);
 }
 
-main().catch(async (err) => {
-  logger.info({ subsystem: 'daemon-loop', message: `Fatal error: ${err.message}` });
+async function runDaemon() {
+  try { await main(); }
+  catch (err) {
+    logger.info({ subsystem: 'daemon-loop', message: `Fatal error: ${err.message}` });
 
-  try {
-    const { writeEmergencyAlert } = await import('./emergency-alerts.mjs');
-    writeEmergencyAlert(
-      `The Daemon has CRASHED with a fatal error: ${err.message}. ` +
-      `No background automation is running. ` +
-      `Restart with: node bin/total-recall.mjs daemon start`
-    );
-  } catch {
-    // If even the alert system fails, we still exit
+    try {
+      const { writeEmergencyAlert } = await import('./emergency-alerts.mjs');
+      writeEmergencyAlert(
+        `The Daemon has CRASHED with a fatal error: ${err.message}. ` +
+        `No background automation is running. ` +
+        `Restart with: node bin/total-recall.mjs daemon start`
+      );
+    } catch {
+      // If even the alert system fails, we still exit
+    }
+
+    process.exit(1);
   }
+}
 
-  process.exit(1);
-});
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runDaemon();
+}

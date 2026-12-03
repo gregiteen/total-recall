@@ -15,6 +15,7 @@ import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
 import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
+import { resolveLessonRuntime } from './lesson-models.mjs';
 
 /**
  * @typedef {object} ExecutorContext
@@ -549,8 +550,11 @@ async function runSkillGap(task, ctx) {
   const { requestSkillGap } = await import('./skill-gap.mjs');
   const topic = task.payload?.topic || task.target || /topic "([^"]+)"/.exec(task.reason || '')?.[1];
   const session = task.source_session || task.origin?.session_id;
+  const lessonModels = isAutomaticLessonTask(task)
+    ? (await resolveLessonRuntime(ctx.runtimeConfig)).agents.map(({ name, model }) => ({ agent: name, model }))
+    : undefined;
   return requestSkillGap(topic, task.payload?.evidence ||
-    (session ? `session://${session}` : null), { projectRoot: ctx.projectRoot || process.cwd() });
+    (session ? `session://${session}` : null), { projectRoot: ctx.projectRoot || process.cwd(), lessonModels });
 }
 
 async function runLessonReview(task, ctx) {
@@ -558,9 +562,10 @@ async function runLessonReview(task, ctx) {
   const { callIncludedPlanRuntime } = await import('./runtime.mjs');
   const sessionPath = task.payload?.sessionPath || (task.target && path.join(ctx.sessionsDir, task.target));
   if (!sessionPath) return { success: false, error: 'Lesson review requires a session transcript and turn range' };
+  let approvedRuntime;
   const result = hasReconciledInternalSource(ctx.brainDir, task.slug) ? { skipped: 'internal-job' } : await runPostMortem(sessionPath, {
-    vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'), runtimeConfig: ctx.runtimeConfig,
-    reason: callIncludedPlanRuntime,
+    vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'),
+    reason: async (prompt, system) => callIncludedPlanRuntime(prompt, system, await (approvedRuntime ??= resolveLessonRuntime(ctx.runtimeConfig))),
     // Scheduled snapshots already contain exactly the requested range.
     fromTurn: task.payload?.sessionPath ? 1 : task.payload?.fromTurn,
     toTurn: task.payload?.sessionPath ? Infinity : task.payload?.toTurn,
@@ -610,39 +615,63 @@ export function lessonFixPrompt({ problem, evidence, fix, commandName }) {
 
 const loadLessonFixOwner = () => loadPluginModule('meta-harness', 'background-dispatch', { activeRequired: true });
 
-/** Follow one durable included-plan dispatch without keeping the daemon inside an agent turn. */
-export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner, now = Date.now } = {}) {
+const LESSON_FIX_ADMISSION_FAILURES = new Set(['quota', 'circuit-breaker', 'billing-policy', 'auth', 'not-ready', 'model']);
+
+/** Follow durable included-plan dispatches without keeping the daemon inside an agent turn. */
+export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner,
+  resolveRuntime = resolveLessonRuntime, now = Date.now } = {}) {
   const { problem, evidence, cwd } = task.payload || {};
   if (!problem || !evidence || !cwd || !path.isAbsolute(cwd)) return { success: false, error: 'Lesson fix requires a problem, evidence and an absolute working folder', executor: 'lesson-fix' };
   const { inspectBackgroundDispatch } = await loadOwner();
   const attempt = task.execution_attempt || 0;
-  const backgroundKey = createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt])).digest('hex').slice(0, 32);
-  const job = task.execution_job || `request-${backgroundKey}`;
-  const { state, result } = inspectBackgroundDispatch(job);
-  if (state === 'finished') {
+  const makeKey = (...parts) => createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt, ...parts])).digest('hex').slice(0, 32);
+  const bindings = (await resolveRuntime(ctx.runtimeConfig)).agents;
+  const candidates = bindings.map(binding => ({ binding, job: `request-${makeKey(binding.name)}` }));
+  const legacyJob = `request-${makeKey()}`;
+  const jobs = new Map(candidates.map(candidate => [candidate.job, candidate]));
+  jobs.set(legacyJob, { job: legacyJob });
+  if (task.execution_job && !jobs.has(task.execution_job)) jobs.set(task.execution_job, { job: task.execution_job });
+
+  const timestamp = now();
+  const waiting = job => ({ success: false, job, retryAt: new Date(timestamp + 30_000).toISOString() });
+  const refused = [];
+  const available = [];
+  // Check for a receipt before submitting another job, including after a worker crash before the queue update.
+  for (const { job, binding } of jobs.values()) {
+    const { state, result } = inspectBackgroundDispatch(job);
+    if (state === 'starting' || state === 'running') return waiting(job);
+    if (state === 'orphaned' || (state === 'missing' && job === task.execution_job)) {
+      return { success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job };
+    }
+    if (state === 'missing' && binding) available.push({ job, binding });
+    if (state !== 'finished') continue;
     if (result.ok) return { success: true, output: `Lesson fix finished in Metaharness job ${job}`, job };
     if (result.cancelled) return { success: false, cancelled: true, error: `Metaharness job ${job} was cancelled`, job };
-    if (result.launchPrevented && ['quota', 'circuit-breaker'].includes(result.failureKind)) {
-      const reset = Date.parse(result.resetsAt);
-      const deadline = reset > now() ? reset : now() + LESSON_HOLD_MS;
-      holdLessons(ctx.brainDir, deadline);
-      return { success: false, error: result.error, retryAt: new Date(deadline).toISOString(), executionAttempt: attempt + 1 };
+    if (!result.launchPrevented || !LESSON_FIX_ADMISSION_FAILURES.has(result.failureKind)) {
+      return { success: false, terminal: true, error: `Metaharness job ${job}: ${result.error || 'Dispatch did not complete'}`, job };
     }
-    return { success: false, terminal: true, error: `Metaharness job ${job}: ${result.error || 'Dispatch did not complete'}`, job };
+    refused.push({ ...result, agent: result.agent || binding?.name || job });
   }
-  if (state === 'orphaned' || (state === 'missing' && task.execution_job)) {
-    return { success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job };
+
+  const next = available[0];
+  if (!next) {
+    const error = refused.map(result => `${result.agent}: ${result.error || result.failureKind}`).join('; ');
+    const resets = refused.filter(result => result.failureKind === 'quota' || result.failureKind === 'circuit-breaker').map(result => {
+      const reset = Date.parse(result.resetsAt);
+      return reset > timestamp ? reset : timestamp + LESSON_HOLD_MS;
+    });
+    if (resets.length) {
+      return { success: false, error, retryAt: new Date(Math.min(...resets)).toISOString(), executionAttempt: attempt + 1 };
+    }
+    return { success: false, error: error || 'Configure a background reasoning harness before running lesson fixes', executor: 'lesson-fix' };
   }
-  const waiting = { success: false, job, retryAt: new Date(now() + 30_000).toISOString() };
-  if (state === 'running' || state === 'starting') return waiting;
 
   if (!fs.existsSync(cwd)) return { success: false, terminal: true, error: `Lesson fix folder is gone: ${cwd}` };
-  const binding = (ctx.runtimeConfig?.agents || []).find(agent => agent.enabled !== false);
-  if (!binding?.name) return { success: false, error: 'Configure a background reasoning harness before running lesson fixes' };
-
+  const { job, binding } = next;
   const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
   const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
-  const input = JSON.stringify({ agent: binding.name, cwd, prompt: lessonFixPrompt(task.payload), backgroundKey,
+  const input = JSON.stringify({ agent: binding.name, model: binding.model || undefined, cwd,
+    prompt: lessonFixPrompt(task.payload), backgroundKey: makeKey(binding.name),
     includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true }, timeoutMs: 540_000 });
   const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
     { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
@@ -651,7 +680,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   if (run.status !== 0 || reply?.ok !== true || reply.job !== job) {
     return { success: false, error: `Metaharness did not accept the fix: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'lesson-fix' };
   }
-  return waiting;
+  return waiting(job);
 }
 
 const EXECUTORS = {

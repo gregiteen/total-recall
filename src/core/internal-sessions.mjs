@@ -82,7 +82,11 @@ export function isLessonsPaused(brainDir) {
 export function setLessonsPaused(brainDir, paused) {
   const config = readLessonControl(brainDir);
   if (paused) Object.assign(config, { paused: true, pausedAt: new Date().toISOString() });
-  else { delete config.paused; delete config.pausedAt; }
+  else {
+    delete config.paused;
+    delete config.pausedAt;
+    delete config.heldUntil;
+  }
   fs.mkdirSync(path.dirname(controlFile(brainDir)), { recursive: true });
   atomicWrite(controlFile(brainDir), JSON.stringify(config, null, 2) + '\n');
   return config;

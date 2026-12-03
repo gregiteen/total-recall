@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import matter from './frontmatter.mjs';
 vi.mock('./runtime.mjs', () => ({ callLocalRuntime: vi.fn(), callIncludedPlanRuntime: vi.fn() }));
+vi.mock('./lesson-models.mjs', () => ({ resolveLessonRuntime: vi.fn(async config => config) }));
 vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []), invalidate: vi.fn() }));
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 import { callLocalRuntime, callIncludedPlanRuntime } from './runtime.mjs';

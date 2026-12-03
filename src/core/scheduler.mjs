@@ -97,10 +97,10 @@ export class TaskQueue {
  * @param {string} queueDir  Path to .agent/skills/total-recall/scheduler/queue/
  * @returns {object[]} Array of task objects
  */
-export function loadPendingTasks(queueDir) {
+export function loadPendingTasks(queueDir, includeFile = () => true) {
   if (!fs.existsSync(queueDir)) return [];
 
-  const files = fs.readdirSync(queueDir).filter((f) => f.endsWith('.md'));
+  const files = fs.readdirSync(queueDir).filter(f => f.endsWith('.md') && includeFile(f));
   const tasks = [];
 
   for (const file of files) {

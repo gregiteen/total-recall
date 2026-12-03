@@ -34,6 +34,14 @@ describe('local lesson trigger', () => {
     expect(snapshot).toContain('Correction 4'); expect(snapshot).toContain('Response 4');
     expect(snapshot).not.toContain('Correction 3');
   });
+  it('hands off the first completed turn by default and retains its response', () => {
+    write(1);
+    expect(tick({ interval: undefined, event: 'UserPromptSubmit' }).tasks).toEqual([]);
+    expect(tick({ interval: undefined }).tasks).toHaveLength(1);
+    expect(tick({ interval: undefined }).tasks).toEqual([]);
+    expect(tasks()[0].payload).toMatchObject({ fromTurn: 1, toTurn: 1 });
+  });
+
   it('does not review a prompt until its Stop event and retains the completed response', () => {
     write(3); expect(tick({ event: 'UserPromptSubmit' }).tasks).toEqual([]);
     expect(tick().tasks).toHaveLength(1);

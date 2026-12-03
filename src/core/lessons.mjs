@@ -7,7 +7,8 @@ import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
 import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
 
-export const DEFAULT_LESSON_INTERVAL = 10;
+export const DEFAULT_LESSON_INTERVAL = 1;
+const INGEST_LESSON_INTERVAL = 10;
 export const LESSON_PAUSE_CANCELLATION = 'Automatic lesson work cancelled by lessons pause --cancel-pending';
 // Version of the turn count stored in each cursor. 2 counts only human prompts; 3 does so
 // in saved Claude sessions too.
@@ -29,7 +30,7 @@ export function tickLessons({ brainDir, sessionId, transcriptPath, event = 'Stop
     interval ??= config.interval;
     if (hold === undefined) hold = config.holdWrites === true;
   }
-  interval ??= DEFAULT_LESSON_INTERVAL;
+  interval ??= harness === 'session-ingest' ? INGEST_LESSON_INTERVAL : DEFAULT_LESSON_INTERVAL;
   if (!Number.isInteger(interval) || interval < 1) throw new Error('Lesson interval must be a positive integer');
   hold ??= false;
   const root = path.join(brainDir, 'lesson-reviews');
@@ -85,7 +86,8 @@ export function tickLessons({ brainDir, sessionId, transcriptPath, event = 'Stop
           const snapshot = path.join(root, `${slug}.jsonl`);
           atomicWrite(snapshot, selectLessonTurns(entries, { fromTurn, toTurn }).map(entry => JSON.stringify(entry)).join('\n') + '\n');
           addTask({ slug, intent: `Review session ${sessionId}, turns ${fromTurn}–${toTurn}`,
-            kind: 'memory', executor: 'lesson-review', category: 'lesson-review', priority: 40,
+            kind: 'memory', executor: 'lesson-review', category: 'lesson-review',
+            priority: harness !== 'session-ingest' && toTurn === state.turns ? 65 : 40,
             origin: { agent: harness, session_id: sessionId },
             payload: { sessionPath: snapshot, fromTurn, toTurn, hold, sessionId },
           }, queueDir);

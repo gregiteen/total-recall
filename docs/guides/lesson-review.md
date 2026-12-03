@@ -1,11 +1,15 @@
 # Local lesson review
 
-Total Recall queues a review after ten human prompts and at session end.
-The hook only queues work. The daemon runs the post-mortem through the
-Metaharness reasoning runtime. No model name or credential is set by this path:
-the operator chooses the harness, model and usage threshold with
-`total-recall meta-harness reasoning-config`. With nothing chosen, reviews are
-refused rather than sent to a default harness.
+Total Recall hands off each completed turn for review and checks for unfinished
+turns at session end. The hook saves the evidence and wakes the local daemon.
+If the daemon is busy or no approved harness has capacity, the evidence stays
+queued. The ingest fallback groups older turns from harnesses without native hooks.
+
+The operator pins each harness and model with
+`total-recall meta-harness reasoning-config` and approves model IDs in the AI
+Models profile `total-recall/lessons`. Reviews, follow-up fixes and skill gap
+drafts require an explicitly approved model. Eligible harnesses are tried in
+priority order under the existing included-usage policy.
 
 A turn is something the person typed. Hook output, `<system-reminder>` text,
 slash-command output, interruption notes, compaction summaries, Codex
@@ -13,10 +17,10 @@ instruction blocks and automatic goal checks are kept as context but never
 count. Each review window is bounded to 32,000 characters: every human prompt
 is kept, and tool output and injected context shrink first.
 
-When the reasoning owner holds a review because Codex usage is at or above the
-threshold, nothing runs and nothing fails. Reviews are held for 30 minutes
-(`heldUntil` in `<brain>/config/lessons.json`, shown by `lessons status`) and
-then tried again.
+When every eligible reviewer is out of capacity, `lessons status` displays the
+hold and the daemon tries again after the earliest reported reset or a short
+retry interval. When a follow-up cannot launch on any approved harness, the
+worker defers that follow-up while review work remains eligible.
 
 `total-recall lessons tick` reads hook JSON from stdin. Claude and Codex supply
 `session_id` and `transcript_path`. Hermes supplies conversation history. The Pi
