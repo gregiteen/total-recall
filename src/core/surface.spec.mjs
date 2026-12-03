@@ -8,19 +8,20 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { bundledSkillManifest } from 'tr-plugin-skill-manager/bundled-skills';
 import { replaceFirstManagedInjectionBlock, heuristicCompact, buildRulesBlock, extractWikilinks, mergeGlobalRuleNodes, isSurfaceCodeStale, compileSurface, selectTier1Rules } from './surface.mjs';
 import { ruleFingerprint, conciseSourceHash } from './context-policy.mjs';
 
 const coreSrcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function expectStartupRouting(text) {
-  expect(text).toContain('The main interactive Chat agent stays with the user.');
-  expect(text).toContain('Clarify the request, own the implementation plan and its dependencies, and anticipate upcoming work.');
-  expect(text).toContain('Dispatch every execution task through Metaharness');
-  expect(text).toContain('total-recall meta-harness route "<task>" --execute --json');
-  expect(text).toContain('Track jobs and check the returned evidence.');
-  expect(text).toContain('Manage each PR or landing branch through checks, review, requested fixes, and authorized landing.');
-  expect(text).toContain('Verify closure and report the result.');
+  expect(text).toContain('Main Chat stays with the user and owns the plan and its dependencies.');
+  expect(text).toContain('For project work, default to hybrid orchestration with `total-recall meta-harness orchestrate "<task>" --execute --json`.');
+  expect(text).toContain('Send the task, context, and constraints without harness or model pins.');
+  expect(text).toContain('Decision selects the harness and model from available evidence.');
+  expect(text).toContain('Watch and manage jobs, and check their evidence.');
+  expect(text).toContain('Manage PRs and landing branches through checks, review, fixes, and authorized landing.');
+  expect(text).toContain('Verify and report closure.');
   expect(text).toContain('A Metaharness worker executes its assignment directly to avoid recursive dispatch.');
   expect(text).toContain('Whenever you find a problem, run `total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]` from the owning registered repository checkout.');
   expect(text).toContain('The CLI records that checkout path so the follow-up can run after a temporary worktree is removed.');
@@ -32,9 +33,11 @@ it('includes the routing policy in bootstrap instructions', async () => {
   expectStartupRouting(await buildRulesBlock(null, [], { bootstrap: true }));
 });
 
-it('includes the routing policy in the scaffold skill', () => {
-  const skill = fs.readFileSync(path.resolve(coreSrcDir, '../scaffold/.agent/skills/total-recall/SKILL.md'), 'utf8');
-  expectStartupRouting(skill);
+it('keeps the scaffold skill entrypoint aligned with the Skill Manager projection', () => {
+  const manifest = bundledSkillManifest();
+  const entrypoint = manifest.skills.find(({ skillId }) => skillId === 'total-recall').files.find(({ path }) => path === 'SKILL.md');
+  const skill = fs.readFileSync(path.resolve(coreSrcDir, '..', manifest.prefix, 'total-recall', entrypoint.path));
+  expect(crypto.createHash('sha256').update(skill).digest('hex')).toBe(entrypoint.sha256);
 });
 
 describe('instruction artifact integrity', () => {

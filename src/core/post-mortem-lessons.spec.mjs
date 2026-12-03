@@ -41,10 +41,15 @@ it('retains a scheduled snapshot when the five-field response is incomplete and 
   fs.mkdirSync(reviewDir);
   fs.copyFileSync(file, sessionPath);
   const task = { slug, executor: 'lesson-review', payload: { sessionPath } };
-  const ctx = { brainDir: dir, vaultDir: opts.vaultDir };
+  const runtimeConfig = { agents: [{ name: 'codex', model: 'approved-fixture' }] };
+  const ctx = { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig };
   callIncludedPlanRuntime.mockResolvedValue('{"patterns":[],"facts":[],"skill_gaps":[],"violations":[],"rules":[]}');
 
   const result = await dispatchTask(task, ctx);
+  const [prompt, , reviewConfig] = callIncludedPlanRuntime.mock.calls[0];
+  expect(prompt).toContain('Use tabs.');
+  expect(reviewConfig).toEqual({ agents: runtimeConfig.agents, lessonReview: true });
+  expect(runtimeConfig).not.toHaveProperty('lessonReview');
   expect(result).toMatchObject({ success: false, executor: 'lesson-review' });
   expect(result.error).toContain('unresolved, command_gaps');
   expect(fs.readdirSync(reviewDir)).toEqual([`${slug}.jsonl`]);

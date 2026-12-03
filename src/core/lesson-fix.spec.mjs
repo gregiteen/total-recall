@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -64,42 +65,108 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
   function dispatchFixture() {
     const cwd = tmp();
     const calls = [];
-    const task = { slug: 'lesson-fix-test', payload: { problem: 'P', evidence: 'E', cwd } };
-    const runtimeConfig = { agents: [{ name: 'claude', model: 'haiku' }, { name: 'codex', model: 'gpt-6-luna' }] };
+    const task = { slug: 'lesson-fix-test', created_at: '2026-12-03T18:00:00Z',
+      payload: { problem: 'Repair cache pruning', evidence: 'Original transcript quote', fix: 'Reuse the prune command', cwd } };
+    const runtimeConfig = { agents: [{ name: 'claude', model: 'haiku' }, { name: 'codex', model: 'gpt-6-luna' },
+      { name: 'hermes', model: 'unapproved' }] };
     const ctx = { brainDir: cwd, runtimeConfig };
     const outcomes = new Map();
-    const loadOwner = async () => ({ inspectBackgroundDispatch: id => outcomes.get(id) || { state: 'missing' } });
+    const inspectBackgroundDispatch = vi.fn(id => outcomes.get(id) || { state: 'missing' });
+    const loadOwner = async () => ({ inspectBackgroundDispatch });
+    const selectLessonFixTarget = vi.fn(async (_task, { approvedPairs }) => {
+      const { harness, model } = approvedPairs.at(-1);
+      return { ok: true, selected: harness, model };
+    });
+    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget }));
     const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
+    const resolveRuntime = vi.fn(async config => selectLessonRuntime(config, profile));
     const spawn = (_cmd, args, options) => {
       const input = JSON.parse(options.input);
       calls.push({ args, input, cwd: options.cwd });
       return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
     };
     const now = () => Date.parse('2026-12-03T18:12:00Z');
+    const jobId = (...binding) => `request-${createHash('sha256')
+      .update(JSON.stringify([task.slug, task.created_at, cwd, 0, ...binding])).digest('hex').slice(0, 32)}`;
     const run = (patch = {}) => runLessonFix({ ...task, ...patch }, ctx, {
-      spawn, loadOwner, now, resolveRuntime: async config => selectLessonRuntime(config, profile),
+      spawn, loadOwner, loadReasoningOwner, now, resolveRuntime,
     });
     const finish = (job, result) => outcomes.set(job, { state: 'finished', result });
-    return { calls, cwd, finish, now, outcomes, run };
+    return { calls, cwd, finish, now, outcomes, run, jobId, inspectBackgroundDispatch, selectLessonFixTarget,
+      loadReasoningOwner, resolveRuntime };
   }
 
-  it('switches to the next approved model after a quota refusal without holding reviews', async () => {
-    const { calls, cwd, finish, outcomes, run } = dispatchFixture();
+  it('dispatches the exact selected pair and excludes its attempted binding after a quota refusal', async () => {
+    const { calls, cwd, finish, outcomes, run, jobId, selectLessonFixTarget } = dispatchFixture();
     const first = await run();
-    expect(first).toMatchObject({ success: false, job: expect.stringMatching(/^request-/), retryAt: expect.any(String) });
-    expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'claude', model: 'haiku', includedPlanOnly: true, queueIfExhausted: false } });
+    expect(first).toMatchObject({ success: false, job: jobId('codex'), retryAt: expect.any(String) });
+    expect(selectLessonFixTarget).toHaveBeenNthCalledWith(1, 'Repair cache pruning\nSuggested fix: Reuse the prune command', { cwd,
+      approvedPairs: [{ harness: 'claude', model: 'haiku' }, { harness: 'codex', model: 'gpt-6-luna' }],
+    });
+    expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'codex', model: 'gpt-6-luna', includedPlanOnly: true,
+      queueIfExhausted: false, permissions: { read: true, write: true }, prompt: expect.stringContaining('Original transcript quote') } });
     expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
     expect(calls[0].input).not.toHaveProperty('timeoutMs');
     finish(first.job, { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' });
     const fallback = await run({ execution_job: first.job });
-    expect(fallback.job).not.toBe(first.job);
-    expect(calls[1].input).toMatchObject({ agent: 'codex', model: 'gpt-6-luna' });
+    expect(fallback.job).toBe(jobId('claude'));
+    expect(calls[1].input).toMatchObject({ agent: 'claude', model: 'haiku' });
+    expect(selectLessonFixTarget).toHaveBeenNthCalledWith(2, expect.any(String), {
+      cwd, approvedPairs: [{ harness: 'claude', model: 'haiku' }],
+    });
     outcomes.set(fallback.job, { state: 'running' });
     expect(await run({ execution_job: first.job })).toMatchObject({ job: fallback.job });
     finish(fallback.job, { ok: true });
     expect(await run({ execution_job: fallback.job })).toMatchObject({ success: true, job: fallback.job });
     expect(calls).toHaveLength(2);
+    expect(selectLessonFixTarget).toHaveBeenCalledTimes(2);
     expect(lessonsHeldUntil(cwd)).toBeNull();
+  });
+
+  it.each(['binding', 'legacy', 'recorded'])('recovers a %s receipt before selection and leaves unrelated jobs alone', async kind => {
+    const { calls, outcomes, run, jobId, inspectBackgroundDispatch, loadReasoningOwner, resolveRuntime } = dispatchFixture();
+    const receipt = { binding: jobId('codex'), legacy: jobId(), recorded: `request-${'a'.repeat(32)}` }[kind];
+    const patch = kind === 'recorded' ? { execution_job: receipt } : {};
+    const unrelated = `request-${'b'.repeat(32)}`;
+    const unrelatedStatus = { state: 'finished', result: { ok: false, cancelled: true } };
+    outcomes.set(unrelated, structuredClone(unrelatedStatus));
+    outcomes.set(receipt, { state: 'running' });
+    resolveRuntime.mockRejectedValue(new Error('Profile unavailable during receipt recovery'));
+    expect(await run(patch)).toMatchObject({ success: false, job: receipt, retryAt: expect.any(String) });
+    outcomes.set(receipt, { state: 'finished', result: { ok: true } });
+    expect(await run(patch)).toMatchObject({ success: true, job: receipt });
+    expect(resolveRuntime).not.toHaveBeenCalled();
+    expect(loadReasoningOwner).not.toHaveBeenCalled();
+    expect(inspectBackgroundDispatch).not.toHaveBeenCalledWith(unrelated);
+    expect(outcomes.get(unrelated)).toEqual(unrelatedStatus);
+    expect(calls).toEqual([]);
+  });
+
+  it('defers a selection without allocating a job or advancing the attempt', async () => {
+    const { calls, cwd, run, selectLessonFixTarget } = dispatchFixture();
+    selectLessonFixTarget.mockResolvedValue({ ok: false, selected: null, model: null,
+      deferred: { failureKind: 'quota', reason: 'Included quota exhausted', resetsAt: '2026-12-03T19:10:00Z' } });
+    expect(await run()).toEqual({ success: false, error: 'Included quota exhausted', retryAt: '2026-12-03T19:10:00.000Z' });
+    expect(calls).toEqual([]);
+    expect(lessonsHeldUntil(cwd)).toBeNull();
+  });
+
+  it.each([
+    [{ ok: false, selected: null, failureKind: 'decision', error: 'Decision abstained' }, 'Decision abstained'],
+    [{ ok: true, selected: 'codex', model: 'haiku' }, 'ineligible Lesson Fix harness or model'],
+    [{ ok: true, selected: 'hermes', model: 'unapproved' }, 'ineligible Lesson Fix harness or model'],
+  ])('dispatches nothing on an unsuccessful or out-of-policy selection', async (selection, error) => {
+    const { calls, run, selectLessonFixTarget } = dispatchFixture();
+    selectLessonFixTarget.mockResolvedValue(selection);
+    expect(await run()).toMatchObject({ success: false, error: expect.stringContaining(error) });
+    expect(calls).toEqual([]);
+  });
+
+  it('reports a missing selector export without using the first approved binding', async () => {
+    const { calls, run, loadReasoningOwner } = dispatchFixture();
+    loadReasoningOwner.mockResolvedValue({});
+    expect(await run()).toMatchObject({ success: false, error: 'Update Metaharness to enable Lesson Fix target selection' });
+    expect(calls).toEqual([]);
   });
 
   it('defers only the fix until the earliest reset when all approved harnesses are out of quota', async () => {
