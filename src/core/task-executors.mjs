@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
-import { holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
+import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 
 /**
@@ -558,7 +558,7 @@ async function runLessonReview(task, ctx) {
   const { callIncludedPlanRuntime } = await import('./runtime.mjs');
   const sessionPath = task.payload?.sessionPath || (task.target && path.join(ctx.sessionsDir, task.target));
   if (!sessionPath) return { success: false, error: 'Lesson review requires a session transcript and turn range' };
-  const result = await runPostMortem(sessionPath, {
+  const result = hasReconciledInternalSource(ctx.brainDir, task.slug) ? { skipped: 'internal-job' } : await runPostMortem(sessionPath, {
     vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'), runtimeConfig: ctx.runtimeConfig,
     reason: callIncludedPlanRuntime,
     // Scheduled snapshots already contain exactly the requested range.

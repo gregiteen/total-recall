@@ -18,6 +18,8 @@ export function isReleaseFile(rel) {
   const unix = rel.split(path.sep).join('/');
   if (unix === '.gitignore' || unix.endsWith('/.gitignore')) return false;
   if (unix.split('/').includes('node_modules')) return false;
+  // Skill evaluation files are shipped assets and can participate in the owner's manifest.
+  if (unix.startsWith('skills/') && unix.includes('/evals/')) return true;
   return !TEST_PATTERNS.some((re) => re.test(unix));
 }
 
@@ -71,12 +73,18 @@ export function syncScaffoldPlugins({ root, ids, write = false, run = spawnSync,
     for (const rel of files) {
       const from = path.join(source, rel);
       const to = path.join(target, rel);
-      const content=releaseContent(from,rel);
+      const content = releaseContent(from, rel);
       const sha = crypto.createHash('sha256').update(content).digest('hex');
+      const mode = fs.statSync(from).mode & 0o111 ? 0o755 : 0o644;
       lock[`${id}/${rel}`] = sha;
-      if (!fs.existsSync(to)) changes.push({ file: `${id}/${rel}`, change: 'added' });
-      else if (digest(to) !== sha) changes.push({ file: `${id}/${rel}`, change: 'updated' });
-      if (write) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to,content); }
+      const exists = fs.existsSync(to);
+      if (exists && digest(to) === sha && (fs.statSync(to).mode & 0o777) === mode) continue;
+      changes.push({ file: `${id}/${rel}`, change: exists ? 'updated' : 'added' });
+      if (write) {
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.writeFileSync(to, content);
+        fs.chmodSync(to, mode);
+      }
     }
     const keep = new Set(files);
     const walk = (dir) => {

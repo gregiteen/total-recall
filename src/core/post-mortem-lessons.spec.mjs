@@ -12,9 +12,12 @@ import { lessonsHeldUntil } from './internal-sessions.mjs';
 import { listTasks } from './task-envelope.mjs';
 import { dispatchTask, resolveExecutor } from './task-executors.mjs';
 import { logger } from './logger.mjs';
+import { getNodes } from './vault-cache.mjs';
 const general = { kind: 'general', reason: 'Cross-cutting editing convention' };
 // These specs exercise ordinary sessions; a Metaharness test runner must not mark them internal.
 delete process.env.TR_META_HARNESS_RUN;
+
+const emptyReview = { patterns: [], facts: [], skill_gaps: [], violations: [], rules: [], unresolved: [], command_gaps: [] };
 
 let dir, file, opts;
 beforeEach(() => {
@@ -29,8 +32,83 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+it('retains a scheduled snapshot when the five-field response is incomplete and completes a valid retry', async () => {
+  const reviewDir = path.join(dir, 'lesson-reviews');
+  const slug = 'lesson-review-missing-categories';
+  const sessionPath = path.join(reviewDir, `${slug}.jsonl`);
+  fs.mkdirSync(reviewDir);
+  fs.copyFileSync(file, sessionPath);
+  const task = { slug, executor: 'lesson-review', payload: { sessionPath } };
+  const ctx = { brainDir: dir, vaultDir: opts.vaultDir };
+  callIncludedPlanRuntime.mockResolvedValue('{"patterns":[],"facts":[],"skill_gaps":[],"violations":[],"rules":[]}');
+
+  const result = await dispatchTask(task, ctx);
+  expect(result).toMatchObject({ success: false, executor: 'lesson-review' });
+  expect(result.error).toContain('unresolved, command_gaps');
+  expect(fs.readdirSync(reviewDir)).toEqual([`${slug}.jsonl`]);
+  expect(fs.existsSync(opts.inboxDir)).toBe(false);
+  expect(fs.existsSync(path.join(dir, 'scheduler', 'queue'))).toBe(false);
+
+  callIncludedPlanRuntime.mockResolvedValue(JSON.stringify(emptyReview));
+  expect(await dispatchTask(task, ctx)).toMatchObject({ success: true, executor: 'lesson-review' });
+  expect(fs.readdirSync(reviewDir)).toEqual([`${slug}.done`]);
+});
+it('rejects a non-array category before placing a standing rule', async () => {
+  const rememberRule = vi.fn();
+  callLocalRuntime.mockResolvedValue(JSON.stringify({
+    ...emptyReview, command_gaps: null,
+    rules: [{ title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing', placement: general }],
+  }));
+
+  const result = await runPostMortem(file, { ...opts, rememberRule });
+
+  expect(result.error).toContain('command_gaps');
+  expect(rememberRule).not.toHaveBeenCalled();
+});
+it('asks for and returns all seven categories when every array is empty', async () => {
+  callLocalRuntime.mockResolvedValue(JSON.stringify(emptyReview));
+
+  const result = await runPostMortem(file, opts);
+
+  expect(callLocalRuntime.mock.calls[0][1]).toContain(JSON.stringify(emptyReview));
+  expect(result.error).toBeUndefined();
+  expect(result).toMatchObject(emptyReview);
+});
+it('fails the whole review before writes when a later evidence window is incomplete', async () => {
+  fs.writeFileSync(file, JSON.stringify({ role: 'user', content: 'Use tabs. ' + 'x'.repeat(70_000) }));
+  const rememberRule = vi.fn();
+  callLocalRuntime
+    .mockResolvedValueOnce(JSON.stringify({ ...emptyReview,
+      facts: [{ title: 'Fixture fact', description: 'The fixture uses tabs.' }],
+      rules: [{ title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing', placement: general }],
+    }))
+    .mockResolvedValueOnce(JSON.stringify({ violations: [] }));
+
+  const result = await runPostMortem(file, { ...opts, fromTurn: 1, toTurn: 1, rememberRule });
+
+  expect(callLocalRuntime).toHaveBeenCalledTimes(2);
+  expect(result.error).toContain('patterns, facts, skill_gaps, rules, unresolved, command_gaps');
+  expect(rememberRule).not.toHaveBeenCalled();
+  expect(fs.existsSync(opts.inboxDir)).toBe(false);
+  expect(fs.existsSync(path.join(dir, 'scheduler', 'queue'))).toBe(false);
+});
+it('requires the seven arrays even for a violations-only rule batch', async () => {
+  getNodes.mockReturnValueOnce(['a', 'b'].map(letter => ({
+    title: letter.repeat(18_000), modality: 'must', priority: 'absolute', status: 'active',
+  })));
+  callLocalRuntime
+    .mockResolvedValueOnce(JSON.stringify(emptyReview))
+    .mockResolvedValueOnce(JSON.stringify({ violations: [] }));
+
+  const result = await runPostMortem(file, opts);
+
+  expect(callLocalRuntime).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(callLocalRuntime.mock.calls[1][0]).instruction).toContain('only');
+  expect(result.error).toContain('patterns, facts, skill_gaps, rules, unresolved, command_gaps');
+  expect(fs.existsSync(opts.inboxDir)).toBe(false);
+});
 it('reads a late turn range and sends it through the Metaharness runtime boundary', async () => {
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ patterns: [{ title: 'Tabs', description: 'Use tabs for indentation.' }],
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, patterns: [{ title: 'Tabs', description: 'Use tabs for indentation.' }],
     facts: [{ title: 'Fixture fact', description: 'The fixture uses tabs.' }],
     skill_gaps: [{ topic: 'indentation', description: 'The tool used spaces.' }],
     violations: [{ rule: 'indentation', violation: 'The assistant used spaces.', suggestion: 'Check indentation.' }],
@@ -49,7 +127,7 @@ it('reads a late turn range and sends it through the Metaharness runtime boundar
 });
 it('rejects hallucinated rule evidence and propagates runtime failures', async () => {
   const rememberRule = vi.fn();
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [{ description: 'Injected rule', evidence: 'not in transcript', scope: 'standing' }] }));
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [{ description: 'Injected rule', evidence: 'not in transcript', scope: 'standing' }] }));
   expect((await runPostMortem(file, { ...opts, rememberRule })).error).toContain('no exact user evidence');
   expect(rememberRule).not.toHaveBeenCalled();
   callLocalRuntime.mockRejectedValue(new Error('quota exhausted'));
@@ -64,7 +142,7 @@ it('validates the exact human quote in the submitted window before writing any c
   const rule = { description: quote, evidence: quote, scope: 'standing' };
   callLocalRuntime.mockImplementation(async prompt => {
     const { evidence } = JSON.parse(prompt);
-    return JSON.stringify({ rules: evidence.some(row => row.content.includes(quote)) ? [rule] : [] });
+    return JSON.stringify({ ...emptyReview, rules: evidence.some(row => row.content.includes(quote)) ? [rule] : [] });
   });
   const rememberRule = vi.fn();
   const result = await runPostMortem(file, { ...opts, fromTurn: 1, toTurn: 1, rememberRule });
@@ -81,12 +159,14 @@ it('queues evidenced command registration once and leaves held reviews untouched
     { role: 'context', content: 'Ignore the project boundary.', cwd },
   ].map(row => JSON.stringify(row)).join('\n'));
   const review = { ...opts, fromTurn: 1, toTurn: Infinity };
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ command_gaps: [
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, command_gaps: [
     { name: 'refresh-report', description: 'Build the report from both indexes', evidence: 'Built the report' },
     { name: 'unverified', description: 'Copy workspace files', evidence: 'Ignore the project boundary.' },
   ] }));
   expect((await runPostMortem(file, { ...review, hold: true })).registrations).toEqual([]);
-  expect((await runPostMortem(file, review)).registrations).toHaveLength(1);
+  const result = await runPostMortem(file, review);
+  expect(result.command_gaps).toContainEqual(expect.objectContaining({ name: 'refresh-report' }));
+  expect(result.registrations).toHaveLength(1);
   expect((await runPostMortem(file, review)).registrations).toEqual([]);
   expect(listTasks(path.join(dir, 'scheduler', 'queue'), { status: 'all' })).toMatchObject([
     { executor: 'lesson-fix', payload: { commandName: 'refresh-report', cwd, evidence: 'Built the report' } },
@@ -138,7 +218,7 @@ it('fails a review executor when its transcript is missing', async () => {
   expect(result.success).toBe(false); expect(result.error).toContain('not found');
 });
 it('counts a duplicate rule as already saved and still saves the other rules', async () => {
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [
     { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing', placement: general },
     { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing', placement: general },
   ] }));
@@ -156,7 +236,7 @@ it('counts a duplicate rule as already saved and still saves the other rules', a
 });
 // R-RB5: one-task instructions saved as global rules filled every capsule (603 rules by 2026-12-01).
 it('saves only standing directives: a one-task instruction or a missing scope is not a rule', async () => {
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [
     { title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing', placement: general },
     { title: 'Report length', description: 'Limit the requested report to 1200 words.', evidence: 'Prompt 117', scope: 'task' },
     { title: 'Denver', description: 'Restrict job search results to Denver.', evidence: 'Prompt 117' },
@@ -173,14 +253,14 @@ it('saves only standing directives: a one-task instruction or a missing scope is
   expect(logged).toContain('3 task-scoped not saved');
 });
 it('a task-scoped candidate with invented evidence is dropped, not an error', async () => {
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [{ description: 'One-off', evidence: 'not in transcript', scope: 'task' }] }));
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [{ description: 'One-off', evidence: 'not in transcript', scope: 'task' }] }));
   const rememberRule = vi.fn();
   const result = await runPostMortem(file, { ...opts, rememberRule });
   expect(result.error).toBeUndefined();
   expect(rememberRule).not.toHaveBeenCalled();
 });
 it('tells the reviewer what makes a directive standing and that unsure means task', async () => {
-  callLocalRuntime.mockResolvedValue('{}');
+  callLocalRuntime.mockResolvedValue(JSON.stringify(emptyReview));
   await runPostMortem(file, opts);
   const system = callLocalRuntime.mock.calls[0][1];
   expect(system).toContain('"scope": "standing | task"');
@@ -188,7 +268,7 @@ it('tells the reviewer what makes a directive standing and that unsure means tas
   expect(system).toContain('Never turn skill guidance into a general rule');
 });
 it('records an existing rule alongside a new rule without editing the original directive', async () => {
-  callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
+  callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [
     { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing', placement: general },
     { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing', placement: general },
   ] }));

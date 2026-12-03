@@ -1,5 +1,10 @@
 ## 3.52.20 — 2026-12-02
 
+- Lessons Reviewer records an evidence-backed choice between a general rule and a scoped skill change. Skill-specific placements go to Skill Manager. Long review windows retain their source offsets across bounded requests.
+- Task context loads relevant skill instructions and binds each delivered global or repository layer to its preflight receipt. The scaffold ships a verified projection of Skill Manager 1.2.4 and keeps the public operating protocol independent of local project rules.
+- `code-quality run --tier full` includes the configured test suite and records the execution host. Existing gate declarations using `remote` remain compatible.
+- The brain updater verifies a pnpm global store's package links and selected layout before accepting shared dependencies or applying a store change.
+
 - Every rule has one place. `rules sort <plan.tsv> [--apply]` applies a reviewed plan that sends each rule to every task, a kind of work, a repository's brain, a skill, a fact, or a keeper it duplicates. A rule that leaves is archived and names its successor. `rules sort --status` counts rules per place and lists rules held for a skill that are not yet written into it.
 - `routes_to_skills` is now used. A routed rule leaves every task capsule. `context --skill <id>` prints the rules held for a skill, and the gate denies that skill's commands, and working tools after its `SKILL.md` is read, until the session has received them. `edit --routes-to-skills` sets the field.
 - Preflight prints the rules for every new task. The one-line acknowledgement applies only to the same task acknowledged again within 15 minutes. The capsule size is reported once per change of rules, not once per action.

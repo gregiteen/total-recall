@@ -6,6 +6,10 @@ vi.mock('./logger.mjs', () => ({
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { INTERNAL_SESSION_ROW } from './internal-sessions.mjs';
+import { addTask, cancelTask, resolveQueueDir } from './task-envelope.mjs';
+import { enqueueSessionReviews, LESSON_PAUSE_CANCELLATION, replayCancelledReviews } from './lessons.mjs';
+import { dispatchTask } from './task-executors.mjs';
 import {
   createSessionEntry,
   parseClaudeCode,
@@ -348,8 +352,9 @@ describe('scanAndIngest', () => {
   });
 
   describe('unchanged transcripts', () => {
-    let home, sessionsDir, transcript, scan, reads;
+    let home, sessionsDir, transcript, scan, watch, reads;
     const line = text => JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
+    const internalPrompt = `Requester: the operator.\n${'fixture '.repeat(900)}\nRequested task:\nYou are a Session Post-Mortem Analyst for an AI memory system called Total Recall.`;
     beforeEach(async () => {
       home = path.join(dir, 'home');
       transcript = path.join(home, '.claude', 'projects', 'p', 'one.jsonl');
@@ -362,6 +367,7 @@ describe('scanAndIngest', () => {
       vi.spyOn(os, 'homedir').mockReturnValue(home);
       const fresh = await import('./session-watcher.mjs');
       scan = opts => fresh.scanAndIngest(sessionsDir, { enabledSources: ['claude-code'], ...opts });
+      watch = () => fresh.startWatching(sessionsDir, { enabledSources: ['claude-code'] });
       const read = vi.spyOn(fs, 'readFileSync');
       reads = () => { const n = read.mock.calls.filter(([file]) => file === transcript).length; read.mockClear(); return n; };
     });
@@ -402,6 +408,76 @@ describe('scanAndIngest', () => {
       scan(); reads();
       scan({ derivedDir: path.join(dir, 'derived') });
       expect(reads()).toBeGreaterThan(0);
+    });
+
+    it('reconciles a clipped projection and excludes it from new, replayed and queued reviews', async () => {
+      fs.writeFileSync(transcript, line(internalPrompt));
+      const projection = writeSession(parseClaudeCode(transcript), sessionsDir, transcript);
+      const original = fs.readFileSync(projection, 'utf8');
+      expect(original).not.toContain('Requested task:');
+      const brainDir = path.dirname(sessionsDir);
+      const key = path.basename(projection, '.jsonl');
+      const windows = path.join(brainDir, 'lesson-reviews');
+      fs.mkdirSync(windows);
+      const review = (turn, content) => {
+        const slug = `lesson-review-${key}-${turn}-${turn}`;
+        const sessionPath = path.join(windows, `${slug}.jsonl`);
+        fs.writeFileSync(sessionPath, content);
+        return { slug, executor: 'lesson-review', intent: 'Review saved session',
+          payload: { sessionPath, fromTurn: turn, toTurn: turn } };
+      };
+      const cancelled = review(1, original);
+      const queueDir = resolveQueueDir(brainDir);
+      addTask(cancelled, queueDir);
+      await cancelTask(queueDir, cancelled.slug, { reason: LESSON_PAUSE_CANCELLATION });
+      expect(await replayCancelledReviews(brainDir)).toMatchObject({ counts: { snapshot: 1, internal: 0 } });
+
+      expect(scan().ingested).toBe(0);
+      expect(saved()).toBe(INTERNAL_SESSION_ROW + original);
+      expect(enqueueSessionReviews({ brainDir, quietMs: 0, now: Date.now() + 1000 }))
+        .toEqual([{ tasks: [], skipped: 'internal-job' }]);
+      expect(await replayCancelledReviews(brainDir)).toMatchObject({ counts: { snapshot: 0, internal: 1 } });
+      expect(fs.readFileSync(cancelled.payload.sessionPath, 'utf8')).toBe(original);
+
+      const queued = review(2, JSON.stringify({ role: 'user', content: 'Review the fixture.' }) + '\n');
+      expect(await dispatchTask(queued, { brainDir, vaultDir: path.join(brainDir, 'vault'), runtimeConfig: { agents: [] } }))
+        .toMatchObject({ success: true, output: 'Lesson review skipped: internal Total Recall job' });
+      expect(fs.existsSync(path.join(windows, `${queued.slug}.done`))).toBe(true);
+      expect(fs.existsSync(queued.payload.sessionPath)).toBe(false);
+
+      fs.appendFileSync(transcript, line('Second fixture turn.'));
+      expect(scan().ingested).toBe(0);
+      expect(saved()).toBe(INTERNAL_SESSION_ROW + original);
+    });
+
+    it('skips new internal sessions and marks old projections on live watch events', () => {
+      vi.useFakeTimers();
+      const start = vi.spyOn(fs, 'watch').mockReturnValue({ close() {} });
+      const watcher = watch();
+      try {
+        const [root, , onChange] = start.mock.calls[0];
+        const notify = file => {
+          onChange('change', path.relative(root, file));
+          vi.advanceTimersByTime(500);
+        };
+        fs.writeFileSync(transcript, line(internalPrompt));
+        notify(transcript);
+        expect(fs.existsSync(sessionsDir)).toBe(false);
+
+        const projection = writeSession(parseClaudeCode(transcript), sessionsDir, transcript);
+        const original = fs.readFileSync(projection, 'utf8');
+        notify(transcript);
+        expect(saved()).toBe(INTERNAL_SESSION_ROW + original);
+
+        const ordinary = path.join(path.dirname(transcript), 'ordinary.jsonl');
+        fs.writeFileSync(ordinary, line('Use tabs.'));
+        notify(ordinary);
+        expect(fs.readdirSync(sessionsDir)).toHaveLength(2);
+        expect(saved()).toContain('Use tabs.');
+      } finally {
+        watcher.stop();
+        vi.useRealTimers();
+      }
     });
   });
 });

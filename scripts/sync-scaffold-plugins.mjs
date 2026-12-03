@@ -6,18 +6,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { findOwnerRepos, syncScaffoldPlugins } from '../src/core/scaffold-plugins.mjs';
-import { DEFAULT_PLUGIN_IDS } from '../src/core/default-plugins.mjs';
+import { DEFAULT_PLUGIN_IDS, NPM_DEFAULT_PLUGIN_EXPORTS } from '../src/core/default-plugins.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'scaffold-plugins.json'), 'utf8'));
-// Core imports these plugins at load, so every scaffold must carry them.
-const REQUIRED = DEFAULT_PLUGIN_IDS;
 const { values: { plugin, source, check } } = parseArgs({ options: {
   plugin: { type: 'string' }, source: { type: 'string' }, check: { type: 'boolean' },
 } });
-const bundled = [...new Set([...REQUIRED, ...Object.keys(lock).map(k => k.split('/')[0])])];
-if (plugin && !bundled.includes(plugin)) throw new Error('Unknown bundled plugin ' + plugin);
+const bundled = [...new Set([...DEFAULT_PLUGIN_IDS, ...Object.keys(lock).map(k => k.split('/')[0])])]
+  .filter(id => !Object.hasOwn(NPM_DEFAULT_PLUGIN_EXPORTS, id));
 if (source && !plugin) throw new Error('--source requires --plugin <id>');
+if (plugin === 'skill-manager') {
+  if (source) throw new Error('Skill Manager must come from the pinned npm artifact');
+  const { readScaffoldSkillArtifact } = await import('./scaffold-skill-artifact.mjs');
+  readScaffoldSkillArtifact(root);
+  console.log('Verified Skill Manager runtime dependency pin');
+  process.exit(0);
+}
+if (plugin && !bundled.includes(plugin)) throw new Error('Unknown scaffold plugin ' + plugin);
 const ids = plugin ? [plugin] : bundled;
 const owners = findOwnerRepos(root);
 const sources = new Map(ids.filter(id => owners.has(id)).map(id => [id, owners.get(id)]));

@@ -403,7 +403,6 @@ export async function buildRulesBlock(skillsDir, nodes = [], {
   const rules = selectRules(curatedRules(nodes), { actions, projectRoot: root, bootstrap });
   const contributions = [];
   const counts = category => rules.filter(n => n.category === category).length;
-  const commands = buildCommandsSection(listSurfaceCommands(await commandDirsForWithProviders(skillsDir, root)));
 
   // Tier 1 Absolute Invariants & Top Operational Directives lead lines 1-50 so they are never truncated.
   // They are selected only by the fields every rule can carry (priority/importance/tier tag); no slug is special.
@@ -418,29 +417,20 @@ export async function buildRulesBlock(skillsDir, nodes = [], {
     });
   }
 
-  const header = bootstrap ? `${CLI_QUICK_REFERENCE}\n${buildInstalledPluginsSummary(root)}\n${commands}\n# 🔴 MANDATORY FIRST STEP: TOTAL RECALL CLI & TASK ROUTING
+  const header = bootstrap ? `${CLI_QUICK_REFERENCE}\n# 🔴 MANDATORY FIRST STEP: TOTAL RECALL CLI & TASK ROUTING
 
-1. RUN TOTAL RECALL CLI HELP FIRST:
-\`total-recall --help\`
-(or in a source checkout: \`node bin/total-recall.mjs --help\`)
-Inspect all core capabilities, installed plugins, and commands.
+Run CLI help, then run \`total-recall context "task description" --action <actions>\` BEFORE ACTING. Read the complete capsule and require ready:true. Treat uncertain applicability as required. Use \`total-recall compact "task" --expand <slug>\` for a rule's original text.
 
-2. RUN TOTAL RECALL CONTEXT BEFORE ACTING:
-\`total-recall context "task description" --action <actions>\`
-Read the returned capsule and require ready:true. Rules of unknown applicability are required. It delivers verified concise wording or the full original for each applicable rule. Use \`total-recall compact "task" --expand <slug>\` to see the original.
-
-Total Recall is the agent's working memory, toolset, and single source of truth across all decisions. Refresh at every changed task, action or project, and after a memory/skill edit. Do not infer applicability from semantic similarity. CLI retrieval is local and works without the server. Skills have compact entrypoints; load only relevant references. Canonical vault writes use the validated CLI.
-
-DO NOT SKIP THIS. Run Total Recall CLI help and context first before doing anything else.
+Refresh when the task, actions, repository, rules or skills change. Read relevant skill references as needed.
 
 ` :
     `## Active Rules: ${counts('invariants')} invariants, ${counts('preferences')} preferences, ${counts('anti-patterns')} corrections`;
 
   contributions.push({ id: 'routing', text: header, required: true });
 
-  const pluginsSummary = buildInstalledPluginsSummary(root);
-  if (pluginsSummary && !bootstrap) {
-    contributions.push({ id: 'installed-plugins', text: pluginsSummary, required: true });
+  if (!bootstrap) {
+    const pluginsSummary = buildInstalledPluginsSummary(root);
+    if (pluginsSummary) contributions.push({ id: 'installed-plugins', text: pluginsSummary, required: true });
   }
 
   for (const node of otherRules) {
@@ -451,8 +441,9 @@ DO NOT SKIP THIS. Run Total Recall CLI help and context first before doing anyth
     });
   }
 
-  if (!bootstrap) contributions.push({ id: 'commands', text: commands });
   if (!bootstrap) {
+    const commands = buildCommandsSection(listSurfaceCommands(await commandDirsForWithProviders(skillsDir, root)));
+    contributions.push({ id: 'commands', text: commands });
     if (skillsDir) {
       contributions.push(...legacyRuleContributions(skillsDir));
       for (const skill of loadSkills(skillsDir)) contributions.push({ id: `skill:${skill.name}`,

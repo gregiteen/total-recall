@@ -19,6 +19,7 @@ import {
   discoverPlugins,
   readPluginsDir,
   listBundledPlugins,
+  bundledPluginSource,
   projectPluginsDir,
   globalPluginsDir,
   vaultForPluginsDir,
@@ -182,15 +183,15 @@ export async function syncAllPluginRecords(projectRoot = process.cwd()) {
  * @returns {Promise<string[]>} the ids whose records were rewritten
  */
 export async function reconcileBundledDefaultRecords({ pluginsDir = globalPluginsDir(), sourceDir, ids } = {}) {
-  const { BUNDLED_PLUGIN_DIR, samePluginTree } = await import('./required-plugins.mjs');
-  const bundleDir = sourceDir || BUNDLED_PLUGIN_DIR;
+  const { samePluginTree } = await import('./required-plugins.mjs');
   const vaultRoot = vaultForPluginsDir(pluginsDir);
   const updated = [];
   for (const id of ids || DEFAULT_PLUGIN_IDS) {
     const dir = path.join(pluginsDir, id);
-    const source = path.join(bundleDir, id);
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink() || !fs.existsSync(path.join(source, 'plugin.json'))) continue;
+    if (!stat || stat.isSymbolicLink()) continue;
+    const source = bundledPluginSource(id, sourceDir);
+    if (!fs.existsSync(path.join(source, 'plugin.json'))) continue;
     if (!samePluginTree(dir, source)) continue;
     let manifest;
     try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')); } catch { continue; }

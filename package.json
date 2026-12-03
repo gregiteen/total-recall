@@ -1,6 +1,6 @@
 {
   "name": "total-recall-brain",
-  "version": "3.52.19",
+  "version": "3.52.20",
   "description": "The Vibe Coding Brain & Autonomous Software Factory: memory, rules, secrets, and 33 visual plugins automatically managed across all your devices.",
   "type": "module",
   "bin": {
@@ -51,6 +51,7 @@
     "start": "node src/server/index.mjs",
     "test": "vitest run",
     "routes:manifest": "node scripts/generate-route-manifest.mjs",
+    "sync:scaffold": "node scripts/sync-scaffold.mjs",
     "sync:scaffold-plugins": "node scripts/sync-scaffold-plugins.mjs",
     "clean": "rm -rf scratch/* .remember/* *.log",
     "check:dist": "node scripts/check-dist-freshness.mjs",
@@ -97,6 +98,7 @@
     "openwiki": "^0.7.3",
     "preact": "^10.29.7",
     "sqlite-vss": "^0.1.2",
+    "tr-plugin-skill-manager": "1.2.4",
     "ws": "^8.23.1",
     "yaml": "^2.9.0",
     "zod": "^4.4.3"

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   validatePluginManifest,
   discoverPlugins,
@@ -187,15 +188,20 @@ describe('Plugin Loader & Schema Validation', () => {
     it('lists the bundled plugins shipped with the package, all valid', () => {
       const bundled = listBundledPlugins();
       expect(bundled.length).toBeGreaterThan(0);
+      const skillManagerEntry = fileURLToPath(import.meta.resolve('tr-plugin-skill-manager/bundled-skills'));
+      const skillManagerSource = fs.realpathSync(path.resolve(path.dirname(skillManagerEntry), '..'));
+      expect(bundled.find(plugin => plugin.id === 'skill-manager')).toMatchObject({ dir: skillManagerSource });
       for (const p of bundled) {
         // A templated plugin is invalid by construction; each one is rebuilt by
         // hand with its own Home. This assertion is the migration gauge.
         expect(p.errors, `${p.id} has no valid native Home`).toEqual([]);
         expect(p.valid).toBe(true);
-        expect(
-          p.dir.startsWith(bundledPluginsDir()) ||
-          p.dir.startsWith(path.join(PACKAGE_ROOT, '.agent', 'skills', 'total-recall', 'plugins'))
-        ).toBe(true);
+        if (p.id !== 'skill-manager') {
+          expect(
+            p.dir.startsWith(bundledPluginsDir()) ||
+            p.dir.startsWith(path.join(PACKAGE_ROOT, '.agent', 'skills', 'total-recall', 'plugins'))
+          ).toBe(true);
+        }
         expect(p.manifest.use_cases === undefined || Array.isArray(p.manifest.use_cases)).toBe(true);
       }
     });

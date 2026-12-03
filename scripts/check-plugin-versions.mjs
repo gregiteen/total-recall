@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PLUGIN_IDS } from '../src/core/default-plugins.mjs';
+import { bundledPluginSource } from '../src/core/plugin-loader.mjs';
 import { hashPluginDir } from '../src/core/plugin-bundle.mjs';
 import { comparePackageVersions } from '../src/core/package-version.mjs';
 
@@ -31,16 +32,21 @@ try {
   const published = npm('view', packageName, 'version');
   const tarball = npm('pack', `${packageName}@${published}`, '--silent').split('\n').pop();
   execFileSync('tar', ['-xzf', tarball], { cwd: work });
+  const publishedRoot = path.join(work, 'package');
+  const publishedPackage = JSON.parse(fs.readFileSync(path.join(publishedRoot, 'package.json'), 'utf8'));
 
   const rows = DEFAULT_PLUGIN_IDS.map((id) => {
-    const ours = path.join(repo, PLUGINS, id);
-    const theirs = path.join(work, 'package', PLUGINS, id);
-    if (!fs.existsSync(theirs)) return { id, version: version(ours), state: 'new' };
-    const [now, then] = [version(ours), version(theirs)];
+    const ours = bundledPluginSource(id);
+    const theirs = path.join(publishedRoot, PLUGINS, id);
+    const previousPin = id === 'skill-manager' ? publishedPackage.dependencies?.['tr-plugin-skill-manager'] : undefined;
+    const now = version(ours);
+    const then = previousPin || (fs.existsSync(theirs) ? version(theirs) : null);
+    if (!then) return { id, version: now, state: 'new' };
     const order = comparePackageVersions(now, then);
     if (order === -1) return { id, version: now, published: then, state: 'behind' };
     if (order === 1) return { id, version: now, published: then, state: 'newer' };
-    return { id, version: now, published: then, state: hashPluginDir(ours).sha256 === hashPluginDir(theirs).sha256 ? 'unchanged' : 'needs-version' };
+    // Published dependencies with the same exact pin are the same npm release.
+    return { id, version: now, published: then, state: previousPin || hashPluginDir(ours).sha256 === hashPluginDir(theirs).sha256 ? 'unchanged' : 'needs-version' };
   });
   const bad = rows.filter((row) => row.state === 'needs-version' || row.state === 'behind');
   if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: bad.length === 0, published, rows }, null, 2));

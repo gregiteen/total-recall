@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { atomicWrite } from './vault.mjs';
 import { logger } from './logger.mjs';
 import { readLessonEntries, transcriptRole } from './lesson-sessions.mjs';
-import { isInternalTranscript } from './internal-sessions.mjs';
+import { INTERNAL_SESSION_ROW, isInternalTranscript } from './internal-sessions.mjs';
 
 /**
  * Total Recall Session Watcher
@@ -757,6 +757,24 @@ function sessionFileFor(sessionsDir, sourceFile) {
   return path.join(sessionsDir, `${sourceHash}.jsonl`);
 }
 
+function isInternalSource(entries, file) {
+  // Adapters clip long messages. Check the untruncated native root as well.
+  return isInternalTranscript(entries) || (file.endsWith('.jsonl') && isInternalTranscript(readLessonEntries(file)));
+}
+
+function reconcileInternalProjection(sessionsDir, file) {
+  const saved = sessionFileFor(sessionsDir, file);
+  let previous;
+  try {
+    previous = fs.readFileSync(saved, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!previous.startsWith(INTERNAL_SESSION_ROW)) atomicWrite(saved, INTERNAL_SESSION_ROW + previous);
+  return saved;
+}
+
 /**
  * Scan all known IDE sources and ingest any new conversation files.
  *
@@ -796,9 +814,8 @@ export function scanAndIngest(sessionsDir, opts = {}) {
       try {
         let entries = source.adapter(file);
         let output = null;
-        // Total Recall's own reasoning sessions are never ingested for review. Adapters
-        // truncate long messages, so also read the untruncated native root prompt.
-        if (isInternalTranscript(entries) || (file.endsWith('.jsonl') && isInternalTranscript(readLessonEntries(file)))) {
+        if (isInternalSource(entries, file)) {
+          output = reconcileInternalProjection(sessionsDir, file);
           if (state) scanned.set(key, { ...state, output });
           continue;
         }
@@ -869,7 +886,9 @@ export function startWatching(sessionsDir, opts = {}) {
         setTimeout(() => {
           try {
             const entries = source.adapter(fullPath);
-            if (entries.length > 0) {
+            if (isInternalSource(entries, fullPath)) {
+              reconcileInternalProjection(sessionsDir, fullPath);
+            } else if (entries.length > 0) {
               writeSession(entries, sessionsDir, fullPath);
             }
           } catch (err) {

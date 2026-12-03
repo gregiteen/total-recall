@@ -2,14 +2,16 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverPlugins, globalPluginsDir } from './plugin-loader.mjs';
-import { describePlugin, listInstalledPlugins, patchPluginRecord } from './plugin-store.mjs';
+import { spawnSync } from 'node:child_process';
+import { discoverPlugins, getPlugin, globalPluginsDir, listBundledPlugins } from './plugin-loader.mjs';
+import { describePlugin, listInstalledPlugins, patchPluginRecord, reconcileBundledDefaultRecords } from './plugin-store.mjs';
 import { patchProjectActivationRecord } from './plugin-store.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { setPluginActive } from './plugin-activation.mjs';
 import { runPluginCommand } from './plugin-runner.mjs';
 import { ensureRequiredPlugins, inspectRequiredPlugins, auditProjectPluginCopies } from './required-plugins.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
+import { readScaffoldSkillArtifact } from '../../scripts/scaffold-skill-artifact.mjs';
 
 describe('the shared plugin folder is never a project', () => {
   let root, previous;
@@ -249,9 +251,14 @@ describe('the defaults live in one shared folder', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('installs the bundled defaults into the shared brain and copies nothing into a project', () => {
+  it('installs the bundled defaults into the shared brain and copies nothing into a project', async () => {
     const sharedBrain = path.join(root, 'global', 'skills', 'total-recall');
     const projectBrain = path.join(root, 'repo', '.agent', 'skills', 'total-recall');
+    const packageRoot = process.cwd();
+    const { manifest, source } = readScaffoldSkillArtifact(packageRoot);
+    const pinnedVersion = JSON.parse(fs.readFileSync(path.join(source, 'plugin.json'), 'utf8')).version;
+    expect(getPlugin('skill-manager')).toMatchObject({ valid: true, dir: source, scope: 'scaffold' });
+    expect(listBundledPlugins().find(plugin => plugin.id === 'skill-manager')).toMatchObject({ valid: true, dir: source });
     ensureRequiredPlugins(sharedBrain);
     expect(fs.existsSync(path.join(sharedBrain, 'plugins', 'auth', 'plugin.json'))).toBe(true);
     // A project brain gets no copy at all; the shared folder serves it.
@@ -259,6 +266,45 @@ describe('the defaults live in one shared folder', () => {
     expect(fs.existsSync(path.join(projectBrain, 'plugins'))).toBe(false);
     expect(inspectRequiredPlugins(projectBrain).status).toBe('ready');
     expect(inspectRequiredPlugins(projectBrain).source).toBe('shared');
+    const projectRoot = path.join(root, 'repo');
+    const plugin = getPlugin('skill-manager', projectRoot);
+    expect(plugin).toMatchObject({ valid: true, dir: path.join(sharedBrain, 'plugins', 'skill-manager'), manifest: { version: pinnedVersion } });
+    expect(fs.readFileSync(path.join(plugin.dir, 'LICENSE'))).toEqual(fs.readFileSync(path.join(source, 'LICENSE')));
+    expect(await reconcileBundledDefaultRecords({ ids: ['skill-manager'] })).toEqual(['skill-manager']);
+    expect(await reconcileBundledDefaultRecords({ ids: ['skill-manager'] })).toEqual([]);
+    // The real Node CLI loads the installed ESM module through the host runtime.
+    const context = spawnSync(process.execPath, [path.join(packageRoot, 'bin', 'total-recall.mjs'), 'context',
+      'Use the start skill', '--global', '--action', 'read', '--rules-only', '--format', 'json'],
+    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000 });
+    expect(context.status, context.stderr).toBe(0);
+    expect(JSON.parse(context.stdout)).toMatchObject({
+      context: expect.stringContaining('Skill Manager has no local authorized roots'),
+      stats: { task_skills: { status: 'unavailable', skills: [] } },
+    });
+    const exported = await runPluginCommand(plugin, { subcommand: 'bundled-project', args: ['--json'], cwd: projectRoot });
+    expect(exported.ok, exported.stderr).toBe(true);
+    expect(JSON.parse(exported.stdout)).toMatchObject({
+      revision: manifest.revision,
+    });
+  });
+
+  it('uses the linked Skill Manager owner without replacing its checkout', () => {
+    const sharedBrain = path.join(root, 'global', 'skills', 'total-recall');
+    const plugins = path.join(sharedBrain, 'plugins');
+    const link = path.join(plugins, 'skill-manager');
+    const owner = path.join(root, 'owner');
+    const { source } = readScaffoldSkillArtifact(process.cwd());
+    fs.cpSync(source, owner, { recursive: true });
+    fs.mkdirSync(plugins, { recursive: true });
+    fs.symlinkSync(owner, link, 'junction');
+    const ownerManifest = path.join(owner, 'plugin.json');
+    const manifest = JSON.parse(fs.readFileSync(ownerManifest, 'utf8'));
+    manifest.version = '1.2.3';
+    fs.writeFileSync(ownerManifest, JSON.stringify(manifest));
+
+    expect(ensureRequiredPlugins(sharedBrain).refreshed).not.toContain('skill-manager');
+    expect(fs.realpathSync(link)).toBe(fs.realpathSync(owner));
+    expect(getPlugin('skill-manager')).toMatchObject({ dir: link, valid: true, manifest: { version: '1.2.3' } });
   });
 
   it('keeps an existing repository copy working instead of deleting it behind the operator', () => {

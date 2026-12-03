@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isBrainState, rsyncExcludes, findBrainState, BRAIN_STATE } from './brain-state.mjs';
+import { syncScaffold } from '../../scripts/sync-scaffold.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -85,6 +86,46 @@ describe('findBrainState', () => {
 });
 
 describe('the shipped scaffold', () => {
+  it('projects only the verified owner files and preserves adjacent Core templates', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-owner-scaffold-'));
+    const scaffold = 'scaffold/.agent/skills/';
+    const adjacent = [
+      'total-recall/memory-vault/concepts/cli-help-reference.md',
+      'total-recall/memory-vault/invariants/operating-instructions.md',
+      'total-recall/memory-vault/preferences/always-websearch-gap.md',
+      'total-recall/memory-vault/preferences/topic-research-sop.md',
+      'total-recall/plugins/example/plugin.json',
+    ];
+    const put = (file, content) => {
+      const absolute = path.join(root, file);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, content);
+      return absolute;
+    };
+    try {
+      for (const file of ['package.json', 'package-lock.json', 'src/core/brain-state.json']) {
+        put(file, fs.readFileSync(path.join(REPO, file)));
+      }
+      for (const file of adjacent) put(scaffold + file, file);
+      put('.agent/skills/start/SKILL.md', 'Live instructions');
+      const { manifest } = syncScaffold(root);
+      expect(manifest.skills.map(skill => skill.scope)).toEqual(['global', 'global', 'global', 'global']);
+      expect(manifest.skills.flatMap(skill => skill.files)).toHaveLength(120);
+      expect(syncScaffold(root, { check: true }).drift).toEqual([]);
+      expect(fs.readFileSync(path.join(root, scaffold, 'start/SKILL.md'), 'utf8')).not.toContain('Live instructions');
+      for (const file of adjacent) expect(fs.readFileSync(path.join(root, scaffold, file), 'utf8')).toBe(file);
+
+      const executable = path.join(root, scaffold, 'project-management/hooks/on-issue-update.sh');
+      fs.chmodSync(executable, 0o644);
+      expect(() => syncScaffold(root, { check: true })).toThrow(/on-issue-update\.sh/);
+      expect(syncScaffold(root).drift).toEqual(['project-management/hooks/on-issue-update.sh']);
+      put(scaffold + 'total-recall/memory-vault/preferences/extra.md', 'Private state');
+      expect(() => syncScaffold(root)).toThrow(/Unexpected scaffold path/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('carries no per-brain state (the release gate, asserted in-suite)', () => {
     // The gate checks curated seeds and hash-pinned bundled owner source.
     // Installed plugins remain per-brain state and must never be overwritten.

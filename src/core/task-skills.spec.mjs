@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { readOwnerSkill, resolveTaskSkills, taskSkillBindings } from './task-skills.mjs';
 import { capsuleResponse, compileContext } from './context-compiler.mjs';
+import { ensureRequiredPlugins } from './required-plugins.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const example = content => {
@@ -108,3 +111,79 @@ it.runIf(process.env.TR_RRB10_VERIFY_OWNER === '1')('verifies real CLI skill del
     expect(layered.context.indexOf(headings[0])).toBeLessThan(layered.context.indexOf(headings[1]));
   }
 });
+
+// Set the enrolled local mesh node to exercise owner writes in a disposable brain.
+const fixtureNode = process.env.TR_RRB10_LAYERED_NODE;
+it.runIf(Boolean(fixtureNode))('exercises bundled owner refresh and two authored repository layers through the CLI', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-layered-owner-')));
+  const home = path.join(root, 'home');
+  const shared = path.join(home, '.agent', 'skills', 'total-recall');
+  const canonical = path.join(home, '.agent', 'skills', 'invoice-workflow');
+  const bin = path.join(projectRoot, 'bin', 'total-recall.mjs');
+  const env = { ...process.env, HOME: home, TR_SECRETS_NO_KEYCHAIN: '1' };
+  delete env.AGENT_DIR;
+  delete env._TR_TEST_AGENT_DIR;
+  const run = (cwd, ...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], { cwd, env, encoding: 'utf8', timeout: 12_000 });
+    expect(result.status, `${args.join(' ')}\n${result.stdout}\n${result.stderr}`).toBe(0);
+    return result.stdout;
+  };
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  };
+  const body = (text, scoped) => `---\nname: invoice-workflow\ndescription: Reconcile invoices using double entry.\nrepo_scoped: ${scoped}\n---\n${text}\n`;
+  try {
+    ensureRequiredPlugins(shared, { sharedBrainDir: shared });
+    write(path.join(canonical, 'SKILL.md'), body('Read the shared invoice workflow.', false));
+    write(path.join(canonical, 'core', 'SKILL.md'), '# Shared invoice process\n\nReconcile by invoice.\n');
+    const config = path.join(root, 'config.json');
+    write(config, JSON.stringify({ node: fixtureNode, autoApply: false, maxTokens: 2_000,
+      roots: [{ scope: 'global', path: path.dirname(canonical) }] }));
+    run(home, 'skill-manager', 'configure', config, '--json');
+    // Use the native register and deploy operations that create adopted install receipts.
+    run(home, 'skill', 'register', canonical, '--global');
+    const repos = ['branch', 'region'].map(name => ({
+      cwd: path.join(root, name),
+      name,
+      instruction: `Use the ${name} ledger.`,
+    }));
+    for (const repo of repos) {
+      const localSkills = path.join(repo.cwd, '.agent', 'skills');
+      fs.mkdirSync(path.join(localSkills, 'total-recall', 'memory-vault'), { recursive: true });
+      write(path.join(localSkills, 'invoice-workflow', 'SKILL.md'), body(repo.instruction, true));
+      run(home, 'skill', 'deploy', 'invoice-workflow', '--global', '--repo', repo.cwd, '--route-core');
+    }
+    const context = (repo, query = 'Use the invoice workflow') =>
+      JSON.parse(run(repo.cwd, 'context', query, '--project', '--action', 'read', '--rules-only', '--format', 'json'));
+    const assertLayers = (repo, other, sharedText, revision) => {
+      const capsule = context(repo);
+      const selection = capsule.stats.task_skills;
+      expect(selection.status, capsule.context).toBe('ready');
+      expect(selection.skills).toEqual([
+        { skillId: 'invoice-workflow', scope: 'global', revision },
+        { skillId: 'invoice-workflow', scope: 'repository', revision: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      ]);
+      expect(capsule.context).not.toContain(other.instruction);
+      expect(capsule.context).toContain(sharedText);
+      expect(capsule.context).toContain(repo.instruction);
+      expect(capsule.context.indexOf(sharedText)).toBeLessThan(capsule.context.indexOf(repo.instruction));
+      return selection.skills[1].revision;
+    };
+    const before = JSON.parse(run(home, 'skill-manager', 'export', 'invoice-workflow', '--scope', 'global', '--json')).source.revision;
+    const local = repos.map((repo, index) => assertLayers(repo, repos[1 - index], 'Reconcile by invoice.', before));
+    expect(local[0]).not.toBe(local[1]);
+    const patch = path.join(root, 'patch.json');
+    write(patch, JSON.stringify({ expectedRevision: before, provenance: 'layered-cli-test',
+      before: 'Reconcile by invoice.', after: 'Reconcile by invoice and receipt.' }));
+    const update = JSON.parse(run(home, 'skill-manager', 'update-apply', 'invoice-workflow', '--scope', 'global', '--patch', patch, '--json'));
+    expect(update.source.revision).not.toBe(before);
+    expect(update.projections.map(row => [row.status, row.revision])).toEqual(
+      repos.map(() => ['refreshed', update.source.revision]));
+    expect(repos.map((repo, index) => assertLayers(repo, repos[1 - index],
+      'Reconcile by invoice and receipt.', update.source.revision))).toEqual(local);
+    expect(context(repos[0], 'Calculate the sum of 17 and 24').stats.task_skills).toEqual({ status: 'ready', skills: [] });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

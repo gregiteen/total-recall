@@ -4,6 +4,7 @@ import { atomicWrite } from './vault.mjs';
 
 /** Prefix of every prompt Total Recall sends for its own background reasoning. */
 export const INTERNAL_JOB_MARKER = '[total-recall:internal-job]';
+export const INTERNAL_SESSION_ROW = '{"role":"context","content":"","internal":true}\n';
 // Exact role lines of reasoning prompts persisted before the marker existed.
 const LEGACY_ROLES = [
   'You are a Session Post-Mortem Analyst for an AI memory system called Total Recall.',
@@ -41,6 +42,25 @@ export function isInternalTranscript(entries) {
     return internalPrompt(text);
   }
   return false;
+}
+
+/** A queued window can predate reconciliation of its source session. */
+export function hasReconciledInternalSource(brainDir, slug) {
+  const key = /^lesson-review-([a-f0-9]{12})-\d+-\d+$/.exec(slug)?.[1];
+  if (!key) return false;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(brainDir, 'sessions', `${key}.jsonl`), 'r');
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    const header = Buffer.alloc(INTERNAL_SESSION_ROW.length);
+    return fs.readSync(fd, header) === header.length && header.toString() === INTERNAL_SESSION_ROW;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 const controlFile = brainDir => path.join(brainDir, 'config', 'lessons.json');

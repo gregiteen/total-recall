@@ -14,7 +14,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import {
   validatePluginManifest,
-  bundledPluginsDir,
+  bundledPluginSource,
   getPlugin
 } from '../plugin-loader.mjs';
 import {
@@ -238,7 +238,7 @@ export async function resolveCapabilitySource(source, options = {}) {
     if (source.startsWith('bundled:')) {
       sourceType = 'bundled';
       const pluginId = source.replace('bundled:', '');
-      candidateDir = path.join(bundledPluginsDir(), pluginId);
+      candidateDir = bundledPluginSource(pluginId);
     } else if (fs.existsSync(source)) {
       sourceType = 'local';
       candidateDir = path.resolve(source);
@@ -251,7 +251,7 @@ export async function resolveCapabilitySource(source, options = {}) {
       // 'local' instead of 'bundled'. Bundled is the intended source for a bare
       // id, so it is resolved first and only then falls back to what is
       // installed.
-      const bundledDir = path.join(bundledPluginsDir(), source);
+      const bundledDir = bundledPluginSource(source);
       if (fs.existsSync(bundledDir)) {
         sourceType = 'bundled';
         candidateDir = bundledDir;

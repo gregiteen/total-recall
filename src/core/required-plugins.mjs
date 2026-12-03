@@ -10,14 +10,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { readPluginsDir, globalPluginsDir, PACKAGE_ROOT, resolvePluginFile, validatePluginManifest } from './plugin-loader.mjs';
+import { readPluginsDir, globalPluginsDir, bundledPluginsDir, bundledPluginSource, resolvePluginFile, validatePluginManifest } from './plugin-loader.mjs';
 import { DEFAULT_PLUGIN_IDS, REQUIRED_INSTALLATION_PLUGIN_IDS } from './default-plugins.mjs';
 import { comparePackageVersions } from './package-version.mjs';
 import { preparePluginDependencies } from './plugin-dependencies.mjs';
 import { resolveRelocatedGlobalBrainDir } from './global-brain-relocation.mjs';
 
 const require = createRequire(import.meta.url);
-export const BUNDLED_PLUGIN_DIR = path.join(PACKAGE_ROOT, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins');
+export const BUNDLED_PLUGIN_DIR = bundledPluginsDir();
 
 function installationHook(id, directory, manifest) {
   const relative = manifest.runtime?.modules?.installation;
@@ -129,14 +129,14 @@ function runtimeFiles(manifest) {
 }
 
 /** Refresh older copies and migrate the retired presentation of an otherwise intact same-release copy. */
-function isStaleInstall(target, source) {
+function isStaleInstall(id, target, source) {
   try {
     // A link is its owner's checkout. Replacing it would delete that repository's files, .git included.
     if (fs.lstatSync(target).isSymbolicLink()) return false;
     const installed = JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'));
     const bundled = JSON.parse(fs.readFileSync(path.join(source, 'plugin.json'), 'utf8'));
     if (comparePackageVersions(installed.version, bundled.version) === -1) return true;
-    if (installed.version !== bundled.version || installed.id !== bundled.id || bundled.id !== path.basename(source)
+    if (installed.version !== bundled.version || installed.id !== bundled.id || bundled.id !== id
       || installed.cli?.command !== bundled.cli?.command || !hasLegacyPresentation(installed)
       || hasLegacyPresentation(bundled) || !bundled.ui?.home || !validatePluginManifest(bundled).valid) return false;
 
@@ -164,7 +164,7 @@ export function ensureRequiredPlugins(brainDir, { sourceDir = BUNDLED_PLUGIN_DIR
   const { brainDir: selected, sharedBrainDir: shared } = resolveRequiredInstallationPaths(brainDir, sharedBrainDir);
   // Validate the complete package before changing any installation.
   for (const id of DEFAULT_PLUGIN_IDS) {
-    if (!fs.existsSync(path.join(sourceDir, id, 'plugin.json'))) throw new Error(`Required bundled ${id} plugin is missing`);
+    if (!fs.existsSync(path.join(bundledPluginSource(id, sourceDir), 'plugin.json'))) throw new Error(`Required bundled ${id} plugin is missing`);
   }
   const hooks = loadRequiredInstallationHooks(sourceDir);
   for (const { id, hook } of hooks) {
@@ -188,12 +188,15 @@ function installDefaultsInto(brainDir, sourceDir) {
   const refreshed = [];
   for (const id of DEFAULT_PLUGIN_IDS) {
     const target = path.join(brainDir, 'plugins', id);
-    const source = path.join(sourceDir, id);
+    const source = bundledPluginSource(id, sourceDir);
     if (!fs.existsSync(target)) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.cpSync(source, target, { recursive: true, force: false, errorOnExist: true });
+      fs.cpSync(source, target, {
+        recursive: true, force: false, errorOnExist: true,
+        filter: file => file !== path.join(source, 'node_modules'),
+      });
       refreshed.push(id);
-    } else if (isStaleInstall(target, source)) {
+    } else if (isStaleInstall(id, target, source)) {
       // Keep installed dependencies when refreshing the bundled plugin files.
       for (const entry of fs.readdirSync(target)) if (entry !== 'node_modules') fs.rmSync(path.join(target, entry), { recursive: true, force: true });
       for (const entry of fs.readdirSync(source)) if (entry !== 'node_modules') fs.cpSync(path.join(source, entry), path.join(target, entry), { recursive: true });
@@ -220,7 +223,7 @@ function inspectRequired(brainDir, options = {}) {
  * a copy reports `edited` only when its plugin source differs — meaning somebody
  * changed the plugin inside that repository, and it must not be removed blindly.
  */
-export function auditProjectPluginCopies(projectRoot, { sharedDir = globalPluginsDir(), sourceDir = path.join(PACKAGE_ROOT, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins') } = {}) {
+export function auditProjectPluginCopies(projectRoot, { sharedDir = globalPluginsDir(), sourceDir = BUNDLED_PLUGIN_DIR } = {}) {
   const pluginsDir = path.join(projectRoot, '.agent', 'skills', 'total-recall', 'plugins');
   if (!fs.existsSync(pluginsDir) || (fs.existsSync(sharedDir) && fs.realpathSync(pluginsDir) === fs.realpathSync(sharedDir))) {
     return { copies: [], count: 0, sourceDir };
@@ -240,7 +243,7 @@ export function auditProjectPluginCopies(projectRoot, { sharedDir = globalPlugin
   for (const id of ids) {
     const copyDir = path.join(pluginsDir, id);
     if (!fs.lstatSync(copyDir, { throwIfNoEntry: false })) continue;
-    const source = path.join(sourceDir, id);
+    const source = bundledPluginSource(id, sourceDir);
     const shared = path.join(sharedDir, id);
     const linked = fs.lstatSync(copyDir).isSymbolicLink();
     // The source checkout a shared link points at is not a copy.

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Proves a fresh install sets up every harness and that installing never damages a vault. It packs
- * this package, installs the tarball into a temporary folder, runs `init` on an empty home with
- * each harness's command present, and checks through the installed gate that a hook is in place
+ * Proves a fresh install sets up every harness and that installing never damages a vault. It stages
+ * the npm package with the checkout's locked dependencies, runs `init` on an empty home with
+ * each harness's command present, and checks through the staged gate that a hook is in place
  * and answers. It then adds memories, edits a seeded one, runs every install path again, and
- * compares every vault file byte for byte. Nothing outside the temporary folder is touched.
+ * compares every vault file byte for byte. The dependency tree is used for module resolution only.
  *
  * Usage: node scripts/verify-harness-install.mjs [--tarball <file>] [--keep]
  */
@@ -17,26 +17,25 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
-const flag = (name) => { const i = args.indexOf(name); return i === -1 ? undefined : args[i + 1]; };
+const tarballOption = args.indexOf('--tarball');
 const keep = args.includes('--keep');
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-harness-install-')));
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tr-harness-install-'));
 const home = path.join(root, 'home');
 const prefix = path.join(root, 'prefix');
+const prefixBin = path.join(prefix, 'bin');
 const fakeBin = path.join(root, 'bin');
 const project = path.join(root, 'project');
-for (const dir of [home, prefix, fakeBin, project]) fs.mkdirSync(dir, { recursive: true });
 
 // Only what a fresh machine would have: no inherited Total Recall state, keys or harness homes.
 const env = {
   HOME: home,
   TMPDIR: path.join(root, 'tmp'),
-  PATH: [path.join(prefix, 'bin'), fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
-  npm_config_cache: process.env.npm_config_cache || path.join(os.homedir(), '.npm'),
+  PATH: [prefixBin, fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
+  npm_config_cache: path.join(root, 'npm-cache'),
   npm_config_audit: 'false',
   npm_config_fund: 'false',
 };
-fs.mkdirSync(env.TMPDIR, { recursive: true });
 
 const failures = [];
 const check = (name, ok, detail = '') => {
@@ -46,6 +45,53 @@ const check = (name, ok, detail = '') => {
 function run(command, argv, options = {}) {
   const result = spawnSync(command, argv, { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024, timeout: 600000, ...options });
   return { code: result.status, out: result.stdout || '', err: result.stderr || '' };
+}
+
+function isPackagePath(file) {
+  return !/[\\:]/.test(file) && !file.includes('\0') &&
+    file.split('/').every((part) => part && part !== '.' && part !== '..');
+}
+
+async function stagePackage(tarball, dependencies) {
+  const packageName = 'total-recall-brain';
+  const packageDir = path.join(prefix, 'lib', 'node_modules', packageName);
+  const { extract } = await import('tar');
+  fs.mkdirSync(packageDir, { recursive: true });
+  await extract({
+    file: tarball,
+    cwd: packageDir,
+    strip: 1,
+    strict: true,
+    preserveOwner: false,
+    onEntry(entry) {
+      const file = entry.type === 'Directory' ? entry.path.replace(/\/$/, '') : entry.path;
+      if (file === 'package' && entry.type === 'Directory') return;
+      if (!file.startsWith('package/') || !isPackagePath(file) ||
+          file.split('/')[1].toLowerCase() === 'node_modules' ||
+          !['File', 'Directory'].includes(entry.type)) {
+        throw new Error(`Unexpected npm archive entry (${entry.type}): ${entry.path}`);
+      }
+    },
+  });
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+  if (manifest.name !== packageName || typeof manifest.bin?.['total-recall'] !== 'string') {
+    throw new Error(`Expected an npm package for ${packageName} with a total-recall executable`);
+  }
+  for (const [name, file] of Object.entries(manifest.bin)) {
+    if (!isPackagePath(name) || name.includes('/') || typeof file !== 'string' || !isPackagePath(file)) {
+      throw new Error(`Invalid packaged executable: ${name}`);
+    }
+    const target = path.join(packageDir, file);
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Missing packaged executable: ${file}`);
+    }
+    fs.chmodSync(target, 0o777 & ~process.umask());
+    fs.symlinkSync(path.relative(prefixBin, target), path.join(prefixBin, name));
+  }
+
+  // Link after extraction and bin setup so neither can write into the shared dependency tree.
+  fs.symlinkSync(dependencies, path.join(packageDir, 'node_modules'), 'dir');
 }
 
 /** A stand-in for each harness's command. The installer only needs to find it. */
@@ -96,18 +142,26 @@ function verifyVaultsSurvive(bin) {
   fs.mkdirSync(path.join(vaults.machine, 'owner-notes'), { recursive: true });
   fs.writeFileSync(path.join(vaults.machine, 'owner-notes', 'not-a-standard-folder.md'), 'Nothing should touch this.\n');
 
+  // Keep default refresh and hook setup in the update check. The fixture plugins already
+  // use the shared tree, and package maintenance would replace their links with local installs.
+  const updateEnv = {
+    ...env,
+    TR_UPDATE_EXCLUDED_ROOTS: JSON.stringify(Object.values(vaults).map((dir) => path.join(dir, '..', 'plugins'))),
+  };
   const paths = [
     ['init again', ['init', '--yes']],
     ['project init again', ['init', '--project', '--yes']],
     ['init --force', ['init', '--yes', '--force']],
     ['project init --force', ['init', '--project', '--yes', '--force']],
     ['hook install', ['preflight', 'install', '--all']],
-    ['update', ['update', '--all-brains', '--apply']],
+    ['update', ['update', '--all-brains', '--apply'], { env: updateEnv }],
   ];
-  for (const [label, argv] of paths) {
+  for (const [label, argv, options] of paths) {
     const before = Object.fromEntries(Object.entries(vaults).map(([name, dir]) => [name, snapshot(dir)]));
-    const done = run(bin, argv, { cwd: project });
-    if (done.code !== 0) console.log(`  note: ${label} exited ${done.code}: ${(done.err || done.out).trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`);
+    const done = run(bin, argv, { cwd: project, ...options });
+    const detail = done.code === 0 ? '' : `exit ${done.code}: ${(done.err || done.out).trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`;
+    if (label === 'update') check('update finished', done.code === 0, detail);
+    else if (detail) console.log(`  note: ${label}: ${detail}`);
     for (const [name, dir] of Object.entries(vaults)) {
       const after = snapshot(dir);
       const changed = [...before[name]].filter(([file, hash]) => after.get(file) !== hash).map(([file]) => file);
@@ -120,20 +174,36 @@ function verifyVaultsSurvive(bin) {
 
 let exitCode = 1;
 try {
-  let tarball = flag('--tarball');
+  const dependencyDir = path.join(repo, 'node_modules');
+  if (!fs.statSync(dependencyDir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Missing locked Core dependencies at ${dependencyDir}`);
+  }
+  const dependencies = fs.realpathSync(dependencyDir);
+  for (const dir of [home, prefixBin, fakeBin, project, env.TMPDIR]) fs.mkdirSync(dir, { recursive: true });
+
+  let tarball = tarballOption === -1 ? undefined : args[tarballOption + 1];
   if (!tarball) {
     const packed = run('npm', ['pack', '--silent', '--pack-destination', root, '--ignore-scripts'], { cwd: repo });
     if (packed.code !== 0) throw new Error(`npm pack failed: ${packed.err.trim().split('\n').slice(-3).join(' | ')}`);
     tarball = path.join(root, packed.out.trim().split('\n').pop());
   }
-  console.log(`Installing ${path.basename(tarball)} into a temporary folder`);
-  const installed = run('npm', ['install', '-g', '--prefix', prefix, tarball]);
-  if (installed.code !== 0) throw new Error(`npm install failed: ${installed.err.trim().split('\n').slice(-5).join(' | ')}`);
+  console.log(`Staging ${path.basename(tarball)} with existing Core dependencies at ${dependencies}`);
+  await stagePackage(tarball, dependencies);
 
   fakeHarnesses();
-  const bin = path.join(prefix, 'bin', 'total-recall');
+  const bin = path.join(prefixBin, 'total-recall');
+  const skillManagerSource = path.join(dependencies, 'tr-plugin-skill-manager');
+  const skillManagerInstall = path.join(home, '.agent', 'skills', 'total-recall', 'plugins', 'skill-manager');
+  const skillManagerHelp = run(bin, ['skill-manager', '--help'], { cwd: project });
+  check('Skill Manager is discoverable before init', skillManagerHelp.code === 0 && skillManagerHelp.out.includes('bundled-project'));
   const init = run(bin, ['init', '--yes'], { cwd: project });
   check('init finished', init.code === 0, init.code === 0 ? '' : (init.err || init.out).trim().split('\n').slice(-4).join(' | '));
+  const license = path.join(skillManagerInstall, 'LICENSE');
+  check('init provisions Skill Manager with the owner license intact', fs.existsSync(license) &&
+    fs.readFileSync(license).equals(fs.readFileSync(path.join(skillManagerSource, 'LICENSE'))));
+  const projection = run(bin, ['skill-manager', 'bundled-project', '--json'], { cwd: project });
+  check('installed Skill Manager serves its public skill projection', projection.code === 0 &&
+    JSON.parse(projection.out).skills?.length === 4);
   const line = (init.out + init.err).split('\n').find((text) => text.includes('Harness hooks'));
   console.log(`  ${line ? line.trim() : 'init printed no harness hook line'}`);
 

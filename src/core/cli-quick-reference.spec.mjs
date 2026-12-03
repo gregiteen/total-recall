@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLI_QUICK_REFERENCE, CLI_QUICK_REFERENCE_COMMANDS } from './cli-quick-reference.mjs';
 import { buildRulesBlock } from './surface.mjs';
 import { conciseSourceHash } from './context-policy.mjs';
 
@@ -21,15 +20,16 @@ describe('CLI quick reference', () => {
     expect(ref).toBeLessThan(first);
   });
 
-  it('lists only commands that exist in total-recall --help', () => {
+  it('links to the live command inventories', async () => {
     const help = execFileSync('node', [bin, '--help'], { encoding: 'utf8' });
-    for (const command of CLI_QUICK_REFERENCE_COMMANDS) {
-      expect(help, `${command} missing from --help`).toContain(command);
-      expect(CLI_QUICK_REFERENCE, `${command} missing from the reference`).toContain(command);
-    }
+    expect(help).toContain('Complete built-in command list:');
+    const block = await buildRulesBlock(null, [], { bootstrap: true });
+    expect(block).toContain('`total-recall --help`');
+    expect(block).toContain('`total-recall plugin library`');
+    expect(block).not.toContain('`remember` · `forget`');
   });
 
-  it('places command inventory before startup instructions', async () => {
+  it('places command discovery before startup instructions', async () => {
     const block = await buildRulesBlock(null, [], { bootstrap: true, total: 20000 });
     expect(block.indexOf('Built-in commands:')).toBeLessThan(block.indexOf('MANDATORY FIRST STEP'));
   });

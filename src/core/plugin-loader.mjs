@@ -7,6 +7,7 @@ import { validateUiSpec } from './plugin-contracts/ui.mjs';
 import { validateConfigurationSpec } from './plugin-contracts/configuration.mjs';
 import { validateManifestContract } from './plugin-contracts/manifest.mjs';
 import { validateStartupCheck } from './plugin-contracts/startup-check.mjs';
+import { NPM_DEFAULT_PLUGIN_EXPORTS } from './default-plugins.mjs';
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
@@ -33,6 +34,15 @@ export function globalPluginsDir() {
 
 export function bundledPluginsDir() {
   return path.join(PACKAGE_ROOT, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins');
+}
+
+export function bundledPluginSource(id, sourceDir = bundledPluginsDir()) {
+  if (sourceDir === bundledPluginsDir() && Object.hasOwn(NPM_DEFAULT_PLUGIN_EXPORTS, id)) {
+    // Resolve the package-relative entry because the owner does not export its manifest.
+    const entry = fileURLToPath(import.meta.resolve(NPM_DEFAULT_PLUGIN_EXPORTS[id]));
+    return fs.realpathSync(path.resolve(path.dirname(entry), '..'));
+  }
+  return path.join(sourceDir, id);
 }
 
 /** The vault that owns records for plugins installed in `pluginsDir` (`<brain>/plugins` → `<brain>/memory-vault`). */
@@ -392,36 +402,29 @@ export function readPluginsDir(dir, scope) {
       continue;
     }
 
-    try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      const validation = validatePluginManifest(manifest);
-      out.push({
-        id: manifest.id || entry.name,
-        manifest,
-        dir: pluginDir,
-        pluginsDir: dir,
-        manifestPath,
-        scope,
-        linked: entry.isSymbolicLink(),
-        valid: validation.valid,
-        errors: validation.errors,
-        warnings: validation.warnings || []
-      });
-    } catch (err) {
-      out.push({
-        id: entry.name,
-        manifest: {},
-        dir: pluginDir,
-        pluginsDir: dir,
-        manifestPath,
-        scope,
-        linked: entry.isSymbolicLink(),
-        valid: false,
-        errors: [`JSON parse error: ${err.message}`]
-      });
-    }
+    out.push(readPlugin(entry.name, pluginDir, scope, entry.isSymbolicLink()));
   }
   return out;
+}
+
+function readPlugin(id, dir, scope, linked) {
+  const manifestPath = path.join(dir, 'plugin.json');
+  const location = { dir, pluginsDir: path.dirname(dir), manifestPath, scope, linked };
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const validation = validatePluginManifest(manifest);
+    return { id: manifest.id || id, manifest, ...location, ...validation };
+  } catch (err) {
+    return { id, manifest: {}, ...location, valid: false, errors: [`JSON parse error: ${err.message}`] };
+  }
+}
+
+function readNpmDefaultPlugins(scope) {
+  return Object.keys(NPM_DEFAULT_PLUGIN_EXPORTS).map(id => {
+    const plugin = readPlugin(id, bundledPluginSource(id), scope, false);
+    if (plugin.id === id) return plugin;
+    return { ...plugin, id, valid: false, errors: [...plugin.errors, `Expected plugin identity ${id}`] };
+  });
 }
 
 /**
@@ -439,7 +442,7 @@ export function discoverPlugins(projectRoot = process.cwd()) {
   // `projectRoot` stays in the signature for callers; discovery no longer depends on it.
   const sources = [
     [global, 'global'],
-    [path.join(PACKAGE_ROOT, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins'), 'scaffold']
+    [bundledPluginsDir(), 'scaffold']
   ];
   const visited = new Set();
   for (const [dir, scope] of sources) {
@@ -452,13 +455,16 @@ export function discoverPlugins(projectRoot = process.cwd()) {
       plugins.push(p);
     }
   }
+  for (const plugin of readNpmDefaultPlugins('scaffold')) {
+    if (!seen.has(plugin.id)) plugins.push(plugin);
+  }
   return plugins;
 }
 
 /** Plugins shipped inside the total-recall package or repository, installable on any node. */
 export function listBundledPlugins(projectRoot = process.cwd()) {
-  const seen = new Set();
-  const out = [];
+  const out = readNpmDefaultPlugins('bundled');
+  const seen = new Set(out.map(plugin => plugin.id));
   // Each plugin repository owns its own manifest, and nothing keeps a second
   // copy of it. A shared fixture describing a plugin would be a competing
   // definition of that plugin, and it drifts.
