@@ -18,21 +18,6 @@ the source revisions and includes suggested wording for review. Lesson review
 can add citations or proposed wording to an existing rule while preserving the
 active directive.
 
-Before activating a rule, `remember` compares local recall results from the
-target and global brains and the text of each routed skill. Use
-`--routes-to-skills <ids>` to set the skill routes at creation. If the review finds
-a contradiction, the command prints both texts and their slugs and exits
-non-zero. Retry with `--supersedes <slug>` for each conflicting rule you intend
-to replace. Total Recall archives those rules with `superseded_by` before the
-replacement becomes active. Resolve a skill contradiction in the skill or
-change the proposed rule. Changes to active rules through `edit` and
-`rules sort` also run the review.
-
-When included-plan review is unavailable, a rule with nearby rules or a skill
-route stays a draft. For revised wording, the existing active rule stays in place.
-Lesson conflicts produce drafts with `x_contradicts`. Read the operator question
-in `lessons status` and its evidence in `lessons placement <id>`.
-
 `rules prune --review-near-duplicates` also lists `awaiting_review`: pairs found
 locally that no review has judged. Run `total-recall rules draft --propose --out
 <file>` to queue an included-plan review of when each rule applies. The command

@@ -22,7 +22,6 @@ const REPO_DISPLAY_NAMES = {
   'ai-models': 'AI Models',
   'vibebrain-remote': 'VibeBrain Remote',
   openclaw: 'OpenClaw',
-  'gro-crm': 'Gro CRM',
   'x-api': 'X',
   'total-recall': 'Total Recall',
 };
@@ -31,7 +30,11 @@ export function humanizeRepo(repo) {
   if (typeof repo !== 'string' || !repo.trim()) return null;
   const clean = repo.trim().replace(/^tr-plugin-/, '');
   if (REPO_DISPLAY_NAMES[clean]) return REPO_DISPLAY_NAMES[clean];
-  return clean.split(/[-_]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+  return clean
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(word => word.toLowerCase() === 'crm' ? 'CRM' : word[0].toUpperCase() + word.slice(1))
+    .join(' ');
 }
 
 function redactSecrets(text) {

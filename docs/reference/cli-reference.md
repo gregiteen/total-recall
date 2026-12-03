@@ -21,7 +21,7 @@ Hand a problem you found mid-task to the lesson reviewer's fix queue instead of 
 total-recall flag "<problem>" [--fix "<how>"] [--json]
 ```
 
-- Queues a `lesson-fix` task for the current repository. The daemon dispatches it with `meta-harness route --execute`; the fix reads the project docs, logs to the tracker and commits, pushes and publishes through the repository's protocol.
+- Run from the owning registered checkout so the daemon can find the project after a temporary worktree is removed. The command queues a `lesson-fix` task. Metaharness runs the follow-up through that repository's review and publication process.
 - Lesson reviews queue the same fixes for problems a session left unresolved; a problem already queued is not queued again.
 
 ### `prune`
@@ -167,6 +167,19 @@ Older hand-written directives have no effect on capsule wording.
 `rules check "<draft>" --json` compares a proposed rule with active rules visible
 in the current scope. It reports likely equivalents, conflicts, narrower
 exceptions and related wording using local text. The command writes no rules.
+
+Before activating a rule, `remember` checks related active rules and the text
+of routed skills. Use `--routes-to-skills <ids>` to set the routes at creation.
+When a contradiction is confirmed, the command reports the conflicting text
+and rule IDs. To replace a conflicting rule, pass `--supersedes <slug>` for each
+rule you intend to archive. Resolve a skill contradiction in its owning skill
+or revise the proposal. `edit` and `rules sort` run the same review when they
+change an active rule.
+
+When review is unavailable, a proposal with nearby rules or a skill route
+stays a draft and an existing active rule stays in place. For lesson conflicts,
+`lessons status` shows the operator question and `lessons placement <id>` shows
+the evidence.
 
 ### `recall`
 Search local metadata and indexed full text across enabled memory layers.

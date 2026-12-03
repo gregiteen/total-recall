@@ -394,7 +394,6 @@ export function selectTier1Rules(rules = []) {
     Number(r.importance) >= 5 || (Array.isArray(r.tags) && r.tags.includes('tier:1')));
 }
 
-// Mirror this guidance in the scaffold Total Recall skill.
 const STARTUP_ROUTING = `**Metaharness task routing.** The main interactive Chat agent stays with the user. Clarify the request, own the implementation plan and its dependencies, and anticipate upcoming work. Dispatch every execution task through Metaharness with \`total-recall meta-harness route "<task>" --execute --json\`. Track jobs and check the returned evidence. Manage each PR or landing branch through checks, review, requested fixes, and authorized landing. Verify closure and report the result. A Metaharness worker executes its assignment directly to avoid recursive dispatch.
 
 **Lesson Review & flagging.** Whenever you find a problem, run \`total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]\` from the owning registered repository checkout. The CLI records that checkout path so the follow-up can run after a temporary worktree is removed. The Lesson Review follow-up queue sends the problem to Metaharness for investigation and repair.`;
