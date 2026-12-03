@@ -1,5 +1,5 @@
 /**
- * Regenerate src/server/route-manifest.json from the live Express router.
+ * Regenerate src/server/route-manifest.json from the Core Express router.
  *
  * Run after any intentional route change:
  *   npm run routes:manifest
@@ -11,10 +11,10 @@
  */
 
 import fs from 'node:fs';
-import restRouter from '../src/server/rest.mjs';
+import { coreRouter } from '../src/server/rest.mjs';
 import { MANIFEST_PATH, extractRoutes, sortRoutes } from '../src/server/route-inventory.mjs';
 
-const live = sortRoutes(extractRoutes(restRouter));
+const live = sortRoutes(extractRoutes(coreRouter));
 
 let previous = [];
 try {

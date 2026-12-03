@@ -1,7 +1,7 @@
 /**
  * Express Route Inventory Spec
  *
- * Scans the live Express router stack exported by rest.mjs and validates
+ * Scans the Core Express router stack exported by rest.mjs and validates
  * it against the committed src/server/route-manifest.json to ensure
  * documentation drift and stale route mutations are caught immediately in CI.
  *
@@ -12,7 +12,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import express from 'express';
-import restRouter from './rest.mjs';
+import { coreRouter } from './rest.mjs';
 import { MANIFEST_PATH, extractRoutes, sortRoutes } from './route-inventory.mjs';
 
 describe('Express Router Stack Inventory', () => {
@@ -36,7 +36,7 @@ describe('Express Router Stack Inventory', () => {
   });
 
   it('retires the seven one-off routes and append compaction while retaining dashboard routes and one SSSS reader', () => {
-    const routes = extractRoutes(restRouter);
+    const routes = extractRoutes(coreRouter);
     for (const retired of ['/api/context/preview', '/api/context/stream', '/api/context/flash/health',
       '/api/brains/sync', '/api/tasks/cleanup', '/api/tasks/failed', '/api/vault/hash', '/api/vault/compact']) {
       expect(routes.filter(route => route.path === retired)).toEqual([]);
@@ -51,7 +51,7 @@ describe('Express Router Stack Inventory', () => {
   });
   it('exactly matches the committed route-manifest.json', () => {
     const expectedRoutes = sortRoutes(JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')));
-    const liveRoutes = sortRoutes(extractRoutes(restRouter));
+    const liveRoutes = sortRoutes(extractRoutes(coreRouter));
 
     // Compared before the length assertion so a mismatch names the offending
     // routes instead of only reporting two numbers that differ.

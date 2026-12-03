@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { bundledSkillManifest } from 'tr-plugin-skill-manager/bundled-skills';
 import { replaceFirstManagedInjectionBlock, heuristicCompact, buildRulesBlock, extractWikilinks, mergeGlobalRuleNodes, isSurfaceCodeStale, compileSurface, selectTier1Rules } from './surface.mjs';
 import { ruleFingerprint, conciseSourceHash } from './context-policy.mjs';
 
@@ -32,9 +33,11 @@ it('includes the routing policy in bootstrap instructions', async () => {
   expectStartupRouting(await buildRulesBlock(null, [], { bootstrap: true }));
 });
 
-it('includes the routing policy in the scaffold skill', () => {
-  const skill = fs.readFileSync(path.resolve(coreSrcDir, '../scaffold/.agent/skills/total-recall/SKILL.md'), 'utf8');
-  expectStartupRouting(skill);
+it('keeps the scaffold skill entrypoint aligned with the Skill Manager projection', () => {
+  const manifest = bundledSkillManifest();
+  const entrypoint = manifest.skills.find(({ skillId }) => skillId === 'total-recall').files.find(({ path }) => path === 'SKILL.md');
+  const skill = fs.readFileSync(path.resolve(coreSrcDir, '..', manifest.prefix, 'total-recall', entrypoint.path));
+  expect(crypto.createHash('sha256').update(skill).digest('hex')).toBe(entrypoint.sha256);
 });
 
 describe('instruction artifact integrity', () => {

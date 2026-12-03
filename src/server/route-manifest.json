@@ -84,6 +84,26 @@
     "path": "/api/dashboard/instructions"
   },
   {
+    "method": "GET",
+    "path": "/api/devices"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/devices/:id"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/devices/:id"
+  },
+  {
+    "method": "POST",
+    "path": "/api/devices/pair/claim"
+  },
+  {
+    "method": "POST",
+    "path": "/api/devices/pair/start"
+  },
+  {
     "method": "POST",
     "path": "/api/diagnostics/agents"
   },
@@ -166,34 +186,6 @@
   {
     "method": "GET",
     "path": "/api/graph"
-  },
-  {
-    "method": "GET",
-    "path": "/api/headscale/node"
-  },
-  {
-    "method": "DELETE",
-    "path": "/api/headscale/node/:id"
-  },
-  {
-    "method": "GET",
-    "path": "/api/headscale/policy"
-  },
-  {
-    "method": "PUT",
-    "path": "/api/headscale/policy"
-  },
-  {
-    "method": "GET",
-    "path": "/api/headscale/preauthkey"
-  },
-  {
-    "method": "POST",
-    "path": "/api/headscale/preauthkey"
-  },
-  {
-    "method": "GET",
-    "path": "/api/headscale/user"
   },
   {
     "method": "GET",
@@ -290,114 +282,6 @@
   {
     "method": "GET",
     "path": "/api/memory/stats"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/access"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/access/import"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/access/proposals"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/dispatch"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/election/history"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/election/log"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/election/refresh"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/enroll"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/enrollment"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/interfaces"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/io"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/lan"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/lan/register"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/latency"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/leader"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/nodes"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/plugins"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/plugins/:id/bundle"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/plugins/installed"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/preauthkey"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/presence"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/presence/local"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/presence/resolve"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/register-node"
-  },
-  {
-    "method": "DELETE",
-    "path": "/api/mesh/watch"
-  },
-  {
-    "method": "GET",
-    "path": "/api/mesh/watch"
-  },
-  {
-    "method": "POST",
-    "path": "/api/mesh/watch"
   },
   {
     "method": "GET",
@@ -581,10 +465,6 @@
   },
   {
     "method": "GET",
-    "path": "/api/public/plugins/:id/bundle"
-  },
-  {
-    "method": "GET",
     "path": "/api/rules"
   },
   {
@@ -606,118 +486,6 @@
   {
     "method": "POST",
     "path": "/api/scripts/:name/run"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets"
-  },
-  {
-    "method": "DELETE",
-    "path": "/api/secrets/:key"
-  },
-  {
-    "method": "PATCH",
-    "path": "/api/secrets/:key"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/:key/account-sync"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/:key/reveal"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/:key/rotate"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/account-sync"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/checksum"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/deploy-payload"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/export-env"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/export-env"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/import-env"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/list"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/mesh"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/mesh/:key"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/parse-env"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/providers"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/rotation-due"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/rotation-due/enqueue"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/scan-env"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/shared-values"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/sync/status"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/sync/trigger"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/sync/trigger-pull"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/tracking-health"
-  },
-  {
-    "method": "GET",
-    "path": "/api/secrets/usage"
-  },
-  {
-    "method": "POST",
-    "path": "/api/secrets/usage"
   },
   {
     "method": "POST",
@@ -814,14 +582,6 @@
   {
     "method": "POST",
     "path": "/api/sync/remote-vault/proposals/:id/decision"
-  },
-  {
-    "method": "POST",
-    "path": "/api/sync/remote-vault/run"
-  },
-  {
-    "method": "GET",
-    "path": "/api/sync/remote-vault/status"
   },
   {
     "method": "GET",

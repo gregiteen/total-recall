@@ -236,7 +236,10 @@ router.use(notificationsRouter);
 router.use(pluginsRouter);
 router.use(uiChunksRouter);
 router.use(uiLayoutsRouter);
-for (const pluginRouter of await (await import('../core/plugin-runtime.mjs')).loadPluginRouters()) router.use(pluginRouter);
 
-export { router as restRouter };
-export default router;
+// Keep the Core inventory independent of locally installed plugins.
+const restRouter = express.Router().use(router);
+for (const pluginRouter of await (await import('../core/plugin-runtime.mjs')).loadPluginRouters()) restRouter.use(pluginRouter);
+
+export { router as coreRouter, restRouter };
+export default restRouter;
