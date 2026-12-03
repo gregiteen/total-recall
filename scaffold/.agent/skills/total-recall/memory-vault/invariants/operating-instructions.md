@@ -44,12 +44,6 @@ x_temporal_context: 2026-05-26T23:05:06.525Z
 
 # Total Recall Operating Protocol
 
-MANDATORY: Every agent across all harnesses MUST execute the Total Recall skill (.agent/skills/total-recall/SKILL.md) and run `total-recall context` before doing anything. Total Recall is the single source of truth and working memory for all operations. Never skip this.
+Read the Total Recall skill and run `total-recall context` before task work. Use the Total Recall CLI for all vault operations and keep general rules brief.
 
-Use the total-recall CLI for all memory work; never hand-edit vault files (reading .agent/skills SKILL.md is fine).
-
-- Search: `total-recall recall "<query>"`.
-- Write: `total-recall remember <category> "<text>"` (flags --importance --priority --modality --tags). It validates, writes and compiles; run `compile` only after external edits and `resolve` for conflicts.
-- Save corrections and new rules without asking.
-- Keep rules brief: one or two sentences under 300 characters; history and examples go in a fact. Shorten a repo's capsule with `total-recall rules audit`.
-- Research: queue topics via POST /api/research (GET filters by status and query); never edit the JSONL directly.
+Record requirements in the owning project. Update skill guidance in the owning skill through Skill Manager. Lessons Reviewer decides which evidence-backed general rules belong in the brain. Use the research operation to queue background research.
