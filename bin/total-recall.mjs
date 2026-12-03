@@ -89,7 +89,7 @@ ${pluginsSection}
   Optional:
     update [--apply]    Auto-download total-recall-brain for registered repos
     release <action>    Publish, propagate and verify a package release (plan|publish|propagate|verify|all)
-    research, share, ingest, import, export, relay, setup, deploy,
+    share, ingest, import, export, relay, setup, deploy,
     start, backup, restore, config, map, generate-pat, lint, sync, …
 
   Full inventory: docs/reference/CLI_INVENTORY.md
@@ -153,7 +153,7 @@ async function main() {
   // Consulting Total Recall is what the repository-sweep policy looks for. Never fatal.
   if (['recall', 'context', 'compact', 'help'].includes(command)) {
     try {
-      const { touchConsult, findRoot } = await import('../src/core/preflight-receipt.mjs');
+      const { touchConsult, findRoot } = await import('../src/core/preflight-stamps.mjs');
       touchConsult(findRoot());
     } catch { /* the stamp is advisory */ }
   }

@@ -7,7 +7,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWrite } from './vault.mjs';
+import { atomicWrite } from './vault-files.mjs';
 
 const LEDGER = 'access-ledger.json';
 

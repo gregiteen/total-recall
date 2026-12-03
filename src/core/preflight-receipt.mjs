@@ -15,6 +15,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
 import { changedTaskSkills } from './task-skills.mjs';
+import { fallbackFile, readStamp, rootKey, stateDir, writeBookkeeping, writeStamp } from './preflight-stamps.mjs';
+
+export { consultPath, findRoot, lastConsultMs, touchConsult } from './preflight-stamps.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000;
@@ -37,62 +40,6 @@ const CALLER_WINDOW_MS = 15 * 1000;
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
 
-/**
- * The nearest agent or Git worktree root, with symlinks resolved. A checkout
- * without its own skills still keeps its own receipt.
- */
-export function findRoot(cwd = process.cwd()) {
-  const resolve = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  const start = resolve(cwd);
-  const home = resolve(os.homedir());
-  const skills = resolve(path.join(home, '.agent', 'skills'));
-  if (start === skills || start.startsWith(skills + path.sep)) return home;
-  let dir = start;
-  for (let i = 0; i < 40; i += 1) {
-    if (fs.existsSync(path.join(dir, '.agent')) || fs.existsSync(path.join(dir, '.git'))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return start;
-}
-
-const rootKey = (root) => crypto.createHash('sha256').update(root).digest('hex').slice(0, 16);
-const stateDir = (home) => path.join(home, '.agent', 'tr-preflight');
-
-/**
- * Stamps and the decision log are bookkeeping: they never decide anything, so a write that
- * fails must never reach the gate, which denies on any error. A hook can run inside a
- * harness's sandbox that refuses writes to the home folder, so they fall back to the temp
- * folder, and readers look in both.
- */
-const fallbackFile = (file) => {
-  const owner = crypto.createHash('sha256').update(path.dirname(file)).digest('hex').slice(0, 12);
-  return path.join(os.tmpdir(), `tr-preflight-${owner}`, path.basename(file));
-};
-
-/** @returns {string|null} where it was written, or null when nowhere would take it */
-function writeBookkeeping(file, write) {
-  for (const target of [file, fallbackFile(file)]) {
-    try {
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-      write(target);
-      return target;
-    } catch { /* try the next place */ }
-  }
-  return null;
-}
-
-const writeStamp = (file, now) => writeBookkeeping(file, (target) => fs.writeFileSync(target, String(now), { mode: 0o600 }));
-
-function readStamp(file) {
-  let latest = 0;
-  for (const target of [file, fallbackFile(file)]) {
-    try { latest = Math.max(latest, Number(fs.readFileSync(target, 'utf8')) || 0); } catch { /* not written here */ }
-  }
-  return latest;
-}
-
 /** The later of a record and its temp-folder copy, or null when neither was written. */
 function newestRecord(file) {
   let newest = null;
@@ -107,7 +54,6 @@ function newestRecord(file) {
 
 const stateDirs = (home) => [stateDir(home), path.dirname(fallbackFile(path.join(stateDir(home), 'x')))];
 export const receiptPath = (root, home = os.homedir()) => path.join(stateDir(home), `${rootKey(root)}.json`);
-export const consultPath = (root, home = os.homedir()) => path.join(stateDir(home), `consult-${rootKey(root)}.stamp`);
 
 const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -379,15 +325,6 @@ export function markArrival(root, session, { home = os.homedir(), now = Date.now
 
 export function lastArrivalMs(root, session, { home = os.homedir() } = {}) {
   return readStamp(arrivalPath(root, session, home));
-}
-
-/** Marks that Total Recall was consulted just now; read by the repository-sweep policy. */
-export function touchConsult(root, { now = Date.now(), home = os.homedir() } = {}) {
-  writeStamp(consultPath(root, home), now);
-}
-
-export function lastConsultMs(root, { home = os.homedir() } = {}) {
-  return readStamp(consultPath(root, home));
 }
 
 /** A session id is whatever the harness sends, so it is hashed before it names a file. */
