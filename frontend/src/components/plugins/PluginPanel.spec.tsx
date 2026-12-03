@@ -4,7 +4,7 @@ import { PluginPanel } from './PluginPanel'
 import type { PluginInfo } from '../../api/plugins'
 import { runPluginCommand } from '../../api/plugins'
 import { readPluginDesign } from '../../api/workspace-drawers'
-import { allowedFrameCommand, pluginCommandTimeouts, pluginFrameDocument } from './plugin-frame'
+import { allowedFrameCommand, allowedFrameNavigation, pluginCommandTimeouts, pluginFrameDocument } from './plugin-frame'
 
 vi.mock('../../api/plugins', () => ({ runPluginCommand: vi.fn(async () => ({ success: true, output: '{"ok":true}' })) }))
 vi.mock('../../api/_base', () => ({ API_BASE: '', apiFetch: vi.fn(async () => ({ ok: true, text: async () => 'throw new Error("owner code must never execute in dashboard")' })) }))
@@ -169,5 +169,25 @@ describe('plugin UI boundary', () => {
     await waitFor(() => expect(post).toHaveBeenCalled())
     expect(runPluginCommand).not.toHaveBeenCalled()
     expect(post.mock.calls[0][0].error).toBe('Operation is not available')
+  })
+  it('bridges safe same-origin /remote/ navigation from sandboxed panels and rejects other targets', async () => {
+    expect(allowedFrameNavigation('/remote/?node=100.64.0.2')).toBe(true)
+    expect(allowedFrameNavigation('/remote')).toBe(true)
+    expect(allowedFrameNavigation('https://evil.example/remote/')).toBe(false)
+    expect(allowedFrameNavigation('//evil.example/remote/')).toBe(false)
+    expect(allowedFrameNavigation('/settings')).toBe(false)
+    expect(allowedFrameNavigation('javascript:alert(1)')).toBe(false)
+
+    const navigated: string[] = []
+    render(<PluginPanel plugin={plugin} onNavigate={href => navigated.push(href)} />)
+    const frame = await screen.findByTitle('Audit fixture interface') as HTMLIFrameElement
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+    const channel = JSON.parse(/const channel=("[^"]+")/.exec(frame.srcdoc)![1])
+    window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'null', data: { channel, type: 'navigate', requestId: 'nav-ok', href: '/remote/?node=100.64.0.2' } }))
+    window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'null', data: { channel, type: 'navigate', requestId: 'nav-bad', href: 'https://evil.example/' } }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(navigated).toEqual(['/remote/?node=100.64.0.2'])
+    expect(post.mock.calls[0][0].result).toEqual({ ok: true, href: '/remote/?node=100.64.0.2' })
+    expect(post.mock.calls[1][0].error).toBe('Navigation target is not allowed')
   })
 });

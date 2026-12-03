@@ -5,7 +5,7 @@ import { apiFetch, API_BASE } from '../../api/_base'
 import { readSavedPluginCredentials, savePluginCredential } from '../../api/plugin-credentials'
 import { changeAuthCredential, readAuthInventory } from '../../api/auth-inventory'
 import { usePluginDesign } from '../workspace/usePluginDesign'
-import { pluginFrameDocument, allowedFrameCommand, browserPluginOperations, pluginCommandTimeouts } from './plugin-frame'
+import { pluginFrameDocument, allowedFrameCommand, allowedFrameNavigation, browserPluginOperations, pluginCommandTimeouts } from './plugin-frame'
 
 export interface PluginElement {
   id: string
@@ -46,8 +46,8 @@ export function parsePluginOutput(rawOutput: string | undefined): unknown {
 }
 
 /** Loads owner code in an isolated document. Auth's inventory is a privileged bridge. */
-export function PluginPanel({ plugin, elementId, readOnly = false, designCss, brainId }: {
-  plugin: PluginInfo; elementId?: string; readOnly?: boolean; designCss?: string; brainId?: string
+export function PluginPanel({ plugin, elementId, readOnly = false, designCss, brainId, onNavigate }: {
+  plugin: PluginInfo; elementId?: string; readOnly?: boolean; designCss?: string; brainId?: string; onNavigate?: (href: string) => void
 }) {
   const elements = pluginElements(plugin).filter(element => element.kind !== 'settings' && (!elementId || element.id === elementId))
   const home = (plugin.manifest?.ui as { home?: string } | undefined)?.home || plugin.ui?.home
@@ -90,6 +90,13 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
       if (data.type === 'error') setError('Could not open the plugin interface')
       const target = event.source as Window
       const reply = (result?: unknown, error?: string) => { if (!disposed) target.postMessage({ channel, type: 'result', requestId: data.requestId, result, error }, '*') }
+      if (data.type === 'navigate') {
+        if (!allowedFrameNavigation(data.href)) { reply(undefined, 'Navigation target is not allowed'); return }
+        if (onNavigate) onNavigate(data.href)
+        else window.location.assign(data.href)
+        reply({ ok: true, href: data.href })
+        return
+      }
       if (data.type === 'auth-credential-mutate') {
         if (!authChanges || changingCredential) { reply(undefined, 'Credential changes are unavailable'); return }
         changingCredential = true

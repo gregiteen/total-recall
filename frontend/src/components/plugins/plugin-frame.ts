@@ -46,6 +46,7 @@ function request(type, extra, timeout=30000){return new Promise((resolve,reject)
 const host=Object.freeze({pluginId:${inlineJson(pluginId)},operations:Object.freeze(${inlineJson(operations)}),
  ...(${authInventory}?{readInventory:resource=>request('auth-inventory',{resource})}:{}),
  ...(${authChanges}?{changeCredential:change=>request('auth-credential-mutate',{change})}:{}),
+ navigate(href){return request('navigate',{href});},
  run(subcommand,args=[],options={}){
  const declared=${inlineJson(commandTimeouts)}[subcommand];
  const timeout=Number.isInteger(declared)&&declared>=1&&declared<=600000?declared:30000;
@@ -111,6 +112,18 @@ try{
 export function pluginCommandTimeouts(manifest: Record<string, unknown> | undefined): Record<string, number> {
   const cli = manifest?.cli as { subcommands?: Array<{ name: string; timeout_ms?: number }> } | undefined
   return Object.fromEntries((cli?.subcommands || []).filter(command => Number.isInteger(command.timeout_ms) && command.timeout_ms! >= 1 && command.timeout_ms! <= 600000).map(command => [command.name, command.timeout_ms!]))
+}
+
+export function allowedFrameNavigation(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048 || /[\r\n]/.test(value)) return false
+  if (!value.startsWith('/remote/') && value !== '/remote') return false
+  if (value.startsWith('//') || value.includes('\\')) return false
+  try {
+    const parsed = new URL(value, 'https://total-recall.local')
+    return parsed.origin === 'https://total-recall.local' && (parsed.pathname === '/remote' || parsed.pathname.startsWith('/remote/'))
+  } catch {
+    return false
+  }
 }
 
 export function allowedFrameCommand(value: unknown, allowed: Set<string>, secretCommands: Set<string> = new Set()): value is { requestId: string; subcommand: string; args: string[]; stdin?: string } {
