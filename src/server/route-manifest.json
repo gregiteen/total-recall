@@ -84,6 +84,26 @@
     "path": "/api/dashboard/instructions"
   },
   {
+    "method": "GET",
+    "path": "/api/devices"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/devices/:id"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/devices/:id"
+  },
+  {
+    "method": "POST",
+    "path": "/api/devices/pair/claim"
+  },
+  {
+    "method": "POST",
+    "path": "/api/devices/pair/start"
+  },
+  {
     "method": "POST",
     "path": "/api/diagnostics/agents"
   },

@@ -11,6 +11,26 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { authState, assertNoSecretValues, appendAuthMetadata, authLedger } from './metadata-state.mjs';
 
+export const DEVICE_KEY_SCOPES = Object.freeze([
+  'chat:*', 'files:read', 'files:write', 'jobs:*', 'plugins:run',
+  'models:read', 'config:read', 'health:read',
+]);
+const accessTokenPattern = /tr_[A-Za-z0-9_-]{43}/;
+const accessTokensPattern = new RegExp(accessTokenPattern, 'g');
+
+export function containsAccessToken(value) {
+  return accessTokenPattern.test(value);
+}
+
+function usagePath(requestPath) {
+  return requestPath.split('?')[0].split('/').map(segment => {
+    try {
+      if (segment.includes('%') && containsAccessToken(decodeURIComponent(segment))) return '[redacted]';
+    } catch { /* Preserve malformed encoding while redacting any literal keys. */ }
+    return segment.replace(accessTokensPattern, '[redacted]');
+  }).join('/');
+}
+
 export function createKeyStore({ brainDir }) {
 if (!brainDir) throw new Error('Explicit auth key store required');
 const BRAIN_DIR = brainDir;
@@ -37,6 +57,12 @@ const KNOWN_SCOPES = [
   'tasks:read',
   'tasks:write',
   'files:read',
+  'files:write',
+  'jobs:read',
+  'jobs:write',
+  'plugins:run',
+  'devices:read',
+  'devices:write',
   'config:read',
   'config:write',
   'keys:read',
@@ -169,6 +195,7 @@ function issueKey(nameOrOpts, options = {}) {
     role: opts.role || null,
     issued_by: issuer?.id || 'local-operator',
     kind: opts.kind || 'pat',
+    ...(opts.deviceId ? { device_id: opts.deviceId } : {}),
     expires_at: expiresAt,
     created_at: new Date().toISOString(),
     last_used_at: null,
@@ -180,10 +207,27 @@ function issueKey(nameOrOpts, options = {}) {
   return { ...key, token };
 }
 
+function issueDeviceKey(name, deviceId) {
+  if (!deviceId) throw new Error('Device ID is required');
+  return issueKey(name, { scopes: DEVICE_KEY_SCOPES, deviceId });
+}
+
+function setDeviceConfigWrite(id, deviceId, enabled) {
+  const keys = loadKeys();
+  const key = keys.find(k => k.id === id && k.device_id === deviceId && !k.revoked && !isExpiredKey(k));
+  if (!key) return null;
+  key.scopes = enabled
+    ? normalizeScopes([...key.scopes, 'config:write'])
+    : key.scopes.filter(scope => scope !== 'config:write');
+  saveKeys(keys);
+  return key;
+}
+
 function revokeKey(id) {
   const keys = loadKeys();
   const key = keys.find(k => k.id === id);
   if (!key) return null;
+  if (key.revoked) return key;
   key.revoked = true;
   saveKeys(keys);
   return key;
@@ -199,7 +243,7 @@ function recordKeyUsage(token, details = {}) {
   saveKeys(keys);
   appendAuthMetadata(usageFile, { key_id: key.id, timestamp: key.last_used_at, action: 'request',
     ...(typeof details.method === 'string' ? { method: details.method } : {}),
-    ...(typeof details.path === 'string' ? { path: details.path.split('?')[0] } : {}),
+    ...(typeof details.path === 'string' ? { path: usagePath(details.path) } : {}),
     ...(Number.isInteger(details.status) ? { status: details.status } : {}) });
   return true;
 }
@@ -207,7 +251,7 @@ function listKeyUsage(id) { return authLedger(usageFile).filter(row => !id || ro
 function recordKeyOutcome(id, { method, path: requestPath, status } = {}) {
   if (typeof id !== 'string' || !Number.isInteger(status) || status < 100 || status > 599) throw new Error('Invalid request outcome');
   appendAuthMetadata(usageFile, { action: 'request_outcome', key_id: id, timestamp: new Date().toISOString(),
-    method: typeof method === 'string' ? method : '', path: typeof requestPath === 'string' ? requestPath.split('?')[0] : '', status });
+    method: typeof method === 'string' ? method : '', path: typeof requestPath === 'string' ? usagePath(requestPath) : '', status });
 }
 
 function isValidToken(token) {
@@ -221,5 +265,5 @@ function findValidKeyByToken(token) {
   return keys.find(k => safeEqualHex(k.token_hash, tokenHash) && !k.revoked && !isExpiredKey(k)) || null;
 }
 
-return { ALL_SCOPES, KNOWN_SCOPES, normalizeScopes, isExpiredKey, keyHasScope, keyHasAnyScope, loadKeys, issueKey, revokeKey, recordKeyUsage, isValidToken, findValidKeyByToken, loadRoles, setRole, listKeyUsage, recordKeyOutcome };
+return { ALL_SCOPES, KNOWN_SCOPES, normalizeScopes, isExpiredKey, keyHasScope, keyHasAnyScope, loadKeys, issueKey, issueDeviceKey, setDeviceConfigWrite, revokeKey, recordKeyUsage, isValidToken, findValidKeyByToken, loadRoles, setRole, listKeyUsage, recordKeyOutcome };
 }

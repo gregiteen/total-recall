@@ -1,0 +1,24 @@
+{
+  "registry": "device",
+  "extends": "ssss",
+  "version": "0.1.0",
+  "description": "Paired devices that hold a scoped access key for a Total Recall node. Draft contract for VIBEBRAIN_REMOTE C1; the Auth owner ships the final file.",
+  "document_primitives": {
+    "record": {
+      "family": "identity",
+      "append_only": false,
+      "portability": "tenant_private",
+      "filename_convention": "system/devices/<id>.md, where <id> is the kebab-case device ID.",
+      "required_fields": ["type", "title", "description", "timestamp", "id", "kind", "platform", "key_id", "paired_at", "status"],
+      "optional_fields": ["last_seen", "scopes", "revoked_at"],
+      "immutable_fields": ["id", "paired_at"],
+      "enums": {
+        "kind": ["phone", "tablet", "desktop", "display", "watch"],
+        "status": ["active", "revoked"]
+      },
+      "required_when": { "status==revoked": ["revoked_at"] },
+      "patterns": { "id": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$" },
+      "notes": "The key value never appears in the document; key_id references the Auth access key."
+    }
+  }
+}

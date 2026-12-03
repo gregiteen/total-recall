@@ -4,10 +4,17 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
-let source;
+let hostRoot;
 if (process.env.TR_PACKAGE_ROOT) {
-  const root = path.resolve(process.env.TR_PACKAGE_ROOT);
-  if (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name !== 'total-recall-brain') throw new Error('Invalid native Total Recall host');
-  source = path.join(root, 'src/core/plugin-state-store.mjs');
-} else source = require.resolve('total-recall-brain/src/core/plugin-state-store.mjs');
-export const { PluginStateStore } = await import(pathToFileURL(source).href);
+  hostRoot = path.resolve(process.env.TR_PACKAGE_ROOT);
+  if (JSON.parse(fs.readFileSync(path.join(hostRoot, 'package.json'), 'utf8')).name !== 'total-recall-brain') throw new Error('Invalid native Total Recall host');
+}
+
+function loadHostStore(module) {
+  const relative = 'src/core/' + module + '.mjs';
+  const source = hostRoot ? path.join(hostRoot, relative) : require.resolve('total-recall-brain/' + relative);
+  return import(pathToFileURL(source).href);
+}
+
+export const { PluginStateStore } = await loadHostStore('plugin-state-store');
+export function loadDocumentStore() { return loadHostStore('plugin-document-store'); }
