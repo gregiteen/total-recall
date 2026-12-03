@@ -15,10 +15,10 @@ describe('a sort plan', () => {
     expect(parseDestination('skill:Plugin,security')).toMatchObject({ kind: 'skill', skills: ['plugin', 'security'], kept: false });
     expect(parseDestination('skill:plugin|kept')).toMatchObject({ kind: 'skill', kept: true });
     expect(parseDestination('written:plugin')).toMatchObject({ kind: 'written', skills: ['plugin'] });
-    expect(parseDestination('repo:gro-crm')).toMatchObject({ kind: 'repo', repo: 'gro-crm', actions: [], skills: [] });
-    expect(parseDestination('repo:gro-crm|act:edit')).toMatchObject({ kind: 'repo', actions: ['edit'] });
-    expect(parseDestination('act:edit|repo:gro-crm')).toMatchObject({ kind: 'repo', actions: ['edit'] });
-    expect(parseDestination('repo:gro-crm|skill:crm')).toMatchObject({ kind: 'repo', skills: ['crm'] });
+    expect(parseDestination('repo:example-app')).toMatchObject({ kind: 'repo', repo: 'example-app', actions: [], skills: [] });
+    expect(parseDestination('repo:example-app|act:edit')).toMatchObject({ kind: 'repo', actions: ['edit'] });
+    expect(parseDestination('act:edit|repo:example-app')).toMatchObject({ kind: 'repo', actions: ['edit'] });
+    expect(parseDestination('repo:example-app|skill:storage')).toMatchObject({ kind: 'repo', skills: ['storage'] });
     expect(parseDestination('merge:keeper')).toMatchObject({ kind: 'merge', keeper: 'keeper', keeperLayer: null });
     expect(parseDestination('merge:global:keeper')).toMatchObject({ kind: 'merge', keeper: 'keeper', keeperLayer: 'global' });
     expect(parseDestination('fact').kind).toBe('fact');
@@ -78,12 +78,12 @@ describe('planning one row', () => {
   });
   it('saves a rule in a repository brain and archives this copy with its successor', () => {
     const find = store({ here: { a: rule('a', { _filePath: '/x', _layer: 'global' }) } });
-    const [copy, source] = planRow(row('a', 'repo:gro-crm|act:edit'), { find, now: NOW });
-    expect(copy).toMatchObject({ where: 'gro-crm', node: { slug: 'a', status: 'active', project: 'gro-crm', tags: ['topic', 'context:action:edit'] } });
+    const [copy, source] = planRow(row('a', 'repo:example-app|act:edit'), { find, now: NOW });
+    expect(copy).toMatchObject({ where: 'example-app', node: { slug: 'a', status: 'active', project: 'example-app', tags: ['topic', 'context:action:edit'] } });
     expect(copy.node._filePath).toBeUndefined();
-    expect(source).toMatchObject({ where: 'here', node: { status: 'archived', superseded_by: 'a', x_moved_to: 'gro-crm' } });
+    expect(source).toMatchObject({ where: 'here', node: { status: 'archived', superseded_by: 'a', x_moved_to: 'example-app' } });
     expect(source.node.body).toBe('Do a.');
-    expect(() => planRow(row('a', 'repo:gro-crm'), { find: store({ here: { a: rule('a') }, 'gro-crm': { a: rule('a') } }) })).toThrow('already has');
+    expect(() => planRow(row('a', 'repo:example-app'), { find: store({ here: { a: rule('a') }, 'example-app': { a: rule('a') } }) })).toThrow('already has');
   });
   it('turns a rule into a fact and archives the rule', () => {
     const [fact, source] = planRow(row('a', 'fact'), { find: store({ here: { a: rule('a', { modality: 'must', priority: 'absolute', immutable: true, tags: ['topic', 'context:universal'] }) } }), now: NOW });
