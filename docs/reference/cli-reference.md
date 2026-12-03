@@ -504,10 +504,19 @@ Search, install, security audit, and remove packages from the skills.sh registry
 ### `skill-manager` (installed plugin)
 
 `configure <file>` selects a mesh node and authorized roots from JSON on that
-node. `status` reports configuration and the last SSSS report; `audit` inspects
-without applying; `optimize` follows the configured `autoApply` preference.
-The daemon runs daily at 03:00 local time and processes changed packages only.
-See the bundled skill-manager README for global and repository configuration.
+node. `status` reports configuration and the last SSSS report. `audit` reads
+packages under the configured roots and prints its findings without changing
+skill files or saving a report. `optimize` follows the configured `autoApply`
+preference. The daemon runs daily at 03:00 local time and processes changed
+packages only.
+
+If `total-recall skill-manager audit --help` lists `--config`, use
+`total-recall skill-manager audit --config <file> --json` for a one-run scope.
+Use the same JSON format as `configure`. To audit a checked-out skill, use an
+absolute skill root with `scope: "repository"` and set `repoRoot` to the
+absolute checkout path. The audit runs on the selected node and preserves the
+saved scope and report. See the Skill Manager README for the configuration
+fields.
 
 ---
 
