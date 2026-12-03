@@ -7,7 +7,7 @@
   const UI = self.TRUi;
   const $ = (id) => document.getElementById(id);
 
-  const TABS = ['recall', 'chat', 'research'];
+  const TABS = ['recall', 'chat'];
   const CHAT_HISTORY_LIMIT = 40;
   const CHAT_CONTEXT_TURNS = 12;
   const PAGE_TEXT_FOR_CHAT = 6000;
@@ -20,7 +20,6 @@
     connection: 'checking',
     chat: [],
     chatBusy: false,
-    research: { items: [], counts: {} },
     settings: { pageRecall: false, showPill: true, blocklist: [] },
     health: null,
   };
@@ -158,7 +157,6 @@
       if (active) document.querySelector('.tab-indicator').style.transform = `translateX(${i * 100}%)`;
     });
     if (focus) $(`tab-btn-${name}`).focus();
-    if (name === 'research') loadResearch();
     if (name === 'chat') {
       scrollChatToEnd();
       setTimeout(() => $('chat-input').focus(), 50);
@@ -202,7 +200,6 @@
     $('page-host').textContent = capturable ? UI.hostnameOf(tab.url) : (tab && tab.url ? tab.url.split(':')[0] + ' page' : '');
     $('page-saved').hidden = true;
     $('btn-remember').disabled = !capturable;
-    $('btn-research-page').disabled = !capturable;
     $('page-disabled').hidden = !!capturable;
 
     const fav = $('page-favicon');
@@ -360,11 +357,7 @@
     });
   }
 
-  async function afterCapture(action) {
-    if (action === 'research') {
-      loadResearch();
-      return;
-    }
+  function afterCapture() {
     const tab = state.page;
     if (tab && UI.isCapturableUrl(tab.url)) {
       $('page-saved-label').textContent = 'Saved just now';
@@ -379,21 +372,7 @@
     try {
       await sendCapture({ action: 'remember' });
       toast('Saved to your brain');
-      afterCapture('remember');
-    } catch (err) {
-      toast(describeError(err), true);
-    } finally {
-      setBusy(btn, false);
-    }
-  });
-
-  $('btn-research-page').addEventListener('click', async () => {
-    const btn = $('btn-research-page');
-    setBusy(btn, true);
-    try {
-      await sendCapture({ action: 'research' });
-      toast('Research queued');
-      afterCapture('research');
+      afterCapture();
     } catch (err) {
       toast(describeError(err), true);
     } finally {
@@ -426,7 +405,7 @@
       $('note-input').value = '';
       toggleNote(false);
       toast('Note saved');
-      afterCapture('remember');
+      afterCapture();
     } catch (err) {
       toast(describeError(err), true);
     } finally {
@@ -599,119 +578,6 @@
       extraContext: pending.title ? `The selection comes from “${pending.title}” (${pending.url}).` : '',
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Research
-  // ---------------------------------------------------------------------------
-
-  let researchPoll = null;
-
-  function researchRow(item, active) {
-    const row = el('div', 'research-row');
-    const status = el('div', 'r-status');
-    const meta = UI.researchStatus(item.status);
-    status.append(item.status === 'in_progress' ? el('div', 'spin') : el('div', `dot ${meta.tone}`));
-    status.title = meta.label;
-    const main = el('div', 'r-main');
-    main.append(el('div', 'r-topic', item.topic || item.title || 'Untitled'));
-    const when = UI.timeAgo(item.updated_at || item.created_at);
-    // Who wanted this: the user, or the AI's background (System 2) research for a project.
-    const why = item.origin === 'autonomous'
-      ? (item.project ? `Auto · ${item.project}` : 'Auto')
-      : item.origin === 'user' ? 'You asked' : '';
-    main.append(el('div', 'r-meta', [meta.label, why, when].filter(Boolean).join(' · ')));
-    if (item.origin === 'autonomous' && item.rationale) main.title = item.rationale;
-    row.append(status, main);
-    if (active) {
-      const cancel = el('button', 'icon-btn small');
-      cancel.type = 'button';
-      cancel.setAttribute('aria-label', `Cancel research: ${item.topic}`);
-      cancel.title = 'Cancel';
-      cancel.append(svg('close'));
-      cancel.addEventListener('click', async () => {
-        cancel.disabled = true;
-        try {
-          await Brain.cancelResearch(item.id);
-          toast('Research cancelled');
-          loadResearch();
-        } catch (err) {
-          cancel.disabled = false;
-          toast(describeError(err), true);
-        }
-      });
-      row.append(cancel);
-    }
-    return row;
-  }
-
-  function renderResearch() {
-    const { items, counts } = state.research;
-    const running = items.filter((i) => i.status === 'in_progress');
-    const queued = items.filter((i) => i.status === 'pending');
-    const active = [...running, ...queued];
-    const finished = items.filter((i) => i.status === 'done' || i.status === 'failed').slice(0, 12);
-    const QUEUED_SHOWN = 8;
-
-    const countsEl = $('research-counts');
-    countsEl.replaceChildren();
-    const chips = [['in_progress', 'accent'], ['pending', ''], ['done', 'success'], ['failed', 'error']];
-    for (const [key, tone] of chips) {
-      if (!counts[key]) continue;
-      countsEl.append(el('span', `chip ${tone}`, `${counts[key]} ${UI.researchStatus(key).label.toLowerCase()}`));
-    }
-
-    const activeRows = [...running, ...queued.slice(0, QUEUED_SHOWN)].map((i) => researchRow(i, true));
-    if (queued.length > QUEUED_SHOWN) {
-      activeRows.push(el('div', 'more-note', `+ ${queued.length - QUEUED_SHOWN} more queued`));
-    }
-    renderListOrEmpty($('research-active'), activeRows, 'Nothing running. Queue a topic above, or use Research on any page.');
-    renderListOrEmpty($('research-done'), finished.map((i) => researchRow(i, false)), 'Finished research lands in your brain as a report.');
-
-    // The list is capped; the server's counts are the real totals.
-    const activeTotal = (counts.pending || 0) + (counts.in_progress || 0) || active.length;
-    const badge = $('research-active-count');
-    badge.hidden = activeTotal === 0;
-    badge.textContent = activeTotal > 99 ? '99+' : String(activeTotal);
-
-    clearInterval(researchPoll);
-    if (active.length) researchPoll = setInterval(loadResearch, 15000);
-  }
-
-  function renderListOrEmpty(container, rows, emptyText) {
-    container.replaceChildren(...(rows.length ? rows : [el('div', 'empty', emptyText)]));
-  }
-
-  async function loadResearch() {
-    if (state.connection !== 'ok') return;
-    if (!state.research.items.length && state.tab === 'research') skeleton($('research-active'), 2);
-    try {
-      state.research = await Brain.listResearch();
-      renderResearch();
-    } catch (err) {
-      if (isAuthOrOffline(err)) return checkConnection();
-      $('research-active').replaceChildren(el('div', 'error-note', `Couldn’t load research: ${describeError(err)}`));
-    }
-  }
-
-  $('research-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const input = $('research-input');
-    const topic = input.value.trim();
-    if (!topic) return input.focus();
-    const btn = $('btn-queue-research');
-    setBusy(btn, true);
-    try {
-      await Brain.queueResearch(topic);
-      input.value = '';
-      toast('Research queued');
-      loadResearch();
-    } catch (err) {
-      toast(describeError(err), true);
-    } finally {
-      setBusy(btn, false);
-    }
-  });
-  $('btn-refresh-research').addEventListener('click', loadResearch);
 
   // ---------------------------------------------------------------------------
   // Settings sheet
@@ -903,7 +769,7 @@
   chrome.windows?.onFocusChanged?.addListener(schedulePageRefresh);
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'CAPTURED') afterCapture(msg.action);
+    if (msg && msg.type === 'CAPTURED') afterCapture();
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -924,7 +790,6 @@
   function loadAll() {
     refreshPage();
     loadRecent();
-    loadResearch();
     loadBrains();
   }
 

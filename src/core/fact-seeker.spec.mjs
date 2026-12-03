@@ -215,7 +215,7 @@ describe('fact-seeker module exports', () => {
     expect(typeof mod.markTopicResearched).toBe('function');
     expect(typeof mod.inferTopicsFromSession).toBe('function');
     expect(typeof mod.runKnowledgeAcquisitionCycle).toBe('function');
-    expect(typeof mod.ingestSessionTopics).toBe('function');
+    expect(mod.ingestSessionTopics).toBeUndefined();
     expect(typeof mod.runSelfDiagnosis).toBe('function');
   });
 });

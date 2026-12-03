@@ -22,7 +22,6 @@ import { scanAndIngest } from './session-watcher.mjs';
 import { syncAllRepos } from './repo-sync.mjs';
 import { refreshProviderUsage } from './usage-fetcher.mjs';
 import { logger } from './logger.mjs';
-import { updateQueueItem } from './research-queue.mjs';
 import { agentDir, brainDir, detectProjectBrain } from './config.mjs';
 import { runCrons } from './crons.mjs';
 import { dispatchTask as registryDispatch } from './task-executors.mjs';
@@ -452,7 +451,7 @@ async function main() {
       logger.warn(
         'daemon-loop',
         `No leader pin found — following "${leaderStr}" by lowest-IP order. Followers skip the task loop, ` +
-        `so this node will run no research, dream cycle, or surface recompile. ` +
+        `so this node will run no dream cycle or surface recompile. ` +
         `Pin the brain host with TR_LEADER_IP=<mesh-ip> or {"leaderIp":"<mesh-ip>"} in config/leader.json.`,
       );
     }
@@ -688,17 +687,6 @@ async function main() {
           continue;
         }
       }
-      if (task._research_id) {
-        try {
-          updateQueueItem(task._research_id, { status: 'in_progress' });
-        } catch (err) {
-          logger.error({
-            subsystem: 'daemon-loop',
-            message: `Failed to update research queue status: ${err.message}`,
-          });
-        }
-      }
-
       const result = await dispatchTask(task, taskBrain);
 
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
@@ -735,66 +723,6 @@ async function main() {
           });
         }
       }
-      if (task._research_id) {
-        try {
-          const patch = {
-            status: result.success ? 'pending' : 'failed',
-            notes: result.output ? `Phase output: ${result.output}` : (result.error || null),
-          };
-          if (result.factSlug && result.factSlug !== 'pending') {
-            patch.node_slug = result.factSlug;
-          }
-          const nodeSlug = patch.node_slug || task._node_slug;
-          if (result.skippedLLM) {
-            patch.status = 'pending';
-          } else if (result.success) {
-            // Never advance past acquisition without a real memory/draft node
-            if (task._research_phase === 'acquisition' && !result.factSlug) {
-              patch.status = 'failed';
-              patch.notes =
-                result.error ||
-                'No insights found during acquisition (no web results / synthesis failed).';
-            } else if (task._research_phase === 'acquisition') {
-              patch.status = 'pending';
-              patch.research_phase = 'deliberation';
-              patch.completed_at = null;
-            } else if (!nodeSlug || nodeSlug === 'pending') {
-              // Later phase without content → force back to acquisition
-              patch.status = 'pending';
-              patch.research_phase = 'acquisition';
-              patch.notes = `Phase ${task._research_phase} had no node_slug — re-running acquisition.`;
-            } else if (task._research_phase === 'deliberation') {
-              patch.status = 'pending';
-              patch.research_phase = 'improvement';
-            } else {
-              // Improvement is the last phase: research ends here and never
-              // re-opens or spawns follow-ups (RESEARCH_SYSTEM2).
-              patch.status = 'done';
-              patch.node_slug = nodeSlug;
-              patch.completed_at = new Date().toISOString();
-            }
-          } else if (task._research_phase !== 'acquisition' && task._node_slug && task._node_slug !== 'pending') {
-            // A refinement phase failed but the report already exists: it is
-            // usable as-is, so finish rather than parking it in a retry loop.
-            patch.status = 'done';
-            patch.node_slug = task._node_slug;
-            patch.completed_at = new Date().toISOString();
-            patch.notes = `Report kept; ${task._research_phase} skipped after error: ${result.error || 'unknown'}`;
-          } else if (task._research_phase !== 'acquisition') {
-            // Later phase with no node to refine: start over from acquisition.
-            patch.status = 'pending';
-            patch.research_phase = 'acquisition';
-            patch.notes = `Reset to acquisition after ${task._research_phase} failure: ${result.error || 'unknown'}`;
-          }
-          updateQueueItem(task._research_id, patch);
-        } catch (err) {
-          logger.error({
-            subsystem: 'daemon-loop',
-            message: `Failed to update research queue status: ${err.message}`,
-          });
-        }
-      }
-
       logger.info({
         subsystem: 'daemon-loop',
         message: `Task #${taskCount} done: ${result.output || result.error || 'ok'}`,

@@ -6,8 +6,7 @@ import { atomicWrite, safeStringify } from './vault.mjs';
 import config from './config.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { logger } from './logger.mjs';
-import { loadQueue, updateQueueItem } from './research-queue.mjs';
-import { transitionTaskStatus, getTask } from './task-envelope.mjs';
+import { isRetiredResearchTask, transitionTaskStatus, getTask } from './task-envelope.mjs';
 import { isAutomaticLessonTask, isLessonWorkBlocked, lessonFixHeld, readLessonControl } from './internal-sessions.mjs';
 
 /**
@@ -20,7 +19,6 @@ import { isAutomaticLessonTask, isLessonWorkBlocked, lessonFixHeld, readLessonCo
  *   conscious-enforcement  → Conscious Layer  (weight 1.0)
  *   system2-deliberation   → System 2 Layer   (weight 0.8)
  *   memory-maintenance     → Maintenance       (weight 0.6)
- *   research-acquisition   → Research Layer    (weight 0.4)
  */
 
 // ─── Category Weights ───────────────────────────────────────────────────────────
@@ -30,9 +28,7 @@ export const LAYER_WEIGHTS = Object.freeze({
   'system2-deliberation': 0.8,
   'cutoff-audit': 0.9,           // High weight — correctness beats most maintenance
   'memory-maintenance': 0.6,
-  'research-acquisition': 0.4,
   'skill-engineering': 0.5,
-  'proactive-research': 0.4,
   'self-evaluation': 0.3,
 });
 const RULE_REVIEW_EXECUTORS = new Set(['rule-concise', 'rule-merge-review', 'rule-applicability-review']);
@@ -168,39 +164,13 @@ export function persistTaskToDisk(task, queueDir) {
   return filepath;
 }
 
-// ─── Research Pipeline ──────────────────────────────────────────────────────────
-
-/** A failed research item is retried at most this many times, then stays failed. */
-export const MAX_RESEARCH_ATTEMPTS = 3;
-
-/**
- * The research pipeline. It ends at improvement: there is deliberately no
- * monitoring or expansion phase, because research must never spawn research.
- */
-export const RESEARCH_PHASES = Object.freeze({
-  acquisition: {
-    step: 1, label: 'Acquisition', category: 'proactive-research',
-    body: (i) => `Run knowledge acquisition cycle for queued topic: ${i.topic}.\nNotes: ${i.notes || 'None'}`,
-  },
-  deliberation: {
-    step: 2, label: 'Deliberation', category: 'system2-deliberation',
-    body: (i) => `Run deep System 2 cognitive deliberation for topic: ${i.topic}.\nTarget node: ${i.node_slug || 'pending'}`,
-  },
-  improvement: {
-    step: 3, label: 'Improvement', category: 'memory-maintenance',
-    body: (i) => `Run document improvement and formatting refinement for topic: ${i.topic}.\nTarget node: ${i.node_slug || 'pending'}`,
-  },
-});
-const RESEARCH_PHASE_COUNT = Object.keys(RESEARCH_PHASES).length;
-
 // ─── Idle Task Generation ───────────────────────────────────────────────────────
 
 let _idleCycleCounter = 0;
 
 /**
  * Generate a maintenance candidate for an explicit scheduled run.
- * Purely local maintenance: inference, clarity review and compaction. Research
- * only runs for topics a human asked for or the project gate approved.
+ * Purely local maintenance: inference, clarity review and compaction.
  */
 export function generateIdleTask({ vaultDir, sessionsDir }) {
   // Only allow purely local task generation strategies.
@@ -397,7 +367,7 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
   const pending = loadPendingTasks(queueDir);
   const activeFix = pending.find(task => task.executor === 'lesson-fix' && task.execution_job);
   const diskTasks = pending.filter(task => {
-    if (Date.parse(task.retry_at) > now) return false;
+    if (isRetiredResearchTask(task) || Date.parse(task.retry_at) > now) return false;
     if (activeFix && task.executor === 'lesson-fix') return task === activeFix;
     return !(lessonsPaused && isAutomaticLessonTask(task)) && !lessonFixHeld(task, fixHolds);
   });
@@ -440,88 +410,6 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
     });
   }
 
-  // Load pending research queue tasks.
-  //
-  // Research ends when it is answered: acquisition → deliberation → improvement →
-  // done. Nothing here re-opens finished work. (A `done` item used to be reset to
-  // a monitoring pass every hour, forever, and the expansion phase spawned three
-  // new topics per finished one — see docs/projects/.../RESEARCH_SYSTEM2_AUDIT.md.)
-  // Failed items retry after a cooldown, at most MAX_RESEARCH_ATTEMPTS times.
-  try {
-    const COOLDOWN_MS = process.env.RESEARCH_COOLDOWN_MS
-      ? parseInt(process.env.RESEARCH_COOLDOWN_MS, 10)
-      : 60 * 60 * 1000; // 1 hour default
-
-    let resetCount = 0;
-    for (const item of localOnly ? [] : loadQueue()) {
-      if (item.status !== 'failed') continue;
-      if ((item.attempts || 0) >= MAX_RESEARCH_ATTEMPTS) continue;
-      const failedAt = new Date(item.updated_at || item.created_at || 0).getTime();
-      if (Date.now() - failedAt < COOLDOWN_MS) continue;
-      try {
-        updateQueueItem(item.id, {
-          status: 'pending',
-          research_phase: item.node_slug ? (item.research_phase || 'acquisition') : 'acquisition',
-          attempts: (item.attempts || 0) + 1,
-        });
-        resetCount++;
-      } catch (updateErr) {
-        logger.error({
-          subsystem: 'scheduler',
-          message: `Failed to retry research queue item ${item.id}: ${updateErr.message}`,
-        });
-      }
-    }
-    if (resetCount > 0) {
-      logger.info({
-        subsystem: 'scheduler',
-        message: `Retrying ${resetCount} failed research items (max ${MAX_RESEARCH_ATTEMPTS} attempts each).`,
-      });
-    }
-
-    // User requests run before autonomous background research; oldest first within each.
-    const researchItems = (localOnly ? [] : loadQueue())
-      .filter((i) => i.status === 'pending' && RESEARCH_PHASES[i.research_phase || 'acquisition'])
-      .sort((a, b) => {
-        const ua = a.origin === 'autonomous' ? 1 : 0;
-        const ub = b.origin === 'autonomous' ? 1 : 0;
-        if (ua !== ub) return ua - ub;
-        return new Date(a.updated_at || a.created_at || 0).getTime() - new Date(b.updated_at || b.created_at || 0).getTime();
-      });
-
-    for (let idx = 0; idx < researchItems.length; idx++) {
-      const item = researchItems[idx];
-      const phase = item.research_phase || 'acquisition';
-      const spec = RESEARCH_PHASES[phase];
-
-      queue.enqueue({
-        type: 'task',
-        slug: `research-${phase}-${item.id}`,
-        priority: 85 + (researchItems.length - idx),
-        category: spec.category,
-        target: item.topic,
-        status: 'pending',
-        created_by: 'research-queue',
-        reason: `Queued research project (Phase ${spec.step}/${RESEARCH_PHASE_COUNT}: ${spec.label}): ${item.topic}`,
-        body: spec.body(item),
-        _research_id: item.id,
-        _research_phase: phase,
-        _node_slug: item.node_slug,
-      });
-    }
-    if (researchItems.length > 0) {
-      logger.info({
-        subsystem: 'scheduler',
-        message: `Enqueued ${researchItems.length} pending research tasks from the dynamic queue.`,
-      });
-    }
-  } catch (err) {
-    logger.error({
-      subsystem: 'scheduler',
-      message: `Failed to load research queue items into scheduler: ${err.message}`,
-    });
-  }
-
   logger.info({
     subsystem: 'scheduler',
     message: `Initialized with ${diskTasks.length} explicit tasks from queue.`,
@@ -542,7 +430,7 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
     /**
      * Get the next task.
      *
-     * Default: only explicit (and research-queue) tasks — never invent work.
+     * Default: only explicit tasks — never invent work.
      * Automations is the only recurring maintenance trigger.
      *
      * @param {{ localOnly?: boolean, preferConcise?: boolean }} [opts]

@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { parseLayerFlag, resolveAgentDir, resolveBrainDir, getBothBrains, defaultLayerForCategory, resolveSurfaceDir } from './agent-dir.mjs';
 import { createMemoryNode } from '../core/vault.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
-import { addToQueue } from '../core/research-queue.mjs';
 import { compileSurface } from '../core/surface.mjs';
 import path from 'node:path';
 
@@ -17,7 +16,7 @@ function printHelp() {
 
   Options:
     --text, -x <text>       Text excerpt to remember
-    --action, -a <action>   remember | research | auto (default: auto)
+    --action, -a <action>   remember | auto (default: auto)
     --tags, -t <comma-list> Comma-separated tags
     --brain, -b <brainId>   Target brain ID
     --title <title>         Custom title for the memory node
@@ -25,7 +24,7 @@ function printHelp() {
     --project               Save to project brain
 
   Auto-routing heuristic (when action is 'auto'):
-    - URL + no text         → queues research project
+    - URL + no text         → saves the link as a fact
     - Text < 500 chars      → saves as fact
     - Text >= 500 chars     → saves as concept
     - URL + text            → saves as fact/concept with URL citation
@@ -34,35 +33,7 @@ function printHelp() {
     npx total-recall share "https://example.com"
     npx total-recall share "https://example.com" --text "Key insight from the article"
     npx total-recall share --text "Important fact to remember" --tags "work,notes"
-    npx total-recall share "https://example.com" --action research
 `);
-}
-
-/**
- * Resolve the effective action from the auto-routing heuristic.
- */
-function resolveAction({ url, text, action }) {
-  if (action && action !== 'auto') {
-    if (action === 'remember') {
-      const category = text && text.length >= 500 ? 'concepts' : 'facts';
-      return { action: 'remember', category };
-    }
-    return { action, category: null };
-  }
-
-  if (url && !text) {
-    return { action: 'research', category: null };
-  }
-  if (text && text.length >= 500) {
-    return { action: 'remember', category: 'concepts' };
-  }
-  if (text) {
-    return { action: 'remember', category: 'facts' };
-  }
-  if (url) {
-    return { action: 'research', category: null };
-  }
-  return { action: 'remember', category: 'facts' };
 }
 
 export default async function share(args) {
@@ -104,22 +75,14 @@ export default async function share(args) {
     return;
   }
 
-  const { action: resolvedAction, category } = resolveAction({ url, text, action });
-
-  if (resolvedAction === 'research') {
-    const topic = title || url || 'Untitled research';
-    const item = addToQueue({
-      topic,
-      priority: 'medium',
-      notes: text || '',
-      origin: 'user',
-      requested_via: 'cli',
-    });
-    console.log(`  ✅ Queued research: "${topic}" (id: ${item.id})`);
-    return;
+  if (action === 'research') {
+    throw new Error('The Research Queue is retired. Use OpenWiki, cached official docs, or web search.');
+  }
+  if (action !== 'auto' && action !== 'remember') {
+    throw new Error('Expected --action auto or remember.');
   }
 
-  // action === 'remember'
+  const category = text && text.length >= 500 ? 'concepts' : 'facts';
   let layer = explicitLayer;
   if (layer === 'auto') {
     layer = defaultLayerForCategory(category || 'facts');

@@ -7,7 +7,6 @@ import { updateNodeInPlace } from './validated-write.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { logger } from './logger.mjs';
 import { agentDir, brainDir, instructionsFilePath } from './config.mjs';
-import { loadQueue } from './research-queue.mjs';
 
 /**
  * Write a daily dream-cycle summary to memory-vault/daily/YYYY-MM-DD.md.
@@ -123,21 +122,6 @@ export function autoPruneStorage(brainDir, vaultDir, conflictsDir) {
   const draftMaxAgeMs = 24 * 60 * 60 * 1000;        // Aggressively clear background drafts (like RLHF files) after 24 hours
   const now = Date.now();
 
-  // Retrieve node slugs of active research projects so we never prune their drafts in progress
-  const activeResearchSlugs = new Set();
-  try {
-    const queue = loadQueue(brainDir);
-    for (const item of queue) {
-      if (item.status === 'pending' || item.status === 'in_progress') {
-        if (item.node_slug) {
-          activeResearchSlugs.add(item.node_slug);
-        }
-      }
-    }
-  } catch (err) {
-    logger.warn('dream', `Failed to load active research queue during pruning: ${err.message}`);
-  }
-
   const pruneDir = (dir, maxAge) => {
     if (!fs.existsSync(dir)) return;
     try {
@@ -146,15 +130,11 @@ export function autoPruneStorage(brainDir, vaultDir, conflictsDir) {
         const fullPath = path.join(dir, file);
         const stat = fs.statSync(fullPath);
         if (stat.isFile()) {
-          // Exempt active research drafts from pruning
-          const baseName = path.basename(file, '.md');
-          if (activeResearchSlugs.has(baseName)) {
-            continue;
-          }
           // Lesson drafts remain reviewable until promotion or explicit disposition.
           if (dir.startsWith(inboxDir) && file.endsWith('.md')) {
             try {
               const { data } = matter(fs.readFileSync(fullPath, 'utf8'));
+              if (Array.isArray(data.tags) && data.tags.some(tag => tag === 'research' || tag === 'auto-researched')) continue;
               if (data.x_review_hold || data.tags?.includes('post-mortem') || data.tags?.includes('lesson-review')) continue;
             } catch { continue; }
           }
@@ -173,7 +153,7 @@ export function autoPruneStorage(brainDir, vaultDir, conflictsDir) {
 
   pruneDir(logsDir, logMaxAgeMs);
   pruneResolvedProposals(proposalsDir, logMaxAgeMs, now);
-  pruneDir(inboxDir, draftMaxAgeMs); // Keeps the local dev inbox fully clean of automatic research noise
+  pruneDir(inboxDir, draftMaxAgeMs);
   if (conflictsDir) pruneDir(conflictsDir, draftMaxAgeMs);
 
   // Prune scheduler tasks queue: move completed/failed ones to archive, delete archives older than logMaxAgeMs

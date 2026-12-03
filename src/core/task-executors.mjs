@@ -10,7 +10,7 @@ import path from 'path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
+import { isRetiredResearchTask, normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
 import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
@@ -140,7 +140,7 @@ async function runLegacyDispatch(task, ctx) {
 }
 
 /**
- * Legacy category handlers (research, system2, post-mortem, etc.).
+ * Legacy category handlers for memory maintenance and related tasks.
  * Kept so existing queue files keep working while open envelope is the new API.
  */
 async function runLegacyCategoryDispatch(task, ctx) {
@@ -178,19 +178,11 @@ async function runLegacyCategoryDispatch(task, ctx) {
     return { success: true, output: 'Remote vault sync completed', executor: 'remote-vault-sync' };
   }
 
-  if (
-    String(task.slug || '').startsWith('research-') ||
-    category === 'proactive-research' ||
-    category === 'research-acquisition'
-  ) {
-    return runResearchLegacy(task, { ...ctx, runtimeConfig });
-  }
-
   if (category === 'system2-deliberation') {
-    if (process.env.TR_POWER_EXECUTORS !== '1' && !task._research_id && !(task.created_by === 'automations' && task.payload?.scheduledIdle)) {
+    if (process.env.TR_POWER_EXECUTORS !== '1' && !(task.created_by === 'automations' && task.payload?.scheduledIdle)) {
       return {
         success: false,
-        error: 'system2-deliberation requires TR_POWER_EXECUTORS=1 (or research-queue phase)',
+        error: 'system2-deliberation requires TR_POWER_EXECUTORS=1',
         executor: 'system2',
       };
     }
@@ -218,7 +210,7 @@ async function runLegacyCategoryDispatch(task, ctx) {
       };
     }
     const { runCutoffAudit } = await import('./clarity-rewriter.mjs');
-    const result = await runCutoffAudit({ vaultDir: VAULT_DIR, queueDir: QUEUE_DIR, runtimeConfig });
+    const result = await runCutoffAudit({ vaultDir: VAULT_DIR, runtimeConfig });
     return {
       success: true,
       output: `Cutoff audit: ${result.audited} audited, ${result.flagged} flagged`,
@@ -313,235 +305,6 @@ async function runLegacyCategoryDispatch(task, ctx) {
     error: 'unsupported',
     executor: 'unknown',
   };
-}
-
-async function runResearchLegacy(task, ctx) {
-  const VAULT_DIR = ctx.vaultDir;
-  const BRAIN_DIR = ctx.brainDir;
-  const QUEUE_DIR = ctx.queueDir;
-  const SKILLS_DIR = ctx.skillsDir;
-  const DERIVED_DIR = ctx.derivedDir;
-  const INSTRUCTIONS_FILE = ctx.instructionsFile;
-  const runtimeConfig = ctx.runtimeConfig || {};
-  const inboxDir = path.join(BRAIN_DIR, 'memory-inbox', 'pending');
-
-  if (String(task.slug || '').startsWith('staleness-check-')) {
-    const { runStalenessCheck } = await import('./clarity-rewriter.mjs');
-    const result = await runStalenessCheck(task.target, {
-      vaultDir: VAULT_DIR,
-      queueDir: QUEUE_DIR,
-      runtimeConfig,
-    });
-    return {
-      success: true,
-      output: `Staleness: ${result.verdict} (conf: ${result.confidence})`,
-      executor: 'research',
-    };
-  }
-
-  if (
-    String(task.slug || '').startsWith('research-acquisition-') ||
-    task.category === 'proactive-research' ||
-    String(task.slug || '').includes('fact-seeker') ||
-    String(task.slug || '').includes('knowledge-acquisition')
-  ) {
-    // Research needs a topic somebody chose. A task without one used to pull
-    // "the next agenda topic" — which is how self-spawned tangents got
-    // researched — so it is now a no-op (RESEARCH_SYSTEM2).
-    const topic = String(task.target || '').trim();
-    if (!topic || topic === 'global') {
-      return { success: false, error: 'unsupported', executor: 'research' };
-    }
-
-    // Prefer deep multi-source research when this came from the research queue
-    const deep =
-      String(task.slug || '').startsWith('research-acquisition-') ||
-      task.created_by === 'research-queue' ||
-      task._research_id;
-
-    if (deep) {
-      try {
-        const { handleProactiveResearch } = await import('./research.mjs');
-        const deepResult = await handleProactiveResearch(
-          {
-            target: task.target || task.title || 'Unknown',
-            body: task.body || task.reason || '',
-          },
-          { runtimeConfig },
-        );
-        const draftSlug =
-          deepResult?.factSlug ||
-          findLatestResearchDraftSlug(inboxDir, task.target);
-        if (draftSlug) {
-          return {
-            success: true,
-            output: `Deep researched "${task.target}" → ${draftSlug} (${deepResult?.sources || 0} sources)`,
-            factSlug: draftSlug,
-            executor: 'research',
-          };
-        }
-        logger.info({
-          subsystem: 'task-executors',
-          message: 'Deep research returned no draft slug — falling back to knowledge acquisition',
-        });
-      } catch (err) {
-        logger.info({
-          subsystem: 'task-executors',
-          message: `Deep research failed (${err.message}) — falling back to knowledge acquisition`,
-        });
-      }
-    }
-
-    const { runKnowledgeAcquisitionCycle } = await import('./fact-seeker.mjs');
-    const result = await runKnowledgeAcquisitionCycle({
-      vaultDir: VAULT_DIR,
-      inboxDir,
-      queueDir: QUEUE_DIR,
-      forceTopic: task.target || null,
-      skillsDir: SKILLS_DIR,
-      derivedDir: DERIVED_DIR,
-      instructionsFile: INSTRUCTIONS_FILE,
-      runtimeConfig,
-    });
-    // CRITICAL: skipped/no-results is NOT success — otherwise phases advance empty forever
-    if (result.skipped) {
-      return {
-        success: false,
-        error: `Knowledge acquisition skipped: ${result.skipped}${result.errors?.length ? ` (${result.errors.map((e) => e.error || e.source).join('; ')})` : ''}`,
-        executor: 'research',
-      };
-    }
-    if (!result.factSlug) {
-      return {
-        success: false,
-        error: `Knowledge acquisition produced no memory node for "${result.topic || task.target}"`,
-        executor: 'research',
-      };
-    }
-    return {
-      success: true,
-      output: `Researched "${result.topic}": confidence ${result.confidence || 'n/a'} slug=${result.factSlug}`,
-      factSlug: result.factSlug,
-      executor: 'research',
-    };
-  }
-
-  // Later phases require a real node from acquisition — never no-op success
-  const requireNode = (label) => {
-    const slug = task._node_slug;
-    if (!slug || slug === 'pending') {
-      return {
-        success: false,
-        error: `${label} requires node_slug from acquisition (got ${slug || 'null'}). Reset phase to acquisition.`,
-        executor: 'research',
-      };
-    }
-    return null;
-  };
-
-  if (String(task.slug || '').startsWith('research-deliberation-')) {
-    const missing = requireNode('Deliberation');
-    if (missing) return missing;
-    const { runResearchDeliberationCycle } = await import('./fact-seeker.mjs');
-    const result = await runResearchDeliberationCycle({
-      vaultDir: VAULT_DIR,
-      nodeSlug: task._node_slug,
-      topic: task.title || task.target || 'Unknown Topic',
-      runtimeConfig,
-    });
-    if (result?.success === false) {
-      return { success: false, error: result.error || 'Deliberation failed', executor: 'research' };
-    }
-    return {
-      success: true,
-      output: result?.output || 'Deliberation complete',
-      factSlug: result?.factSlug || task._node_slug,
-      executor: 'research',
-    };
-  }
-
-  if (String(task.slug || '').startsWith('research-improvement-')) {
-    const missing = requireNode('Improvement');
-    if (missing) return missing;
-    const { runResearchImprovementCycle } = await import('./fact-seeker.mjs');
-    const result = await runResearchImprovementCycle({
-      vaultDir: VAULT_DIR,
-      nodeSlug: task._node_slug,
-      topic: task.title || task.target || 'Unknown Topic',
-      runtimeConfig,
-    });
-    if (result?.success === false) {
-      return { success: false, error: result.error || 'Improvement failed', executor: 'research' };
-    }
-    return {
-      success: true,
-      output: result?.output || 'Improvement complete',
-      factSlug: result?.factSlug || task._node_slug,
-      executor: 'research',
-    };
-  }
-
-  if (String(task.slug || '').includes('validate')) {
-    const { runConclusionWriter } = await import('./conclusion-writer.mjs');
-    const result = await runConclusionWriter({
-      inboxDir,
-      vaultDir: VAULT_DIR,
-      quarantineDir: path.join(BRAIN_DIR, 'memory-inbox', 'quarantine'),
-    });
-    if (result.skipped) {
-      return { success: false, error: 'unsupported', executor: 'research' };
-    }
-    return {
-      success: true,
-      output: `Validated ${result.processed}: ${result.approved} approved`,
-      executor: 'research',
-    };
-  }
-
-  return {
-    success: false,
-    error: 'unsupported',
-    executor: 'research',
-  };
-}
-
-/**
- * Locate the newest consolidated research draft for a topic in memory-inbox/pending.
- */
-function findLatestResearchDraftSlug(inboxDir, topic) {
-  try {
-    if (!fs.existsSync(inboxDir)) return null;
-    const needle = String(topic || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 40);
-    const files = fs
-      .readdirSync(inboxDir)
-      .filter((f) => f.endsWith('.md'))
-      .map((f) => {
-        const full = path.join(inboxDir, f);
-        const st = fs.statSync(full);
-        return { slug: f.replace(/\.md$/, ''), mtime: st.mtimeMs, name: f.toLowerCase() };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    if (!files.length) return null;
-    if (needle) {
-      const hit = files.find(
-        (f) =>
-          f.name.includes(needle) ||
-          f.name.includes('research') ||
-          f.name.includes('deep-research') ||
-          f.name.includes('consolidated'),
-      );
-      if (hit) return hit.slug;
-    }
-    // Prefer research-looking drafts, else newest
-    const researchish = files.find((f) => /research|fact-|deep-/.test(f.name));
-    return (researchish || files[0]).slug;
-  } catch {
-    return null;
-  }
 }
 
 // ─── Registry ───────────────────────────────────────────────────────────────────
@@ -693,7 +456,6 @@ const EXECUTORS = {
   'skill-manager': { id: 'skill-manager', run: runSkillGap },
   dream: { id: 'dream', run: runDream },
   custom: { id: 'custom', run: runCustom },
-  research: { id: 'research', run: runResearchLegacy },
   legacy: { id: 'legacy', run: runLegacyDispatch },
 };
 
@@ -702,6 +464,7 @@ const EXECUTORS = {
  */
 export function resolveExecutor(task) {
   const t = normalizeTask(task);
+  if (isRetiredResearchTask(t)) return null;
 
   if (t.category === 'skill-engineering') return EXECUTORS['skill-manager'];
   if (t.category === 'lesson-review' || t.category === 'self-evaluation') return EXECUTORS['lesson-review'];
@@ -720,19 +483,16 @@ export function resolveExecutor(task) {
     'system2-deliberation',
     'cutoff-audit',
     'memory-maintenance',
-    'research-acquisition',
-    'proactive-research',
     'skill-engineering',
     'self-evaluation',
   ]);
 
-  if (legacyCategories.has(t.category) || t._research_id || t._is_remote_vault_sync) {
+  if (legacyCategories.has(t.category) || t._is_remote_vault_sync) {
     return EXECUTORS.legacy;
   }
 
   if (t.category === 'custom' || (t.kind === 'custom' && !t.category)) return EXECUTORS.custom;
 
-  if (t.kind === 'research') return EXECUTORS.research;
   if (t.kind === 'system' || t.kind === 'maintenance' || t.kind === 'memory') {
     return EXECUTORS.legacy;
   }

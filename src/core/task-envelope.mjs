@@ -42,7 +42,6 @@ export function supportsPendingTaskCancellation(queueDir) {
 /** Soft kinds — labels only; executor resolution uses `executor` then `category` then kind. */
 export const TASK_KINDS = Object.freeze([
   'memory',
-  'research',
   'maintenance',
   'system',
   'custom',
@@ -134,17 +133,11 @@ export function buildTaskEnvelope({
     slug ||
     `task-${kind}-${crypto.createHash('sha256').update(`${intent || body || target}-${now}`).digest('hex').slice(0, 10)}`;
 
-  const resolvedCategory =
-    category ||
-    (kind === 'research'
-      ? 'proactive-research'
-      : kind === 'maintenance'
-        ? 'memory-maintenance'
-        : kind === 'system'
-          ? 'memory-maintenance'
-          : kind === 'memory'
-            ? 'memory-maintenance'
-            : 'custom');
+  if (isRetiredResearchTask({ kind, executor, category, slug: baseSlug, created_by: origin.created_by })) {
+    throw new Error('The Research Queue is retired.');
+  }
+  const resolvedCategory = category ||
+    (['maintenance', 'system', 'memory'].includes(kind) ? 'memory-maintenance' : 'custom');
 
   return {
     type: 'task',
@@ -204,9 +197,16 @@ export function normalizeTask(raw) {
   return task;
 }
 
+export function isRetiredResearchTask(task) {
+  return task.kind === 'research' || task.executor === 'research' ||
+    Boolean(task._research_id) || task.created_by === 'research-queue' ||
+    task.category === 'research-acquisition' || task.category === 'proactive-research' ||
+    /^research-(acquisition|deliberation|improvement|monitoring|expansion)-/.test(task.slug || '');
+}
+
 function inferKind(task) {
   if (task.system) return 'system';
-  if (task._research_id || String(task.category || '').includes('research') || String(task.slug || '').startsWith('research-')) {
+  if (isRetiredResearchTask(task)) {
     return 'research';
   }
   if (task.category === 'memory-maintenance' || String(task.slug || '').includes('dream')) {
@@ -220,10 +220,11 @@ function inferKind(task) {
  * Persist envelope to queueDir as `<slug>.md`.
  */
 export function persistEnvelope(envelope, queueDir) {
+  const task = normalizeTask(envelope);
+  if (isRetiredResearchTask(task)) throw new Error('The Research Queue is retired.');
   if (!fs.existsSync(queueDir)) {
     fs.mkdirSync(queueDir, { recursive: true });
   }
-  const task = normalizeTask(envelope);
   const filepath = path.join(queueDir, `${task.slug}.md`);
   const { body, _filepath, ...frontmatter } = task;
   for (const key of Object.keys(frontmatter)) {

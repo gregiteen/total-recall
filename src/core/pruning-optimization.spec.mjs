@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { autoPruneStorage } from './dream.mjs';
-import { loadQueue, saveQueue } from './research-queue.mjs';
 
 describe('Pruning Optimization & Safety', () => {
   let testDir;
@@ -44,63 +43,21 @@ describe('Pruning Optimization & Safety', () => {
     } catch {}
   });
 
-  it('preserves active research drafts while pruning stale speculative drafts', async () => {
-    // 1. Write a mock research queue
-    const activeItem = {
-      id: 'active-research-123',
-      topic: 'Gemma 3 Architecture',
-      status: 'in_progress',
-      node_slug: 'gemma-3-architecture-report',
-      research_phase: 'deliberation',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-    const completedItem = {
-      id: 'completed-research-456',
-      topic: 'Vitest Options',
-      status: 'done',
-      node_slug: 'vitest-options-report',
-      research_phase: 'completed',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-
-    saveQueue([activeItem, completedItem], testBrainDir);
-
-    // 2. Set up the memory-inbox directory with draft files
-    const inboxDir = path.join(testBrainDir, 'memory-inbox');
-    const inboxPendingDir = path.join(inboxDir, 'pending');
-    fs.mkdirSync(inboxPendingDir, { recursive: true });
-
-    const activeDraftPath = path.join(inboxPendingDir, 'gemma-3-architecture-report.md');
-    const completedDraftPath = path.join(inboxPendingDir, 'vitest-options-report.md');
-    const orphanedDraftPath = path.join(inboxPendingDir, 'random-speculative-draft.md');
-
-    // Create files with mock content and make them old (e.g. 2 days old) to trigger pruning
+  it('preserves existing research reports while pruning stale speculative drafts', () => {
+    const inbox = path.join(testBrainDir, 'memory-inbox', 'pending');
+    fs.mkdirSync(inbox, { recursive: true });
+    const report = path.join(inbox, 'research-report.md');
+    const scratch = path.join(inbox, 'speculative-draft.md');
+    fs.writeFileSync(report, '---\ntags: [research, deep-research]\n---\nReport');
+    fs.writeFileSync(scratch, 'Speculative draft');
     const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    
-    fs.writeFileSync(activeDraftPath, 'Active Draft Content');
-    fs.utimesSync(activeDraftPath, oldTime, oldTime);
+    fs.utimesSync(report, oldTime, oldTime);
+    fs.utimesSync(scratch, oldTime, oldTime);
 
-    fs.writeFileSync(completedDraftPath, 'Completed Draft Content');
-    fs.utimesSync(completedDraftPath, oldTime, oldTime);
-
-    fs.writeFileSync(orphanedDraftPath, 'Orphaned Draft Content');
-    fs.utimesSync(orphanedDraftPath, oldTime, oldTime);
-
-    // Also write mock logs directory to make autoPruneStorage happy
-    fs.mkdirSync(path.join(testBrainDir, 'logs'), { recursive: true });
-
-    // 3. Trigger autoPruneStorage directly
     autoPruneStorage(testBrainDir, testVaultDir, testConflictsDir);
 
-    // 4. Assertions
-    // - Active draft must be PRESERVED
-    expect(fs.existsSync(activeDraftPath)).toBe(true);
-
-    // - Stale completed or orphaned drafts must be PRUNED
-    expect(fs.existsSync(completedDraftPath)).toBe(false);
-    expect(fs.existsSync(orphanedDraftPath)).toBe(false);
+    expect(fs.readFileSync(report, 'utf8')).toContain('Report');
+    expect(fs.existsSync(scratch)).toBe(false);
   });
 
   it('prunes transient planning files in Antigravity app data but permanently preserves conversations/threads', async () => {

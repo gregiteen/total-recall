@@ -35,8 +35,7 @@ Classification for the portable-memory product focus. Commands remain available 
 
 | Command | Role |
 |---------|------|
-| `research` | Long-horizon research queue (user-enqueued) |
-| `share` | Quick capture to remember/research |
+| `share` | Capture links and text in memory |
 | `ingest` | IDE log / takeout ingest (also runs in dream/daemon) |
 | `import` | Import existing rule files into vault |
 | `export` | OKF bundle export |

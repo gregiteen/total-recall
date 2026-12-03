@@ -1,6 +1,6 @@
 # SSSS — Structured Semantic Syntax System
 
-The official database-free schema specification utilized by the **Total Recall Local AI OS** for SSSS memory vaults, conflict quarantine files, session traces, and background research queue manifests.
+The official database-free schema specification utilized by the **Total Recall Local AI OS** for SSSS memory vaults, conflict quarantine files, and session traces.
 
 ---
 
@@ -179,38 +179,6 @@ Run the repository's configured quality checks and read the result for the curre
 ```
 
 Since 3.52.15, Total Recall delivers applicable vault rules through `total-recall context` and its instruction surfaces. Skill Manager removes the old generated memory blocks from authorized skill packages and updates affected optimization manifests. This prevents stale copies and duplicate rule text while preserving authored instructions.
-
----
-
-### 3.5 Research Queue Task Specification (`type: task`)
-
-Lives under `.agent/skills/total-recall/scheduler/queue/<slug>.md`. Outlines background research agendas.
-
-```markdown
----
-type: task
-priority: 85
-category: proactive-research
-target: concepts/cloudflare-worker-bindings.md
-estimated_calls: 30
-deadline: '2026-06-01'
-created_by: research-daemon
-status: pending
-progress: 0
----
-
-## Objective
-Research Cloudflare Workers bind capabilities for environment mappings.
-
-## Steps
-1. Crawl official Cloudflare Worker environment binding documentation.
-2. Draft a conceptual node with code examples.
-3. Validate node against SSSS Zod v2 specifications.
-
-## Success Criteria
-- [ ] MD report has valid schema-v2 frontmatter
-- [ ] Zero lint issues detected
-```
 
 ---
 

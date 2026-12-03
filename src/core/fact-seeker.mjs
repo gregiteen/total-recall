@@ -94,7 +94,7 @@ export function loadAgenda() {
 function saveAgenda(topics) {
   const agendaFile = getAgendaFile();
   const dir = path.dirname(agendaFile);
-  // Same backstop as the research queue (see research-queue.mjs): a test run must
+  // A test run must
   // never rewrite the operator's real agenda. The 29 leaked "Automated API
   // Integration Build:" fixture topics came from exactly this hole.
   const isTest = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
@@ -159,12 +159,6 @@ export const CANCELLED_STATUS = 'cancelled';
 
 /**
  * Retire obsolete key-name scrape topics from the AGENDA.
- *
- * Companion to `cancelBogusApiIntegrationQueueItems()` in
- * secret-integration-research.mjs. That one walks the QUEUE, but the June/July
- * 2026 pollution actually landed in the agenda (29 "Automated API Integration
- * Build: <KEY>" fixture topics), so the designated remediation never touched it.
- * The agenda is fact-seeker's file, so the agenda half lives here.
  *
  * Also sweeps legacy rows still recorded as `failed` with a `cancelled_reason`
  * onto CANCELLED_STATUS.
@@ -763,9 +757,6 @@ async function writeAndSurfaceImmediately(topic, synthesis, sourceResults, {
   try {
     const { compileSurface } = await import('./surface.mjs');
     await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile });
-    // Research reaches the instructions through the Background Research section
-    // once its queue item is done (research-surface.mjs); this recompile only
-    // refreshes indexes and any rules the synthesis produced.
     logger.info({ subsystem: 'fact-seeker', message: `[FAST-PATH] Surface recompiled after writing "${topic}"` });
   } catch (err) {
     logger.info({ subsystem: 'fact-seeker', message: `[FAST-PATH] Surface recompile failed (non-fatal): ${err.message}` });
@@ -990,23 +981,6 @@ export async function runKnowledgeAcquisitionCycle({
   });
 
   return { topic, factSlug, sources: sourcesUsed, confidence, surfaced };
-}
-
-/**
- * Background research for a project session (System 2): infer knowledge gaps
- * from the transcript and hand them to the research gate, which applies the
- * autonomous budgets and skips anything existing research already covers.
- *
- * @returns {Promise<string[]>} topics actually queued
- */
-export async function ingestSessionTopics(sessionTranscript, runtimeConfig, { project, sessionId = null, gate } = {}) {
-  if (!project) return [];
-  const gaps = await inferTopicsFromSession(sessionTranscript, runtimeConfig, { project });
-  if (gaps.length === 0) return [];
-
-  const propose = gate || (await import('./research-gate.mjs')).proposeAutonomousResearch;
-  const { queued } = await propose(gaps, { project, sessionId, via: 'session' });
-  return queued.map((item) => item.topic);
 }
 
 // ─── Specialized Cognitive Research Phase Engines ────────────────────────────────

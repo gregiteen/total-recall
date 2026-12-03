@@ -44,8 +44,8 @@ function printHelp() {
     idle               Enqueue leader maintenance from an automations manifest task
 
   add options:
-    --kind <k>         memory | research | maintenance | system | custom (default: custom)
-    --executor <id>    dream | custom | research | legacy
+    --kind <k>         memory | maintenance | system | custom (default: custom)
+    --executor <id>    dream | custom | legacy
     --priority <p>     high | normal | low | absolute | 0-100 (default: normal)
     --cap <list>       Comma-separated capabilities (default: vault:read)
                        Use vault:write to draft results into memory-inbox

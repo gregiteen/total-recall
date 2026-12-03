@@ -28,7 +28,7 @@ YOUR WORKSTATION                                 YOUR BRAIN SERVER
 │  ~/.cursor/projects/        │  ─────────────►  │                                  │
 │  ~/.codex/sessions/         │   (every 60s,    │  Headless CLI Agent Dispatch     │
 │  ~/.gemini/antigravity/     │    new files     │  (spawns subagents from registry │
-│  ~/Library/.../chatSessions/│    only)         │  to run dream & research tasks)  │
+│  ~/Library/.../chatSessions/│    only)         │  to run dream and maintenance)  │
 │                             │                  │                                  │
 │  npx total-recall relay     │  ◄─────────────  │  Google gemini-embedding-2       │
 │  (launchd/systemd service)  │   INSTRUCTIONS.  │  (and OpenAI fallback) handles   │
@@ -86,7 +86,7 @@ The Setup Web Wizard is served by a local Express instance during installation/d
 - **Auto-Healing Dimension Mismatch Purging**: If you switch embedding models (e.g. from a 384-dim Ollama model to the 768-dim Google API), the engine detects the dimension length mismatch, automatically clears out the obsolete cache files, and indexes the entire vault cleanly from scratch.
 
 #### 2. 🤖 Metaharness & Headless CLI Agent Dispatch
-Total Recall executes background cognitive tasks (post-mortems, web research crawls, dream cycle updates, and multi-agent councils) through headlessly spawned CLI agent harnesses and local neural models:
+Total Recall executes background cognitive tasks (post-mortems, dream cycle updates, and multi-agent councils) through headlessly spawned CLI agent harnesses and local neural models:
 
 - **Antigravity CLI** (`agy`): Ingests massive token context bounds for broad log post-mortems, complex reasoning, and repository-wide gap discovery.
 - **Claude Code** (`claude`): Resolves complex logical rules, verifies integration tests, and performs terminal-native codebase refactoring.
@@ -147,7 +147,6 @@ Tasks are enqueued dynamically as standard Markdown files (`type: task`) located
 - `system2-deliberation` (Slow System 2 reasoning): **0.8**
 - `memory-maintenance` (Hygiene, decay pruning): **0.6**
 - `skill-engineering` (Scaffolding new capability rules): **0.5**
-- `proactive-research` / `research-acquisition` (Deep crawls): **0.4**
 - `self-evaluation` (Frontier validation benchmarks): **0.3**
 - `exploration` (Speculative tangents): **0.2**
 
@@ -171,7 +170,6 @@ When the active developer queues are empty, the scheduler **automatically auto-g
 Historical task-runner description: `src/core/task_runner.mjs` is absent from the current tree. Current executor source is [src/core/task-executors.mjs](../src/core/task-executors.mjs); the older routing description below has not been recertified:
 - **State Machine Updates**: Tasks transition transparently through states: `pending` → `in_progress` → `done` or `failed` (logging full exceptions to disk).
 - **Subagent Routing**: Routes tasks to specialized subagents depending on category:
-  - `proactive-research`: Spawns autonomous web crawls and gathers cited research reports (`research.mjs`).
   - `system2-deliberation`: Executes slow-deliberation inference engines (`inference-engine.mjs`) to consolidate vault data.
   - `memory-maintenance`: Triggers memory optimization and garbage-collection loops (`optimizer.mjs`).
 

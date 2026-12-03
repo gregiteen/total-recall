@@ -124,35 +124,6 @@ Returns compilation metrics (node counts, skill routing logs, compilation time).
 
 ---
 
-### 🔬 3. Background Research Queue
-
-Interacts with the autonomous web search and research queue.
-
-#### `GET /api/research`
-Enumerate active research agenda tasks, enqueued topics, and execution statuses.
-- **Scope**: `memory:read`
-- **Query Parameters**:
-  - `status`: Filter by research status (`pending`, `in_progress`, `done`, `failed`).
-  - `query`: Fuzzy query search across topics and research notes.
-
-#### `POST /api/research`
-Queue a new topic for deep background research.
-- **Scope**: `memory:write`
-- **Request Body (JSON)**:
-  ```json
-  {
-    "topic": "Vite 6 configuration changes",
-    "priority": "high",
-    "notes": "Verify default CSS loaders."
-  }
-  ```
-
-#### `DELETE /api/research/:id`
-Cancel and cancel/delete a pending or running research topic.
-- **Scope**: `memory:write`
-
----
-
 ### 🔄 4. Local Ingest Fabric (Session Sync)
 
 Receives conversation files from background workstation Relays.

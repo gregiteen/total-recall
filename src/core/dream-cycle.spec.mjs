@@ -12,7 +12,6 @@ vi.mock('./optimizer.mjs', () => ({
 vi.mock('./proposal-applier.mjs', () => ({ applyAcceptedProposals: vi.fn(async () => ({})) }));
 vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []) }));
 vi.mock('./vault.mjs', async original => ({ ...await original(), writeNode: vi.fn(async () => {}) }));
-vi.mock('./research-queue.mjs', () => ({ loadQueue: vi.fn(() => []) }));
 import { runDreamCycle } from './dream.mjs';
 import { scanAndIngest } from './session-watcher.mjs';
 import { compileSurface } from './surface.mjs';

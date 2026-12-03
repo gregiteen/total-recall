@@ -3,7 +3,7 @@
  *
  * POST /api/share — Universal share-to-brain endpoint.
  * Accepts content from Chrome extension, CLI, or any external client
- * and routes it to the correct action (remember or research).
+ * and saves it as memory.
  */
 
 import express from 'express';
@@ -11,51 +11,14 @@ import crypto from 'node:crypto';
 import { createMemoryNode } from '../../core/vault.mjs';
 import { writeNodeValidatedAsync } from '../../core/validated-write.mjs';
 import { invalidate } from '../../core/vault-cache.mjs';
-import { addToQueue } from '../../core/research-queue.mjs';
 import { requireAuth, requireScope } from '../auth.mjs';
 import {
-  VAULT_DIR,
   badRequest,
   serverError,
   resolveVaultFromQuery,
 } from './_shared.mjs';
 
 const router = express.Router();
-
-/**
- * Resolve the effective action from the auto-routing heuristic.
- *
- * - Has URL + no excerpt        → 'research'
- * - Has excerpt < 500 chars     → 'remember', category = 'facts'
- * - Has excerpt >= 500 chars    → 'remember', category = 'concepts'
- * - Has URL + excerpt           → 'remember' with URL as citation
- */
-function resolveAction({ url, excerpt, action }) {
-  if (action && action !== 'auto') {
-    // Explicit action — determine category based on excerpt length
-    if (action === 'remember') {
-      const category = excerpt && excerpt.length >= 500 ? 'concepts' : 'facts';
-      return { action: 'remember', category };
-    }
-    return { action, category: null };
-  }
-
-  // Auto-routing heuristic
-  if (url && !excerpt) {
-    return { action: 'research', category: null };
-  }
-  if (excerpt && excerpt.length >= 500) {
-    return { action: 'remember', category: 'concepts' };
-  }
-  if (excerpt) {
-    return { action: 'remember', category: 'facts' };
-  }
-  // URL + excerpt (caught by excerpt checks above) or fallback
-  if (url) {
-    return { action: 'research', category: null };
-  }
-  return { action: 'remember', category: 'facts' };
-}
 
 /**
  * POST /api/share
@@ -70,28 +33,14 @@ router.post('/api/share', requireAuth, requireScope('memory:write'), async (req,
       return badRequest(res, 'At least one of url or excerpt is required');
     }
 
-    const { action, category } = resolveAction({ url, excerpt, action: rawAction });
-
-    if (action === 'research') {
-      // Queue a research project
-      const topic = title || url || 'Untitled research';
-      const item = addToQueue({
-        topic,
-        priority: 'medium',
-        notes: excerpt || '',
-        origin: 'user',
-        requested_via: String(source || '').includes('extension') ? 'extension' : 'share',
-      });
-
-      return res.status(201).json({
-        action_taken: 'research',
-        id: item.id,
-        slug: null,
-        message: `Queued research: "${topic}"`,
-      });
+    if (rawAction === 'research') {
+      return res.status(410).json({ error: 'The Research Queue is retired. Use OpenWiki, cached official docs, or web search.' });
+    }
+    if (rawAction && rawAction !== 'auto' && rawAction !== 'remember') {
+      return badRequest(res, 'Expected action auto or remember');
     }
 
-    // action === 'remember'
+    const category = excerpt && excerpt.length >= 500 ? 'concepts' : 'facts';
     const vaultDir = resolveVaultFromQuery(req);
     const slugBase = category || 'facts';
     const slug = `${slugBase}-${crypto.randomBytes(4).toString('hex')}`;

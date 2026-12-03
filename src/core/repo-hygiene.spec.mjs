@@ -83,14 +83,13 @@ describe('open-source repo hygiene', () => {
       'total-recall',
     ]);
     const vault = scaffold
-      .filter((f) => f.includes('/memory-vault/'))
+      .filter((f) => f.includes('/memory-vault/') && existsSync(path.join(ROOT, f)))
       .map((f) => f.split('/memory-vault/')[1])
       .sort();
     expect(vault).toEqual([
       'concepts/cli-help-reference.md',
       'invariants/operating-instructions.md',
       'preferences/always-websearch-gap.md',
-      'preferences/topic-research-sop.md',
     ]);
     // Personal/deployment leaks. The mesh rule targets a CONCRETE address
     // (for example 100.64.0.1 or 100.64.0.10) but NOT the documentation CIDR

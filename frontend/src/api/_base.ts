@@ -1,7 +1,7 @@
 // ─── Shared API base — imported by all domain modules ────────────────────────
 
-import type { HealthData, MemoryNode, SandboxResult, ResearchItem, Conflict, UsageData, ConfigJson } from '../types'
-export type { HealthData, MemoryNode, SandboxResult, ResearchItem, Conflict, UsageData, ConfigJson }
+import type { HealthData, MemoryNode, SandboxResult, Conflict, UsageData, ConfigJson } from '../types'
+export type { HealthData, MemoryNode, SandboxResult, Conflict, UsageData, ConfigJson }
 
 export let API_BASE = localStorage.getItem('TOTAL_RECALL_API_BASE') || ''
 

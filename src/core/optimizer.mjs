@@ -250,11 +250,9 @@ export async function evaluateProposalGate(proposal, runtimeConfig, vaultDir = n
     return reason ? stamp('rejected', { rejection_reason: reason }) : stamp('accepted');
   }
 
-  // stale-knowledge-refresh no longer produces tickets at all — the work is
-  // handed to the research queue, which can actually perform it. If one is
-  // somehow generated, it is not something to auto-accept.
+  // Retain historical refresh proposals for human review.
   if (proposal.category === 'stale-knowledge-refresh') {
-    return stamp('draft', { review_reason: 'Staleness is handled by the research queue; this ticket needs a human decision.' });
+    return stamp('draft', { review_reason: 'Staleness needs a human decision.' });
   }
 
   // Everything else is real work that needs judgement (skill rewrites, stalled

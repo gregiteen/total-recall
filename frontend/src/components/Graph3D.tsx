@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect, useRef, useMemo, useCallback } from "react"
-import type { MemoryNode, ResearchItem } from "../types"
+import type { MemoryNode } from "../types"
 import type { ChatThread } from "../api"
 import ForceGraph3D from "react-force-graph-3d"
 import * as THREE from "three"
@@ -8,7 +8,6 @@ import * as THREE from "three"
 interface Graph3DProps {
   threads: ChatThread[]
   memoryNodes: MemoryNode[]
-  researchItems: ResearchItem[]
   onOpenThread: (threadId: string) => void
   onGroundMemoryNode: (slug: string) => void
   selectedGroundingNodes: string[]
@@ -40,7 +39,6 @@ function getSharedMaterial(color: string, isRing = false) {
 export default function Graph3D({
   threads,
   memoryNodes,
-  researchItems,
   onOpenThread,
   onGroundMemoryNode,
   selectedGroundingNodes,
@@ -52,7 +50,6 @@ export default function Graph3D({
   const [hoverNode, setHoverNode] = useState<any>(null);
   
   const [visibleTypes, setVisibleTypes] = useState({
-    research: true,
     observations: true,
     rules: true,
     threads: false,
@@ -124,32 +121,8 @@ export default function Graph3D({
       nodesByCategory.get(category)!.push(node);
     })
 
-    if (visibleTypes.research) {
-      researchItems.forEach((r) => {
-        const node = {
-          id: `research-${r.id}`,
-          type: 'research',
-          title: r.topic,
-          subtitle: `Research Topic • ${r.priority} priority`,
-          originalData: r,
-        };
-        nodes.push(node);
-        nodeMapById.set(node.id, node);
-      })
-    }
-
     // Fast Link Generation
     nodes.forEach((nodeA) => {
-      if (nodeA.type === "research") {
-        const rItem = nodeA.originalData as ResearchItem;
-        if (rItem.node_slug) {
-          const targetId = `memory-${rItem.node_slug}`;
-          if (nodeMapById.has(targetId)) {
-            links.push({ source: nodeA.id, target: targetId, type: 'research', colorHex: "#fbbf24" });
-          }
-        }
-      }
-
       if (nodeA.type === "memory") {
         const memA = nodeA.originalData as MemoryNode;
         
@@ -234,8 +207,6 @@ export default function Graph3D({
         }
       } else if (n.type === 'thread') {
         n.color = "#22d3ee";
-      } else if (n.type === 'research') {
-        n.color = "#fbbf24";
       }
     });
 
@@ -249,7 +220,7 @@ export default function Graph3D({
     });
 
     return { nodes, links };
-  }, [threads, memoryNodes, researchItems, visibleTypes]);
+  }, [threads, memoryNodes, visibleTypes]);
 
   useEffect(() => {
     if (fgRef.current && dimensions.width > 0) {
@@ -393,11 +364,6 @@ export default function Graph3D({
           <span style={{ fontSize: 10, background: 'rgba(255,255,255,0.06)', padding: '2px 6px', borderRadius: 6, color: '#94a3b8' }}>{graphData.nodes.length} items</span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#e2e8f0', cursor: 'pointer', userSelect: 'none' }}>
-            <input type="checkbox" checked={visibleTypes.research} onChange={() => setVisibleTypes(prev => ({ ...prev, research: !prev.research }))} style={{ accentColor: '#fbbf24', cursor: 'pointer' }} />
-            <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: '#fbbf24', boxShadow: '0 0 8px rgba(251,191,36,0.6)' }} />
-            <span style={{ flex: 1 }}>Research</span>
-          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#e2e8f0', cursor: 'pointer', userSelect: 'none' }}>
             <input type="checkbox" checked={visibleTypes.observations} onChange={() => setVisibleTypes(prev => ({ ...prev, observations: !prev.observations }))} style={{ accentColor: '#60a5fa', cursor: 'pointer' }} />
             <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: '#60a5fa', boxShadow: '0 0 8px rgba(96,165,250,0.6)' }} />

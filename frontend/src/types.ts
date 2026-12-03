@@ -104,19 +104,6 @@ export interface FileNode {
   isDirectory: boolean
 }
 
-export interface ResearchItem {
-  id: string
-  topic: string
-  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'paused'
-  priority: 'low' | 'medium' | 'high' | 'critical'
-  notes: string | null
-  node_slug?: string | null
-  research_phase?: string
-  created_at: string
-  updated_at: string
-  completed_at?: string | null
-}
-
 export interface Conflict {
   conflict_id: string
   status: 'pending' | 'resolved'

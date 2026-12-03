@@ -199,16 +199,6 @@
     return html.join('');
   }
 
-  const RESEARCH_STATUS = {
-    pending: { label: 'Queued', tone: 'neutral' },
-    in_progress: { label: 'Researching', tone: 'accent' },
-    done: { label: 'Done', tone: 'success' },
-    failed: { label: 'Failed', tone: 'error' },
-  };
-  function researchStatus(status) {
-    return RESEARCH_STATUS[status] || { label: String(status || 'Unknown'), tone: 'neutral' };
-  }
-
   const api = {
     RELATED_MIN_SIMILARITY,
     RELATED_MIN_FUSED_SCORE,
@@ -222,7 +212,6 @@
     stripMarkdown,
     timeAgo,
     renderMarkdown,
-    researchStatus,
   };
 
   root.TRUi = api;

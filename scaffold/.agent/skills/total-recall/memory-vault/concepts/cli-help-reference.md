@@ -151,10 +151,6 @@ npx total-recall help ssss
 * **Purpose:** Trigger REM sleep consolidation (deduplication, confidence score decay).
 * **Usage:** `npx total-recall dream`
 
-### `research`
-* **Purpose:** Manage autonomous background research queue tasks.
-* **Usage:** `npx total-recall research <list|add|show|report|cancel>`
-
 ### `daemon`
 * **Purpose:** Manage background scheduler task daemon.
 * **Usage:** `npx total-recall daemon <start|stop|status>`

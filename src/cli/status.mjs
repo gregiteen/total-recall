@@ -20,7 +20,6 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { loadQueue } from '../core/research-queue.mjs';
 
 import { globalBrainDir } from '../core/config.mjs';
 import { resolveConnectionToken } from '../core/connection-token.mjs';
@@ -288,24 +287,8 @@ export default async function statusCmd(args) {
     },
     last_sync: syncState.last_sync || null,
     targets: syncState.targets ? Object.keys(syncState.targets) : [],
-    clients: clientProjections,
-    research: []
+    clients: clientProjections
   };
-
-  // Load ongoing research agenda
-  let ongoingResearch = [];
-  try {
-    ongoingResearch = loadQueue(brainDir).filter(item => item.status === 'in_progress' || item.status === 'pending');
-    report.research = ongoingResearch.map(item => ({
-      id: item.id,
-      topic: item.topic,
-      status: item.status,
-      research_phase: item.research_phase,
-      updated_at: item.updated_at
-    }));
-  } catch (err) {
-    // Ignore queue loading errors if not configured or file doesn't exist
-  }
 
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
@@ -354,16 +337,5 @@ export default async function statusCmd(args) {
     console.log('  Connected clients: (none — run total-recall connect <client>)');
   }
 
-  if (ongoingResearch.length) {
-    console.log('\n  Ongoing Autonomous Research:');
-    for (const item of ongoingResearch) {
-      const badge = item.status === 'in_progress' ? '\x1b[36m🧪 [IN PROGRESS]\x1b[0m' : '\x1b[33m⏳ [PENDING]\x1b[0m';
-      const phase = item.research_phase || 'acquisition';
-      console.log(`    ${badge} "${item.topic}"`);
-      console.log(`      Phase: \x1b[36m${phase}\x1b[0m | ID: ${item.id.slice(0, 8)}…`);
-    }
-  } else {
-    console.log('\n  Ongoing Autonomous Research: (none)');
-  }
   console.log();
 }

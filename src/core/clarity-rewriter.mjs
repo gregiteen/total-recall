@@ -297,15 +297,14 @@ Focus on:
 Output ONLY valid JSON. Maximum 5 gaps.`;
 
 /**
- * Scan the vault for knowledge gaps and generate research tasks.
+ * Scan the vault for knowledge gaps.
  *
  * @param {object} opts
  * @param {string} opts.vaultDir
- * @param {string} opts.queueDir
  * @param {object} opts.runtimeConfig
  * @returns {{ gaps: object[], error?: string }}
  */
-export async function runFactSeeker({ vaultDir, queueDir, runtimeConfig }) {
+export async function runFactSeeker({ vaultDir, runtimeConfig }) {
   const allNodes = getNodes(vaultDir);
   const activeNodes = allNodes.filter(n => n.status === 'active');
 
@@ -337,45 +336,9 @@ export async function runFactSeeker({ vaultDir, queueDir, runtimeConfig }) {
 
   const gaps = Array.isArray(result.gaps) ? result.gaps : [];
 
-  // Generate research tasks for high-priority gaps
-  if (!fs.existsSync(queueDir)) {
-    fs.mkdirSync(queueDir, { recursive: true });
-  }
-
-  for (const gap of gaps.filter(g => g.priority >= 3)) {
-    const taskSlug = `fact-seeker-${crypto.createHash('md5').update(gap.query || gap.topic || '').digest('hex').slice(0, 8)}`;
-
-    const taskData = {
-      type: 'task',
-      slug: taskSlug,
-      priority: gap.priority * 15, // 45-75 range
-      category: 'proactive-research',
-      status: 'pending',
-      created_by: 'fact-seeker',
-      reason: `Knowledge gap identified: ${gap.question}`,
-    };
-
-    const taskBody = [
-      `## Knowledge Gap`,
-      `**Topic**: ${gap.topic}`,
-      `**Question**: ${gap.question}`,
-      '',
-      `## Search Query`,
-      gap.search_query,
-      '',
-      `## Reasoning`,
-      gap.reasoning || '',
-    ].join('\n');
-
-    atomicWrite(
-      path.join(queueDir, `${taskSlug}.md`),
-      safeStringify(taskBody, taskData),
-    );
-  }
-
   logger.info({
     subsystem: 'fact-seeker',
-    message: `Found ${gaps.length} knowledge gaps, queued ${gaps.filter(g => g.priority >= 3).length} research tasks`,
+    message: `Found ${gaps.length} knowledge gaps`,
   });
 
   return { gaps };
@@ -434,7 +397,7 @@ function isHighDriftNode(node) {
 
 /**
  * Scan the vault for nodes containing LLM intrinsic assumptions that may have
- * drifted past the model's knowledge cutoff. Queues verification tasks for each.
+ * drifted past the model's knowledge cutoff. Records the risk on each affected node.
  *
  * A node is a candidate if:
  *   1. It has no external source citation (source.type !== 'knowledge-acquisition' or 'web-search')
@@ -443,11 +406,10 @@ function isHighDriftNode(node) {
  *
  * @param {object} opts
  * @param {string} opts.vaultDir
- * @param {string} opts.queueDir
  * @param {object} opts.runtimeConfig
  * @returns {{ audited: number, flagged: number, critical: number }}
  */
-export async function runCutoffAudit({ vaultDir, queueDir, runtimeConfig }) {
+export async function runCutoffAudit({ vaultDir, runtimeConfig }) {
   const allNodes = getNodes(vaultDir);
   const now = Date.now();
   const verifiedCutoff = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -472,8 +434,6 @@ export async function runCutoffAudit({ vaultDir, queueDir, runtimeConfig }) {
   const batch = candidates.slice(0, 8);
   let flagged = 0;
   let critical = 0;
-
-  if (!fs.existsSync(queueDir)) fs.mkdirSync(queueDir, { recursive: true });
 
   for (const node of batch) {
     const prompt = [
@@ -510,51 +470,12 @@ export async function runCutoffAudit({ vaultDir, queueDir, runtimeConfig }) {
     const isCritical = result.risk_level === 'critical';
     if (isCritical) critical++;
 
-    const taskPriority = isCritical ? 95 : result.risk_level === 'high' ? 75 : 50;
     const intrinsicClaims = Array.isArray(result.intrinsic_claims) ? result.intrinsic_claims : [];
 
     logger.info({
       subsystem: 'cutoff-auditor',
       message: `CUTOFF RISK [${result.risk_level}] "${node.title}": ${intrinsicClaims.length} claims to verify`,
     });
-
-    // Queue a verification task for each claim
-    for (const claim of intrinsicClaims.slice(0, 3)) {
-      const taskSlug = `cutoff-verify-${node.slug}`;
-
-      const taskData = {
-        type: 'task',
-        slug: taskSlug,
-        priority: taskPriority,
-        category: 'proactive-research',
-        target: node.slug,
-        status: 'pending',
-        created_by: 'cutoff-auditor',
-        x_risk_level: result.risk_level,
-        x_original_claim: claim.claim,
-        reason: `Cutoff drift risk [${result.risk_level}]: "${claim.claim}" may have changed since training cutoff.`,
-      };
-
-      const taskBody = [
-        `## Cutoff Assumption Verification`,
-        `**Node**: ${node.slug} — "${node.title}"`,
-        `**Risk Level**: ${result.risk_level}`,
-        '',
-        `## Claim to Verify`,
-        `> ${claim.claim}`,
-        '',
-        `**Domain**: ${claim.domain}`,
-        `**Why it likely changed**: ${claim.likely_changed_because}`,
-        '',
-        `## Verification Query`,
-        claim.verification_query,
-        '',
-        `## Overall Assumption`,
-        result.cutoff_assumption_summary || '',
-      ].join('\n');
-
-      atomicWrite(path.join(queueDir, `${taskSlug}.md`), safeStringify(taskBody, taskData));
-    }
 
     // Stamp the node with an audit timestamp and risk level
     await stampCutoffRisk(node, result.risk_level, intrinsicClaims.length);

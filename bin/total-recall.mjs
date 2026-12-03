@@ -31,7 +31,6 @@ import fs from 'node:fs';
  *   npx total-recall chat            Interactive terminal chat
  *   npx total-recall friction        Analyze logs for workflow bottlenecks
  *   npx total-recall upgrade         Swap kernel model
- *   npx total-recall research <cmd>  Manage/query ongoing autonomous research agenda
  *   npx total-recall share [url]     Share a URL or text snippet to the brain
  *   npx total-recall --help          Show this help
  */

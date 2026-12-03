@@ -232,3 +232,27 @@ describe('Session sync — POST /api/sessions/ingest', () => {
     expect(written.messages[3].role).toBe('assistant');
   });
 });
+
+describe('Research Queue retirement', () => {
+  it('does not register any research queue routes or accept old intake through other routes', async () => {
+    const client = request(buildApp());
+    expect((await client.get('/api/research')).status).toBe(404);
+    expect((await client.post('/api/research').send({ topic: 'Old topic' })).status).toBe(404);
+    expect((await client.patch('/api/research/old').send({ status: 'pending' })).status).toBe(404);
+    expect((await client.delete('/api/research/old')).status).toBe(404);
+    expect((await client.post('/api/tasks').send({ category: 'proactive-research', target: 'Old topic' })).status).toBe(410);
+    expect((await client.post('/api/share').send({ url: 'https://example.com/', action: 'research' })).status).toBe(410);
+  });
+
+  it('remembers a bare URL so capture still works after retirement', async () => {
+    const client = request(buildApp());
+    const url = 'https://example.com/documentation';
+    const created = await client.post('/api/share').send({ url });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.action_taken).toBe('remember');
+    const memory = await client.get(`/api/memory/${created.body.id}`);
+    expect(memory.body.content).toBe(url);
+    expect(memory.body.x_citations).toEqual(expect.arrayContaining([expect.objectContaining({ url })]));
+    expect(fs.existsSync(path.join(TEST_AGENT_DIR, 'skills', 'total-recall', 'research-queue.jsonl'))).toBe(false);
+  });
+});

@@ -14,9 +14,7 @@ import {
   updateTaskStatus,
   generateIdleTask,
   createScheduler,
-  MAX_RESEARCH_ATTEMPTS,
 } from './scheduler.mjs';
-import { saveQueue, loadQueue } from './research-queue.mjs';
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-sched-'));
@@ -85,11 +83,11 @@ describe('TaskQueue', () => {
   it('layer weights affect ordering', () => {
     const q = new TaskQueue();
     // Same raw priority but different categories
-    q.enqueue({ slug: 'research', priority: 50, category: 'research-acquisition' });
+    q.enqueue({ slug: 'maintenance', priority: 50, category: 'memory-maintenance' });
     q.enqueue({ slug: 'enforce', priority: 50, category: 'conscious-enforcement' });
 
     const first = q.dequeue();
-    expect(first.slug).toBe('enforce'); // 50 * 1.0 = 50 > 50 * 0.4 = 20
+    expect(first.slug).toBe('enforce'); // 50 * 1.0 = 50 > 50 * 0.6 = 30
   });
 });
 
@@ -237,7 +235,6 @@ describe('createScheduler', () => {
     tempAgentDir = tmpDir();
     originalAgentDir = process.env.AGENT_DIR;
     process.env.AGENT_DIR = tempAgentDir;
-    // research-queue.mjs uses _TR_TEST_AGENT_DIR to resolve brainDir in tests
     process.env._TR_TEST_AGENT_DIR = path.join(tempAgentDir, 'skills', 'total-recall');
 
     // Create vault with nodes
@@ -300,6 +297,26 @@ describe('createScheduler', () => {
     else process.env.TR_IDLE_TASKS = prev;
   });
 
+  it('leaves legacy queue data intact and schedules only surviving work', () => {
+    const brainDir = process.env._TR_TEST_AGENT_DIR;
+    fs.mkdirSync(brainDir, { recursive: true });
+    const oldQueue = path.join(brainDir, 'research-queue.jsonl');
+    const old = new Date(Date.now() - 2 * 3600000).toISOString();
+    const stored = [
+      { id: 'queued', topic: 'Previously queued topic', status: 'pending', created_at: old },
+      { id: 'failed', topic: 'Previously failed topic', status: 'failed', updated_at: old },
+    ].map(item => JSON.stringify(item)).join('\n') + '\n';
+    fs.writeFileSync(oldQueue, stored);
+    writeTask(queueDir, 'research-deliberation-existing', { category: 'system2-deliberation' });
+    writeTask(queueDir, 'research-notes-cleanup', { category: 'memory-maintenance' });
+
+    const scheduler = createScheduler({ queueDir, vaultDir, sessionsDir });
+    expect(scheduler.next().task.slug).toBe('research-notes-cleanup');
+    expect(scheduler.next().task).toBeNull();
+    expect(fs.readFileSync(oldQueue, 'utf8')).toBe(stored);
+    expect(fs.existsSync(path.join(queueDir, 'research-deliberation-existing.md'))).toBe(true);
+  });
+
   it('returns null from next() when empty without idle', () => {
     delete process.env.TR_IDLE_TASKS;
     const sched = createScheduler({ queueDir, vaultDir, sessionsDir });
@@ -310,260 +327,3 @@ describe('createScheduler', () => {
     }
   });
 });
-
-describe('createScheduler - Continuous Research Mode', () => {
-  let queueDir, vaultDir, sessionsDir, tempAgentDir;
-  let originalAgentDir;
-
-  beforeEach(() => {
-    queueDir = tmpDir();
-    vaultDir = tmpDir();
-    sessionsDir = tmpDir();
-    tempAgentDir = tmpDir();
-    originalAgentDir = process.env.AGENT_DIR;
-    process.env.AGENT_DIR = tempAgentDir;
-    process.env._TR_TEST_AGENT_DIR = path.join(tempAgentDir, 'skills', 'total-recall');
-  });
-
-  afterEach(() => {
-    process.env.AGENT_DIR = originalAgentDir;
-    delete process.env._TR_TEST_AGENT_DIR;
-    fs.rmSync(queueDir, { recursive: true, force: true });
-    fs.rmSync(vaultDir, { recursive: true, force: true });
-    fs.rmSync(sessionsDir, { recursive: true, force: true });
-    fs.rmSync(tempAgentDir, { recursive: true, force: true });
-  });
-
-  it('retries failed research after the cooldown but never re-opens finished research', () => {
-    const now = Date.now();
-    const oneHour = 60 * 60 * 1000;
-
-    const items = [
-      {
-        id: '1',
-        topic: 'Topic A',
-        status: 'done',
-        priority: 'medium',
-        completed_at: new Date(now - oneHour - 1000).toISOString(),
-        updated_at: new Date(now - oneHour - 1000).toISOString()
-      },
-      {
-        id: '2',
-        topic: 'Topic B',
-        status: 'failed',
-        priority: 'high',
-        completed_at: new Date(now - oneHour - 5000).toISOString(),
-        updated_at: new Date(now - oneHour - 5000).toISOString()
-      },
-      {
-        id: '3',
-        topic: 'Topic C',
-        status: 'done',
-        priority: 'low',
-        completed_at: new Date(now - 10000).toISOString(), // recently done
-        updated_at: new Date(now - 10000).toISOString()
-      }
-    ];
-
-    saveQueue(items);
-
-    // Run scheduler
-    createScheduler({ queueDir, vaultDir, sessionsDir });
-    
-    // Check queue
-    const updatedItems = loadQueue();
-    const topicA = updatedItems.find(i => i.id === '1');
-    const topicB = updatedItems.find(i => i.id === '2');
-    const topicC = updatedItems.find(i => i.id === '3');
-
-    // Finished research is never re-opened (it used to be reset to a monitoring
-    // pass every hour, forever). Only the failed item retries after the cooldown.
-    expect(topicA.status).toBe('done');
-    expect(topicA.completed_at).toBeTruthy();
-    expect(topicB.status).toBe('pending');
-    expect(topicB.completed_at).toBeNull();
-    expect(topicB.attempts).toBe(1);
-
-    // Topic C should remain done
-    expect(topicC.status).toBe('done');
-    expect(topicC.completed_at).toBeTruthy();
-  });
-
-  it('supports custom cooldown via environment variable', () => {
-    process.env.RESEARCH_COOLDOWN_MS = '10000'; // 10 seconds custom cooldown
-    const now = Date.now();
-
-    const items = [
-      {
-        id: '1',
-        topic: 'Topic A',
-        status: 'failed',
-        priority: 'medium',
-        completed_at: new Date(now - 15000).toISOString(),
-        updated_at: new Date(now - 15000).toISOString()
-      },
-      {
-        id: '2',
-        topic: 'Topic B',
-        status: 'failed',
-        priority: 'medium',
-        completed_at: new Date(now - 5000).toISOString(),
-        updated_at: new Date(now - 5000).toISOString()
-      }
-    ];
-
-    saveQueue(items);
-
-    try {
-      createScheduler({ queueDir, vaultDir, sessionsDir });
-      
-      const updatedItems = loadQueue();
-      const topicA = updatedItems.find(i => i.id === '1');
-      const topicB = updatedItems.find(i => i.id === '2');
-
-      expect(topicA.status).toBe('pending');
-      expect(topicB.status).toBe('failed');
-    } finally {
-      delete process.env.RESEARCH_COOLDOWN_MS;
-    }
-  });
-
-  it('sorts pending items oldest-first and applies dynamic priority boosts so the oldest runs first', () => {
-    const now = Date.now();
-    const items = [
-      {
-        id: 'newest',
-        topic: 'Newest Topic',
-        status: 'pending',
-        priority: 'medium',
-        updated_at: new Date(now - 1000).toISOString(),
-        created_at: new Date(now - 1000).toISOString()
-      },
-      {
-        id: 'oldest',
-        topic: 'Oldest Topic',
-        status: 'pending',
-        priority: 'medium',
-        updated_at: new Date(now - 10000).toISOString(),
-        created_at: new Date(now - 10000).toISOString()
-      },
-      {
-        id: 'middle',
-        topic: 'Middle Topic',
-        status: 'pending',
-        priority: 'medium',
-        updated_at: new Date(now - 5000).toISOString(),
-        created_at: new Date(now - 5000).toISOString()
-      }
-    ];
-
-    saveQueue(items);
-
-    const sched = createScheduler({ queueDir, vaultDir, sessionsDir });
-    
-    // The scheduler next task should dequeue the oldest item first
-    const firstTask = sched.next().task;
-    expect(firstTask.slug).toBe('research-acquisition-oldest');
-    expect(firstTask.priority).toBe(88); // 85 + (3 - 0)
-
-    const secondTask = sched.next().task;
-    expect(secondTask.slug).toBe('research-acquisition-middle');
-    expect(secondTask.priority).toBe(87); // 85 + (3 - 1)
-
-    const thirdTask = sched.next().task;
-    expect(thirdTask.slug).toBe('research-acquisition-newest');
-    expect(thirdTask.priority).toBe(86); // 85 + (3 - 2)
-  });
-
-  it('correctly enqueues tasks based on their research phase', () => {
-    const items = [
-      {
-        id: 'delib',
-        topic: 'Topic Delib',
-        status: 'pending',
-        priority: 'medium',
-        research_phase: 'deliberation',
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 'improve',
-        topic: 'Topic Improve',
-        status: 'pending',
-        priority: 'medium',
-        research_phase: 'improvement',
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 'monitor',
-        topic: 'Topic Monitor',
-        status: 'pending',
-        priority: 'medium',
-        research_phase: 'monitoring',
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 'expand',
-        topic: 'Topic Expand',
-        status: 'pending',
-        priority: 'medium',
-        research_phase: 'expansion',
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 'finished',
-        topic: 'Topic Finished',
-        status: 'done',
-        node_slug: 'report-x',
-        priority: 'medium',
-        research_phase: 'improvement',
-        created_at: new Date(Date.now() - 86400000).toISOString(),
-        updated_at: new Date(Date.now() - 86400000).toISOString(),
-        completed_at: new Date(Date.now() - 86400000).toISOString(),
-      }
-    ];
-
-    saveQueue(items);
-
-    const sched = createScheduler({ queueDir, vaultDir, sessionsDir });
-    
-    const allTasks = sched.queue.all();
-    
-    const delibTask = allTasks.find(t => t.slug === 'research-deliberation-delib');
-    expect(delibTask).toBeTruthy();
-    expect(delibTask.category).toBe('system2-deliberation');
-
-    const improveTask = allTasks.find(t => t.slug === 'research-improvement-improve');
-    expect(improveTask).toBeTruthy();
-    expect(improveTask.category).toBe('memory-maintenance');
-
-    // The removed monitoring/expansion phases are never scheduled, and finished
-    // research is never re-opened (RESEARCH_SYSTEM2).
-    expect(allTasks.some(t => /research-(monitoring|expansion)-/.test(t.slug))).toBe(false);
-    expect(allTasks.some(t => t._research_id === 'finished')).toBe(false);
-    expect(loadQueue().find(i => i.id === 'finished').status).toBe('done');
-  });
-
-  it('retries a failed item at most MAX_RESEARCH_ATTEMPTS times', () => {
-    const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
-    saveQueue([
-      { id: 'retry', topic: 'Retry me', status: 'failed', attempts: 1, research_phase: 'acquisition', created_at: old, updated_at: old },
-      { id: 'spent', topic: 'Spent', status: 'failed', attempts: MAX_RESEARCH_ATTEMPTS, research_phase: 'acquisition', created_at: old, updated_at: old },
-    ]);
-    createScheduler({ queueDir, vaultDir, sessionsDir });
-    const q = loadQueue();
-    expect(q.find(i => i.id === 'retry')).toMatchObject({ status: 'pending', attempts: 2 });
-    expect(q.find(i => i.id === 'spent').status).toBe('failed');
-  });
-
-  it('runs user-requested research before autonomous research', () => {
-    const t = (m) => new Date(Date.now() - m * 60000).toISOString();
-    saveQueue([
-      { id: 'auto-old', topic: 'Auto old', status: 'pending', origin: 'autonomous', research_phase: 'acquisition', created_at: t(60), updated_at: t(60) },
-      { id: 'user-new', topic: 'User new', status: 'pending', origin: 'user', research_phase: 'acquisition', created_at: t(1), updated_at: t(1) },
-    ]);
-    const sched = createScheduler({ queueDir, vaultDir, sessionsDir });
-    expect(sched.next().task._research_id).toBe('user-new');
-    expect(sched.next().task._research_id).toBe('auto-old');
-  });
-});
-

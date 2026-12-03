@@ -585,22 +585,6 @@
   },
   {
     "method": "GET",
-    "path": "/api/research"
-  },
-  {
-    "method": "POST",
-    "path": "/api/research"
-  },
-  {
-    "method": "DELETE",
-    "path": "/api/research/:id"
-  },
-  {
-    "method": "PATCH",
-    "path": "/api/research/:id"
-  },
-  {
-    "method": "GET",
     "path": "/api/rules"
   },
   {

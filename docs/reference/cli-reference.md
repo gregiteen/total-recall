@@ -243,31 +243,9 @@ Repair this package's macOS LaunchAgent.
 
 ### `help`
 Read offline documentation shipped with the CLI.
-- **Usage**: `total-recall help [daemon|server|startup|research|architecture|ssss|settings] --json`
+- **Usage**: `total-recall help [daemon|server|startup|architecture|ssss|settings] --json`
 - `startup-check` selects `startup`.
 - Missing reference files are a package installation failure. Repair from the matching canonical package, then verify installed help; do not invent commands.
-
-### `research`
-Queue operations default to the current project brain. Use `--global` explicitly for the daemon's global queue. `list --status pending`, `list --status in_progress`, `status`, `show <id-or-topic>`, and `cancel <full-id>` operate on the selected layer. Clear unfinished jobs only when requested; retain completed reports. After cleanup verify both requested layers and server status.
-Manage, query, or queue autonomous background research projects.
-- **Usage**:
-  ```bash
-  npx total-recall research <command> [options]
-  ```
-- **Commands**:
-  - `list`: Render a color-coded terminal dashboard of pending, active, completed, and failed research tasks.
-  - `add "<topic>"`: Queue a new topic for the research daemon.
-  - `status`: Clean summary count of all states and phases.
-  - `show <id-or-topic>`: Detailed dashboard showing conclusions, active phase, gaps, and ongoing directions for a project.
-  - `report <id-or-topic>`: Read the full raw Markdown report directly from the vault.
-  - `cancel <id>`: Cancel and remove a task.
-- **Options**:
-  - `--global`: Query/add to the global research queue.
-  - `--project`: Query/add to the project research queue.
-  - `--priority <low|medium|high>`: Priority weighting (default: medium).
-  - `--notes "<text>"`: Contextual notes for the research engine.
-
----
 
 ### `lint`
 Validate all vault Markdown nodes against SSSS v2 Zod schema constraints, or check for OKF metadata compliance.

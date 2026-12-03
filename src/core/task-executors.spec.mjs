@@ -50,7 +50,7 @@ describe('task-executors.mjs', () => {
     expect(resolveExecutor({ slug: 'orphan', category: 'exploration' })).toBeNull();
   });
 
-  it('fails custom log-only tasks and research without a topic', async () => {
+  it('rejects custom log-only tasks and retired research executors', async () => {
     expect(await dispatchTask({ slug: 'custom', executor: 'custom' }, {}))
       .toMatchObject({ success: false, error: 'unsupported' });
     expect(await dispatchTask({ slug: 'research-acquisition-empty', executor: 'research' }, { brainDir: '/fixture' }))

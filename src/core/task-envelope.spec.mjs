@@ -124,10 +124,9 @@ describe('executor registry', () => {
     );
   });
 
-  it('resolves legacy research category', () => {
-    expect(
-      resolveExecutor({ slug: 'research-acquisition-1', category: 'proactive-research' }).id,
-    ).toBe('legacy');
+  it('does not resolve stored Research Queue phases, even when they name a surviving executor', () => {
+    expect(resolveExecutor({ slug: 'research-acquisition-1', category: 'proactive-research' })).toBeNull();
+    expect(resolveExecutor({ slug: 'research-improvement-2', executor: 'legacy', category: 'memory-maintenance' })).toBeNull();
   });
 
   it('fails loudly on unknown category/executor', async () => {

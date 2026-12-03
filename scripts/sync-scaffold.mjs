@@ -15,7 +15,6 @@ export const scaffoldVaultSeeds = [
   'concepts/cli-help-reference.md',
   'invariants/operating-instructions.md',
   'preferences/always-websearch-gap.md',
-  'preferences/topic-research-sop.md',
 ].map(file => `total-recall/memory-vault/${file}`);
 const pluginRoot = 'total-recall/plugins';
 

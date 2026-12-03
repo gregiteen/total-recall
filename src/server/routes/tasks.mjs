@@ -1,10 +1,9 @@
 import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { requireAuth, requireScope } from '../auth.mjs';
-import { serverError, ROOT, BRAIN_DIR, VAULT_DIR, SKILLS_DIR, INSTRUCTIONS, TASKS_DIR, badRequest } from './_shared.mjs';
-import { logger } from '../../core/logger.mjs';
+import { serverError, TASKS_DIR, badRequest } from './_shared.mjs';
+import { isRetiredResearchTask } from '../../core/task-envelope.mjs';
 import matter from '../../core/frontmatter.mjs';
 import { safeStringify } from '../../core/vault.mjs';
 
@@ -44,6 +43,9 @@ router.post('/api/tasks', requireAuth, requireScope('tasks:write'), (req, res) =
     if (!category || !target) {
       return badRequest(res, 'Missing category or target');
     }
+    if (isRetiredResearchTask({ category })) {
+      return res.status(410).json({ error: 'The Research Queue is retired.' });
+    }
     if (!fs.existsSync(TASKS_DIR)) {
       fs.mkdirSync(TASKS_DIR, { recursive: true });
     }
@@ -56,7 +58,7 @@ router.post('/api/tasks', requireAuth, requireScope('tasks:write'), (req, res) =
       estimated_calls: 5,
       deadline: new Date(Date.now() + 86400000).toISOString().split('T')[0],
       created_by: 'api',
-      reason: 'User requested deep research via Chat UI',
+      reason: 'User requested a task via the API',
       status: 'pending',
       progress: 0
     };

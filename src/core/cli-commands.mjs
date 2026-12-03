@@ -33,7 +33,6 @@ export const CLI_COMMANDS = {
   'context-stats': 'context-stats.mjs',
   rules:    'rules.mjs',
   search:   'recall.mjs',
-  research: 'research.mjs',
   proposals: 'proposals.mjs',
   proposal:  'proposals.mjs',
   task:     'task.mjs',

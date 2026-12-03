@@ -30,7 +30,6 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     { id: 'remember-page', title: 'Remember this page', contexts: ['page'] },
     { id: 'remember-selection', title: 'Remember selection', contexts: ['selection'] },
     { id: 'ask-selection', title: 'Ask Total Recall about “%s”', contexts: ['selection'] },
-    { id: 'research-selection', title: 'Research “%s”', contexts: ['selection'] },
     { id: 'remember-link', title: 'Remember link', contexts: ['link'] },
   ];
   for (const menu of menus) {
@@ -85,10 +84,9 @@ function notifyTab(tabId, text, tone) {
 
 /**
  * @param {chrome.tabs.Tab} tab
- * @param {{action?: 'remember'|'research', selection?: string, linkUrl?: string, linkText?: string, note?: string}} opts
+ * @param {{selection?: string, linkUrl?: string, linkText?: string, note?: string}} opts
  */
 async function capture(tab, opts = {}) {
-  const action = opts.action || 'remember';
   let payload;
 
   if (opts.linkUrl) {
@@ -107,30 +105,22 @@ async function capture(tab, opts = {}) {
     payload = {
       url,
       title: ctx.title || tab.title || url,
-      excerpt: action === 'research'
-        ? (selection || ctx.description || '').trim()
-        : UI.buildCaptureExcerpt({ url, description: ctx.description, selection, text: ctx.text, note: opts.note }),
+      excerpt: UI.buildCaptureExcerpt({ url, description: ctx.description, selection, text: ctx.text, note: opts.note }),
       tags: ['web', UI.hostnameOf(url)].filter(Boolean),
     };
-    if (action === 'research' && selection && selection.trim()) {
-      // Researching a selection: the selection is the topic, the page is context.
-      payload.title = UI.clip(selection, 140);
-      payload.excerpt = `From ${url}`;
-    }
   }
 
-  const result = await Brain.share({ ...payload, action, source: 'chrome-extension' });
-  chrome.runtime.sendMessage({ type: 'CAPTURED', action, result }).catch(() => {});
+  const result = await Brain.share({ ...payload, action: 'remember', source: 'chrome-extension' });
+  chrome.runtime.sendMessage({ type: 'CAPTURED', result }).catch(() => {});
   return result;
 }
 
 async function captureWithFeedback(tab, opts) {
-  const verb = opts.action === 'research' ? 'Research queued' : 'Saved to your brain';
   try {
     await capture(tab, opts);
     if (tab?.id) {
       flashBadge(tab.id, true);
-      notifyTab(tab.id, verb, 'success');
+      notifyTab(tab.id, 'Saved to your brain', 'success');
     }
   } catch (err) {
     console.warn('[Total Recall] capture failed:', err);
@@ -148,16 +138,13 @@ async function captureWithFeedback(tab, opts) {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   switch (info.menuItemId) {
     case 'remember-page':
-      captureWithFeedback(tab, { action: 'remember', selection: '' });
+      captureWithFeedback(tab, { selection: '' });
       break;
     case 'remember-selection':
-      captureWithFeedback(tab, { action: 'remember', selection: info.selectionText || '' });
-      break;
-    case 'research-selection':
-      captureWithFeedback(tab, { action: 'research', selection: info.selectionText || '' });
+      captureWithFeedback(tab, { selection: info.selectionText || '' });
       break;
     case 'remember-link':
-      captureWithFeedback(tab, { action: 'remember', linkUrl: info.linkUrl, linkText: info.selectionText });
+      captureWithFeedback(tab, { linkUrl: info.linkUrl, linkText: info.selectionText });
       break;
     case 'ask-selection':
       // sidePanel.open must run inside the user gesture, before any await.

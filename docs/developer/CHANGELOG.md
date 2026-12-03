@@ -1,5 +1,7 @@
 ## 3.52.21 — 2026-12-03
 
+- Remove built-in background Research from the CLI, API, MCP tools, daemon, dashboard, and browser extension. Existing memories remain in their vaults.
+
 - Verify exact published versions even after npm's latest tag advances. A failed JSON propagation report also returns a nonzero exit status.
 - Select approved models for lesson follow-up, fail over before a write job starts, and let Metaharness set the deadline for detached fixes.
 - Review prospective rule changes against related rules and routed skill instructions before activation. An unavailable review preserves the proposed change as a draft.

@@ -19,7 +19,6 @@ vi.mock('../../core/surface.mjs', () => ({ compileSurface: vi.fn() }));
 vi.mock('../../core/embeddings.mjs', () => ({ buildEmbeddingsIndex: vi.fn(), buildSessionEmbeddingsIndex: vi.fn() }));
 vi.mock('../../core/conflict-detector.mjs', () => ({ detectAndResolve: vi.fn() }));
 vi.mock('../../core/validated-write.mjs', () => ({ writeNodeValidatedAsync: vi.fn() }));
-vi.mock('../../core/research-queue.mjs', () => ({ listQueue: vi.fn(), updateQueueItem: vi.fn() }));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-memory-brains-'));
 const globalBrain = path.join(tmp, 'global');

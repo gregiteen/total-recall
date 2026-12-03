@@ -187,18 +187,6 @@
       });
     },
 
-    async listResearch() {
-      // The server lists pending before in_progress; fetch enough to include every
-      // running item even behind a long queue.
-      const data = await request('/api/research?limit=500', { brainScoped: false });
-      return {
-        items: (data && (data.items || data.projects)) || [],
-        counts: (data && data.counts) || {},
-      };
-    },
-    queueResearch: (topic, notes) => request('/api/research', { body: { topic, notes: notes || '', via: 'extension' }, brainScoped: false }),
-    cancelResearch: (id) => request(`/api/research/${encodeURIComponent(id)}`, { method: 'DELETE', brainScoped: false }),
-
     compile: () => request('/api/vault/compile', { method: 'POST', body: {}, timeoutMs: 120000 }),
 
     async dashboardUrl(path = '/') {

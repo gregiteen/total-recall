@@ -23,7 +23,6 @@ vi.mock('../../core/embeddings.mjs', () => ({
 }));
 vi.mock('../../core/conflict-detector.mjs', () => ({ detectAndResolve: vi.fn() }));
 vi.mock('../../core/validated-write.mjs', () => ({ writeNodeValidatedAsync: mocks.writeNode }));
-vi.mock('../../core/research-queue.mjs', () => ({ listQueue: vi.fn(), updateQueueItem: vi.fn() }));
 
 import { memoryRouter } from './memory.mjs';
 import { VAULT_DIR } from './_shared.mjs';

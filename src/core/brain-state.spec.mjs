@@ -93,7 +93,6 @@ describe('the shipped scaffold', () => {
       'total-recall/memory-vault/concepts/cli-help-reference.md',
       'total-recall/memory-vault/invariants/operating-instructions.md',
       'total-recall/memory-vault/preferences/always-websearch-gap.md',
-      'total-recall/memory-vault/preferences/topic-research-sop.md',
       'total-recall/plugins/example/plugin.json',
     ];
     const put = (file, content) => {

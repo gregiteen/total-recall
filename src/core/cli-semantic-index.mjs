@@ -162,11 +162,6 @@ const CORE_METADATA = {
     usage: 'total-recall search "<query>" [--brain <name|path>]... [--all-brains]',
     effect: 'read'
   },
-  research: {
-    description: 'Manage long-horizon background research queues.',
-    usage: 'total-recall research [queue|status|get]',
-    effect: 'write'
-  },
   proposals: {
     description: 'Review or apply memory optimizer proposals.',
     usage: 'total-recall proposals [list|apply|revert]',
@@ -183,7 +178,7 @@ const CORE_METADATA = {
     effect: 'write'
   },
   share: {
-    description: 'Peer-to-peer capture to memory vault or research queue.',
+    description: 'Capture links and text in the memory vault.',
     usage: 'total-recall share "<text>"',
     effect: 'write'
   },

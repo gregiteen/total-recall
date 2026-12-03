@@ -87,11 +87,6 @@ import {
   webauthnAssertVerify,
   webauthnPasswordStepUp,
   deletePasskey,
-  // research
-  listResearch,
-  createResearch,
-  patchResearch,
-  deleteResearch,
   // system
   fetchHealth,
   fetchUsageStats,
@@ -205,8 +200,6 @@ describe('API barrel exports — all functions exist', () => {
     exportEnvFromSecrets, fetchRotationDue, enqueueRotationDue, revealSecretValue,
     fetchWebAuthnStatus, webauthnRegisterOptions, webauthnRegisterVerify,
     webauthnAssertOptions, webauthnAssertVerify, webauthnPasswordStepUp, deletePasskey,
-    // research
-    listResearch, createResearch, patchResearch, deleteResearch,
     // system
     fetchHealth, fetchUsageStats, fetchLogs, triggerRecompile, triggerDream, runAgentDiagnostics, restartDaemon,
     fetchBrains, listTasks, createTask, listFiles, listScripts, readScript, saveScript, runScript,
