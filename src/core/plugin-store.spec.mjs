@@ -84,7 +84,7 @@ describe('plugin-store', () => {
   }, 120_000); // Includes a clean install of every bundle and rebuilds their command catalogs.
 
   it('refuses a repository install; every repository resolves the shared folder', async () => {
-    const id = listBundledPlugins()[0].id;
+    const id = 'git';
     await expect(installPlugin(id, { projectRoot: projB, project: true })).rejects.toThrow(/only in the shared folder.*plugin on\|off/);
     expect(fs.existsSync(path.join(projectPluginsDir(projB), id))).toBe(false);
     await installPlugin(id, { projectRoot: projA });

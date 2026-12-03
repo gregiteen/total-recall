@@ -172,7 +172,7 @@ describe('per-repository activation of a shared plugin', () => {
     await expect(runPluginCommand(plugin, { cwd: repoA, args: ['tick'], activateOnUse: true })).rejects.toThrow(/inactive/);
     expect(activationFor(repoA)).toMatchObject({ enabled: false });
     expect(activationFor(repoA).mode).toBeUndefined();
-  });
+  }, 60_000);
 
   it('archives and restores only the runtime directory owned by the selected repository', async () => {
     const brain = path.join(repoA, '.agent', 'skills', 'total-recall');

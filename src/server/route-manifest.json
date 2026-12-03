@@ -401,6 +401,34 @@
   },
   {
     "method": "GET",
+    "path": "/api/meta-harness/jobs"
+  },
+  {
+    "method": "POST",
+    "path": "/api/meta-harness/jobs"
+  },
+  {
+    "method": "GET",
+    "path": "/api/meta-harness/jobs/:id"
+  },
+  {
+    "method": "POST",
+    "path": "/api/meta-harness/jobs/:id/approve"
+  },
+  {
+    "method": "POST",
+    "path": "/api/meta-harness/jobs/:id/cancel"
+  },
+  {
+    "method": "GET",
+    "path": "/api/meta-harness/jobs/:id/events"
+  },
+  {
+    "method": "POST",
+    "path": "/api/meta-harness/jobs/:id/reply"
+  },
+  {
+    "method": "GET",
     "path": "/api/network/audit"
   },
   {
@@ -814,14 +842,6 @@
   {
     "method": "POST",
     "path": "/api/sync/remote-vault/proposals/:id/decision"
-  },
-  {
-    "method": "POST",
-    "path": "/api/sync/remote-vault/run"
-  },
-  {
-    "method": "GET",
-    "path": "/api/sync/remote-vault/status"
   },
   {
     "method": "GET",

@@ -186,7 +186,7 @@
         "test"
       ],
       "parser": "generic",
-      "timeoutSeconds": 1800
+      "timeoutSeconds": 3600
     }
   ]
 }

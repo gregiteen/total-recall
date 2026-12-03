@@ -1,5 +1,5 @@
 /**
- * Regenerate src/server/route-manifest.json from the live Express router.
+ * Regenerate src/server/route-manifest.json from the default Express router.
  *
  * Run after any intentional route change:
  *   npm run routes:manifest
@@ -11,10 +11,21 @@
  */
 
 import fs from 'node:fs';
-import restRouter from '../src/server/rest.mjs';
+import os from 'node:os';
+import path from 'node:path';
 import { MANIFEST_PATH, extractRoutes, sortRoutes } from '../src/server/route-inventory.mjs';
 
-const live = sortRoutes(extractRoutes(restRouter));
+// Match the suite's clean brain so local plugins and overrides cannot change the inventory.
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-route-inventory-'));
+let live;
+try {
+  process.env._TR_TEST_AGENT_DIR = fixture;
+  process.env.TR_SECRETS_NO_KEYCHAIN = '1';
+  const { default: restRouter } = await import('../src/server/rest.mjs');
+  live = sortRoutes(extractRoutes(restRouter));
+} finally {
+  fs.rmSync(fixture, { recursive: true, force: true });
+}
 
 let previous = [];
 try {

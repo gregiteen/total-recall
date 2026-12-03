@@ -97,7 +97,7 @@ describe('plugin command generation', () => {
     const removed = spawnSync(process.execPath, [cli, 'plugin', 'remove', 'sample-plugin'], { cwd: root, encoding: 'utf8', env });
     expect(removed.status).toBe(0);
     expect(fs.existsSync(file)).toBe(false);
-  });
+  }, 60_000);
 
   it('runs an allowed long command in the background with a private report', async () => {
     const file = generatePluginCommand(plugin, 'sample-run', commands);

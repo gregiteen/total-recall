@@ -32,14 +32,16 @@ describe('automatic global and mesh package updates',()=>{
  it('does not verify a peer whose server still runs an old release, and does not dispatch again',async()=>{
   const versions={'total-recall-brain':'3.43.2','@gregiteen/ssss-cli':'0.14.4'};
   const nodes=[{ip:'peer',online:true,access:{ssh_user:'alice'}}];
-  const exec=vi.fn(async()=>({success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions},server:{status:'stale',running:'3.41.2',latest:'3.43.2',reason:'old process'}})}));
-  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,now:()=>2000});
+  const exec=vi.fn(async()=>({success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions},default_plugin_gaps:[],server:{status:'stale',running:'3.41.2',latest:'3.43.2',reason:'old process'}})}));
+  const startJob=vi.fn();
+  const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,startJob,now:()=>2000});
   expect(report.results[0]).toMatchObject({node:'peer',status:'failed',error:'old process',server:{running:'3.41.2'}});
   expect(exec).toHaveBeenCalledTimes(1);
+  expect(startJob).not.toHaveBeenCalled();
  });
  it('reports unreachable and unconfigured peers and checks both package versions',async()=>{
   const nodes=[{self:true,ip:'self'},{ip:'phone',online:true},{hostname:'no-address',online:true,access:{ssh_user:'alice'}},{ip:'offline',online:false,access:{ssh_user:'alice'}},{ip:'old',online:true,access:{ssh_user:'alice'}},{ip:'current',online:true,access:{ssh_user:'alice'}}];
-  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions:node==='old'?{...versions,'@gregiteen/ssss-cli':'0.10.0'}:versions}})}));
+  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:{failed:0,checkedAt:1000,versions:node==='old'?{...versions,'@gregiteen/ssss-cli':'0.10.0'}:versions},default_plugin_gaps:[]})}));
   const startJob=vi.fn(async()=>({job:'20261129190000-0a1b2c3d',log:'job.log'}));
   const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,startJob,now:()=>2000});
   expect(report.failed).toBe(4);
@@ -62,7 +64,7 @@ describe('automatic global and mesh package updates',()=>{
    legacy:{failed:1,mesh:{failed:1},checkedAt:1000,versions},
    broken:{failed:5,local_failed:3,mesh:{failed:2},checkedAt:1000,versions},
   };
-  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:reports[node]})}));
+  const exec=vi.fn(async(node)=>({success:true,stdout:JSON.stringify({last:reports[node],default_plugin_gaps:[]})}));
   const startJob=vi.fn(async()=>({job:'20261129190000-0a1b2c3d',log:'job.log'}));
   const report=await updateMeshBrainPackages({version:versions['total-recall-brain'],versions,listNodes:()=>nodes,exec,startJob,now:()=>2000});
   expect(report.results.map(row=>row.status)).toEqual(['verified','verified','dispatched']);
