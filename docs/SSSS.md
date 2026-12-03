@@ -86,7 +86,7 @@ decay:
 Always write to a temporary file first, then synchronously execute `fs.renameSync()` to overwrite the target path. `rename` is atomic on POSIX-compliant filesystems, preventing partial file corruption.
 ```
 
-`routes_to_skills` is optional metadata. The compiler carries it into the memory-layer index. The current runtime selects applicable rules through repository scope, lifecycle and action policy. The field does not affect skill delivery or rule selection.
+`routes_to_skills` is optional metadata. After scope, lifecycle and action selection, Total Recall delivers a rule with this field through `total-recall context --skill <id>`. Rules without a skill route appear in the task capsule.
 
 #### Category Taxonomy
 - `invariants/`: Absolute rules that must never be bypassed. Injected directly into Tier 1 shims.
