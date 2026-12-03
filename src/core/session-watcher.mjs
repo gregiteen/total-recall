@@ -4,7 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import { atomicWrite } from './vault.mjs';
 import { logger } from './logger.mjs';
-import { readLessonEntries, transcriptRole } from './lesson-sessions.mjs';
+import { lessonToolOutcomes, readLessonEntries, transcriptRole } from './lesson-sessions.mjs';
 import { INTERNAL_SESSION_ROW, isInternalTranscript } from './internal-sessions.mjs';
 
 /**
@@ -111,6 +111,8 @@ export function createSessionEntry({
   role = 'assistant',
   source = 'unknown',
   cwd = null,
+  outcome,
+  toolOutcomes,
 }) {
   return {
     id: id || crypto.randomBytes(4).toString('hex'),
@@ -120,6 +122,8 @@ export function createSessionEntry({
     content: content || '',
     role,
     source,
+    ...(outcome ? { outcome } : {}),
+    ...(toolOutcomes?.length ? { toolOutcomes } : {}),
     // Working directory of the agent, when the tool records it. It is how a
     // session is attributed to a project for project-scoped research.
     ...(cwd ? { cwd } : {}),
@@ -193,7 +197,8 @@ export function parseClaudeCode(filePath) {
         .join('\n');
     }
     // Tool results and injected text arrive as user rows but nobody typed them.
-    if (role === 'user' || role === 'human') role = transcriptRole(parsed, { ...msgObj, role }, content);
+    role = transcriptRole(parsed, { ...msgObj, role }, content);
+    const toolOutcomes = role === 'tool' ? lessonToolOutcomes(parsed, msgObj) : [];
 
     // Inspect tool_use or tool_calls payloads
     const toolUse = msgObj.tool_use || parsed.tool_use || null;
@@ -234,7 +239,7 @@ export function parseClaudeCode(filePath) {
       type = 'tool_call';
     }
 
-    if (!content.trim()) continue; // skip empty lines (sidechain warmups, etc.)
+    if (!content.trim() && !toolOutcomes.length) continue; // skip empty lines
 
     entries.push(
       createSessionEntry({
@@ -244,6 +249,7 @@ export function parseClaudeCode(filePath) {
         ts: parsed.timestamp || msgObj.timestamp || new Date().toISOString(),
         content: content.slice(0, 5000), // cap individual entries
         role,
+        toolOutcomes,
         source: 'claude-code',
         cwd: typeof parsed.cwd === 'string' ? parsed.cwd : null,
       }),
@@ -682,7 +688,8 @@ export function writeSession(entries, sessionsDir, sourceFile) {
   if (fs.existsSync(sessionFile)) {
     try {
       const previous = fs.readFileSync(sessionFile, 'utf8');
-      const semantic = rows => JSON.stringify(rows.map(({ role, type, content, source, cwd }) => ({ role, type, content, source, cwd })));
+      const semantic = rows => JSON.stringify(rows.map(({ role, type, content, source, cwd, outcome, toolOutcomes }) =>
+        ({ role, type, content, source, cwd, outcome, toolOutcomes })));
       if (previous === jsonl || semantic(previous.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))) === semantic(entries)) {
         return null;
       }

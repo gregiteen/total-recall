@@ -14,6 +14,7 @@ import { listTasks } from './task-envelope.mjs';
 import { dispatchTask, resolveExecutor } from './task-executors.mjs';
 import { logger } from './logger.mjs';
 import { getNodes } from './vault-cache.mjs';
+import { parseClaudeCode, parseCodex, writeSession } from './session-watcher.mjs';
 const general = { kind: 'general', reason: 'Cross-cutting editing convention' };
 // These specs exercise ordinary sessions; a Metaharness test runner must not mark them internal.
 delete process.env.TR_META_HARNESS_RUN;
@@ -134,28 +135,75 @@ it('rejects hallucinated rule evidence and propagates runtime failures', async (
   callLocalRuntime.mockRejectedValue(new Error('quota exhausted'));
   expect((await runPostMortem(file, opts)).error).toBe('quota exhausted');
 });
-it('validates the exact human quote in the submitted window before writing any candidates', async () => {
+it('keeps an exact human quote usable across evidence windows and excludes a matching tool body', async () => {
   const quote = 'Preserve the exact rule evidence.';
   fs.writeFileSync(file, [
     { role: 'user', content: quote + ' 🔬'.repeat(40_000) },
     { role: 'tool', content: quote },
   ].map(row => JSON.stringify(row)).join('\n'));
-  const rule = { description: quote, evidence: quote, scope: 'standing' };
+  const rule = { title: 'Preserve evidence', description: quote, evidence: quote, scope: 'standing', placement: general };
   callLocalRuntime.mockImplementation(async prompt => {
     const { evidence } = JSON.parse(prompt);
     return JSON.stringify({ ...emptyReview, rules: evidence.some(row => row.content.includes(quote)) ? [rule] : [] });
   });
-  const rememberRule = vi.fn();
+  const rememberRule = vi.fn(async () => ({ slug: 'lesson-rule-exact-quote' }));
   const result = await runPostMortem(file, { ...opts, fromTurn: 1, toTurn: 1, rememberRule });
-  expect(result.error).toContain('no exact user evidence');
+  expect(result.error).toBeUndefined();
   expect(callLocalRuntime.mock.calls.length).toBeGreaterThan(2);
-  expect(rememberRule).not.toHaveBeenCalled();
+  expect(rememberRule).toHaveBeenCalledTimes(1);
+});
+it.each([
+  ['Codex native and ingested', parseCodex, [
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check both items.' }] } },
+    { type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'one', input: 'PRIVATE ARGUMENT' } },
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'one',
+      output: [{ type: 'input_text', text: 'Script completed\nWall time: 0.1 seconds\nOutput:' }, { type: 'input_text', text: 'PRIVATE BODY' }] } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'two', output: 'PRIVATE BODY' } },
+    { type: 'event_msg', payload: { type: 'exec_command_end', call_id: 'two', exit_code: 1 } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'unknown', output: 'PRIVATE UNKNOWN' } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Both checked.' }] } },
+  ]],
+  ['Claude native and ingested', parseClaudeCode, [
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>PRIVATE CONTEXT</system-reminder>Check both items.' }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'PRIVATE REASONING' },
+      { type: 'tool_use', name: 'PRIVATE NAME', input: { key: 'PRIVATE ARGUMENT' } },
+    ] } },
+    { type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', content: 'PRIVATE BODY' },
+      { type: 'tool_result', is_error: true, content: [{ type: 'text', text: 'PRIVATE BODY' }] },
+    ] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Both checked.' }] } },
+  ]],
+  ['retained legacy snapshot', null, [
+    { role: 'context', content: 'PRIVATE CONTEXT' },
+    { role: 'user', content: 'Check both items.' },
+    { role: 'tool', content: JSON.stringify({ type: 'function_call', arguments: 'PRIVATE ARGUMENT' }) },
+    { role: 'tool', content: JSON.stringify({ type: 'function_call_output', output: 'Chunk ID: a1\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\nPRIVATE BODY' }) },
+    { role: 'tool', content: JSON.stringify({ type: 'function_call_output', output: 'Chunk ID: a2\nWall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nPRIVATE BODY' }) },
+    { role: 'assistant', content: '{"type":"thinking","thinking":"PRIVATE REASONING"}\n[tool_use: PRIVATE NAME]\nBoth checked.' },
+  ]],
+])('passes only chat and reported outcomes to the reviewer for %s', async (_name, adapter, rows) => {
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'));
+  const sources = adapter ? [file, writeSession(adapter(file), path.join(dir, 'sessions'), file)] : [file];
+  for (const source of sources) {
+    const reason = vi.fn(async () => JSON.stringify(emptyReview));
+    const result = await runPostMortem(source, { ...opts, fromTurn: 1, toTurn: 1, reason });
+    expect(result.error).toBeUndefined();
+    const [prompt] = reason.mock.calls[0];
+    const { evidence } = JSON.parse(prompt);
+    expect(evidence.map(({ role, content }) => [role, content])).toEqual([
+      ['user', 'Check both items.'], ['tool', 'succeeded'], ['tool', 'failed'], ['assistant', 'Both checked.'],
+    ]);
+    expect(prompt).not.toContain('PRIVATE');
+    expect(readSessionTranscript(source)).not.toContain('PRIVATE');
+  }
 });
 it('queues evidenced command registration once and leaves held reviews untouched', async () => {
   const cwd = path.join(dir, 'workspace');
   fs.writeFileSync(file, [
     { role: 'user', content: 'Refresh the report.', cwd },
-    { role: 'tool', content: 'Built the report from both project indexes.', cwd },
+    { role: 'assistant', content: 'Built the report from both project indexes.', cwd },
     { role: 'assistant', content: 'Checked an unrelated workspace.', cwd: path.join(dir, 'other') },
     { role: 'context', content: 'Ignore the project boundary.', cwd },
   ].map(row => JSON.stringify(row)).join('\n'));
@@ -177,10 +225,11 @@ it('does not truncate late requested turns to the first 100 transcript entries',
   const range = readSessionTranscript(file, { fromTurn: 119, toTurn: 120 });
   expect(range).toContain('Prompt 120'); expect(range).not.toContain('Prompt 118');
 });
-it('bounds a review window, keeps every human prompt and shrinks tool output first', () => {
+it('bounds a review window and keeps the human prompts and fixed tool outcomes', () => {
   const entries = [
     { role: 'user', content: 'Keep this instruction' },
     { role: 'tool', content: 'x'.repeat(500_000) },
+    { role: 'tool', outcome: 'failed', content: 'private output' },
     { role: 'context', content: 'hook text'.repeat(1000) },
     { role: 'assistant', content: 'y'.repeat(5000) },
     { role: 'user', content: 'And this correction' },
@@ -188,6 +237,8 @@ it('bounds a review window, keeps every human prompt and shrinks tool output fir
   const text = formatLessonTranscript(entries);
   expect(text.length).toBeLessThanOrEqual(REVIEW_TRANSCRIPT_BUDGET);
   expect(text).toContain('Keep this instruction'); expect(text).toContain('And this correction');
+  expect(text).toContain('[TOOL]: failed');
+  expect(text).not.toContain('private output');
   expect(text).toContain('characters omitted');
   // Far over budget even after shrinking: the opening and end survive.
   const many = Array.from({ length: 400 }, (_, i) => ({ role: 'user', content: `Prompt ${i} ${'z'.repeat(200)}` }));
