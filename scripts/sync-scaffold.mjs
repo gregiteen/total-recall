@@ -38,11 +38,11 @@ try {
   const cmd1 = `rsync -av --delete ${excludeArgs} '${SOURCE}' '${TARGET}'`;
   execSync(cmd1, { encoding: 'utf8', cwd: ROOT });
 
-  // ── Step 2: Sync ONLY curated template vault nodes ──
-  // These are the generic system defaults that every new user should get.
-  // Personal nodes (user facts, corrections, anti-patterns, decisions, lore) are NEVER shipped.
+  // ── Step 2: Preserve the checked-in public seed and sync curated template nodes ──
+  // Installed projects may edit their own operating protocol. Those edits must
+  // not replace the reviewed default that new projects receive.
+  const OPERATING_PROTOCOL = 'invariants/operating-instructions.md';
   const CURATED_VAULT_NODES = [
-    'invariants/operating-instructions.md',
     'preferences/always-websearch-gap.md',
     'preferences/topic-research-sop.md',
     'concepts/cli-help-reference.md',
@@ -50,6 +50,11 @@ try {
 
   const vaultSrc = path.join(SOURCE, 'memory-vault');
   const vaultDst = path.join(TARGET, 'memory-vault');
+
+  const operatingProtocol = path.join(vaultDst, OPERATING_PROTOCOL);
+  if (!fs.lstatSync(operatingProtocol, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Expected the checked-in scaffold protocol at ${operatingProtocol}`);
+  }
 
   // Ensure target category dirs exist
   execSync(`mkdir -p '${vaultDst}/invariants' '${vaultDst}/preferences' '${vaultDst}/concepts'`, { encoding: 'utf8' });
@@ -67,7 +72,7 @@ try {
   }
 
   // Clean up any vault files that are NOT in the curated list
-  const curatedSet = new Set(CURATED_VAULT_NODES);
+  const curatedSet = new Set([OPERATING_PROTOCOL, ...CURATED_VAULT_NODES]);
   const findCmd = `find '${vaultDst}' -type f -name '*.md'`;
   const existingFiles = execSync(findCmd, { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
   for (const absPath of existingFiles) {
