@@ -492,7 +492,9 @@ function prependDirectives(authored, rulesBlock) {
  */
 export const ENTRY_BLOCK = `# Total Recall: start here
 
-**CLI-first execution.** Use the Total Recall CLI as the primary way to execute work. Discover existing operations with \`total-recall --help\` and \`total-recall plugin library\`. Keep scripts in registered commands from their first run. Register new scripts and reusable command sequences with \`total-recall composable-cli create\`. Use \`total-recall automations\` to schedule and run recurring work. Lesson agents capture reusable procedures and register missing commands through Composable CLI.
+**CLI-first execution.** Use the Total Recall CLI as the primary way to execute work. Discover existing operations with \`total-recall --help\` and \`total-recall plugin library\`. Keep scripts in registered commands from their first run. Register new scripts and reusable command sequences with \`total-recall composable-cli create\`. Use \`total-recall automations\` to schedule and run recurring work.
+
+**Lesson Review & flagging.** A Lesson Review agent reads every session transcript to extract patterns, facts, rules, skill gaps, command gaps, and unresolved problems. Whenever you notice a bug, gap, or follow-up task outside your current scope, queue it immediately with \`total-recall flag "<problem>" [--fix "<how>"]\` so Metaharness fixes it through the repository's protocol.
 
 This repository uses Total Recall. Its rules are not copied into this file: they are compiled for your task when you acknowledge preflight.
 

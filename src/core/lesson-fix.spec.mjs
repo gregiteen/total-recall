@@ -36,6 +36,10 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
 
   it('queues nothing without a recorded working folder, and caps each review', () => {
     expect(queueLessonFixes(tmp(), [{ problem: 'p', evidence: 'clean up' }], { entries: [{ role: 'user', content: 'clean up' }], sourceSession: 's' })).toEqual([]);
+    expect(queueLessonFixes(tmp(), [{ problem: 'p', evidence: 'clean up' }], {
+      entries: [{ role: 'user', content: 'clean up', cwd: '/private/var/folders/hm/abc/T/meta-harness-dispatch-1234' }],
+      sourceSession: 's',
+    })).toEqual([]);
     const many = Array.from({ length: 6 }, (_, i) => ({ problem: `problem ${i}`, evidence: 'clean up the disk' }));
     expect(queueLessonFixes(tmp(), many, { entries, sourceSession: 's' })).toHaveLength(MAX_LESSON_FIXES);
   });

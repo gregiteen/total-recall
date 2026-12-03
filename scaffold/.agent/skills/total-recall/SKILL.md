@@ -8,6 +8,8 @@ metadata:
 
 # Total Recall
 
+**Lesson Review & flagging.** A Lesson Review agent reads every session transcript to capture patterns, facts, rules, skill gaps, command gaps, and unresolved problems. Use `total-recall flag "<problem>" [--fix "<how>"]` to queue follow-up fixes for any problem found outside your current task so Metaharness resolves it through the owning repository's protocol.
+
 Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --help`). Run `total-recall context "task description" --action read,edit,test` before action; read the complete capsule and require `ready:true`. Each applicable rule is delivered as independently verified concise wording or its full original. Capsule size targets never limit rule delivery. Use `total-recall rules concise --status` for coverage. Refresh when the task, action, project, rules or skills change.
 
 Before designing, planning or briefing any build, including a Metaharness dispatch, run `total-recall plugin library` and `total-recall <plugin> --help` for every plugin that could own part of the work. Reuse the owning plugins and name them in the brief; never hand-roll what one owns. The `--help` plugin list and the preflight "Commands for this task" index are partial hints, not the inventory.

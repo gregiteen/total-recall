@@ -375,13 +375,24 @@ export function queueLessonCommandRegistrations(queueDir, gaps, { entries, sourc
   return queued;
 }
 
+/** Ephemeral temp worktrees vanish after dispatch and cannot host queued lesson fixes. */
+export function isEphemeralWorkdir(cwd) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return true;
+  const resolved = path.resolve(cwd);
+  const tmpRoot = path.resolve(os.tmpdir());
+  if (resolved === tmpRoot || resolved.startsWith(`${tmpRoot}${path.sep}`)) return true;
+  if (/^\/(?:private\/)?(?:tmp|var\/folders)(?:\/|$)/.test(resolved)) return true;
+  if (/\/meta-harness-(?:dispatch|review|readonly)-[^/]+(?:\/|$)/.test(resolved)) return true;
+  return false;
+}
+
 /**
  * Queue one Metaharness fix per unresolved problem. A problem is queued only with evidence quoted
  * from the reviewed turns and a working folder the session recorded, once per problem and folder.
  * Returns the queued slugs.
  */
 export function queueLessonFixes(queueDir, unresolved, { entries, sourceSession, max = MAX_LESSON_FIXES } = {}) {
-  const cwd = entries.find(entry => typeof entry.cwd === 'string' && path.isAbsolute(entry.cwd) && entry.cwd !== os.homedir())?.cwd;
+  const cwd = entries.find(entry => typeof entry.cwd === 'string' && path.isAbsolute(entry.cwd) && entry.cwd !== os.homedir() && !isEphemeralWorkdir(entry.cwd))?.cwd;
   if (!cwd) return [];
   const text = entries.map(entry => String(entry.content || ''));
   const queued = [];
