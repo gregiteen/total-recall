@@ -175,7 +175,11 @@ describe('plugin composed-command directories', () => {
     write(path.join(commands, 'hidden-command.mjs'), 'throw new Error("not provided");');
     provider('projection-fixture', `import path from 'node:path';
       export const provide = cwd => [{ scope: 'project', dir: path.join(cwd, 'commands # store'), names: ['provided-command'] }];`);
-    const block = await buildRulesBlock(path.join(agent, 'skills'), [], { projectRoot: project, bootstrap: true, total: 8000 });
+    const skillsDir = path.join(agent, 'skills');
+    const bootstrap = await buildRulesBlock(skillsDir, [], { projectRoot: project, bootstrap: true, total: 8000 });
+    expect(bootstrap).not.toContain('npx total-recall provided-command');
+
+    const block = await buildRulesBlock(skillsDir, [], { projectRoot: project, total: 8000 });
     expect(block).toContain('npx total-recall provided-command');
     expect(block).not.toContain('npx total-recall hidden-command');
 

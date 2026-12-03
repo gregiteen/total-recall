@@ -71,7 +71,7 @@ function printHelp() {
 
   Actions:
     plan        Resolve the release version and report gate/consumer readiness. No writes.
-    publish     Run the package's prepublish gate, then npm publish. Requires --apply.
+    publish     Run npm publish with the package's lifecycle checks enabled. Requires --apply.
     propagate   Pin the published version across every registered consumer (update --all-brains).
     verify      Independently confirm the registry artifact, each consumer's resolved install,
                 and that the server on this host runs the release.
@@ -320,15 +320,8 @@ export async function verifyRunningServer(pkg, version, { check, explicitRoot = 
   return { checked: true, ok: !['stale', 'down'].includes(server.status), server };
 }
 
-function runPrepublish(dir, pkgJson, { exec = spawnSync, timeoutMs } = {}) {
-  if (!pkgJson?.scripts?.prepublishOnly) return { ok: true, skipped: true };
-  const manager = fs.existsSync(path.join(dir, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm';
-  const res = exec(manager, ['run', 'prepublishOnly'], { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: timeoutMs });
-  return { ok: res.status === 0, skipped: false, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
-}
-
 function doPublish(dir, { otp, exec = spawnSync, timeoutMs } = {}) {
-  const args = ['publish'];
+  const args = ['publish', '--ignore-scripts=false'];
   if (otp) args.push('--otp', otp);
   const res = exec('npm', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: timeoutMs });
   return { ok: res.status === 0, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
@@ -339,6 +332,7 @@ function doPublish(dir, { otp, exec = spawnSync, timeoutMs } = {}) {
  */
 export async function run(argv = process.argv, deps = {}) {
   const opts = parseArgs(argv.slice(3));
+  const exec = deps.exec || spawnSync;
   const log = opts.json ? () => {} : (...a) => console.log(...a);
   const emit = (obj) => { if (opts.json) console.log(JSON.stringify(obj, null, 2)); };
 
@@ -421,7 +415,7 @@ export async function run(argv = process.argv, deps = {}) {
     }
 
     if (opts.action === 'plan') {
-      const reg = publishedVersion(pkg);
+      const reg = publishedVersion(pkg, { exec });
       entry.registry = reg;
       entry.gates = source.pkgJson.scripts?.prepublishOnly ? 'present' : 'absent';
       entry.alreadyPublished = reg.ok && reg.version === version;
@@ -430,18 +424,16 @@ export async function run(argv = process.argv, deps = {}) {
     }
 
     if (opts.action === 'publish' || opts.action === 'all') {
-      const reg = publishedVersion(pkg);
+      const reg = publishedVersion(pkg, { exec });
       entry.registry_before = reg;
       if (reg.ok && reg.version === version) {
         log(`  · ${pkg}@${version} already published — skipping publish`);
         entry.published = 'already';
       } else {
         if (!opts.apply) return fail(`publish requires --apply (would publish ${pkg}@${version}).`);
-        const gate = runPrepublish(source.dir, source.pkgJson, { timeoutMs: opts.timeoutMs });
-        entry.gate = gate.ok ? 'passed' : 'failed';
-        report.steps.push({ step: 'prepublish', pkg, ok: gate.ok, skipped: gate.skipped });
-        if (!gate.ok) return fail(`${pkg}: prepublishOnly gate failed.\n${gate.output}`);
-        const pub = doPublish(source.dir, { otp: opts.otp, timeoutMs: opts.timeoutMs });
+        const pub = doPublish(source.dir, { exec, otp: opts.otp, timeoutMs: opts.timeoutMs });
+        entry.gate = pub.ok ? 'passed' : 'unverified';
+        report.steps.push({ step: 'prepublish', pkg, ok: pub.ok, skipped: !source.pkgJson.scripts?.prepublishOnly });
         entry.publish_output = pub.output;
         if (!pub.ok && !alreadyPublishedRefusal(pub.output)) return fail(`${pkg}: npm publish failed.\n${pub.output}`);
         const confirmed = await (deps.awaitPublished || awaitPublished)(pkg, version, deps);

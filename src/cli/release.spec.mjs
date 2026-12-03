@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   parseArgs,
+  run,
   readSourcePackage,
   publishedVersion,
   awaitPublished,
@@ -59,6 +60,39 @@ describe('release CLI parseArgs', () => {
   it('collects multiple packages', () => {
     const o = parseArgs(['propagate', 'a', 'b']);
     expect(o.packages).toEqual(['a', 'b']);
+  });
+});
+
+describe('release publication lifecycle', () => {
+  it.each([0, 1])('invokes the npm lifecycle once and handles npm exit %d', async (status) => {
+    const root = tmp();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const previousExitCode = process.exitCode;
+    const confirm = vi.fn().mockResolvedValue({ ok: true, version: '1.2.3' });
+    const exec = vi.fn()
+      .mockReturnValueOnce({ status: 0, stdout: '1.2.2\n', stderr: '' })
+      .mockReturnValueOnce({ status, stdout: '', stderr: status ? 'prepublishOnly failed' : '' });
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+        name: 'fixture-release', version: '1.2.3', scripts: { prepublishOnly: 'npm run check:package' },
+      }));
+      await run(['node', 'total-recall', 'release', 'publish', 'fixture-release', '--apply', '--json', '--root', root], {
+        exec, awaitPublished: confirm,
+      });
+
+      expect(exec.mock.calls.map(([command, args]) => [command, args])).toEqual([
+        ['npm', ['view', 'fixture-release', 'version']],
+        ['npm', ['publish', '--ignore-scripts=false']],
+      ]);
+      const report = JSON.parse(log.mock.calls.at(-1)[0]);
+      expect(report.ok).toBe(status === 0);
+      expect(confirm).toHaveBeenCalledTimes(status === 0 ? 1 : 0);
+      if (status) expect(report.error).toContain('prepublishOnly failed');
+    } finally {
+      process.exitCode = previousExitCode;
+      log.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
