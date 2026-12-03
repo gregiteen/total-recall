@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setBrainEnabled } from '../core/brain-registry.mjs';
-import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, recordCapsuleDelivery, sessionKey, takeCaller } from '../core/preflight-receipt.mjs';
+import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 
 // These run the real entry point in a child process, the way every hook does.
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
@@ -976,5 +976,84 @@ describe('a route selection never binds the session the user is talking to (real
     const state = path.join(home, '.agent', 'tr-preflight');
     const names = fs.existsSync(state) ? fs.readdirSync(state) : [];
     expect(names.filter((name) => name.startsWith('route'))).toEqual([]);
+  });
+});
+
+describe('the gate holds a skill until its rules were delivered (R-RB10)', () => {
+  let home;
+  let tmp;
+  let repo;
+  const made = [];
+  const env = (extra = {}) => ({ ...process.env, HOME: home, AGENT_DIR: '', _TR_TEST_AGENT_DIR: '', TR_PREFLIGHT_MAX_AGE_MIN: '', TMPDIR: tmp, TR_META_HARNESS_RUN: '', ...extra });
+  const gate = (call, extra) => {
+    const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { cwd: repo, input: JSON.stringify({ cwd: repo, ...call }), encoding: 'utf8', env: env(extra) });
+    return { code: r.status, answer: JSON.parse(r.stdout.trim().split('\n').pop()), err: r.stderr };
+  };
+  const ready = (args) => (args[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa rules_hash:bb', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 });
+  const folder = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); made.push(dir); return dir; };
+  const enter = (session) => {
+    expect(gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "spec" --action read', session_id: session }).code).toBe(0);
+    expect(acknowledge({ root: repo, task: 'spec', home, session, run: ready }).ok).toBe(true);
+  };
+  const MESH = { tool: 'shell', command: 'total-recall mesh nodes' };
+  const WORK = { tool: 'write', path: 'a' };
+
+  beforeAll(() => {
+    home = folder('tr-pf-skill-home-');
+    tmp = folder('tr-pf-skill-tmp-');
+    const dir = folder('tr-pf-skill-repo-');
+    for (const base of [home, dir]) for (const rel of SKILLS) { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `${base} ${rel}`); }
+    repo = findRoot(dir);
+    writeSkillRuleIndex(repo, { mesh: { hash: 'h1', count: 2 }, plugin: { hash: 'p1', count: 1 } }, { home });
+  });
+  afterAll(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('denies the skill\'s command, says how to get its rules, and allows it once they were delivered', () => {
+    enter('caller');
+    const denied = gate({ ...MESH, session_id: 'caller' });
+    expect(denied.code).toBe(2);
+    expect(denied.answer).toMatchObject({ decision: 'deny', rule: 'skill-rules:mesh', fix: 'total-recall context --skill mesh' });
+    expect(denied.err).toContain('total-recall context --skill mesh');
+    expect(gate({ tool: 'shell', command: 'total-recall mesh --help', session_id: 'caller' }).code).toBe(0);
+    expect(gate({ tool: 'shell', command: 'total-recall plugin library', session_id: 'caller' }).code).toBe(0);
+    expect(gate({ ...WORK, session_id: 'caller' }).code).toBe(0);
+    const deliver = gate({ tool: 'shell', command: 'total-recall context --skill mesh', session_id: 'caller' });
+    expect(deliver.code).toBe(0);
+    // The gate tells the command which session it is, which is how the delivery gets recorded.
+    expect(takeCaller(repo, 'context', { home })).toBe('caller');
+    recordSkillRuleDelivery(repo, 'caller', { mesh: 'h1' }, { home });
+    expect(gate({ ...MESH, session_id: 'caller' }).code).toBe(0);
+  });
+  it('asks again when the skill\'s rules change, and for each session separately', () => {
+    enter('stale');
+    recordSkillRuleDelivery(repo, 'stale', { mesh: 'an-older-hash' }, { home });
+    expect(gate({ ...MESH, session_id: 'stale' }).answer.rule).toBe('skill-rules:mesh');
+    enter('another');
+    expect(gate({ ...MESH, session_id: 'another' }).answer.rule).toBe('skill-rules:mesh');
+  });
+  it('holds working tools once the session read the skill file, and keeps reading open', () => {
+    enter('reader');
+    expect(gate({ ...WORK, session_id: 'reader' }).code).toBe(0);
+    expect(gate({ tool: 'read', path: path.join(repo, '.agent/skills/plugin/SKILL.md'), session_id: 'reader' }).code).toBe(0);
+    expect(skillRuleState(repo, 'reader', { home }).loaded.plugin).toBeGreaterThan(0);
+    const held = gate({ ...WORK, session_id: 'reader' });
+    expect(held.answer).toMatchObject({ decision: 'deny', rule: 'skill-rules:plugin', fix: 'total-recall context --skill plugin' });
+    expect(gate({ tool: 'read', path: 'a', session_id: 'reader' }).code).toBe(0);
+    expect(gate({ tool: 'shell', command: 'total-recall context --skill plugin', session_id: 'reader' }).code).toBe(0);
+    recordSkillRuleDelivery(repo, 'reader', { plugin: 'p1' }, { home });
+    expect(gate({ ...WORK, session_id: 'reader' }).code).toBe(0);
+  });
+  it('treats the harness skill tool as loading the skill', () => {
+    enter('tooler');
+    expect(gate({ tool: 'other', tool_name: 'Skill', tool_input: { skill: 'plugin' }, session_id: 'tooler' }).answer.rule).not.toMatch(/^skill-rules/);
+    expect(skillRuleState(repo, 'tooler', { home }).loaded.plugin).toBeGreaterThan(0);
+    expect(gate({ ...WORK, session_id: 'tooler' }).answer.rule).toBe('skill-rules:plugin');
+  });
+  it('asks nothing of a skill that holds no rules, a subagent, a Metaharness run or a caller with no session', () => {
+    enter('free');
+    expect(gate({ tool: 'shell', command: 'total-recall git status', session_id: 'free' }).code).toBe(0);
+    expect(gate({ ...MESH, session_id: 'free', agent_id: 'sub' }).code).toBe(0);
+    expect(gate({ ...MESH, session_id: 'free' }, { TR_META_HARNESS_RUN: '1' }).code).toBe(0);
+    expect(gate(MESH).code).toBe(0);
   });
 });

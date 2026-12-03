@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ackDirectory, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
+import { ackDirectory, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
 
 describe('compact in the gate', () => {
   it('is open when plain and closed when chained or piped', () => {
@@ -423,5 +423,52 @@ describe('a broken gate package keeps its repair open', () => {
     fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), '{}');
     expect(gatePackageBroken(root)).toBeNull();
     fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe('skill rules are delivered before the skill is used (R-RB10)', () => {
+  const use = 'total-recall context --skill mesh';
+  const owed = (command) => fresh({ skillRules: (names) => (command ? (names.includes('mesh') ? { skill: 'mesh', count: 2, command: true, use } : null) : { skill: 'mesh', count: 1, command: false, use }) });
+
+  it('names the namespaces a command runs, and nothing for help or the plugin inventory', () => {
+    expect(skillCommands('total-recall mesh exec node "total-recall auth x"')).toEqual(['mesh']);
+    expect(skillCommands('cd /r && total-recall auth secret list; node bin/total-recall.mjs git status')).toEqual(['auth', 'git']);
+    expect(skillCommands('total-recall mesh --help')).toEqual([]);
+    expect(skillCommands('total-recall mesh exec -h')).toEqual([]);
+    expect(skillCommands('total-recall plugin library')).toEqual([]);
+    expect(skillCommands('total-recall plugin list --json')).toEqual([]);
+    expect(skillCommands('total-recall plugin create x')).toEqual(['plugin']);
+    expect(skillCommands('echo "total-recall mesh nodes"')).toEqual([]);
+    expect(skillCommands('ls')).toEqual([]);
+  });
+  it('recognizes a skill being loaded, by file or by the harness skill tool', () => {
+    expect(skillOfPath('/a/.agent/skills/Plugin/SKILL.md')).toBe('plugin');
+    expect(skillOfPath('/a/skills/plugin/notes.md')).toBeNull();
+    expect(skillOfPayload({ tool_name: 'Skill', tool_input: { skill: 'anthropic-skills:pdf' } })).toBe('pdf');
+    expect(skillOfPayload({ tool_name: 'Skill', tool_input: { skill: 'security' } })).toBe('security');
+    expect(skillOfPayload({ tool_name: 'Bash', tool_input: { skill: 'security' } })).toBeNull();
+    expect(skillOfPayload({ tool_name: 'Skill', tool_input: {} })).toBeNull();
+  });
+  it('denies the skill\'s command with the exact fix until its rules were delivered', () => {
+    const answer = decide({ tool: 'shell', command: 'total-recall mesh nodes', cwd: '/repo' }, owed(true));
+    expect(answer).toMatchObject({ decision: 'deny', rule: 'skill-rules:mesh', fix: use });
+    expect(answer.reason).toContain('holds 2 rules');
+    expect(decide({ tool: 'shell', command: 'total-recall mesh nodes', cwd: '/repo' }, fresh({ skillRules: () => null })).decision).toBe('allow');
+  });
+  it('leaves help, the delivery command and unrelated work open while a command is what triggers it', () => {
+    for (const command of ['total-recall mesh --help', use, 'total-recall git status', 'ls']) {
+      expect(decide({ tool: 'shell', command, cwd: '/repo' }, owed(true)).decision, command).toBe('allow');
+    }
+    expect(decide({ tool: 'edit', path: '/repo/a.js', cwd: '/repo' }, owed(true)).decision).toBe('allow');
+  });
+  it('denies working tools once the skill was loaded, and keeps reading and the delivery command open', () => {
+    expect(decide({ tool: 'edit', path: '/repo/a.js', cwd: '/repo' }, owed(false))).toMatchObject({ decision: 'deny', rule: 'skill-rules:mesh', fix: use });
+    expect(decide({ tool: 'shell', command: 'ls', cwd: '/repo' }, owed(false)).decision).toBe('deny');
+    expect(decide({ tool: 'shell', command: `${use} | head`, cwd: '/repo' }, owed(false)).decision).toBe('deny');
+    expect(decide({ tool: 'shell', command: use, cwd: '/repo' }, owed(false)).decision).toBe('allow');
+    for (const tool of ['read', 'search', 'web', 'agent']) expect(decide({ tool, path: '/repo/a.js', cwd: '/repo' }, owed(false)).rule, tool).toBe(decide({ tool, path: '/repo/a.js', cwd: '/repo' }, fresh()).rule);
+  });
+  it('asks for nothing without a receipt first, so the acknowledgement stays the first fix', () => {
+    expect(decide({ tool: 'edit', cwd: '/repo' }, { ...noReceipt, skillRules: () => ({ skill: 'mesh', count: 1, command: false, use }) }).rule).toBe('receipt');
   });
 });

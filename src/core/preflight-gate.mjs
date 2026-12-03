@@ -29,6 +29,9 @@
  *      (`gate.owned_commands`), so core names no plugin here. Text in quotes or a
  *      heredoc is not a command being run, so a remote command passed to
  *      `total-recall mesh exec` or a commit message never matches.
+ *   7. Rules routed to a skill (`routes_to_skills`) stay out of the task capsule. A session receives them
+ *      with `total-recall context --skill <id>`. Until it has, `total-recall <id> ...` is denied, and so is
+ *      every working tool once the session has read that skill's file. Help stays open.
  *   The session the user is talking to is never asked to route its own work and never loses
  *   writes to a harness a router picked: the user chose it by talking to it. Routing applies
  *   when work is handed to another harness, which rule 6 steers through its owner's command.
@@ -498,6 +501,36 @@ export function findOwnedCommand(command, owned = []) {
   return null;
 }
 
+/** The skill a `SKILL.md` path belongs to, or null. Reading it is how a skill loads. */
+export function skillOfPath(target) {
+  return /\/skills\/([A-Za-z0-9][\w-]*)\/SKILL\.md$/.exec(String(target || ''))?.[1]?.toLowerCase() || null;
+}
+
+/** The skill a harness's own skill tool is loading (`{ tool_name: 'Skill', tool_input: { skill } }`), or null. A plugin prefix is dropped. */
+export function skillOfPayload(payload) {
+  if (!/^skill$/i.test(String(nativeToolOf(payload) || ''))) return null;
+  const input = payload?.tool_input ?? payload?.toolInput;
+  const name = typeof input?.skill === 'string' ? input.skill.trim().split(':').pop().toLowerCase() : '';
+  return /^[a-z0-9][\w-]*$/.test(name) ? name : null;
+}
+
+/** Core's own inventory commands, which every agent is told to run before anything else. */
+const DISCOVERY = { plugin: /^(library|list)(\s|$)/ };
+
+/**
+ * The Total Recall namespaces a command runs, in order: `total-recall auth secret list` names `auth`.
+ * Asking for help names nothing, because help is how an agent finds out what a command does.
+ */
+export function skillCommands(command) {
+  const names = [];
+  const re = /(?:^|[\s;&|(])(?:npx[ \t]+)?(?:total-recall|\S*bin\/total-recall\.mjs)[ \t]+([a-z][\w-]*)([^;&|\n]*)/g;
+  for (const match of runnableText(command).matchAll(re)) {
+    if (/(^|\s)(--help|-h)(\s|$)/.test(match[2]) || DISCOVERY[match[1]]?.test(match[2].trim())) continue;
+    names.push(match[1]);
+  }
+  return names;
+}
+
 const allow = (rule) => ({ decision: 'allow', rule });
 const deny = (rule, reason, fix = ACK_COMMAND) => ({ decision: 'deny', rule, reason, fix });
 
@@ -591,6 +624,8 @@ export function whenGateFails(call, err) {
 
 /**
  * @param {{ tool: string, command?: string, path?: string, cwd?: string }} call
+ * `skillRules(names)` answers `{ skill, count, command, use }` when a skill named by this command, or one this
+ * session loaded, holds rules the session has not received; `command` says which of the two.
  * @param {{ check: () => { ok: boolean, problems: string[], ageMs?: number|null, limitMs?: number }, recentConsult?: () => boolean, readablePaths?: RegExp[], ownedCommands?: () => { plugin: string, pattern: string, use: string }[], sessionAcknowledged?: (receipt: object) => boolean, sessionLapsed?: () => (boolean | 'compacted'), arrival?: () => ({ brain: string, use: string, told: boolean } | null), promptPending?: () => boolean, mode?: (kind: 'owned', plugin: string) => string, ownerHealthy?: (plugin: string, use: string) => boolean }} deps
  */
 export function decide(call, deps) {
@@ -643,6 +678,16 @@ export function decide(call, deps) {
       }
       if (!arrival.told) {
         notes.push({ name: 'arrival', warning: `Total Recall note: this session is now working under the brain at ${arrival.brain}, which has its own rules and skills, and it has not received them. Reading stays open; every other tool there is denied until it runs \`${arrival.use}\`.` });
+      }
+    }
+    // Rules held for a skill are owed before its commands run, and once its file was read (R-RB10).
+    const due = deps.skillRules ? deps.skillRules(tool === 'shell' ? skillCommands(call.command) : []) : null;
+    if (due) {
+      const open = !due.command && (['read', 'search', 'web', 'agent'].includes(tool) || (tool === 'shell' && isPlainTotalRecall(call.command)));
+      if (!open) {
+        return deny(`skill-rules:${due.skill}`, `TR-PREFLIGHT gate: the ${due.skill} skill holds ${due.count} rule${due.count === 1 ? '' : 's'} this session has not received. `
+          + `${due.command ? `\`total-recall ${due.skill}\` commands stay` : 'This session loaded that skill, so working tools stay'} denied until it has. `
+          + `Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${due.use}`, due.use);
       }
     }
     if (tool === 'shell') {

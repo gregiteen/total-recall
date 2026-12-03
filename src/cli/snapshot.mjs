@@ -41,7 +41,8 @@ export default async function snapshotCli(args) {
   if (command === 'create') {
     const reason = remainingArgs.slice(1).join(' ') || 'manual';
     console.log('📸 Creating snapshot...');
-    const result = createSnapshot(reason);
+    // The layer chosen on the command line is the vault that gets saved; it used to be the global one whatever was asked.
+    const result = createSnapshot(reason, path.join(resolveBrainDir(layer), 'memory-vault'));
     if (result.success) {
       console.log(`✅ Snapshot created successfully!`);
       console.log(`   ID:     ${result.snapshot_id}`);

@@ -4,6 +4,8 @@ A plugin's capability may be wanted inside a **different application** — someo
 
 The plugin is the reference implementation. The scaffold is what a builder takes so nobody starts from zero.
 
+There are two ways to use a plugin. Add it to a project with `total-recall plugin vendor`, and the project then owns the code. Or use it directly, which is only for your own machines and your own workflow. A shipped application never depends on a plugin or on Total Recall at runtime. If it is unclear which one a task calls for, ask.
+
 ---
 
 ## A scaffold is not a copy of the plugin

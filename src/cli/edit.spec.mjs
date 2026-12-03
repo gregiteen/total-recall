@@ -172,3 +172,23 @@ describe('parseEditArgs --superseded-by', () => {
     expect(parseEditArgs(['a', '--superseded-by', 'b']).changes).toEqual({ superseded_by: 'b', status: 'deprecated' });
   });
 });
+
+describe('edit --routes-to-skills (R-RB10)', () => {
+  it('reads a skill list, and none clears it', () => {
+    expect(parseEditArgs(['r', '--routes-to-skills', 'Plugin, security']).changes.routes_to_skills).toEqual(['plugin', 'security']);
+    const cleared = parseEditArgs(['r', '--routes-to-skills', 'none']);
+    expect(Object.hasOwn(cleared.changes, 'routes_to_skills')).toBe(true);
+    expect(cleared.changes.routes_to_skills).toBeUndefined();
+    expect(() => parseEditArgs(['r', '--routes-to-skills', 'bad id!'])).toThrow('skill ids');
+    expect(() => parseEditArgs(['r', '--routes-to-skills', ','])).toThrow('skill ids');
+  });
+  it('sets and removes the field on the node', () => {
+    const routed = applyEdit(baseNode, { changes: { routes_to_skills: ['plugin'] } });
+    expect(routed.node.routes_to_skills).toEqual(['plugin']);
+    expect(routed.changed).toEqual(['routes_to_skills']);
+    const cleared = applyEdit(routed.node, { changes: { routes_to_skills: undefined } });
+    expect('routes_to_skills' in cleared.node).toBe(false);
+    expect(cleared.changed).toEqual(['routes_to_skills']);
+    expect(applyEdit(baseNode, { changes: { routes_to_skills: undefined } }).changed).toEqual([]);
+  });
+});

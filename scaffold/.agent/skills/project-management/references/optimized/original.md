@@ -1,7 +1,8 @@
 ---
 name: project-management
-description: "Use this skill when managing project documentation, GitHub issues, pull requests, and project tracker checklists in ANY repository. Defines the universal 5-file Kanban documentation system shared across all repos: the AUDIT comes first and must be complete before the PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER are written. Do NOT use for code implementation. MANDATORY: You MUST read the full SKILL.md file before executing."
+description: Manage five-file project docs, trackers, GitHub issues and reviews.
 command: /project-management
+repo_scoped: false
 ---
 
 # Project Management (Universal)
@@ -62,7 +63,7 @@ All project documentation lives in `docs/projects/`, organized as a Kanban board
 | `in-progress/` | Active work |
 | `completed/` | Shipped projects (moved here after archival) |
 | `archived/` | Abandoned or superseded projects |
-| `DEFERRED_BACKLOG.md` | **Global safety net** — deferred tasks and unfinished items extracted from completed trackers |
+| `DEFERRED_BACKLOG.md` | Work the user explicitly chose to defer. Never a dump for unfinished items from completed trackers; delete unnecessary tasks instead of deferring them |
 
 A repo doesn't need every folder from day one (`backlog/` and `archived/` are commonly added later) — but never invent alternate folder names.
 
@@ -101,11 +102,11 @@ An audit is extensive when it covers all of these, at a depth matching the proje
 5. **Integrations:** every third-party service and account the code touches, the credentials it uses, and where they come from (secret store versus env versus code).
 6. **Security and privacy:** authentication and authorization paths, cookie and token handling, injection or traversal risks in the paths the project touches, secrets or PII in git.
 7. **Standing-rule conflicts:** compare the code with the user's invariants and corrections (Total Recall rules, banned providers or products, hardcoding rules, open-source rules). Every conflict is a finding.
-8. **Quality baseline:** run the repo's real test and gate commands on the sanctioned host (the Mac mini) **before any change**, and record pass/fail counts and every failure with its cause. Note lint/type status and coverage gaps around the files the project will touch.
+8. **Quality baseline:** run the repo's real test and gate commands on the repository's sanctioned host **before any change**, and record pass/fail counts and every failure with its cause. Note lint/type status and coverage gaps around the files the project will touch.
 9. **Debt and dead code:** stray scripts, unused features, duplicated logic, TODO/FIXME, features that are half-built or over-claimed.
 10. **Deploy and operations:** how it ships, where, with what excludes, what can be destroyed by a deploy, how to roll back.
 11. **Content and product fit** (when the project has user-facing content): does the copy, data and behaviour say what the owner needs it to say today.
-12. **Findings register:** one table, every finding with an ID (`A-001`), severity `P0-critical` / `P1-high` / `P2-medium` / `P3-low`, evidence, impact, recommendation, and a disposition (`fix in this project` / `defer` / `won't fix` with reason).
+12. **Findings register:** one table, every finding with an ID (`A-001`), severity `P0-critical` / `P1-high` / `P2-medium` / `P3-low`, evidence, impact, recommendation, and a disposition (`fix in this project` / `defer` only on the user's explicit instruction / `won't fix` with reason).
 13. **Impact on the requested change:** which findings block, shape, or are affected by what the user asked for.
 14. **Decisions:** questions that only the owner can answer, each with a recommended default so work is never blocked waiting.
 
@@ -187,14 +188,13 @@ Use a verified existing tracker append command when available. Otherwise edit th
 
 ### Archival rule
 
-When completing a project, the agent MUST:
+Completion and supersession are different transitions.
 
-1. Verify the testing phase is fully checked off and every audit finding has a final disposition — a project cannot move to `completed/` without it.
-   After reviewing the actual evidence, record `Readiness Status: Verified` and `Readiness Evidence: <durable log/artifact and environment>` above the final Action Log. These declarations support conservative local triage; their existence alone is not proof the evidence is valid. Pending `[/]` work blocks archival just like `[ ]` work.
-2. Move the project folder from `in-progress/` to `completed/`.
-3. Extract any unchecked `- [ ]` items or future-enhancement ideas from the tracker.
-4. Append them to `DEFERRED_BACKLOG.md` under the project's section heading.
-5. Never delete deferred items — preserve them for future sessions.
+**Completion:** Review actual verification evidence, resolve every audit finding and finish all required acceptance before moving the whole folder to `completed/`. Record `Readiness Status: Verified` and durable evidence above the final Action Log. Unchecked or in-progress work prevents completion; do not create a deferred backlog without explicit user direction.
+
+**Consolidation / supersession:** When work is merged into an existing project, first inventory every open task, unresolved finding, owner decision, requirement and evidence link. Map each into the surviving tracker with its original ID and truthful status. Preserve all historical documents and Action Log entries. Add `Archive Reason: Superseded by consolidation`, `Superseded By: <surviving tracker link>` and a timestamped transfer entry to the old tracker. Then move the entire old five-file folder to `docs/projects/archived/` in the same change. Repair active references and verify every moved document and successor link.
+
+Superseded records may retain unfinished checkboxes as history: their work continues in the surviving tracker. Never mark those tasks complete merely to permit the move. Never leave duplicate folders in `in-progress/` after consolidation, and never call supersession verified completion. Keep one active execution queue for the user's existing project; workstreams belong there rather than in new projects. If the transfer cannot be verified, finish reconciling it before moving the folder or claiming consolidation complete.
 
 ### The SWE Project Lifecycle
 
@@ -462,28 +462,3 @@ Point to this global skill for everything else — don't re-paste the Kanban fol
 
 This skill succeeds when work becomes calm, visible, and testable. The user should always know: what matters this session, what's blocking progress, and what issue represents the next concrete action.
 
-<!-- BEGIN INJECTED MEMORY: do not edit by hand; rebuilt by total-recall surface -->
-<!-- @route: tfidf, generated_at: 2026-05-21T06:00:44.284Z -->
-
-- **no-cursor-or-windsurf-mentions** (confidence 1, importance critical):
-  Do not mention Cursor or Windsurf
-
-- **always-reply-to-all-messages** (confidence 1, importance critical):
-  Always reply directly to all user messages without exception
-
-- **operating-instructions** (confidence 1, importance 5):
-  Total Recall Core Operating Protocol
-
-- **inviolable-ide-instruction-7a4d8913** (confidence 1, importance critical):
-  Inviolable IDE Instruction: # Temporary Cursor Rules for testing
-
-- **security-audit-protocol** (confidence 1, importance 4):
-  Security audit protocol and hardening requirements
-
-- **research-code-as-agent-harness** (confidence 0.95, importance 4):
-  Research: Code as Agent Harness (arXiv:2605.18747)
-
-- **chocolate-brownies** (confidence 0.95, importance 4):
-  Chocolate brownies must be fudgey and rich
-
-<!-- END INJECTED MEMORY -->

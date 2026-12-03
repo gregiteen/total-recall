@@ -11,11 +11,11 @@ An audit is extensive when it covers all of these, at a depth matching the proje
 5. **Integrations:** every third-party service and account the code touches, the credentials it uses, and where they come from (secret store versus env versus code).
 6. **Security and privacy:** authentication and authorization paths, cookie and token handling, injection or traversal risks in the paths the project touches, secrets or PII in git.
 7. **Standing-rule conflicts:** compare the code with the user's invariants and corrections (Total Recall rules, banned providers or products, hardcoding rules, open-source rules). Every conflict is a finding.
-8. **Quality baseline:** run the repo's real test and gate commands on the sanctioned host (the Mac mini) **before any change**, and record pass/fail counts and every failure with its cause. Note lint/type status and coverage gaps around the files the project will touch.
+8. **Quality baseline:** run the repo's real test and gate commands on the repository's sanctioned host **before any change**, and record pass/fail counts and every failure with its cause. Note lint/type status and coverage gaps around the files the project will touch.
 9. **Debt and dead code:** stray scripts, unused features, duplicated logic, TODO/FIXME, features that are half-built or over-claimed.
 10. **Deploy and operations:** how it ships, where, with what excludes, what can be destroyed by a deploy, how to roll back.
 11. **Content and product fit** (when the project has user-facing content): does the copy, data and behaviour say what the owner needs it to say today.
-12. **Findings register:** one table, every finding with an ID (`A-001`), severity `P0-critical` / `P1-high` / `P2-medium` / `P3-low`, evidence, impact, recommendation, and a disposition (`fix in this project` / `defer` / `won't fix` with reason).
+12. **Findings register:** one table, every finding with an ID (`A-001`), severity `P0-critical` / `P1-high` / `P2-medium` / `P3-low`, evidence, impact, recommendation, and a disposition (`fix in this project` / `defer` only on the user's explicit instruction / `won't fix` with reason).
 13. **Impact on the requested change:** which findings block, shape, or are affected by what the user asked for.
 14. **Decisions:** questions that only the owner can answer, each with a recommended default so work is never blocked waiting.
 

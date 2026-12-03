@@ -7,12 +7,13 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, noteCaller, recordDecision, sessionHasStanding, sessionKey, readDecisions, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
-                                                            Prints one line instead when this session received the same rules and skills within 2 hours
+                                                            A new task always prints the capsule. Prints one line instead only when this session
+                                                            acknowledged the same task with the same rules and skills in the last 15 minutes
                                                             Restores missing or stale locked dependencies for edit/test actions
   check [--json]                                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
                                                             Run by hand, it reports this directory's receipt
@@ -130,7 +131,7 @@ async function ack(args) {
   }
   if (result.unchanged) {
     const age = result.unchanged.ageMs < 60000 ? 'less than a minute ago' : `${Math.round(result.unchanged.ageMs / 60000)} minutes ago`;
-    console.log(`✔ tr-preflight recorded: rules and skills are unchanged since this session received the capsule ${age}, so there is nothing new to read. If your task is new, or you no longer have the capsule, run: total-recall context "<task>" --action ${actions}`);
+    console.log(`✔ tr-preflight recorded: this session received the capsule for this same task ${age}, and its rules and skills are unchanged, so it is not printed again.`);
     for (const note of result.notes || []) console.log(`  note: ${note}`);
     printTaskCommands(commands);
     return;
@@ -188,7 +189,7 @@ async function gate(args) {
     if (!call || typeof call !== 'object' || Array.isArray(call)) return deny('gate-error', 'TR-PREFLIGHT gate input must be a JSON object.');
     const harness = flag(args, '--harness');
     if (harness) {
-      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call) };
+      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) };
       const { adapters, failures } = await loadGateAdapters(typeof call.cwd === 'string' ? call.cwd : process.cwd());
       const adapter = adapters?.get?.(harness);
       if (!adapter) {
@@ -212,7 +213,7 @@ async function gate(args) {
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
       return;
     }
-    const answer = evaluate(call, { harness: 'generic', session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call) });
+    const answer = evaluate(call, { harness: 'generic', session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) });
     process.stdout.write(`${JSON.stringify(answer)}\n`);
     if (answer.decision === 'allow') process.exitCode = 0;
     else explain(answer.reason, answer.fix || ACK_COMMAND);
@@ -370,13 +371,14 @@ async function report(args) {
  * the edit that repairs it.
  */
 export function readGateDeclarations(pluginsDir = path.join(globalBrainDirFor(), 'plugins')) {
-  const declared = { owned: [] };
+  const declared = { owned: [], plugins: [] };
   let names;
   try { names = fs.readdirSync(pluginsDir); } catch { return declared; }
   for (const name of names) {
     try {
       const manifest = JSON.parse(fs.readFileSync(path.join(pluginsDir, name, 'plugin.json'), 'utf8'));
       const plugin = manifest.id || name;
+      declared.plugins.push(String(plugin).toLowerCase());
       for (const row of manifest.gate?.owned_commands || []) {
         if (row?.pattern && row?.use) declared.owned.push({ plugin, pattern: row.pattern, use: row.use });
       }
@@ -438,7 +440,7 @@ function evaluate(call, options = {}) {
   }
 }
 
-function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null } = {}) {
+function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
   const root = findRoot(call.cwd || process.cwd());
@@ -473,6 +475,23 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       arrivedAt = brain;
       return { brain, told: Boolean(lastArrivalMs(brain, session)), use: `cd ${brain} && total-recall context "<task>" --action read,edit,test` };
     },
+    // Delegated work answers to whoever started it, so it is never stopped here either.
+    skillRules: (names) => {
+      if (!session || delegated) return null;
+      const index = readSkillRuleIndex(root);
+      if (!index) return null;
+      const state = skillRuleState(root, session);
+      const owed = (id) => {
+        if (!index[id]) return false;
+        const got = state.delivered[id];
+        return !(got && got.hash === index[id].hash && Date.now() - got.at < CAPSULE_REFRESH_MS);
+      };
+      const named = names.find(owed);
+      const skill = named || Object.keys(state.loaded).find(owed);
+      // What clears this is a record, so it is not required where none can be kept.
+      if (!skill || !canKeepStamps()) return null;
+      return { skill, count: index[skill].count, command: Boolean(named), use: `total-recall context --skill ${skill}` };
+    },
     mode: (kind, plugin) => {
       layers ??= readGateLayers({ globalBrainDir: globalBrainDirFor(), root });
       return resolveGateMode(layers, kind, plugin);
@@ -495,6 +514,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);
     }
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
+    // Reading a skill's file is how it loads. Its rules are owed from the next call on.
+    const loaded = session && !delegated && decision.decision === 'allow' ? (loadedSkill || (call.tool === 'read' ? skillOfPath(call.path) : null)) : null;
+    if (loaded && readSkillRuleIndex(root)?.[loaded] && !skillRuleState(root, session).loaded[loaded]) markSkillLoaded(root, session, loaded);
     if (decision.decision === 'allow' && call.tool === 'agent' && !subagent && (!session || ownAck)) markDelegated(root);
     recordDecision({
       harness: harness || call.harness || 'generic',

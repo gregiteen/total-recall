@@ -10,6 +10,9 @@ import { queueRuleApplicabilityReview, ruleApplicabilityStatus } from '../core/r
 import {
   CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo, originalRuleText, renderRule, currentConciseReview,
 } from '../core/context-policy.mjs';
+import { parseSortPlan, runSortPlan, sortStatus } from '../core/rule-sort.mjs';
+import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
+import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import remember from './remember.mjs';
 import edit from './edit.mjs';
 import { readConfigValue } from './config.mjs';
@@ -54,6 +57,14 @@ function help() {
     verify  [--budget N] [--json]              Check applicability policy; an explicit --budget checks rule text size
     prune   [--apply] [--archive] [--json]     Drop stale policy entries; list (or archive) expired/superseded/duplicate rules
     prune   --review-near-duplicates [--json] Queue an included-plan review and list merge proposals
+
+    sort    <plan.tsv> [--wording F.json] [--apply] [--record F.json] [--global|--project|--brain NAME] [--json]
+             Put each rule in one place from a reviewed plan: slug<TAB>destination per line. Destinations:
+             core | act:<a,b> | skill:<id,..>[|kept] | written:<skill> | repo:<brain>[|act:..|skill:..] | fact |
+             merge:<keeper> | merge:global:<keeper> | archive. Checks the whole plan; writes only with --apply.
+             A rule that leaves is archived and names its successor. Take a snapshot first.
+    sort    --status [--global|--project|--brain NAME] [--json]
+             Count rules per destination and list rules routed to a skill that are not yet written into it.
 
     concise [--status|--run] [--global|--project|--brain NAME] [--json]
              Report coverage or run model generation and independent verification now.
@@ -382,6 +393,69 @@ async function concise(args) {
   if (result.missing) process.exitCode = 1;
 }
 
+function sortBrain(flags) {
+  if ([flags.global, flags.project, flags.brain].filter(Boolean).length > 1) throw new Error('Choose one of --global, --project or --brain');
+  const brains = getBothBrains();
+  const named = (name) => findLocalBrain(listLocalBrains({ activeProject: brains.project }), name);
+  const selected = flags.brain ? named(flags.brain) : flags.global ? brains.global : flags.project ? brains.project : brains.project || brains.global;
+  if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) throw new Error('No enabled brain in selected scope');
+  const vault = (brain) => (brain && fs.existsSync(path.join(brain.brainDir, 'memory-vault')) ? path.join(brain.brainDir, 'memory-vault') : null);
+  const vaultOf = (where) => (where === 'here' ? vault(selected) : where === 'global' ? vault(brains.global) : vault(named(where)));
+  return { selected, vaultOf, isGlobal: Boolean(brains.global && path.resolve(selected.brainDir) === path.resolve(brains.global.brainDir)) };
+}
+
+/** Apply a reviewed plan that puts every rule in one place, or report where rules stand (R-RB10). */
+async function sort(args) {
+  const { flags, rest } = parseFlags(args, ['brain', 'wording', 'record']);
+  if (flags.help) return help();
+  const { selected, vaultOf, isGlobal } = sortBrain(flags);
+  if (flags.status) {
+    const status = sortStatus(getNodes(vaultOf('here')));
+    if (flags.json) console.log(JSON.stringify(status));
+    else {
+      const c = status.counts;
+      console.log(`core ${c.core}, kind of work ${c.action}, skill ${c.skill} (${c.skill_unreviewed} not yet written into the skill), repository ${c.repository}, archived ${c.archived}, facts ${c.facts}`);
+      if (status.unreviewed.length) console.log(`Routed to a skill and not yet written into it:\n  ${status.unreviewed.join('\n  ')}`);
+    }
+    return;
+  }
+  if (rest.length !== 1) throw new Error('Usage: total-recall rules sort <plan.tsv> [--wording F.json] [--apply] or rules sort --status');
+  const plan = parseSortPlan(fs.readFileSync(rest[0], 'utf8'));
+  if (plan.errors.length) throw new Error(`The plan has errors; nothing was written:\n  ${plan.errors.join('\n  ')}`);
+  let wording = {};
+  if (flags.wording) {
+    const all = JSON.parse(fs.readFileSync(flags.wording, 'utf8'));
+    wording = all[isGlobal ? 'global' : 'project'] || {};
+  }
+  const before = sortStatus(getNodes(vaultOf('here'))).counts;
+  const report = await runSortPlan({ rows: plan.rows, wording, vaultOf, write: writeNodeValidatedAsync, apply: Boolean(flags.apply) });
+  let after = before;
+  if (report.applied) {
+    const { invalidate } = await import('../core/vault-cache.mjs');
+    invalidate(vaultOf('here'));
+    after = sortStatus(getNodes(vaultOf('here'))).counts;
+    // A changed rule's short wording was checked against its old text, so it is reviewed again.
+    for (const item of report.writes) {
+      if (item.where !== 'here') continue;
+      const node = getNodes(vaultOf('here')).find(n => n.slug === item.slug);
+      if (node?.status === 'active' && RULE_CATEGORIES.has(node.category)) { try { queueConciseRuleWrite(node, vaultOf('here')); } catch { /* the rule is served in full until reviewed */ } }
+    }
+    const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
+    await autoCompileSurfaces({ layer: isGlobal ? 'global' : 'project', force: true, silent: true });
+  }
+  const result = { brain: selected.brainDir, ...report, before, after };
+  if (flags.record) fs.writeFileSync(flags.record, `${JSON.stringify({ at: new Date().toISOString(), plan: path.resolve(rest[0]), ...result }, null, 1)}\n`);
+  if (flags.json) console.log(JSON.stringify(result));
+  else {
+    const moved = Object.entries(report.counts).map(([kind, count]) => `${kind} ${count}`).join(', ') || 'nothing';
+    console.log(`${report.applied ? 'Applied' : report.ok ? 'Checked, nothing written (add --apply)' : 'Not applied'}: ${plan.rows.length} rules in the plan: ${moved}; ${report.writes.length} writes.`);
+    for (const error of report.errors) console.log(`  ✖ ${error}`);
+    const other = [...new Set(report.writes.map(item => item.where).filter(where => where !== 'here'))];
+    if (report.applied && other.length) console.log(`  Rules were saved in other brains: ${other.join(', ')}. Run total-recall compile in each of those repositories.`);
+  }
+  if (!report.ok) process.exitCode = 1;
+}
+
 export default async function rules(args = []) {
   const [cmd, ...rest] = args;
   if (!cmd || cmd === '--help' || cmd === 'help') return help();
@@ -391,5 +465,6 @@ export default async function rules(args = []) {
   if (cmd === 'apply') return apply(rest);
   if (cmd === 'verify') return verify(rest);
   if (cmd === 'prune') return prune(rest);
+  if (cmd === 'sort') return sort(rest);
   throw new Error(`Unknown rules command: ${cmd}. Run total-recall rules --help`);
 }

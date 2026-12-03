@@ -27,6 +27,8 @@ function printHelp() {
     --superseded-by <slug>    Name the rule that replaces this one ('none' clears it). The
                               successor must exist in the project or global vault. Without
                               --status the node becomes deprecated; it cannot stay active.
+    --routes-to-skills <ids>  Hold a rule for these skills ('none' clears it). It leaves every task
+                              capsule and is delivered when one of the skills loads or its command runs
     --global                 Edit the node in the global brain
     --project                 Edit the node in the project brain
     --brain <name|path>       Edit the node in this brain: a name from 'total-recall brain list',
@@ -101,6 +103,11 @@ export function parseEditArgs(args) {
       if (value === 'none') result.changes.superseded_by = null;
       else if (!isSafeVaultName(value)) throw new Error('--superseded-by must be a memory slug or none.');
       else result.changes.superseded_by = value;
+    } else if (arg === '--routes-to-skills') {
+      const value = next().trim().toLowerCase();
+      const skills = value === 'none' ? [] : value.split(',').map((id) => id.trim()).filter(Boolean);
+      if (skills.some((id) => !/^[a-z0-9][\w.-]*$/.test(id)) || (value !== 'none' && !skills.length)) throw new Error('--routes-to-skills takes skill ids separated by commas, or none.');
+      result.changes.routes_to_skills = skills.length ? skills : undefined;
     } else if (/^--?[a-z]/i.test(arg)) {
       throw new Error(`Unknown option: ${arg}`);
     } else positional.push(arg);
@@ -130,7 +137,8 @@ export function applyEdit(node, { body, changes }, now = new Date().toISOString(
   }
   for (const [key, value] of Object.entries(changes)) {
     if (JSON.stringify(node[key]) === JSON.stringify(value)) continue;
-    updated[key] = value;
+    if (value === undefined) delete updated[key];
+    else updated[key] = value;
     changed.push(key);
   }
   if (changed.includes('title') && node.description === node.title) {

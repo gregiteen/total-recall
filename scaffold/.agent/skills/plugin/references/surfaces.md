@@ -2,7 +2,7 @@
 
 Every surface a plugin can declare, with the exact fields for each.
 
-**Declare only what the capability needs.** An unused surface is noise; a missing one hides the capability. Identity is required; everything else is optional and independent.
+**Declare only what the capability needs.** An unused surface is noise; a missing one hides the capability. Identity, a skill, a Home and the gate are required of every plugin; every other surface is optional and independent.
 
 ---
 
@@ -91,7 +91,7 @@ Adds a category to the vault. Use when the capability contributes a new kind of 
 "skills": [ { "id": "host-telemetry", "path": "./skills/host-telemetry/SKILL.md" } ]
 ```
 
-Instruction an agent loads on demand.
+Required. Every plugin ships `skills/<id>/SKILL.md` and declares it here. The skill matches the plugin's current commands, options, limits and failure behaviour, and it changes in the same change as the plugin: a plugin change without a skill update fails the plugin check. `total-recall plugin create` writes the first version unless `--no-skill` is passed. Agents read the skill before they use the plugin.
 
 ## Tasks
 
@@ -108,6 +108,8 @@ Five-field cron. `command` must be a declared subcommand.
 ```
 
 Live behaviour rather than a command. Module keys are lowercase kebab-case.
+
+A plugin with runtime has on and off controls. Catalogs and agent surfaces show the status the runtime actually reports, active or inactive, and a status change compiles automatically.
 
 ## UI — native Home
 

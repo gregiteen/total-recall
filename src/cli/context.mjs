@@ -7,8 +7,8 @@ import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { surfaceInputsHash } from '../core/command-surface.mjs';
 import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
-import { estimateTokens } from '../core/context-policy.mjs';
-import { findRoot, recordCapsuleDelivery, skillHashes, takeCaller } from '../core/preflight-receipt.mjs';
+import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
+import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
 export function loadContextNodes(layer) {
@@ -37,13 +37,51 @@ function noteDelivery(query, rulesHash) {
   } catch { /* the only cost is one more printed capsule */ }
 }
 
+/** One line naming the skills that hold rules, so an agent knows they exist before the gate asks for them. */
+export function skillRulesLine(index) {
+  const ids = Object.keys(index).sort();
+  if (!ids.length) return '';
+  return `Skill rules, not in this capsule: ${ids.map(id => `${id} ${index[id].count}`).join(', ')}. The gate requires a skill's rules before its commands run: total-recall context --skill <id>`;
+}
+
+/**
+ * Deliver the rules held for skills (R-RB10). They are read from the vault now, never copied into
+ * a skill package, so they cannot go stale there. The session is recorded as having received them.
+ */
+function deliverSkillRules(skills, layer) {
+  const { nodes, projectRoot } = loadContextNodes(layer);
+  const curated = curatedRules(nodes);
+  const index = routedRuleIndex(curated, { projectRoot });
+  const root = findRoot();
+  try { writeSkillRuleIndex(root, Object.fromEntries(Object.entries(index).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }]))); } catch { /* the gate then asks for nothing */ }
+  const delivered = {};
+  for (const skill of skills) {
+    const rules = selectSkillRules(curated, [skill], { projectRoot });
+    const entry = index[skill];
+    console.log(`skill-rules:${skill} rules:${rules.length} tokens:${entry?.tokens || 0}${entry ? ` rules_hash:${entry.hash}` : ''}`);
+    if (rules.length) console.log(`${rules.map(node => renderRule(node)).join('\n\n---\n\n')}\n`);
+    if (entry) delivered[skill] = entry.hash;
+  }
+  try {
+    const session = takeCaller(root, 'context');
+    if (session && Object.keys(delivered).length) recordSkillRuleDelivery(root, session, delivered);
+  } catch { /* the only cost is being asked again */ }
+}
+
 export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
     console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--project|--global]
+       total-recall context --skill <id>[,<id>]   Deliver the rules held for those skills. The gate requires this before a skill's commands run.
 Delivers each applicable rule as verified concise wording or its full original, with task evidence. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
     return;
   }
   const { layer, remainingArgs } = parseLayerFlag(args);
+  const skillFlag = remainingArgs.indexOf('--skill');
+  if (skillFlag !== -1) {
+    const skills = String(remainingArgs[skillFlag + 1] || '').split(',').map(id => id.trim().toLowerCase()).filter(Boolean);
+    if (!skills.length) throw new Error('context --skill needs a skill id');
+    return deliverSkillRules(skills, layer);
+  }
   const query = remainingArgs[0];
   const configuredBudget = (() => {
     for (const candidate of [layer === 'global' ? 'global' : 'project', 'global']) {
@@ -72,7 +110,14 @@ Delivers each applicable rule as verified concise wording or its full original, 
     derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }) });
   if (debug && format === 'text') throw new Error('--debug requires --format json');
   const response = capsuleResponse(result, { total: budget, debug, format });
-  const output = renderCapsule(response, format);
+  let output = renderCapsule(response, format);
+  let skillIndex = {};
+  try {
+    skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
+    writeSkillRuleIndex(findRoot(), Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
+  } catch { /* the gate then asks for nothing */ }
+  const line = format === 'text' ? skillRulesLine(skillIndex) : '';
+  if (line) output = `${output}\n\n---\n\n${line}`;
   console.log(output);
   const wire = `${output}\n`;
   recordCapsule(result.stats, { derivedDir, action: actions, query, consumer: 'cli', delivery: {

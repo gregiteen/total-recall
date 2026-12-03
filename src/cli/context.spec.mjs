@@ -15,9 +15,16 @@ vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixtur
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
 vi.mock('../core/context-telemetry.mjs', () => ({ recordCapsule: vi.fn() }));
 vi.mock('../core/embeddings.mjs', async original => ({ ...await original(), getEmbedding: async () => { throw new Error('fixture provider unavailable'); } }));
-import context from './context.mjs';
+const receipts = vi.hoisted(() => ({ index: [], delivered: [], session: null }));
+// The real ones write under the developer's home folder, where the live gate reads them.
+vi.mock('../core/preflight-receipt.mjs', async original => ({ ...await original(),
+  writeSkillRuleIndex: (root, skills) => { receipts.index.push(skills); },
+  recordSkillRuleDelivery: (root, session, hashes) => { receipts.delivered.push({ session, hashes }); },
+  recordCapsuleDelivery: () => {},
+  takeCaller: () => receipts.session }));
+import context, { skillRulesLine } from './context.mjs';
 const originalExitCode = process.exitCode;
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; });
+afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.session = null; });
 describe('context CLI', () => {
   it('prints complete rule text at a one-token target in both formats', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -86,5 +93,44 @@ describe('context CLI', () => {
     expect(output.context).toContain('Preserve records.');
     expect(output.stats.curation_sources).toHaveLength(1);
     expect(process.exitCode).toBe(originalExitCode);
+  });
+});
+
+describe('context delivers skill rules (R-RB10)', () => {
+  const routed = { slug: 'plugin-rule', category: 'invariants', status: 'active', body: 'Declare real operations.', routes_to_skills: ['plugin'] };
+  it('leaves a routed rule out of the task capsule and says where it is', async () => {
+    extraNodes.push(routed);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['deployment', '--action', 'read']);
+    const output = log.mock.calls.at(-1)[0];
+    expect(output).toContain('Preserve records.');
+    expect(output).not.toContain('Declare real operations.');
+    expect(output).toContain('Skill rules, not in this capsule: plugin 1.');
+    expect(output).toContain('total-recall context --skill <id>');
+    expect(receipts.index.at(-1)).toEqual({ plugin: { count: 1, hash: expect.stringMatching(/^[0-9a-f]{16}$/) } });
+  });
+  it('says nothing about skill rules when there are none', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['deployment', '--action', 'read']);
+    expect(log.mock.calls.at(-1)[0]).not.toContain('Skill rules');
+    expect(skillRulesLine({})).toBe('');
+  });
+  it('prints the rules for a skill and records that this session received them', async () => {
+    extraNodes.push(routed);
+    receipts.session = 's1';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['--skill', 'Plugin,none']);
+    const printed = log.mock.calls.map(call => call[0]).join('\n');
+    expect(printed).toMatch(/^skill-rules:plugin rules:1 tokens:\d+ rules_hash:[0-9a-f]{16}$/m);
+    expect(printed).toContain('Declare real operations.');
+    expect(printed).toContain('skill-rules:none rules:0 tokens:0');
+    expect(receipts.delivered).toEqual([{ session: 's1', hashes: { plugin: receipts.index.at(-1).plugin.hash } }]);
+  });
+  it('records nothing when the session cannot be named, and refuses an empty skill list', async () => {
+    extraNodes.push(routed);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['--skill', 'plugin']);
+    expect(receipts.delivered).toEqual([]);
+    await expect(context(['--skill'])).rejects.toThrow('needs a skill id');
   });
 });

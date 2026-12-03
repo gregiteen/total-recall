@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CAPSULE_REFRESH_MS, SKILLS, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
+import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
 
 let root;
 let home;
@@ -232,16 +232,24 @@ describe('acknowledge hands over the capsule', () => {
     expect(result.unchanged).toBeNull();
     expect(result.receipt).toMatchObject({ capsule: 'printed', rules_hash: 'aaaa1111aaaa1111', capsule_version: 'abc123' });
   });
-  it('skips it for the same session and rules, even when the task is reworded', () => {
+  it('skips it only when the same task is acknowledged again shortly after', () => {
     const start = Date.now();
     ack({ now: start });
-    const again = ack({ task: 'a reworded task', now: start + 31 * 60000 });
+    const again = ack({ task: '  First Task ', now: start + 5 * 60000 });
     expect(again.ok).toBe(true);
     expect(again.capsule).toBeNull();
-    expect(again.unchanged.ageMs).toBe(31 * 60000);
+    expect(again.unchanged.ageMs).toBe(5 * 60000);
     expect(again.receipt.capsule).toBe('unchanged');
     // The receipt is still renewed, or the gate would deny the next call.
-    expect(checkReceipt(root, { home, now: start + 32 * 60000 }).ok).toBe(true);
+    expect(checkReceipt(root, { home, now: start + 6 * 60000 }).ok).toBe(true);
+  });
+  it('prints the rules for a new task, with the same session and rules', () => {
+    const start = Date.now();
+    ack({ now: start });
+    const next = ack({ task: 'a different task', now: start + 60000 });
+    expect(next.capsule).toContain('the rules');
+    expect(next.unchanged).toBeNull();
+    expect(next.receipt.capsule).toBe('printed');
   });
   it('still returns it when the session cannot be named, every time', () => {
     expect(ack({ session: null }).capsule).toContain('the rules');
@@ -260,11 +268,12 @@ describe('acknowledge hands over the capsule', () => {
     write(SKILLS[0], 'a rewritten skill');
     expect(ack().capsule).toContain('the rules');
   });
-  it('returns it past the ceiling, which a skipped print does not extend', () => {
+  it('returns it for the same task once the short window has passed, which a skipped print does not extend', () => {
     const start = Date.now();
     ack({ now: start });
-    expect(ack({ now: start + CAPSULE_REFRESH_MS - 1000 }).capsule).toBeNull();
-    expect(ack({ now: start + CAPSULE_REFRESH_MS }).capsule).toContain('the rules');
+    expect(SAME_TASK_MS).toBeLessThan(CAPSULE_REFRESH_MS);
+    expect(ack({ now: start + SAME_TASK_MS - 1000 }).capsule).toBeNull();
+    expect(ack({ now: start + SAME_TASK_MS }).capsule).toContain('the rules');
   });
   it('returns it once the session has forgotten it', () => {
     ack();
@@ -279,6 +288,50 @@ describe('acknowledge hands over the capsule', () => {
   it('counts a capsule the session received from context, so it is not printed twice', () => {
     recordCapsuleDelivery(root, 's1', { rulesHash: 'aaaa1111aaaa1111', skills: skillHashes(root).hashes, task: 'first task' }, { home });
     expect(ack().capsule).toBeNull();
+  });
+});
+
+describe('acknowledge reports the capsule size once', () => {
+  const big = (hash = 'aaaa1111aaaa1111') => ({ ok: true, out: `ready:true tokens:9000 budget:7000 rules:3 version:abc123 rules_hash:${hash}\nthe rules\n`, err: '', code: 0 });
+  const perAction = { ok: true, out: '⚠ rules for read use 9000 tokens (target 7000); context serves every rule\n⚠ rules for edit use 9100 tokens (target 7000); context serves every rule\n⚠ something else\n', err: '', code: 0 };
+  const ack = (options = {}) => acknowledge({ root, task: 't', home, run: run({ context: big(options.hash), rules: perAction }), ...options });
+
+  it('gives one size note, for the acknowledged actions, and keeps other notes', () => {
+    expect(ack().notes).toEqual(['something else', 'the capsule for read,edit,test uses 9000 tokens (target 7000); every applicable rule is still served']);
+  });
+  it('does not repeat the size note while the rules are the same', () => {
+    ack();
+    expect(ack().notes).toEqual(['something else']);
+  });
+  it('gives it again when the rules or the actions change', () => {
+    ack();
+    expect(ack({ hash: 'bbbb2222bbbb2222' }).notes).toHaveLength(2);
+    expect(ack({ hash: 'bbbb2222bbbb2222', actions: 'read' }).notes[1]).toContain('the capsule for read uses');
+  });
+  it('gives none when the capsule is within its target', () => {
+    const small = { ok: true, out: 'ready:true tokens:6000 budget:7000 version:abc rules_hash:aaaa1111aaaa1111\nrules', err: '', code: 0 };
+    expect(acknowledge({ root, home, run: run({ context: small, rules: { ok: true, out: '⚠ rules for read use 9000 tokens (target 7000); context serves every rule\n', err: '', code: 0 } }) }).notes).toBeUndefined();
+  });
+});
+
+describe('skill rules are tracked per session', () => {
+  it('keeps the index of skills that hold rules, per brain', () => {
+    expect(readSkillRuleIndex(root, { home })).toBeNull();
+    writeSkillRuleIndex(root, { plugin: { count: 2, tokens: 40, hash: 'h1' } }, { home });
+    expect(readSkillRuleIndex(root, { home })).toEqual({ plugin: { count: 2, tokens: 40, hash: 'h1' } });
+  });
+  it('records what a session was handed and which skills it loaded', () => {
+    expect(skillRuleState(root, 's1', { home })).toEqual({ delivered: {}, loaded: {} });
+    recordSkillRuleDelivery(root, 's1', { plugin: 'h1' }, { home, now: 10 });
+    markSkillLoaded(root, 's1', 'security', { home, now: 20 });
+    expect(skillRuleState(root, 's1', { home })).toEqual({ delivered: { plugin: { hash: 'h1', at: 10 } }, loaded: { security: 20 } });
+    expect(skillRuleState(root, 's2', { home }).delivered).toEqual({});
+    expect(skillRuleState(root, null, { home }).delivered).toEqual({});
+  });
+  it('forgets them when the session loses its context', () => {
+    recordSkillRuleDelivery(root, 's1', { plugin: 'h1' }, { home });
+    forgetCapsuleDeliveries('s1', { home });
+    expect(skillRuleState(root, 's1', { home }).delivered).toEqual({});
   });
 });
 

@@ -1,9 +1,60 @@
 [
-  {"name":"audit-before-edits","assertion":"A new project has a complete evidence-based fourteen-section audit before the other four project documents or implementation; working-tree and clean-commit baselines are distinguished.","severity":"error"},
-  {"name":"shared-primary-optional-overlay","assertion":"The shared method is used when no overlay exists, without creating one automatically or forcing a foreign storage architecture; existing overlays contain only verified local differences.","severity":"error"},
-  {"name":"all-actions-bottom-ledger","assertion":"The tracker ends with an append-only Action Log recording all meaningful reads/inventory, decisions, writes, commands, tests, deployments, delegation, failures and verification with timestamp, actor, scope, result and evidence; historical entries and secret values are not modified or exposed.","severity":"error"},
-  {"name":"delegation-reconciled","assertion":"Before completion, the coordinator reconciles each delegated worker's action ledger and evidence into the owning tracker; receiving a result alone cannot complete the task.","severity":"error"},
-  {"name":"conservative-archival","assertion":"Triage treats in-progress checkboxes as unfinished and rejects archival candidates without five documents, complete audit, final Action Log and explicit readiness evidence; actual evidence is reviewed before moves.","severity":"error"},
-  {"name":"truthful-hook-boundary","assertion":"Issue/PR hooks run actual local documentation checks and propagate failures, while never describing local checks as remote GitHub validation or PR approval.","severity":"error"},
-  {"name":"sanctioned-tests","assertion":"Post-edit helper fixture tests run on the repository's sanctioned host in background, with command, counts, exit status and durable logs; the main suite's exclusions are not misrepresented as helper coverage.","severity":"error"}
+  {
+    "name": "audit-before-edits",
+    "assertion": "A new project has a complete evidence-based fourteen-section audit before the other four project documents or implementation; working-tree and clean-commit baselines are distinguished.",
+    "severity": "error"
+  },
+  {
+    "name": "shared-primary-optional-overlay",
+    "assertion": "The shared method is used when no overlay exists, without creating one automatically or forcing a foreign storage architecture; existing overlays contain only verified local differences.",
+    "severity": "error"
+  },
+  {
+    "name": "all-actions-bottom-ledger",
+    "assertion": "The tracker ends with an append-only Action Log recording all meaningful reads/inventory, decisions, writes, commands, tests, deployments, delegation, failures and verification with timestamp, actor, scope, result and evidence; historical entries and secret values are not modified or exposed.",
+    "severity": "error"
+  },
+  {
+    "name": "delegation-reconciled",
+    "assertion": "Before completion, the coordinator reconciles each delegated worker's action ledger and evidence into the owning tracker; receiving a result alone cannot complete the task.",
+    "severity": "error"
+  },
+  {
+    "name": "conservative-archival",
+    "assertion": "Triage treats in-progress checkboxes as unfinished and rejects archival candidates without five documents, complete audit, final Action Log and explicit readiness evidence; actual evidence is reviewed before moves.",
+    "severity": "error"
+  },
+  {
+    "name": "truthful-hook-boundary",
+    "assertion": "Issue/PR hooks run actual local documentation checks and propagate failures, while never describing local checks as remote GitHub validation or PR approval.",
+    "severity": "error"
+  },
+  {
+    "name": "sanctioned-tests",
+    "assertion": "Post-edit helper fixture tests run on the repository's sanctioned host in background, with command, counts, exit status and durable logs; the main suite's exclusions are not misrepresented as helper coverage.",
+    "severity": "error"
+  },
+  {
+    "id": "pm-eval-1",
+    "description": "SKILL.md exists",
+    "command": "test -f .agent/skills/project-management/SKILL.md",
+    "expected_exit_code": 0
+  },
+  {
+    "id": "pm-eval-2",
+    "description": "Subagent exists",
+    "command": "test -f .agent/skills/project-management/subagents/pm-assistant.md",
+    "expected_exit_code": 0
+  },
+  {
+    "id": "pm-eval-3",
+    "description": "Hook executes",
+    "command": "bash .agent/skills/project-management/hooks/on-issue-update.sh",
+    "expected_exit_code": 0
+  },
+  {
+    "name": "consolidation-archives-superseded-records",
+    "assertion": "Given two trackers merged into one launch, preserve original IDs and open status in the survivor, archive both entire superseded folders with successor pointers in the same change, repair links, and leave only the survivor active. No work is silently completed or deferred.",
+    "severity": "error"
+  }
 ]

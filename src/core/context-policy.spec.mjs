@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selectRules, assembleContext, ruleFingerprint, legacyRuleFingerprint, curationMatches, curatedRules } from './context-policy.mjs';
+import { selectRules, selectSkillRules, routedRuleIndex, ruleRoutes, assembleContext, ruleFingerprint, legacyRuleFingerprint, curationMatches, curatedRules } from './context-policy.mjs';
 const rule = (slug, tags = [], extra = {}) => ({ slug, category: 'invariants', status: 'active', tags, body: slug, ...extra });
 describe('curation fingerprint (R-RB6)', () => {
   const node = { slug: 'r', category: 'invariants', status: 'active', title: 'T', body: 'Do the thing.', tags: ['a'], updated: '2026-11-01', last_accessed: '2026-01-01', decay: { access_count: 1 }, confidence: 1 };
@@ -82,5 +82,42 @@ describe('explicit context policy', () => {
       rule('other-project', [], { project: 'foreign' }), rule('expired', [], { expires_at: '2020-01-01' })];
     const result = selectRules(nodes, { actions: [action], projectRoot: '/fixture/current' });
     expect(new Set(result.map(n => n.slug))).toEqual(new Set(['unknown', 'universal', 'specific']));
+  });
+});
+
+describe('rules routed to a skill (R-RB10)', () => {
+  const nodes = [
+    rule('core', ['context:universal']),
+    rule('routed', ['context:universal'], { routes_to_skills: ['Plugin', ' plugin ', ''] }),
+    rule('two-skills', [], { routes_to_skills: ['plugin', 'security'], importance: 5 }),
+    rule('other-repo', [], { routes_to_skills: ['plugin'], project: 'elsewhere' }),
+    rule('retired', [], { routes_to_skills: ['plugin'], status: 'archived' }),
+    { slug: 'a-fact', category: 'facts', status: 'active', body: 'x', routes_to_skills: ['plugin'] },
+  ];
+  const options = { projectRoot: '/work/here' };
+  it('normalizes the skill list', () => {
+    expect(ruleRoutes(nodes[1])).toEqual(['plugin']);
+    expect(ruleRoutes(nodes[0])).toEqual([]);
+    expect(ruleRoutes({ routes_to_skills: 'plugin' })).toEqual([]);
+  });
+  it('keeps a routed rule out of every task capsule, whatever its tags', () => {
+    expect(selectRules(nodes, { ...options, actions: ['edit'] }).map(n => n.slug)).toEqual(['core']);
+    expect(selectRules(nodes, { ...options, bootstrap: true }).map(n => n.slug)).toEqual(['core']);
+  });
+  it('delivers it with its skill, live rules of this repository only, most important first', () => {
+    expect(selectSkillRules(nodes, ['PLUGIN'], options).map(n => n.slug)).toEqual(['two-skills', 'routed']);
+    expect(selectSkillRules(nodes, ['security'], options).map(n => n.slug)).toEqual(['two-skills']);
+    expect(selectSkillRules(nodes, ['none'], options)).toEqual([]);
+    expect(selectSkillRules(nodes, ['plugin'], { projectRoot: '/work/elsewhere' }).map(n => n.slug)).toContain('other-repo');
+  });
+  it('indexes each skill with a count and a hash that follows the wording', () => {
+    const index = routedRuleIndex(nodes, options);
+    expect(Object.keys(index)).toEqual(['plugin', 'security']);
+    expect(index.plugin).toMatchObject({ count: 2 });
+    expect(index.plugin.hash).toMatch(/^[0-9a-f]{16}$/);
+    const reworded = nodes.map(n => (n.slug === 'routed' ? { ...n, body: 'changed' } : n));
+    expect(routedRuleIndex(reworded, options).plugin.hash).not.toBe(index.plugin.hash);
+    expect(routedRuleIndex(reworded, options).security.hash).toBe(index.security.hash);
+    expect(routedRuleIndex([rule('core')], options)).toEqual({});
   });
 });

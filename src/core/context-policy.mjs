@@ -61,6 +61,10 @@ export function curatedRules(nodes, now = Date.now()) {
   });
 }
 
+/** The skills a rule is held for. A routed rule is delivered with its skill and never in a task capsule (R-RB10). */
+export const ruleRoutes = node => (Array.isArray(node?.routes_to_skills)
+  ? [...new Set(node.routes_to_skills.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim().toLowerCase()))] : []);
+
 /** A rule scoped to another project never reaches this repo's capsule. */
 export function ruleAppliesToRepo(node, repo) {
   const r = String(repo).toLowerCase();
@@ -77,6 +81,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
+    if (ruleRoutes(node).length) return false;
     const tags = node._contextTags ?? (Array.isArray(node.tags) ? node.tags : []);
     if (tags.includes('context:universal')) return true;
     const triggers = tags.flatMap(t => {
@@ -100,6 +105,29 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
   return applicable.filter(node => !applicable.some(other => other !== node && other.subject && other.subject === node.subject &&
     other.supersedes?.includes(node.slug))).sort((a, b) =>
     Number(b.priority === 'absolute') - Number(a.priority === 'absolute') || (b.importance || 3) - (a.importance || 3) || String(a.slug).localeCompare(String(b.slug)));
+}
+
+/** The live rules held for these skills in this repository, in capsule order. Action tags do not apply: the skill is the trigger. */
+export function selectSkillRules(nodes, skills = [], { projectRoot = process.cwd(), now = Date.now() } = {}) {
+  const repo = path.basename(projectRoot).toLowerCase();
+  const wanted = new Set(skills.map(id => String(id).trim().toLowerCase()).filter(Boolean));
+  return nodes.filter(node => RULE_CATEGORIES.has(node.category) && node.status === 'active' && !node.superseded_by && !node._contextExcluded &&
+    !(node.expires_at && Date.parse(node.expires_at) <= now) && ruleAppliesToRepo(node, repo) && ruleRoutes(node).some(id => wanted.has(id)))
+    .sort((a, b) => Number(b.priority === 'absolute') - Number(a.priority === 'absolute') || (b.importance || 3) - (a.importance || 3) || String(a.slug).localeCompare(String(b.slug)));
+}
+
+/** Per skill: how many rules it holds here and a hash of exactly what an agent would be told. The gate compares this hash with what a session received. */
+export function routedRuleIndex(nodes, options = {}) {
+  const skills = [...new Set(nodes.flatMap(node => (RULE_CATEGORIES.has(node.category) ? ruleRoutes(node) : [])))].sort();
+  const index = {};
+  for (const skill of skills) {
+    const rules = selectSkillRules(nodes, [skill], options);
+    if (!rules.length) continue;
+    const text = rules.map(node => renderRule(node));
+    index[skill] = { count: rules.length, tokens: estimateTokens(text.join('\n\n')),
+      hash: sha(rules.map((node, i) => [node.slug, text[i]]).sort()).slice(0, 16) };
+  }
+  return index;
 }
 
 /** Pack whole contributions; required text is never truncated. Overflow blocks action. */

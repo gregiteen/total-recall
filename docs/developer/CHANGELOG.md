@@ -1,3 +1,10 @@
+## 3.52.20 — 2026-12-02
+
+- Every rule has one place. `rules sort <plan.tsv> [--apply]` applies a reviewed plan that sends each rule to every task, a kind of work, a repository's brain, a skill, a fact, or a keeper it duplicates. A rule that leaves is archived and names its successor. `rules sort --status` counts rules per place and lists rules held for a skill that are not yet written into it.
+- `routes_to_skills` is now used. A routed rule leaves every task capsule. `context --skill <id>` prints the rules held for a skill, and the gate denies that skill's commands, and working tools after its `SKILL.md` is read, until the session has received them. `edit --routes-to-skills` sets the field.
+- Preflight prints the rules for every new task. The one-line acknowledgement applies only to the same task acknowledged again within 15 minutes. The capsule size is reported once per change of rules, not once per action.
+- `snapshot create --project` saves the project vault. It saved the global vault whatever layer was asked for.
+
 ## 3.52.19 — 2026-12-01
 
 - Recognize the old local server after an atomic global package update so maintenance can restart its verified LaunchAgent.

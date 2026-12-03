@@ -24,6 +24,13 @@ export const ACK_COMMAND = 'total-recall tr-preflight --ack --task "<task>" --ac
  * hook reports compaction.
  */
 export const CAPSULE_REFRESH_MS = 2 * 60 * 60 * 1000;
+/**
+ * How long a repeated acknowledgement of the same task may skip the capsule. A new task always
+ * gets its rules printed: a one-line pointer to another command is a suggestion, and suggestions
+ * to read rules are not followed (R-RB10).
+ */
+export const SAME_TASK_MS = 15 * 60 * 1000;
+const sameTask = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 /** How long the gate's note about who is running a command stays usable. A later command gets no identity and prints its capsule. */
 const CALLER_WINDOW_MS = 15 * 1000;
 
@@ -199,10 +206,11 @@ function runSelf(args, cwd) {
 
 /**
  * Record a receipt after proving the capsule is ready and the rules verify, and hand back the
- * capsule, so acknowledging means receiving it. `capsule` is null only when this session already
- * received one with the same rules and skills within CAPSULE_REFRESH_MS. A caller that cannot name
- * its session gets the capsule. Task text is not compared: most re-acknowledgements reword it, and
- * the rules do not depend on it.
+ * capsule, so acknowledging means receiving it. `capsule` is null only when this session was handed
+ * the same rules and skills for the same task within SAME_TASK_MS. A caller that cannot name its
+ * session gets the capsule, and so does any new task.
+ * At most one size note is returned, and only when the capsule is over its target and its rules
+ * differ from the ones the last note was about.
  * `run` is injectable so the specs need no child process.
  */
 export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
@@ -220,11 +228,20 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   // reverts to its full text, so it neither blocks the acknowledgement nor earns a note (R-RB6).
   const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => /^✖ (stale|orphan) curation:/.test(line));
   if (!rules.ok && !onlyStale) return { ok: false, problems: ['total-recall rules verify failed', (rules.out || rules.err).trim().split('\n').slice(0, 5).join(' | ')] };
-  // A capsule that grows past its budget is still served whole; the agent hears about it, and keeps working.
-  const notes = String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ')).map((line) => line.slice(2));
   const rulesHash = (context.out.match(/\brules_hash:([0-9a-f]+)/) || [])[1] || null;
+  // `rules verify` warns once per action list. An agent acknowledged for one list, so it hears about that one, once.
+  const notes = String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ') && !SIZE_WARNING.test(line)).map((line) => line.slice(2));
+  const size = /^ready:true tokens:(\d+) budget:(\d+)/.exec(context.out);
+  if (size && Number(size[1]) > Number(size[2])) {
+    const noted = newestRecord(sizeNotePath(root, home));
+    if (!noted || noted.rules_hash !== rulesHash || noted.actions !== actions) {
+      notes.push(`the capsule for ${actions} uses ${size[1]} tokens (target ${size[2]}); every applicable rule is still served`);
+      writeBookkeeping(sizeNotePath(root, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, actions, tokens: Number(size[1]) }), { mode: 0o600 }));
+    }
+  }
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
-  const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) && now - last.at < CAPSULE_REFRESH_MS);
+  const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
+    sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
   // A sandboxed tool may not be able to write to the home folder, and that must not lock it out.
@@ -238,6 +255,9 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     unchanged: unchanged ? { ageMs: now - last.at } : null,
     ...(notes.length ? { notes } : {}) };
 }
+
+const SIZE_WARNING = /^⚠ rules for \S+ use \d+ tokens/;
+const sizeNotePath = (root, home) => path.join(stateDir(home), scoped('sizenote', root));
 
 const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`caller-${verb}`, root));
 
@@ -287,10 +307,47 @@ export function forgetCapsuleDeliveries(session, { home = os.homedir() } = {}) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
-      if (!/^(capsule|arrival)-/.test(name) || !name.endsWith(suffix)) continue;
+      if (!/^(capsule|arrival|skillrules)-/.test(name) || !name.endsWith(suffix)) continue;
       try { fs.rmSync(path.join(dir, name)); } catch { /* the capsule's own time limit still applies */ }
     }
   }
+}
+
+const skillIndexPath = (root, home) => path.join(stateDir(home), `skillrules-index-${rootKey(brainRootOf(root))}.json`);
+const skillRulesPath = (root, session, home) => path.join(stateDir(home), scoped('skillrules', brainRootOf(root), session));
+
+/** Which skills hold rules under this brain, as `{ id: { hash, count } }`. Written by `context`, so the gate never loads a vault. */
+export function writeSkillRuleIndex(root, skills, { home = os.homedir(), now = Date.now() } = {}) {
+  writeBookkeeping(skillIndexPath(root, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, skills }), { mode: 0o600 }));
+}
+
+export function readSkillRuleIndex(root, { home = os.homedir() } = {}) {
+  const skills = newestRecord(skillIndexPath(root, home))?.skills;
+  return skills && typeof skills === 'object' && !Array.isArray(skills) ? skills : null;
+}
+
+/** What this session was handed for each skill, and which skills it has loaded: `{ delivered: { id: { hash, at } }, loaded: { id: at } }`. */
+export function skillRuleState(root, session, { home = os.homedir() } = {}) {
+  const record = session ? newestRecord(skillRulesPath(root, session, home)) : null;
+  return { delivered: record?.delivered || {}, loaded: record?.loaded || {} };
+}
+
+function updateSkillRuleState(root, session, change, { home = os.homedir(), now = Date.now() } = {}) {
+  const state = skillRuleState(root, session, { home });
+  change(state);
+  return writeBookkeeping(skillRulesPath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, ...state }), { mode: 0o600 }));
+}
+
+/** This session has just been handed these skills' rules: `{ id: hash }`. */
+export function recordSkillRuleDelivery(root, session, hashes, options = {}) {
+  const now = options.now ?? Date.now();
+  return updateSkillRuleState(root, session, (state) => { for (const [id, hash] of Object.entries(hashes)) state.delivered[id] = { hash, at: now }; }, options);
+}
+
+/** This session read a skill's file, so that skill's rules are owed to it. */
+export function markSkillLoaded(root, session, skill, options = {}) {
+  const now = options.now ?? Date.now();
+  return updateSkillRuleState(root, session, (state) => { state.loaded[skill] = now; }, options);
 }
 
 const arrivalPath = (root, session, home) => path.join(stateDir(home), scoped('arrival', root, session));
@@ -395,7 +452,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
