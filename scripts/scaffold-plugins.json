@@ -145,7 +145,7 @@
   "code-quality/core/tier.mjs": "c8ddf8f8be5e5c4893049d9d64dd17164ffd39f3b0936ae2f971f7ff3468f96b",
   "code-quality/package-lock.json": "a836bb3e308fb54502249ce66692b26ba0aa2df01285218b5ca0644c78b7240b",
   "code-quality/package.json": "a746d2ff66c5229d01e08c6f522c6e7f83e7fd18efd9cd701f6e46f2265a3484",
-  "code-quality/plugin.json": "51034df30b50f7a28a57f1a66c564bc848fc69a7988ec82712d281b4fe81b965",
+  "code-quality/plugin.json": "5a5bb0a77a62989f22b8b475774882737a42b08daf39d27f4528c15822ecf3de",
   "code-quality/skills/code-quality/SKILL.md": "4d017773a7bcab21c9317e1ced7ba99785bfac2a0adc30e42d67a1dad9c85e07",
   "code-quality/ui/chunks/config.md": "8dcbbd694959aa77b8d7006b3135b33e3b5a112980a89e7774b89fb4573add65",
   "code-quality/ui/chunks/coverage.md": "abdc43e68cb6ca6b59ba6024e948bb64d82a0a6084651a6425b89c269d18188e",

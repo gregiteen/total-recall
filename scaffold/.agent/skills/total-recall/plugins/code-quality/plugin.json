@@ -33,6 +33,7 @@
         "description": "Run the fast gates or all configured gates (full) on this host and save the report",
         "effect": "write",
         "timeoutMs": 600000,
+        "cli_timeout_ms": 5400000,
         "args": [
           {
             "name": "tier",
