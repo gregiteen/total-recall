@@ -7,8 +7,9 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, completeAcknowledgment, findRoot, forgetCapsuleDeliveries, hasCurrentCapsule, lastArrivalMs, lastConsultMs, lastSessionAck, markArrival, markDelegated, markPrompt, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasNewPrompt, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { currentRuleRevision } from '../core/rule-source.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -71,7 +72,16 @@ function printFailure(problems) {
 function check(args) {
   const root = findRoot();
   // The gate names the session that is asking. Run by hand, this directory's receipt decides.
-  const result = checkAgentReceipt(root, takeCaller(root, 'check'), { maxAgeMs: envMaxAgeMs() });
+  const session = takeCaller(root, 'check', args.slice(1))?.session;
+  const result = checkAgentReceipt(root, session, { maxAgeMs: envMaxAgeMs() });
+  if (result.ok && session) {
+    const own = lastSessionAck(session);
+    const standing = sessionHasStanding(root, session, { limitMs: result.limitMs, record: own });
+    if (!standing || (own && sessionHasNewPrompt(session, own) && canKeepStamps())) {
+      result.ok = false;
+      result.problems = ['this session needs a fresh acknowledgment for the current prompt and rule sources'];
+    }
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: result.ok, problems: result.problems, root, task: result.receipt?.task ?? null, ageMs: result.ageMs, fix: result.ok ? null : ACK_COMMAND }));
     if (!result.ok) process.exitCode = 1;
@@ -110,17 +120,22 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: takeCaller(root, 'ack', { task }) });
+  const caller = takeCaller(root, 'ack', args.slice(1));
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), caller });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
-  const ok = result.ok && dependencies?.ok !== false;
+  const dependenciesOk = result.ok && dependencies?.ok !== false;
   const commands = result.ok && !rulesOnly ? await taskCommands(task) : [];
+  const completionProblem = dependenciesOk && caller && !rulesOnly ? completeAcknowledgment(root, caller, result) : null;
+  const ok = dependenciesOk && !completionProblem;
   if (args.includes('--json')) {
-    console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
+    const problems = [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : []), ...(completionProblem ? [completionProblem] : [])];
+    console.log(JSON.stringify({ ok, problems, receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
     return;
   }
   if (!result.ok) return printFailure(result.problems);
+  if (completionProblem) return printFailure([completionProblem]);
   if (dependencies) {
     const detail = dependencies.ok ? (dependencies.command?.join(' ') || dependencies.trigger) : dependencies.error;
     console.log(`  dependencies: ${dependencies.status} — ${detail}`);
@@ -455,21 +470,25 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
   let layers;
+  const revisions = new Map();
+  const revision = (source) => {
+    if (!revisions.has(source)) revisions.set(source, currentRuleRevision(source));
+    return revisions.get(source);
+  };
   const decision = decide(call, {
     readablePaths,
     ownedCommands: () => declared.owned,
-    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
-    // Asked only once standing has failed, so an acknowledgement on record means it has expired.
-    sessionLapsed: () => (own?.voided ? 'compacted' : Boolean(ownAck)),
-    // The user's new instruction is newer than what this session acknowledged for.
+    sessionAcknowledged: (result) => delegated || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs, record: own, revision }),
+    sessionLapsed: (result) => own?.voided ? 'compacted' : !ownAck ? false :
+      Date.now() - ownAck >= (limit ?? result.limitMs) ? true : 'sources-changed',
+    // The user's new instruction invalidates what this session acknowledged for.
     // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
-    promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
+    promptPending: () => Boolean(session && !delegated && ownAck && sessionHasNewPrompt(session, own)) && canKeepStamps(),
     arrival: () => {
       if (!working || working === own.root) return null;
       const brain = projectBrainRoot(working);
       if (!brain || brain === projectBrainRoot(own.root)) return null;
-      const delivered = lastCapsuleDelivery(brain, session);
-      if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS) return null;
+      if (hasCurrentCapsule(brain, session, { revision: () => revision(brain) })) return null;
       // What clears this is a record, so it is not required where none can be kept.
       if (!canKeepStamps()) return null;
       arrivedAt = brain;
@@ -508,16 +527,18 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // The decision is made. Nothing after this line may change it, so keep all bookkeeping in this block.
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
-      if (session && isAckCommand(call.command)) markSessionAck(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
       // A subagent shares its parent's session id and has not seen the parent's capsule.
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
-      if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);
+      if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, callerArguments(call.command, verb));
     }
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
     const loaded = session && !delegated && decision.decision === 'allow' ? (loadedSkill || (call.tool === 'read' ? skillOfPath(call.path) : null)) : null;
     if (loaded && readSkillRuleIndex(root)?.[loaded] && !skillRuleState(root, session).loaded[loaded]) markSkillLoaded(root, session, loaded);
-    if (decision.decision === 'allow' && call.tool === 'agent' && !subagent && (!session || ownAck)) markDelegated(root);
+    if (decision.decision === 'allow' && call.tool === 'agent' && !subagent && !arrivedAt && (!session ||
+        (ownAck && !sessionHasNewPrompt(session, own) && sessionHasStanding(root, session, { limitMs: check().limitMs, record: own, revision })))) {
+      markDelegated(root, { revision: revision(root) });
+    }
     recordDecision({
       harness: harness || call.harness || 'generic',
       session: session ? sessionKey(session) : null,
@@ -559,15 +580,18 @@ function remind(args) {
     // A background-job or session notification arrives through the prompt hook, but nobody typed it,
     // so it is not new work: it must not void the acknowledgement for the task still in progress.
     const harnessEvent = typeof call.prompt === 'string' && call.prompt.trim() !== '' && !isHumanPrompt(call.prompt);
-    const before = session && !subagent && !harnessEvent ? lastSessionAck(session) : null;
+    const own = session && !subagent ? lastSessionAck(session) : null;
+    const before = !harnessEvent && own;
     // Recorded on every path, so the gate holds the next tool call until this session acknowledges for the new work.
     if (session && !subagent && !harnessEvent) markPrompt(session);
-    const standing = !result.ok || subagent || sessionHasStanding(root, session, { limitMs: result.limitMs });
+    const standing = !result.ok || subagent || sessionHasStanding(root, session, { limitMs: result.limitMs, record: own });
     if (result.ok && !standing) {
       result.ok = false;
-      result.problems = [lastSessionAck(session)
+      result.problems = [own?.voided ? 'this session was compacted or cleared and needs a new acknowledgment' :
+        own && Date.now() - own.at >= result.limitMs
         ? `this session's acknowledgement lapsed after ${Math.round(result.limitMs / 60000)} minutes, and a newer receipt from another agent does not renew it`
-        : 'this session has not acknowledged, and a receipt from another agent does not count'];
+        : own ? 'this session needs a fresh acknowledgment for the current rule and skill sources'
+          : 'this session has not acknowledged, and a receipt from another agent does not count'];
     }
     const text = !result.ok
       ? `TR-PREFLIGHT FAILED for ${root}: ${result.problems[0]}. Tool calls are denied until it passes. ${OPEN_COMMANDS} Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${ACK_COMMAND}`
@@ -593,8 +617,8 @@ function sessionStart(args = []) {
     const call = JSON.parse(readStdin() || '{}');
     const session = sessionOf(call);
     if (session && ['compact', 'clear'].includes(call.source)) {
-      forgetCapsuleDeliveries(session);
       voidSessionAck(session, call.source);
+      forgetCapsuleDeliveries(session);
     }
     if (isAgy || call.hookEventName === 'SessionStart') console.log('{}');
   } catch {

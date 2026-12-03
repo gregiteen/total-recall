@@ -3,11 +3,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { SKILLS, noteCaller } from '../core/preflight-receipt.mjs';
 
 const BIN = fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url));
+const OFFLINE = `--import=${pathToFileURL(path.resolve(path.dirname(BIN), '../scripts/fixtures/no-fetch.mjs')).href}`;
 describe('preflight dependency restoration through the real CLI', () => {
   let fixture, home, repo, env;
   const write = (name, value) => fs.writeFileSync(path.join(repo, name), value);
@@ -15,7 +16,7 @@ describe('preflight dependency restoration through the real CLI', () => {
     try { return fs.readFileSync(path.join(repo, 'install-calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse); }
     catch { return []; }
   };
-  const ack = (actions = 'edit', { json = true, cwd = repo, extra = [] } = {}) => spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', 'dependency fixture', '--action', actions, ...(json ? ['--json'] : []), ...extra], { cwd, env, encoding: 'utf8', timeout: 15000 });
+  const ack = (actions = 'edit', { json = true, cwd = repo, extra = [] } = {}) => spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', 'dependency fixture', '--action', actions, ...(json ? ['--json'] : []), ...extra], { cwd, env, encoding: 'utf8', timeout: 30000 });
   const parsed = result => {
     expect(result.error).toBeUndefined();
     return JSON.parse(result.stdout.trim().split('\n').pop());
@@ -41,7 +42,7 @@ console.log('fixture installer output');
 if (fs.existsSync('fail-install')) process.exitCode = 6;
 else fs.mkdirSync('node_modules', { recursive: true });
 `, { mode: 0o700 });
-    env = { ...process.env, HOME: home, AGENT_DIR: path.join(repo, '.agent'), _TR_TEST_AGENT_DIR: '', TR_META_HARNESS_RUN: '', TR_PREFLIGHT_MAX_AGE_MIN: '30', PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: path.join(fixture, 'tmp') };
+    env = { ...process.env, NODE_OPTIONS: OFFLINE, HOME: home, AGENT_DIR: path.join(repo, '.agent'), _TR_TEST_AGENT_DIR: '', TR_META_HARNESS_RUN: '', TR_PREFLIGHT_MAX_AGE_MIN: '30', PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: path.join(fixture, 'tmp') };
   });
   afterEach(() => fs.rmSync(fixture, { recursive: true, force: true }));
 
@@ -70,7 +71,7 @@ else fs.mkdirSync('node_modules', { recursive: true });
   it('rechecks dependencies even when the capsule is unchanged, then restores a removed install', () => {
     const root = fs.realpathSync(repo);
     const forSession = () => {
-      noteCaller(root, 'dependency-session', 'ack', 'dependency fixture', { home });
+      noteCaller(root, 'dependency-session', 'ack', ['--task', 'dependency fixture', '--action', 'edit', '--json'], { home });
       return parsed(ack());
     };
     expect(forSession()).toMatchObject({ ok: true, unchanged: false, dependencies: { status: 'installed' } });

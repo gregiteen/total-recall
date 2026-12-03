@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { completeAcknowledgment } from './preflight-receipt.mjs';
+import { currentRuleRevision } from './rule-source.mjs';
 import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
 
 let root;
@@ -75,23 +77,28 @@ describe('checkReceipt', () => {
         const revision = digest(JSON.stringify([{ path: 'SKILL.md', mode: fs.statSync(file).mode & 0o777, sha256: digest(fs.readFileSync(file)) }]));
         return { skillId: 'guide', scope, path: path.dirname(file), revision, ...(scope === 'repository' && { view: 'repository-layer' }) };
       });
-      const bindings = { taskSkills, heldSkills: { guide: 'abcd' } };
+      const bindings = { taskSkills, heldSkills: { guide: 'abcd' }, revision: currentRuleRevision(root) };
       const marker = Buffer.from(JSON.stringify(bindings)).toString('base64url');
       return run({ context: { ...ready, out: `ready:true tokens:12 version:abc123def rules_hash:a1\nTASK-SKILL-RECEIPT: ${marker}\nrules\n` } });
     };
-    const config = { root, task: 'edit guide', session: 'test', home };
-    const first = acknowledge({ ...config, run: prepare() });
+    const config = { root, task: 'edit guide', caller: { session: 'test', at: Date.now(), prompt: null, compaction: null }, home };
+    const acknowledgeSkill = () => {
+      const result = acknowledge({ ...config, run: prepare() });
+      expect(completeAcknowledgment(root, config.caller, result, { home })).toBeNull();
+      return result;
+    };
+    const first = acknowledgeSkill();
     expect(first.ok).toBe(true);
     expect(first.capsule).not.toContain('TASK-SKILL-RECEIPT');
     expect(skillRuleState(root, 'test', { home }).delivered.guide.hash).toBe('abcd');
-    expect(acknowledge({ ...config, run: prepare() }).unchanged).toBeTruthy();
+    expect(acknowledgeSkill().unchanged).toBeTruthy();
     expect(first.receipt.task_skills.map(({ scope }) => scope)).toEqual(['global', 'repository']);
     write('repo-skill/core/SKILL.md', 'Refreshed shared projection');
     expect(checkReceipt(root, { home }).ok).toBe(true);
     for (const [scope, dir] of Object.entries(paths)) {
       write(`${dir}/SKILL.md`, `Revised ${scope} instructions`);
       expect(checkReceipt(root, { home }).problems).toEqual([`Skill guide (${scope}) changed since the receipt; re-read and re-run --ack`]);
-      expect(acknowledge({ ...config, run: prepare() }).unchanged).toBeNull();
+      expect(acknowledgeSkill().unchanged).toBeNull();
       expect(checkReceipt(root, { home }).ok).toBe(true);
     }
   });
@@ -254,8 +261,16 @@ describe('bookkeeping writes never throw', () => {
 });
 
 describe('acknowledge hands over the capsule', () => {
-  const capsule = (hash = 'aaaa1111aaaa1111') => ({ ok: true, out: `ready:true tokens:12 version:abc123 rules_hash:${hash}\nPREFLIGHT: read this, then run the ack\nthe rules\n`, err: '', code: 0 });
-  const ack = ({ hash, ...options } = {}) => acknowledge({ root, task: 'first task', home, session: 's1', run: run({ context: capsule(hash) }), ...options });
+  const capsule = (hash = 'aaaa1111aaaa1111') => {
+    const metadata = Buffer.from(JSON.stringify({ taskSkills: [], heldSkills: {}, revision: currentRuleRevision(root) })).toString('base64url');
+    return { ok: true, out: `ready:true tokens:12 version:abc123 rules_hash:${hash}\nTASK-SKILL-RECEIPT: ${metadata}\nPREFLIGHT: read this, then run the ack\nthe rules\n`, err: '', code: 0 };
+  };
+  const ack = ({ hash, session = 's1', now = Date.now(), ...options } = {}) => {
+    const caller = session ? { session, at: now, prompt: null, compaction: null } : null;
+    const result = acknowledge({ root, task: 'first task', home, caller, now, run: run({ context: capsule(hash) }), ...options });
+    if (result.ok && caller) expect(completeAcknowledgment(root, caller, result, { home, now })).toBeNull();
+    return result;
+  };
 
   it('returns the capsule without the notice that sends the reader to the command just run', () => {
     const result = ack();
@@ -314,10 +329,11 @@ describe('acknowledge hands over the capsule', () => {
   });
   it('never skips on a capsule that carries no rules hash', () => {
     recordCapsuleDelivery(root, 's1', { rulesHash: null, skills: skillHashes(root).hashes }, { home });
-    expect(acknowledge({ root, home, session: 's1', run: run() }).capsule).toContain('rules');
+    expect(ack().capsule).toContain('rules');
   });
   it('counts a capsule the session received from context, so it is not printed twice', () => {
-    recordCapsuleDelivery(root, 's1', { rulesHash: 'aaaa1111aaaa1111', skills: skillHashes(root).hashes, task: 'first task' }, { home });
+    recordCapsuleDelivery(root, 's1', { rulesHash: 'aaaa1111aaaa1111', skills: skillHashes(root).hashes, task: 'first task',
+      revision: currentRuleRevision(root), full: true, actions: 'read,edit,test', prompt: null, compaction: null }, { home });
     expect(ack().capsule).toBeNull();
   });
 });
@@ -367,22 +383,31 @@ describe('skill rules are tracked per session', () => {
 });
 
 describe('the gate tells a capsule command who is running it', () => {
-  const command = 'total-recall tr-preflight --ack --task "ship it"';
+  const args = ['--task', 'ship it'];
   it('answers once', () => {
-    noteCaller(root, 's1', 'ack', command, { home });
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBe('s1');
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBeNull();
+    noteCaller(root, 's1', 'ack', args, { home });
+    expect(takeCaller(root, 'ack', args, { home })?.session).toBe('s1');
+    expect(takeCaller(root, 'ack', args, { home })).toBeNull();
   });
   it('answers null once the note is old, so the capsule gets printed', () => {
     const now = Date.now();
-    noteCaller(root, 's1', 'ack', command, { home, now });
-    expect(takeCaller(root, 'ack', { task: 'ship it', home, now: now + 16000 })).toBeNull();
+    noteCaller(root, 's1', 'ack', args, { home, now });
+    expect(takeCaller(root, 'ack', args, { home, now: now + 16000 })).toBeNull();
   });
   it('leaves a note for another command alone', () => {
-    noteCaller(root, 's1', 'ack', command, { home });
-    expect(takeCaller(root, 'ack', { task: 'some other task', home })).toBeNull();
-    expect(takeCaller(root, 'context', { task: 'ship it', home })).toBeNull();
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBe('s1');
+    noteCaller(root, 's1', 'ack', args, { home });
+    expect(takeCaller(root, 'ack', [...args, '--rules-only'], { home })).toBeNull();
+    expect(takeCaller(root, 'context', args, { home })).toBeNull();
+    expect(takeCaller(root, 'ack', args, { home })?.session).toBe('s1');
+  });
+  it('does not assign indistinguishable pending invocations to a session', () => {
+    const now = Date.now();
+    for (const session of ['s1', 's2']) {
+      const invocation = ['--task', `ship it (${session})`];
+      noteCaller(root, 's1', 'ack', invocation, { home, now });
+      noteCaller(root, session, 'ack', invocation, { home, now: now + 1 });
+      expect(takeCaller(root, 'ack', invocation, { home, now: now + 2 })).toBeNull();
+    }
   });
 });
 

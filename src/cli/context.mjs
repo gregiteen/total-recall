@@ -1,49 +1,40 @@
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes, legacyRuleContributions } from '../core/surface.mjs';
 import { compileContext, capsuleResponse, renderCapsule } from '../core/context-compiler.mjs';
-import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { surfaceInputsHash } from '../core/command-surface.mjs';
 import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
-import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { callerIsCurrent, findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../core/task-skills.mjs';
+import { contextRuleScope, coversWorkingActions, currentRuleRevision, ruleSourceRevision } from '../core/rule-source.mjs';
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
 export function loadContextNodes(layer) {
   const brains = getBothBrains();
-  const own = layer !== 'global' && brains.project && isBrainEnabled(brains.project.brainDir) ? brains.project.brainDir : null;
-  const global = layer !== 'project' && brains.global && isBrainEnabled(brains.global.brainDir) ? brains.global.brainDir : null;
-  if (!own && !global) throw new Error('No enabled brain in selected scope');
+  const scope = contextRuleScope(findRoot(), { cwd: process.cwd(), layer, project: brains.project, globalDir: brains.global?.brainDir ?? null });
+  const { own, global } = scope;
   const nodes = own ? mergeGlobalRuleNodes(getNodes(path.join(own, 'memory-vault')), global ? getNodes(path.join(global, 'memory-vault')) : []) :
     getNodes(path.join(global, 'memory-vault')).map(n => ({ ...n, _layer: 'global' }));
-  // The repository is the brain's root, not this folder: a subfolder or a nested checkout has the same rules.
-  const root = brains.project?.projectRoot || findRoot();
-  const checkout = existsSync(path.join(root, '.git'));
-  const projectRoot = brains.project?.projectRoot || (checkout ? root : process.cwd());
-  const globalScope = layer === 'global' || (!brains.project && !checkout);
-  const skillsDir = path.dirname(own || global);
-  return { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir: own || globalScope ? skillsDir : null,
+  return { nodes, ...scope,
     derivedDirs: [own, global].filter(Boolean).map(dir => path.join(dir, 'memory-derived')),
     indexScopes: [own && { layer: 'project', derivedDir: path.join(own, 'memory-derived') },
       global && { layer: 'global', derivedDir: path.join(global, 'memory-derived') }].filter(Boolean) };
 }
 
-/**
- * Tells a later `ack` that this session already received the capsule, so it does not print it
- * again. Only the gate knows the session, and only for a command that ran alone.
- */
-function noteDelivery(query, rulesHash, taskSkills, heldSkills) {
+/** Record a complete destination capsule for the current session and rule revision. */
+function noteDelivery(root, caller, query, rulesHash, taskSkills, heldSkills, delivery) {
   try {
-    const root = findRoot();
-    const session = takeCaller(root, 'context', { task: query });
-    if (session) {
-      recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills });
-      if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
+    if (!caller || !callerIsCurrent(caller)) return;
+    const { session, prompt, compaction } = caller;
+    if (delivery?.revision && delivery.revision === currentRuleRevision(root) &&
+        delivery.skills.missing.length === 0 && JSON.stringify(skillHashes(root).hashes) === JSON.stringify(delivery.skills.hashes)) {
+      recordCapsuleDelivery(root, session, { rulesHash, skills: delivery.skills.hashes, task: query, taskSkills,
+        revision: delivery.revision, full: true, actions: delivery.actions, prompt, compaction });
     }
+    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
   } catch { /* the only cost is one more printed capsule */ }
 }
 
@@ -58,7 +49,7 @@ export function skillRulesLine(index) {
  * Deliver the rules held for skills (R-RB10). They are read from the vault now, never copied into
  * a skill package, so they cannot go stale there. The session is recorded as having received them.
  */
-function deliverSkillRules(skills, layer) {
+function deliverSkillRules(skills, layer, args) {
   const { nodes, projectRoot } = loadContextNodes(layer);
   const curated = curatedRules(nodes);
   const index = routedRuleIndex(curated, { projectRoot });
@@ -73,8 +64,8 @@ function deliverSkillRules(skills, layer) {
     if (entry) delivered[skill] = entry.hash;
   }
   try {
-    const session = takeCaller(root, 'context');
-    if (session && Object.keys(delivered).length) recordSkillRuleDelivery(root, session, delivered);
+    const caller = takeCaller(root, 'context', args);
+    if (caller && callerIsCurrent(caller) && Object.keys(delivered).length) recordSkillRuleDelivery(root, caller.session, delivered);
   } catch { /* the only cost is being asked again */ }
 }
 
@@ -90,7 +81,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   if (skillFlag !== -1) {
     const skills = String(remainingArgs[skillFlag + 1] || '').split(',').map(id => id.trim().toLowerCase()).filter(Boolean);
     if (!skills.length) throw new Error('context --skill needs a skill id');
-    return deliverSkillRules(skills, layer);
+    return deliverSkillRules(skills, layer, args);
   }
   const query = remainingArgs[0];
   const configuredBudget = (() => {
@@ -110,16 +101,24 @@ Delivers each applicable rule as verified concise wording or its full original, 
     if (flag === '--knowledge') { includeKnowledge = true; continue; }
     if (flag === '--debug') { debug = true; continue; }
     const value = remainingArgs[++i];
-    if (flag === '--action') actions = value?.split(',').filter(Boolean) || [];
+    if (flag === '--action') actions = value?.split(',').map(action => action.trim()).filter(Boolean) || [];
     else if (flag === '--budget') budget = Number(value);
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
     else throw new Error(`Unknown context option: ${flag}`);
   }
-  const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes } = loadContextNodes(layer);
+  const root = findRoot();
+  const caller = receiptMetadata ? null : takeCaller(root, 'context', args);
+  const scope = loadContextNodes(layer);
+  const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes } = scope;
+  const contributions = legacyRuleContributions(legacySkillsDir);
+  const fullDelivery = Boolean(caller?.session && includeKnowledge && !remainingArgs.includes('--rules-only') &&
+    layer === 'auto' && coversWorkingActions(actions));
+  const revision = receiptMetadata || fullDelivery ? ruleSourceRevision(scope, nodes, contributions) : null;
+  const delivery = fullDelivery ? { revision, skills: skillHashes(root), actions: actions.join(',') } : null;
   const derivedDir = derivedDirs[0];
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
-    derivedDir, indexScopes, contributions: legacyRuleContributions(legacySkillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
+    derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
@@ -135,7 +134,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   if (line) output = `${output}\n\n---\n\n${line}`;
   if (format === 'text' && receiptMetadata) {
     // Acknowledgement verifies these local source bindings and removes the private line before printing.
-    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills })).toString('base64url');
+    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills, revision })).toString('base64url');
     output = output.replace('\n', `\nTASK-SKILL-RECEIPT: ${encoded}\n`);
   }
   console.log(output);
@@ -145,5 +144,5 @@ Delivers each applicable rule as verified concise wording or its full original, 
     outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
   } });
   if (!response.ready) process.exitCode = 2;
-  else if (!receiptMetadata) noteDelivery(query, result.stats.rules_hash, taskSkills, heldSkills);
+  else if (!receiptMetadata) noteDelivery(root, caller, query, result.stats.rules_hash, taskSkills, heldSkills, delivery);
 }

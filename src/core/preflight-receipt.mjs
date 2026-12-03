@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
 import { changedTaskSkills } from './task-skills.mjs';
+import { coversWorkingActions, currentRuleRevision } from './rule-source.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000;
@@ -85,6 +86,18 @@ function writeBookkeeping(file, write) {
 
 const writeStamp = (file, now) => writeBookkeeping(file, (target) => fs.writeFileSync(target, String(now), { mode: 0o600 }));
 
+function writeRecord(file, record) {
+  return writeBookkeeping(file, (target) => {
+    const temp = `${target}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
+      fs.renameSync(temp, target);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  });
+}
+
 function readStamp(file) {
   let latest = 0;
   for (const target of [file, fallbackFile(file)]) {
@@ -99,7 +112,7 @@ function newestRecord(file) {
   for (const target of [file, fallbackFile(file)]) {
     try {
       const record = JSON.parse(fs.readFileSync(target, 'utf8'));
-      if (!newest || record.at > newest.at) newest = record;
+      if (Number.isFinite(record?.at) && (!newest || record.at > newest.at)) newest = record;
     } catch { /* not written here */ }
   }
   return newest;
@@ -218,7 +231,7 @@ function runSelf(args, cwd) {
  * differ from the ones the last note was about.
  * `run` is injectable so the specs need no child process.
  */
-export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
+export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), caller = null }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
   const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root);
@@ -227,10 +240,10 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
       `context exit=${context.code ?? '?'}`] };
   }
   const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
-  let taskSkills = [], heldSkills = {};
+  let taskSkills = [], heldSkills = {}, revision = null;
   if (marker) {
     try {
-      ({ taskSkills, heldSkills } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      ({ taskSkills, heldSkills, revision = null } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
       if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
     } catch (error) {
       return { ok: false, problems: [error.message] };
@@ -254,9 +267,11 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
       writeBookkeeping(sizeNotePath(root, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, actions, tokens: Number(size[1]) }), { mode: 0o600 }));
     }
   }
-  const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
-  const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
-    JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
+  const last = caller && !rulesOnly && revision && rulesHash ? lastCapsuleDelivery(root, caller.session, { home }) : null;
+  const unchanged = Boolean((last?.full || last?.acknowledged) && last.revision === revision && last.rules_hash === rulesHash &&
+    sameSkills(last.skills, hashes) && JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) &&
+    last.prompt === caller.prompt && last.compaction === caller.compaction && last.actions === actions &&
+    sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
     ...(taskSkills.length && { task_skills: taskSkills }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
@@ -264,11 +279,8 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 }));
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
   pruneSessionStamps(home, now);
-  if (session && !unchanged) {
-    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills }, { home, now });
-    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
-  }
   return { ok: true, problems: [], receipt, file, skillFiles: files,
+    revision, heldSkills,
     // The notice tells a reader of `context` to go and run this command, which has just happened.
     capsule: unchanged ? null : context.out.replace(/^TASK-SKILL-RECEIPT: [\w-]+\n/m, '').replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
     unchanged: unchanged ? { ageMs: now - last.at } : null,
@@ -278,14 +290,24 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
 const SIZE_WARNING = /^⚠ rules for \S+ use \d+ tokens/;
 const sizeNotePath = (root, home) => path.join(stateDir(home), scoped('sizenote', root));
 
-const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`caller-${verb}`, root));
+const callerPath = (root, verb, args, home) => path.join(stateDir(home), scoped(`caller-${verb}`, JSON.stringify([root, args])));
+const callerClaimPath = (file, note) => `${file}.${note.id}.taken`;
 
 /**
  * A hook is told the session and the command it starts is not, so the gate leaves a note for a
  * bare `ack` or `context` to take. Harness-neutral: any harness whose hook sends a session id works.
  */
-export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(callerPath(root, verb, home), (target) => fs.writeFileSync(target, JSON.stringify({ session, command, at: now }), { mode: 0o600 }));
+export function noteCaller(root, session, verb, args, { home = os.homedir(), now = Date.now() } = {}) {
+  const file = callerPath(root, verb, args, home);
+  const pending = newestRecord(file);
+  // The CLI cannot tell identical pending invocations apart, even across two turns of one session.
+  const claim = pending?.id && callerClaimPath(file, pending);
+  if (pending && now - pending.at <= CALLER_WINDOW_MS &&
+      !(claim && (fs.existsSync(claim) || fs.existsSync(fallbackFile(claim))))) {
+    if (pending.session) writeRecord(file, { at: now, session: null });
+    return;
+  }
+  writeRecord(file, { session, at: now, id: crypto.randomUUID(), ...sessionEvents(session, home) });
 }
 
 /**
@@ -293,28 +315,70 @@ export function noteCaller(root, session, verb, command, { home = os.homedir(), 
  * command is left alone and answers null, and null means the capsule gets printed, so every doubt
  * costs tokens and never a skipped capsule.
  */
-export function takeCaller(root, verb, { task = '', home = os.homedir(), now = Date.now() } = {}) {
-  const file = callerPath(root, verb, home);
-  for (const target of [file, fallbackFile(file)]) {
-    let note;
-    try { note = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { continue; }
-    if (now - note.at > CALLER_WINDOW_MS || !String(note.command).includes(task)) continue;
-    try { fs.rmSync(target); } catch { /* it expires by itself */ }
-    return note.session;
-  }
-  return null;
+export function takeCaller(root, verb, args, { home = os.homedir(), now = Date.now() } = {}) {
+  const file = callerPath(root, verb, args, home);
+  const note = newestRecord(file);
+  if (!note?.session || !note.id || now - note.at > CALLER_WINDOW_MS) return null;
+  const claim = callerClaimPath(file, note);
+  // The hook may write at home while the shell command can only write in the temp directory.
+  if (fs.existsSync(claim) || fs.existsSync(fallbackFile(claim))) return null;
+  let claimed = false;
+  writeBookkeeping(claim, target => {
+    try {
+      fs.writeFileSync(target, '', { mode: 0o600, flag: 'wx' });
+      claimed = true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  });
+  return claimed && newestRecord(file)?.id === note.id ? note : null;
 }
 
 const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
 
 /** This session has just been handed a capsule with these rules and skills. */
-export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [] }, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task,
-    ...(taskSkills.length && { task_skills: taskSkills }) }), { mode: 0o600 }));
+export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], revision, full, prompt,
+  compaction, actions, acknowledged }, { home = os.homedir(), now = Date.now() } = {}) {
+  writeRecord(capsulePath(root, session, home), { at: now, rules_hash: rulesHash, skills, task,
+    ...(taskSkills.length && { task_skills: taskSkills }), revision, full, prompt, compaction, actions, acknowledged });
 }
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {
   return newestRecord(capsulePath(root, session, home));
+}
+
+const sameSkills = (saved, current) => SKILLS.every(skill => saved?.[skill] && saved[skill] === current[skill]);
+
+function bindingMatches(root, binding, home, revision) {
+  return Boolean(binding?.revision && binding.revision === revision() && sameSkills(binding.skills, skillHashes(root, home).hashes) &&
+    !changedTaskSkills(binding.task_skills || []).length);
+}
+
+export function hasCurrentCapsule(root, session, { home = os.homedir(), now = Date.now(), revision = () => currentRuleRevision(root) } = {}) {
+  const delivered = lastCapsuleDelivery(root, session, { home });
+  return Boolean(delivered?.full && now - delivered.at < CAPSULE_REFRESH_MS &&
+    delivered.compaction === sessionEvents(session, home).compaction && bindingMatches(root, delivered, home, revision));
+}
+
+/** Publish named standing only after the CLI has passed every step of the acknowledgment. */
+export function completeAcknowledgment(root, caller, result, { home = os.homedir(), now = Date.now() } = {}) {
+  const { receipt, revision, heldSkills } = result;
+  const { session, at, prompt, compaction } = caller;
+  const invalidated = 'the session received a prompt or was compacted during acknowledgment';
+  if (!callerIsCurrent(caller, { home })) return invalidated;
+  if (!bindingMatches(root, { ...receipt, revision }, home, () => currentRuleRevision(root))) {
+    return 'rule or skill sources changed during acknowledgment';
+  }
+  if (!callerIsCurrent(caller, { home })) return invalidated;
+  const record = { revision, skills: receipt.skills, task_skills: receipt.task_skills, prompt, compaction };
+  if (!result.unchanged) {
+    recordCapsuleDelivery(root, session, { ...record, rulesHash: receipt.rules_hash, task: receipt.task, taskSkills: receipt.task_skills,
+      full: coversWorkingActions(receipt.actions.split(',').map(action => action.trim())), acknowledged: true, actions: receipt.actions }, { home, now });
+    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
+  }
+  // The event records are separate. Even an event after this check cannot be overwritten by ack.
+  markSessionAck(root, session, { home, now: at, binding: record });
+  return callerIsCurrent(caller, { home }) ? null : invalidated;
 }
 
 /**
@@ -397,44 +461,51 @@ const scoped = (stem, root, session) => `${stem}-${rootKey(root)}${session ? `-$
 const sessionAckPath = (session, home) => path.join(stateDir(home), `session-ack-${sessionKey(session)}.stamp`);
 const delegatedPath = (root, home) => path.join(stateDir(home), scoped('delegated', root));
 
-/** The gate saw this session run the acknowledgement in this repository. */
-export function markSessionAck(root, session, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root }), { mode: 0o600 }));
+/** The command completed successfully for this session and source binding. */
+export function markSessionAck(root, session, { home = os.homedir(), now = Date.now(), binding = {} } = {}) {
+  const file = sessionAckPath(session, home);
+  if ((newestRecord(file)?.at ?? 0) <= now) writeRecord(file, { at: now, root, ...binding });
 }
 
 /** When and where this session last acknowledged, or null. */
 export function lastSessionAck(session, { home = os.homedir() } = {}) {
-  return newestRecord(sessionAckPath(session, home));
+  const record = newestRecord(sessionAckPath(session, home));
+  const compact = newestRecord(compactPath(session, home));
+  return record && compact && record.compaction !== compact.id ? { ...record, voided: compact.reason } : record;
 }
 
 /**
- * The session lost what it acknowledged, because the harness compacted or cleared it. The record
- * stays, marked void, so the gate can say why and no other agent's standing covers for it.
+ * Record the loss even before a first acknowledgment completes. An acknowledgment can't erase it.
  */
 export function voidSessionAck(session, reason, { home = os.homedir(), now = Date.now() } = {}) {
-  const last = lastSessionAck(session, { home });
-  if (!last) return;
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root: last.root, voided: reason }), { mode: 0o600 }));
+  writeRecord(compactPath(session, home), { at: now, id: crypto.randomUUID(), reason });
 }
 
 const promptPath = (session, home) => path.join(stateDir(home), `prompt-${sessionKey(session)}.stamp`);
+const compactPath = (session, home) => path.join(stateDir(home), `compact-${sessionKey(session)}.stamp`);
+
+function sessionEvents(session, home) {
+  return { prompt: newestRecord(promptPath(session, home))?.id ?? null,
+    compaction: newestRecord(compactPath(session, home))?.id ?? null };
+}
+
+export function callerIsCurrent(caller, { home = os.homedir() } = {}) {
+  const events = sessionEvents(caller.session, home);
+  return caller.prompt === events.prompt && caller.compaction === events.compaction;
+}
 
 /** The user has just given this session an instruction. What it acknowledged before was for other work. */
 export function markPrompt(session, { home = os.homedir(), now = Date.now() } = {}) {
-  writeStamp(promptPath(session, home), now);
+  writeRecord(promptPath(session, home), { at: now, id: crypto.randomUUID() });
 }
 
-export function lastPromptMs(session, { home = os.homedir() } = {}) {
-  return readStamp(promptPath(session, home));
+export function sessionHasNewPrompt(session, record, { home = os.homedir() } = {}) {
+  return record.prompt !== sessionEvents(session, home).prompt;
 }
 
-/** An acknowledged session started a subagent here. */
-export function markDelegated(root, { home = os.homedir(), now = Date.now() } = {}) {
-  writeStamp(delegatedPath(root, home), now);
-}
-
-export function lastDelegatedMs(root, { home = os.homedir() } = {}) {
-  return readStamp(delegatedPath(root, home));
+/** A parent started a subagent under this repository's current rules. */
+export function markDelegated(root, { home = os.homedir(), now = Date.now(), revision = currentRuleRevision(root) } = {}) {
+  if (revision) writeRecord(delegatedPath(root, home), { at: now, revision });
 }
 
 /**
@@ -455,31 +526,38 @@ export function canKeepStamps({ home = os.homedir(), now = Date.now() } = {}) {
  * - A session passes once it has acknowledged, in any repository, for the receipt's window. The
  *   receipt need not be its own: a sandbox can stop it writing one, and it has still read the capsule.
  * - Some harnesses give a subagent its own session with no link to its parent. A session that has
- *   never acknowledged counts as delegated while an acknowledged session's subagent window is open.
+ *   never acknowledged counts as delegated while a window for the repository's current rules is open.
  *   An unrelated agent starting here in that window also passes; keeping subagents unblocked wins.
  * - A session whose acknowledgement was voided by compaction or clear has no standing until it acknowledges again.
  * - If no stamp can be kept, the acknowledgement could never be recorded, so it is not required.
  */
-export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now() } = {}) {
+export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now(), record,
+  revision = (source) => currentRuleRevision(source) } = {}) {
   if (!session) return true;
-  const record = lastSessionAck(session, { home });
+  record ??= lastSessionAck(session, { home });
   // A voided acknowledgement is this session's own loss, so a subagent window cannot cover it.
   if (record?.voided) return !canKeepStamps({ home, now });
   const own = record?.at;
-  if (own) { if (now - own < limitMs) return true; } else if (now - lastDelegatedMs(root, { home }) < limitMs) return true;
+  if (own) {
+    if (now - own < limitMs && bindingMatches(record.root, record, home, () => revision(record.root))) return true;
+  } else {
+    const window = newestRecord(delegatedPath(root, home));
+    if (window?.revision && now - window.at < limitMs && window.revision === revision(root)) return true;
+  }
   return !canKeepStamps({ home, now });
 }
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt|compact)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp(\.[0-9a-f-]+\.taken)?$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
       if (!pattern.test(name)) continue;
       const file = path.join(dir, name);
-      try { if (now - fs.statSync(file).mtimeMs > keepMs) fs.rmSync(file); } catch { /* not worth stopping for */ }
+      const maxAge = name.startsWith('caller-') ? CALLER_WINDOW_MS : keepMs;
+      try { if (now - fs.statSync(file).mtimeMs > maxAge) fs.rmSync(file); } catch { /* not worth stopping for */ }
     }
   }
 }
