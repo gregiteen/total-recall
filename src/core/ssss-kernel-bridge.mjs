@@ -24,6 +24,8 @@ import { detectDirectWrites } from '@ssss/cli/guard';
 import { checkRuleLength } from './rule-length.mjs';
 import { validateMemoryNode } from './total-recall-memory-validator.mjs';
 import fileReceiptRegistry from './file-receipt.registry.json' with { type: 'json' };
+import uiLayoutRegistry from './ui-layout.registry.json' with { type: 'json' };
+import { layoutDocumentIssue, layoutType } from './ui-layout-contract.mjs';
 import {
   TOTAL_RECALL_HOST_EXTENSION,
   listCoreTypes,
@@ -183,7 +185,7 @@ export function createTotalRecallRegistrySet(options = {}) {
   return composeRegistryLayers({
     core: base.core,
     installed: [...packageExtensions.values()],
-    repository: [host, fileReceiptRegistry],
+    repository: [host, fileReceiptRegistry, uiLayoutRegistry],
   });
 }
 
@@ -206,6 +208,10 @@ export function getTotalRecallEngine(options = {}) {
           ? matter(fs.readFileSync(resolveContainedPath(vaultRoot, envelope.path), 'utf8')).content
           : String(envelope.patches.__body__);
         const policy = checkRuleLength(data, body, options);
+        if (data.type === layoutType) {
+          const issue = layoutDocumentIssue(data, envelope.path);
+          if (issue) policy.errors.push(issue);
+        }
         context.warnings.push(...policy.warnings);
         return { ...result, valid: result.valid && !policy.errors.length,
           errors: [...result.errors, ...policy.errors],
@@ -301,6 +307,10 @@ export function prepareEnvelopeForKernel(envelope, options = {}) {
       return { envelope: env, warnings, errors: [`Content parsing error: ${error.message}`] };
     }
     const data = { ...parsed.data };
+    if (data.type === layoutType) {
+      const issue = layoutDocumentIssue(data, env.path);
+      if (issue) errors.push(issue);
+    }
     const length = checkRuleLength(data, parsed.content, options);
     errors.push(...length.errors);
     warnings.push(...length.warnings);

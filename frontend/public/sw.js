@@ -50,6 +50,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+  if (event.request.headers.has('Authorization')) return;
 
   // Skip non-GET for caching (but handle write queueing for /api/memory)
   if (event.request.method !== 'GET') {
@@ -61,7 +62,7 @@ self.addEventListener('fetch', (event) => {
 
   // Registry, owner modules and composed views use the current authenticated state.
   if (event.request.cache === 'no-store' || url.pathname.startsWith('/v1/') ||
-      /^\/api\/(?:brains|plugins|ui-chunks)(?:\/|$)/.test(url.pathname)) {
+      /^\/api\/(?:brains|plugins|ui-chunks|layouts)(?:\/|$)/.test(url.pathname)) {
     return;
   }
 

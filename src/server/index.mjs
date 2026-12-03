@@ -831,8 +831,9 @@ app.get(/^(.*)$/, (req, res) => {
 
 const serverSecurityConfig = loadSecurityConfig();
 const PORT = configPort || serverSecurityConfig.bind?.port || 3000;
-import { getMeshIp } from '../core/mesh.mjs';
+import { getMeshHostname, getMeshIp } from '../core/mesh.mjs';
 import { resolveServerHost } from '../core/network-bind.mjs';
+import { listenMeshHttps, loadMeshTls } from './mesh-https.mjs';
 import {
   registerBoundHost,
   getBoundHosts,
@@ -858,6 +859,30 @@ function setupUpgradeHandler(srv) {
   srv.on('upgrade', pluginUpgradeHandler);
 }
 
+let tlsOptions;
+let tlsServer;
+let meshBindWatch;
+try {
+  tlsOptions = loadMeshTls();
+} catch (error) {
+  logger.error('server', `Mesh HTTPS configuration failed: ${error.message}`);
+}
+
+function startMeshHttps(ip) {
+  if (!tlsOptions || !ip || tlsServer || process.isShuttingDown) return;
+  const hostname = getMeshHostname();
+  const reportError = error => logger.error('server', `Mesh HTTPS unavailable: ${error.message}`);
+  try {
+    tlsServer = listenMeshHttps(app, tlsOptions, { ip, hostname }, {
+      onUpgrade: pluginUpgradeHandler,
+      onListening: () => logger.info('server', `Dashboard also listening on https://${hostname}:${tlsOptions.port}`),
+      onError: reportError,
+    });
+  } catch (error) {
+    reportError(error);
+  }
+}
+
 const server = app.listen(PORT, HOST, () => {
   setupUpgradeHandler(server);
   registerBoundHost(HOST);
@@ -865,30 +890,32 @@ const server = app.listen(PORT, HOST, () => {
     logger.error("server", `Refusing public bind '${configuredHost}' in production. Bound to ${HOST}.`);
   }
   logger.info("server", `Total Recall Brain v3.0.0 is listening on http://${HOST}:${PORT}`);
+  startMeshHttps(meshIp);
 
   // Only meaningful once the socket is up: asking before the callback fires
   // reads an empty set, which is "unknown", so the watch never armed.
-  if (bindResolution.usedLoopbackFallback && isReachableFromOtherDevices() === false) {
-    logger.warn(
-      'server',
-      `Bound to loopback only — no other device can reach this brain at :${PORT}. `
-      + 'Watching for a mesh address in case the mesh client is still starting.',
-    );
-    startMeshBindWatch({
+  const needsMeshHttp = bindResolution.usedLoopbackFallback && isReachableFromOtherDevices() === false;
+  if (needsMeshHttp || (tlsOptions && !meshIp)) {
+    logger.warn('server', needsMeshHttp
+      ? `HTTP is listening on loopback at :${PORT}. Waiting for the mesh address.`
+      : 'Mesh HTTPS is waiting for the mesh address.');
+    meshBindWatch = startMeshBindWatch({
       getMeshIp,
       boundHosts: getBoundHosts,
       logger,
       // Never fatal: loopback is already serving, so a failure here is the
       // status quo rather than an outage.
-      bind: (ip) =>
-        new Promise((resolve, reject) => {
+      bind: async (ip) => {
+        if (needsMeshHttp) await new Promise((resolve, reject) => {
           const extra = app.listen(PORT, ip, () => {
             setupUpgradeHandler(extra);
             registerBoundHost(ip);
             resolve();
           });
           extra.once('error', reject);
-        }),
+        });
+        startMeshHttps(ip);
+      },
     });
   }
 });
@@ -1140,13 +1167,15 @@ async function handleShutdown(signal) {
   forceExitTimeout.unref();
 
   // End long-lived event responses before waiting for active HTTP requests.
+  meshBindWatch?.stop();
   closeHostEventStreams();
-  server.close(async (err) => {
-    if (err) {
-      logger.error('server', 'Error closing HTTP server', { error: err.message });
-    } else {
-      logger.info('server', 'HTTP server closed.');
+  const close = listener => new Promise(resolve => listener.close(error => {
+    if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') {
+      logger.error('server', 'Error closing a dashboard listener', { error: error.message });
     }
+    resolve();
+  }));
+  Promise.all([close(server), ...(tlsServer ? [close(tlsServer)] : [])]).then(async () => {
 
     try {
       logger.info('server', 'Draining active background operations...');

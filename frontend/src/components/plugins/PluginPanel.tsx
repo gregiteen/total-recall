@@ -6,6 +6,7 @@ import { readSavedPluginCredentials, savePluginCredential } from '../../api/plug
 import { changeAuthCredential, readAuthInventory } from '../../api/auth-inventory'
 import { usePluginDesign } from '../workspace/usePluginDesign'
 import { pluginFrameDocument, allowedFrameCommand, allowedFrameNavigation, browserPluginOperations, pluginCommandTimeouts } from './plugin-frame'
+import { randomId, useDeviceClass } from '../../device'
 
 export interface PluginElement {
   id: string
@@ -56,6 +57,8 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
   const usesOwnerDesign = designCss === undefined && currentElement
   const ownerDesign = usePluginDesign(usesOwnerDesign ? plugin.id : undefined, brainId)
   const css = designCss ?? ownerDesign?.design?.css ?? ''
+  const device = useDeviceClass()
+  const activeDevice = useRef(device)
   const [error, setError] = useState('')
   const frame = useRef<HTMLIFrameElement>(null)
   const activeChannel = useRef('')
@@ -67,7 +70,7 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
     const controller = new AbortController()
     setError('')
     setDocument('')
-    const channel = crypto.randomUUID()
+    const channel = randomId()
     activeChannel.current = channel
     const commands = plugin.manifest?.cli as { subcommands?: Array<{ name: string; effect?: string; args?: Array<{ secret?: boolean; type?: string; flag?: string }> }> } | undefined
     const readCommands = new Set((commands?.subcommands || []).filter(command => command.effect === 'read').map(command => command.name))
@@ -181,15 +184,19 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
       const styles = getComputedStyle(window.document.documentElement)
       const theme: Record<string, string> = {}
       for (const name of ['--text-primary', '--text-secondary', '--text-tertiary', '--bg-primary', '--bg-secondary', '--border', '--accent', '--font-sans', '--color-text', '--color-surface', '--color-border', '--spacing-md', '--radius-md']) theme[name] = styles.getPropertyValue(name)
-      setDocument(pluginFrameDocument(source, element.tag, channel, theme, plugin.id, pluginCommandTimeouts(plugin.manifest), [...allowed], credentialPanel, authInventory, authChanges))
+      setDocument(pluginFrameDocument(source, element.tag, channel, theme, plugin.id, pluginCommandTimeouts(plugin.manifest), [...allowed], credentialPanel, authInventory, authChanges, activeDevice.current))
     }
     load().catch(err => { if (!disposed) setError(err.message) })
     return dispose
   }, [plugin.id, selected, plugin.sha256, elementId, readOnly, brainId])
 
+  const updateFrameDesign = () => {
+    frame.current?.contentWindow?.postMessage({ channel: activeChannel.current, type: 'design', css, device }, '*')
+  }
   useEffect(() => {
-    frame.current?.contentWindow?.postMessage({ channel: activeChannel.current, type: 'design', css }, '*')
-  }, [css])
+    activeDevice.current = device
+    frame.current?.contentWindow?.postMessage({ channel: activeChannel.current, type: 'design', css, device }, '*')
+  }, [css, device])
 
   const showNav = elements.length > 1
 
@@ -200,8 +207,9 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
     {error && <div role="alert" className="alert alert-error">{error}</div>}
     {elements.length === 0 && <p>This plugin has not supplied its interface yet.</p>}
     {document && <iframe ref={frame} title={`${plugin.name} interface`} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      data-device={device}
       allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
-      onLoad={() => frame.current?.contentWindow?.postMessage({ channel: activeChannel.current, type: 'design', css }, '*')}
+      onLoad={updateFrameDesign}
       srcDoc={document} style={{ width: '100%', height, border: 0 }} />}
   </section>
 }

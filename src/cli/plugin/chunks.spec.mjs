@@ -81,10 +81,15 @@ surfaces: [page]
     const documentation = markdown.replace('surfaces: [page]', 'surfaces: [page]\noperations: [token]');
     const privateBinding = documentation.replace('operations: [token]', 'operations: [token]\ndata: ["token:/value"]');
     await expect(addWorkspaceUiChunk(brainDir, { plugin, id, markdown: privateBinding }, projectRoot)).rejects.toThrow(/non-sensitive/);
+    for (const sizes of ['wide', '[]', '[wide, wide]', '[enormous]']) {
+      const invalid = documentation.replace('surfaces: [page]', `surfaces: [page]\nsizes: ${sizes}`);
+      await expect(addWorkspaceUiChunk(brainDir, { plugin, id, markdown: invalid }, projectRoot)).rejects.toThrow(/sizes|frontmatter/);
+    }
     const added = await addWorkspaceUiChunk(brainDir, { plugin, id, markdown: documentation }, projectRoot);
     const options = { brainDir, projectRoot, surface: 'page' };
     expect(searchUiChunks({ ...options, query: id }).chunks).toContainEqual(added.chunk);
     expect(getUiChunk(plugin, id, options)?.html).toBe('<section>Workspace block</section>');
+    expect(added.chunk.sizes).toEqual(['regular']);
     await expect(addWorkspaceUiChunk(brainDir, { plugin, id, markdown }, projectRoot)).rejects.toThrow(/version conflict/);
     await patchPluginRecord(getPluginById(plugin, projectRoot), { runtime_enabled: false });
     expect(searchUiChunks({ ...options, plugin, query: id }).chunks).toEqual([]);
@@ -122,10 +127,10 @@ it('keeps workspace-authored blocks and publication versions inside the selected
   const [a, b] = projects;
   try {
     const markdown = `---\ntype: ui-chunk:chunk\nplugin: scoped-home\nid: overview\ntitle: Overview\ndescription: Read the selected workspace overview.\ntimestamp: '2026-11-08T00:00:00Z'\nintents: [show overview]\nsurfaces: [page]\n---\n<section>Scoped content</section>`;
-    await addWorkspaceUiChunk(a.brainDir, { plugin, id, markdown }, a.projectRoot);
+    await addWorkspaceUiChunk(a.brainDir, { plugin, id, markdown: markdown.replace('surfaces: [page]', 'surfaces: [page]\nsizes: [compact, wide]') }, a.projectRoot);
     const current = readWorkspaceComposition(a.brainDir, plugin, a.projectRoot);
     const saved = await publishWorkspaceComposition(a.brainDir, plugin, [key], current.version, a.projectRoot);
-    expect(readWorkspaceComposition(a.brainDir, plugin, a.projectRoot)).toMatchObject({ chunks: [{ key }], version: saved.version });
+    expect(readWorkspaceComposition(a.brainDir, plugin, a.projectRoot)).toMatchObject({ chunks: [{ key, sizes: ['compact', 'wide'] }], version: saved.version });
     expect(readWorkspaceComposition(b.brainDir, plugin, b.projectRoot)).toEqual({ chunks: [], version: null });
     expect(getUiChunk(plugin, id, b)).toBeNull();
     await expect(publishWorkspaceComposition(b.brainDir, plugin, [key], null, b.projectRoot)).rejects.toThrow(/changed/);

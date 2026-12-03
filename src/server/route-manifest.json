@@ -249,6 +249,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/layouts/:device/:plugin"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/layouts/:device/:plugin"
+  },
+  {
+    "method": "GET",
     "path": "/api/logs/:type"
   },
   {

@@ -312,6 +312,8 @@ function PluginDetail({ plugin, plugins, brainId, stale, opening, onUse, onChang
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        {tab === 'home' && plugin.share_url?.startsWith('https://') &&
+          <a className="btn btn-sm btn-ghost" href={plugin.share_url} target="_blank" rel="noopener noreferrer">Store</a>}
         {brainId && canManage && (
           <button
             type="button"

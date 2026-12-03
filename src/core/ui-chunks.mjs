@@ -19,6 +19,7 @@ export const MAX_USER_DESIGN_BYTES = 64 * 1024;
 export const uiChunkRegistryPath = path.join(import.meta.dirname, 'ui-chunk.registry.json');
 const registry = JSON.parse(fs.readFileSync(uiChunkRegistryPath, 'utf8'));
 const validator = createValidator({ extensions: [registry] });
+const uiChunkSizes = registry.document_primitives.chunk.enums.sizes;
 
 export class UiChunkInputError extends Error {}
 class UiChunkFileError extends Error {}
@@ -260,6 +261,10 @@ function parseChunk(contents, root, manifest, id) {
       !validList(data.surfaces, 4, surface => surfaces.has(surface))) {
     throw new UiChunkFileError('Chunk needs distinct intent strings and allowed surfaces.');
   }
+  const sizes = data.sizes === undefined ? ['regular'] : data.sizes;
+  if (!validList(sizes, uiChunkSizes.length, size => uiChunkSizes.includes(size))) {
+    throw new UiChunkFileError('sizes must list distinct supported sizes: glance, compact, regular, wide.');
+  }
   if (data.panel !== undefined) {
     if (!isId(data.panel)) throw new UiChunkFileError('Invalid panel ID.');
     nativePanel(manifest, data.panel, root);
@@ -289,6 +294,7 @@ function parseChunk(contents, root, manifest, id) {
     description: data.description.trim(),
     intents: data.intents.map(intent => intent.trim()),
     surfaces: data.surfaces,
+    sizes,
     ...(data.panel === undefined ? {} : { panel: data.panel }),
     ...(data.operations === undefined ? {} : { operations: data.operations }),
     ...(data.data === undefined ? {} : { data: data.data }),

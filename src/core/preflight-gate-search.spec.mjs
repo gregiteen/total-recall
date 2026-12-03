@@ -96,7 +96,7 @@ describe('searchEquivalent: allowed', () => {
 
   it('never inspects a script outside a temporary directory', () => {
     const readFile = () => "for (const l of require('fs').readFileSync('x','utf8').split('\\n')) if (l.includes('y')) console.log(l)";
-    expect(searchEquivalent('node scripts/report.mjs', { readFile })).toBeNull();
+    expect(searchEquivalent('node /repo/scripts/report.mjs', { readFile })).toBeNull();
   });
 });
 

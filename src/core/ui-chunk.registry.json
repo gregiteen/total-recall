@@ -1,7 +1,7 @@
 {
   "registry": "ui-chunk",
   "extends": "ssss",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Portable owner-authored HTML chunks for Total Recall workspace surfaces.",
   "document_primitives": {
     "chunk": {
@@ -10,9 +10,12 @@
       "portability": "structural",
       "filename_convention": "A kebab-case chunk ID under ui/chunks/ with the .md extension.",
       "required_fields": ["type", "title", "description", "timestamp", "plugin", "id", "intents", "surfaces"],
-      "optional_fields": ["panel", "operations", "data"],
+      "optional_fields": ["panel", "operations", "data", "sizes"],
       "immutable_fields": ["plugin", "id"],
-      "enums": { "surfaces": ["page", "left", "right", "bottom"] },
+      "enums": {
+        "surfaces": ["page", "left", "right", "bottom"],
+        "sizes": ["glance", "compact", "regular", "wide"]
+      },
       "patterns": {
         "plugin": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
         "id": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"

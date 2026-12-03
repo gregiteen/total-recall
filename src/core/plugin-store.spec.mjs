@@ -176,6 +176,9 @@ describe('plugin-store', () => {
     await setPluginShared('git', true, { projectRoot: projA });
     const bundle = packSharedPlugin('git', projA);
     const source = `https://plugins.example.com/api/public/plugins/git/bundle#sha256=${bundle.sha256}`;
+    vi.stubEnv('TR_PUBLIC_BASE_URL', 'https://plugins.example.com');
+    expect(listInstalledPlugins(projA).find(plugin => plugin.id === 'git').share_url).toBe(source);
+    vi.unstubAllEnvs();
     await uninstallPlugin('git', { projectRoot: projA });
     const publicDeps = {
       lookup: async () => [{ address: '8.8.8.8' }],
@@ -193,6 +196,7 @@ describe('plugin-store', () => {
     const result = await installPlugin(source, { projectRoot: projB, publicDeps });
     expect(result.source.kind).toBe('public');
     expect(result.sha256).toBe(bundle.sha256);
+    expect(listInstalledPlugins(projB).find(plugin => plugin.id === 'git').share_url).toBe(source);
     await uninstallPlugin('git', { projectRoot: projB });
 
     await expect(installPlugin(source.replace(bundle.sha256, '0'.repeat(64)), { projectRoot: projB, publicDeps })).rejects.toThrow(/does not match the advertised/);

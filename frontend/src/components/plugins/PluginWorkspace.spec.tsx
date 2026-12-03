@@ -121,12 +121,23 @@ describe('PluginWorkspace', () => {
     const drawer = await choosePlugin()
     const view = within(drawer)
     expect(view.getByText('Active')).toBeInTheDocument()
+    expect(view.queryByRole('link', { name: 'Store' })).not.toBeInTheDocument()
     expect(await view.findByTitle('Demo plugin interface')).toHaveAttribute('sandbox', 'allow-scripts')
     fireEvent.click(view.getByRole('button', { name: 'Settings' }))
     expect(await view.findByText('Credential required')).toBeInTheDocument()
     expect(view.getByText(/1.0.0 · Core · global/)).toBeInTheDocument()
     expect(view.getAllByText('Unreported')).toHaveLength(2)
     expect(requests.some(request => request.path.endsWith('/run'))).toBe(false)
+  })
+
+  it('shows the Store link in the Home header for a shared plugin', async () => {
+    const share = 'https://publisher.example/api/public/plugins/demo/bundle#sha256=abcd'
+    installed = [{ ...plugin, shared: true, share_url: share }]
+    renderWorkspace()
+    const home = within(await choosePlugin())
+    const store = await home.findByRole('link', { name: 'Store' })
+    expect(store.closest('header')).not.toBeNull()
+    expect(store).toHaveAttribute('href', share)
   })
 
   describe('owner connection report', () => {
