@@ -180,6 +180,27 @@ describe('total-recall preflight remind (prompt hooks never block the human)', (
 });
 
 describe('total-recall preflight check and the tr-preflight alias', () => {
+  it('acknowledges through the real context child with receipt metadata enabled', () => {
+    const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-real-ack-'));
+    try {
+      const agent = path.join(isolated, '.agent');
+      fs.cpSync(path.join(repo, '.agent'), agent, { recursive: true });
+      fs.mkdirSync(path.join(agent, 'skills', 'total-recall', 'memory-vault'), { recursive: true });
+      const env = { ...process.env, HOME: isolated, TMPDIR: isolated, AGENT_DIR: agent, _TR_TEST_AGENT_DIR: '', TR_META_HARNESS_RUN: '' };
+      const task = 'Verify the source acknowledgment path';
+      const ack = spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', task, '--action', 'read', '--rules-only', '--json'],
+        { cwd: isolated, env, encoding: 'utf8' });
+      expect(ack.status, ack.stderr || ack.stdout).toBe(0);
+      const report = JSON.parse(ack.stdout);
+      expect(report).toMatchObject({ ok: true, unchanged: false });
+      expect(report.capsule).toMatch(/^ready:true/);
+      expect(report.capsule).not.toContain('TASK-SKILL-RECEIPT');
+      const check = spawnSync(process.execPath, [BIN, 'tr-preflight', '--check', '--json'], { cwd: isolated, env, encoding: 'utf8' });
+      expect(check.status, check.stderr || check.stdout).toBe(0);
+      expect(JSON.parse(check.stdout)).toMatchObject({ ok: true, task });
+    } finally { fs.rmSync(isolated, { recursive: true, force: true }); }
+  });
+
   it('exits 1 with the ack command when there is no receipt', () => {
     for (const args of [['preflight', 'check'], ['tr-preflight', '--check']]) {
       const r = run(args, { cwd: bare });

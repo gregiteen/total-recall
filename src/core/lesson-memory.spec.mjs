@@ -5,6 +5,7 @@ import os from 'node:os';
 import { rememberLessonRule, DUPLICATE_RULE_EXIT_CODE } from './lesson-memory.mjs';
 import { loadNodes } from './vault.mjs';
 import { writeNodeValidatedAsync } from './validated-write.mjs';
+import { fitsLessonReasoning } from './lesson-reasoning-windows.mjs';
 let agent, brain;
 beforeEach(() => { agent = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-remember-')); brain = path.join(agent, 'skills/total-recall'); });
 afterEach(() => fs.rmSync(agent, { recursive: true, force: true }));
@@ -61,4 +62,23 @@ it('attaches a paraphrase and a proposed edit as evidence on the current rule', 
     { source: 'lesson-review:proposed-edit', title: 'Keep the rollback copy for three days after activation.', url: 'session://fixture/turns/2-2' },
   ]);
   expect(execute).not.toHaveBeenCalled();
+});
+
+it('compares every active rule across admitted request windows', async () => {
+  const vault = path.join(brain, 'memory-vault');
+  const directives = Array.from({ length: 17 }, (_, index) => ({
+    slug: `guide-${index}`, category: 'invariants', title: `Fixture guide ${index}`, status: 'active',
+    body: `Guide ${index} ${('é 🧭\\\n').repeat(1_000)} End ${index}`,
+  }));
+  for (const rule of directives) expect((await writeNodeValidatedAsync(rule, vault, { allowLong: true })).success).toBe(true);
+  const reason = vi.fn(async (prompt, system) => {
+    expect(fitsLessonReasoning(prompt, system)).toBe(true);
+    return JSON.stringify({ id: null });
+  });
+  const execute = vi.fn((binary, args, opts, done) => done(null, '', ''));
+  await rememberLessonRule('Record each reviewed change.', { brainDir: brain, sharedBrain: brain, reason, execute, sourceRef: 'fixture' });
+  expect(reason.mock.calls.length).toBeGreaterThan(1);
+  const seen = reason.mock.calls.flatMap(([prompt]) => JSON.parse(prompt).rules);
+  expect(seen.map(rule => rule.id).sort()).toEqual(directives.map(rule => `local:${rule.slug}`).sort());
+  expect(seen.every(rule => rule.directive.endsWith(rule.id.replace('local:guide-', 'End ')))).toBe(true);
 });

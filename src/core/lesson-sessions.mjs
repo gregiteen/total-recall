@@ -15,6 +15,15 @@ export function isHumanPrompt(content) {
   return Boolean(remainder) && !NOT_A_PROMPT.test(remainder);
 }
 
+/** Match a quote seen in this evidence slice outside harness-injected spans. */
+export function lessonUserQuoteOffset(content, quote, start, end) {
+  const injected = [...content.matchAll(SYSTEM_BLOCK)].map(match => [match.index, match.index + match[0].length]);
+  for (let at = content.indexOf(quote, start); at >= 0 && at + quote.length <= end; at = content.indexOf(quote, at + 1)) {
+    if (!injected.some(([from, to]) => at < to && at + quote.length > from)) return at;
+  }
+  return -1;
+}
+
 /**
  * The role an entry has in a review. The session watcher uses it too, so a saved session
  * and its native transcript count the same turns.

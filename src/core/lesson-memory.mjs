@@ -10,6 +10,7 @@ import { conciseSourceHash, ruleAppliesToRepo, ruleBody } from './context-policy
 import { checkDuplicateRule } from './duplicate-guard.mjs';
 import { writeNodeValidatedAsync } from './validated-write.mjs';
 import matter from './frontmatter.mjs';
+import { fitsLessonReasoning, lessonReasoningBatches } from './lesson-reasoning-windows.mjs';
 
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/total-recall.mjs');
 
@@ -80,18 +81,12 @@ Return JSON {"id":null} for a new directive or {"id":"copied rule ID","relations
 async function matchLessonRule({ content, title, known, isGlobal, repo, reason }) {
   if (!known.length) return null;
   reason ||= (await import('./runtime.mjs')).callIncludedPlanRuntime;
-  const queue = known.map(item => ({ id: item.id, title: item.node.title, directive: ruleBody(item.node), project: item.node.project,
+  const rules = known.map(item => ({ id: item.id, title: item.node.title, directive: ruleBody(item.node), project: item.node.project,
     modality: item.node.modality, applicability: (item.node.tags || []).filter(tag => tag.startsWith('context:')) }));
+  const render = batch => JSON.stringify({ lesson: { content, title, scope: isGlobal ? 'global' : repo }, rules: batch });
   let proposed = null;
-  while (queue.length) {
-    const batch = [];
-    let bytes = 0;
-    do {
-      const rule = queue.shift();
-      batch.push(rule);
-      bytes += Buffer.byteLength(JSON.stringify(rule));
-    } while (queue.length && bytes < 116_000);
-    const raw = await reason(JSON.stringify({ lesson: { content, title, scope: isGlobal ? 'global' : repo }, rules: batch }), LESSON_MATCH);
+  for (const batch of lessonReasoningBatches(rules, render, prompt => fitsLessonReasoning(prompt, LESSON_MATCH))) {
+    const raw = await reason(render(batch), LESSON_MATCH);
     const answer = JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, '$1'));
     if (answer?.id === null) continue;
     if (!batch.some(rule => rule.id === answer?.id) || !['equivalent', 'proposed-edit'].includes(answer.relationship)) {

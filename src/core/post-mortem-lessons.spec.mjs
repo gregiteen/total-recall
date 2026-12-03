@@ -12,6 +12,7 @@ import { lessonsHeldUntil } from './internal-sessions.mjs';
 import { listTasks } from './task-envelope.mjs';
 import { dispatchTask, resolveExecutor } from './task-executors.mjs';
 import { logger } from './logger.mjs';
+const general = { kind: 'general', reason: 'Cross-cutting editing convention' };
 // These specs exercise ordinary sessions; a Metaharness test runner must not mark them internal.
 delete process.env.TR_META_HARNESS_RUN;
 
@@ -33,7 +34,7 @@ it('reads a late turn range and sends it through the Metaharness runtime boundar
     facts: [{ title: 'Fixture fact', description: 'The fixture uses tabs.' }],
     skill_gaps: [{ topic: 'indentation', description: 'The tool used spaces.' }],
     violations: [{ rule: 'indentation', violation: 'The assistant used spaces.', suggestion: 'Check indentation.' }],
-    rules: [{ title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing' }] }));
+    rules: [{ title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing', placement: general }] }));
   const rememberRule = vi.fn(async () => {});
   const result = await runPostMortem(file, { ...opts, rememberRule, hold: true });
   expect(result.error).toBeUndefined();
@@ -53,6 +54,23 @@ it('rejects hallucinated rule evidence and propagates runtime failures', async (
   expect(rememberRule).not.toHaveBeenCalled();
   callLocalRuntime.mockRejectedValue(new Error('quota exhausted'));
   expect((await runPostMortem(file, opts)).error).toBe('quota exhausted');
+});
+it('validates the exact human quote in the submitted window before writing any candidates', async () => {
+  const quote = 'Preserve the exact rule evidence.';
+  fs.writeFileSync(file, [
+    { role: 'user', content: quote + ' 🔬'.repeat(40_000) },
+    { role: 'tool', content: quote },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const rule = { description: quote, evidence: quote, scope: 'standing' };
+  callLocalRuntime.mockImplementation(async prompt => {
+    const { evidence } = JSON.parse(prompt);
+    return JSON.stringify({ rules: evidence.some(row => row.content.includes(quote)) ? [rule] : [] });
+  });
+  const rememberRule = vi.fn();
+  const result = await runPostMortem(file, { ...opts, fromTurn: 1, toTurn: 1, rememberRule });
+  expect(result.error).toContain('no exact user evidence');
+  expect(callLocalRuntime.mock.calls.length).toBeGreaterThan(2);
+  expect(rememberRule).not.toHaveBeenCalled();
 });
 it('queues evidenced command registration once and leaves held reviews untouched', async () => {
   const cwd = path.join(dir, 'workspace');
@@ -121,8 +139,8 @@ it('fails a review executor when its transcript is missing', async () => {
 });
 it('counts a duplicate rule as already saved and still saves the other rules', async () => {
   callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
-    { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing' },
-    { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing' },
+    { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing', placement: general },
+    { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing', placement: general },
   ] }));
   const rememberRule = vi.fn(async description => description === 'Use tabs.' ? { slug: 'lesson-rule-tabs', duplicate: true } : { slug: 'lesson-rule-spaces' });
   const result = await runPostMortem(file, { ...opts, rememberRule });
@@ -139,7 +157,7 @@ it('counts a duplicate rule as already saved and still saves the other rules', a
 // R-RB5: one-task instructions saved as global rules filled every capsule (603 rules by 2026-12-01).
 it('saves only standing directives: a one-task instruction or a missing scope is not a rule', async () => {
   callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
-    { title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing' },
+    { title: 'Tabs', description: 'Use tabs.', evidence: 'Use tabs.', scope: 'standing', placement: general },
     { title: 'Report length', description: 'Limit the requested report to 1200 words.', evidence: 'Prompt 117', scope: 'task' },
     { title: 'Denver', description: 'Restrict job search results to Denver.', evidence: 'Prompt 117' },
     { title: 'Odd scope', description: 'Use British spelling.', evidence: 'Prompt 117', scope: 'global' },
@@ -167,12 +185,12 @@ it('tells the reviewer what makes a directive standing and that unsure means tas
   const system = callLocalRuntime.mock.calls[0][1];
   expect(system).toContain('"scope": "standing | task"');
   expect(system).toContain('When unsure, use "task"');
-  expect(system).toContain('loaded for every later task in every repository');
+  expect(system).toContain('Never turn skill guidance into a general rule');
 });
 it('records an existing rule alongside a new rule without editing the original directive', async () => {
   callLocalRuntime.mockResolvedValue(JSON.stringify({ rules: [
-    { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing' },
-    { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing' },
+    { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing', placement: general },
+    { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing', placement: general },
   ] }));
   const { rememberLessonRule } = await import('./lesson-memory.mjs');
   const { writeNodeValidatedAsync } = await import('./validated-write.mjs');

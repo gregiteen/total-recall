@@ -583,7 +583,8 @@ async function runLessonReview(task, ctx) {
     }
   }
   if (result.skipped === 'internal-job') return { success: true, output: 'Lesson review skipped: internal Total Recall job', executor: 'lesson-review' };
-  return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations, ${result.registrations?.length || 0} command registrations queued`, executor: 'lesson-review' };
+  const placements = (result.placements || []).map(({ id, status }) => `${status} ${id}`);
+  return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations, ${result.registrations?.length || 0} command registrations queued${placements.length ? `\nPlacements: ${placements.join(', ')}` : ''}`, executor: 'lesson-review' };
 }
 
 /** The brief a lesson-dispatched fix runs on (LESSON-FIX-01 and LESSON-FIX-03). */

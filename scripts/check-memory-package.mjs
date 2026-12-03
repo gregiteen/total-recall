@@ -24,7 +24,7 @@ for (const file of ['src/cli/plugin/create.mjs', 'src/cli/update.mjs', 'src/serv
   assert(files.has(file), `Missing compatible release surface: ${file}`);
 }
 for (const file of files) {
-  assert(!/(^|\/)(node_modules|memory-derived|logs)(\/|$)/.test(file), `Private state in package: ${file}`);
+  assert(!/(^|\/)(node_modules|memory-derived|memory-inbox|logs)(\/|$)/.test(file), `Private state in package: ${file}`);
   assert(!/(^|\/)(secrets\.enc|\.env|\.npmrc)$/.test(file), `Credential state in package: ${file}`);
   assert(!/^(src|frontend)\/.*\.(spec|test)\./.test(file), `Runtime test in package: ${file}`);
   if (!file.endsWith('.mjs')) continue;

@@ -9,6 +9,7 @@ import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
 import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../core/task-skills.mjs';
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
 export function loadContextNodes(layer) {
@@ -29,11 +30,14 @@ export function loadContextNodes(layer) {
  * Tells a later `ack` that this session already received the capsule, so it does not print it
  * again. Only the gate knows the session, and only for a command that ran alone.
  */
-function noteDelivery(query, rulesHash) {
+function noteDelivery(query, rulesHash, taskSkills, heldSkills) {
   try {
     const root = findRoot();
     const session = takeCaller(root, 'context', { task: query });
-    if (session) recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query });
+    if (session) {
+      recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills });
+      if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
+    }
   } catch { /* the only cost is one more printed capsule */ }
 }
 
@@ -93,6 +97,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
     return undefined;
   })();
   let actions = [], budget = configuredBudget ?? 4000, format = 'text', includeKnowledge = true, debug = false;
+  const receiptMetadata = process.env.TR_CONTEXT_RECEIPT === '1';
   for (let i = 1; i < remainingArgs.length; i++) {
     const flag = remainingArgs[i];
     if (flag === '--rules-only') { includeKnowledge = false; continue; }
@@ -106,8 +111,11 @@ Delivers each applicable rule as verified concise wording or its full original, 
   }
   const { nodes, projectRoot, skillsDir, derivedDirs, indexScopes } = loadContextNodes(layer);
   const derivedDir = derivedDirs[0];
+  const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot,
-    derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }) });
+    derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
+  const taskSkills = taskSkillBindings(skillSelection.skills);
+  if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
   const response = capsuleResponse(result, { total: budget, debug, format });
   let output = renderCapsule(response, format);
@@ -116,14 +124,20 @@ Delivers each applicable rule as verified concise wording or its full original, 
     skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
     writeSkillRuleIndex(findRoot(), Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
   } catch { /* the gate then asks for nothing */ }
-  const line = format === 'text' ? skillRulesLine(skillIndex) : '';
+  const heldSkills = Object.fromEntries(taskSkills.filter(({ skillId }) => skillIndex[skillId]).map(({ skillId }) => [skillId, skillIndex[skillId].hash]));
+  const line = format === 'text' ? skillRulesLine(Object.fromEntries(Object.entries(skillIndex).filter(([id]) => !Object.hasOwn(heldSkills, id)))) : '';
   if (line) output = `${output}\n\n---\n\n${line}`;
+  if (format === 'text' && receiptMetadata) {
+    // Acknowledgement verifies these local source bindings and removes the private line before printing.
+    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills })).toString('base64url');
+    output = output.replace('\n', `\nTASK-SKILL-RECEIPT: ${encoded}\n`);
+  }
   console.log(output);
   const wire = `${output}\n`;
   recordCapsule(result.stats, { derivedDir, action: actions, query, consumer: 'cli', delivery: {
     ready: response.ready, compacted: response.counts.concise > 0, budget,
     outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
   } });
-  if (response.ready) noteDelivery(query, result.stats.rules_hash);
-  else process.exitCode = 2;
+  if (!response.ready) process.exitCode = 2;
+  else if (!receiptMetadata) noteDelivery(query, result.stats.rules_hash, taskSkills, heldSkills);
 }

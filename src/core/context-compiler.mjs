@@ -5,9 +5,10 @@ import { getNodes } from './vault-cache.mjs';
 import { recordAccess } from './access-ledger.mjs';
 import { brainDir as globalBrainDir } from './local-config.mjs';
 import crypto from 'node:crypto';
-import { selectRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash } from './context-policy.mjs';
+import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash } from './context-policy.mjs';
 import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
+import { taskSkillLayers } from './task-skills.mjs';
 
 // ─── Token Budget Defaults ──────────────────────────────────────────────────
 
@@ -69,12 +70,17 @@ export async function compileContext({
   query = '', vaultDir, derivedDir, budget = {}, consumer = 'api',
   momentumSlugs = [], actions = [], projectRoot = process.cwd(), semantic = true,
   nodes, contributions = [], versionInputs = '', includeKnowledge = true, indexScopes,
-  knowledgeOptions = {},
+  knowledgeOptions = {}, skillSelection,
 } = {}) {
   const startTime = Date.now();
   const b = { ...DEFAULT_BUDGET, ...budget };
   const allNodes = (nodes || getNodes(vaultDir)).map(n => ({ ...n }));
-  const rules = selectRules(curatedRules(allNodes), { actions, projectRoot });
+  const curated = curatedRules(allNodes);
+  const general = selectRules(curated, { actions, projectRoot });
+  const logicalSkills = skillSelection?.skills || [];
+  const skills = taskSkillLayers(logicalSkills);
+  const held = selectSkillRules(curated, logicalSkills.map(skill => skill.skillId), { projectRoot });
+  const rules = [...general, ...held];
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
     text: renderRule(n) }));
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
@@ -116,8 +122,15 @@ export async function compileContext({
     ? knowledge.contributions.map(item => ({ ...item, taskEvidence: true }))
     : knowledge.contributions;
   const supporting = [...evidence, ...cliContributions];
+  const instructions = skills.map(({ skillId, scope, source, content }) => ({
+    id: `skill:${scope}:${skillId}`, required: true,
+    text: `## Skill: ${skillId} (${scope}, revision ${source.revision})\n\n${content}`,
+  }));
+  if (skillSelection?.status === 'unavailable') {
+    supporting.push({ id: 'skill-manager:unavailable', text: `Skill Manager could not resolve task skills. ${skillSelection.detail}` });
+  }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
-  const result = assembleContext([...required, ...supporting.map(item => ({ ...item, retain: true })), ...contributions], {
+  const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...contributions], {
     total: b.total, allowRequiredOverflow: true,
   });
   const concise = rules.filter(node => currentConciseReview(node)?.verdict === 'verified').length;
@@ -129,6 +142,10 @@ export async function compileContext({
     .update(JSON.stringify([...required, ...contributions.filter(item => item.required)].map(item => [item.id, item.text]).sort().concat(rules.map(node => conciseSourceHash(node)).sort())))
     .digest('hex').slice(0, 16);
   result.stats.retrieval = knowledge.summary;
+  if (skillSelection) result.stats.task_skills = {
+    status: skillSelection.status,
+    skills: skills.map(({ skillId, scope, source }) => ({ skillId, scope, revision: source.revision })),
+  };
   result.stats.total_nodes = allNodes.length;
   result.stats.compile_ms = Date.now() - startTime;
   result.stats.consumer = consumer;
@@ -186,6 +203,7 @@ export function capsuleResponse(result, { total = 4000, debug = false, format = 
     retrieval: summarizeRetrieval(result.stats.retrieval),
   };
   const response = { ready: result.ready, compacted: result.counts.concise > 0, context: result.context, counts: result.counts, stats };
+  if (result.stats.task_skills) stats.task_skills = result.stats.task_skills;
   // This offset refers to the decoded context string, not the escaped JSON bytes.
   if (result.evidenceStart !== undefined) response.evidence_start = result.evidenceStart;
   stats.budget = total;

@@ -8,6 +8,7 @@ import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
+import { lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -34,13 +35,18 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
     return;
   }
   if (['hold-fixes', 'resume-fixes'].includes(command)) {
     if (!flags.length || !flags.every(folder => path.isAbsolute(folder))) throw new Error('Specify at least one absolute workspace folder');
     const fixHoldPaths = setLessonFixHolds(resolveBrainDir(layer), flags, command === 'hold-fixes');
     console.log(JSON.stringify({ fixHoldPaths }));
+    return;
+  }
+  if (command === 'placement') {
+    if (flags.length !== 1) throw new Error('Usage: total-recall lessons placement <id> [--global|--project]');
+    console.log(JSON.stringify(readLessonPlacement(resolveBrainDir(layer), flags[0])));
     return;
   }
   if (command === 'replay') {
@@ -62,8 +68,9 @@ export default async function lessons(args) {
     const brainDir = resolveBrainDir(layer);
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
+    const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir) } : {};
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
-      fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue }));
+      fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
     if (queue.failed.length) process.exitCode = 1;
     return;
   }

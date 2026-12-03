@@ -16,6 +16,7 @@ describe('isBrainState', () => {
     expect(isBrainState('research-queue.jsonl')).toBe(true); // 3.25.2: shipped queued topics
     expect(isBrainState('config/secrets.enc')).toBe(true);
     expect(isBrainState('memory-vault/facts/x.md')).toBe(true);
+    expect(isBrainState('memory-inbox/lesson-placements/review.json')).toBe(true);
     expect(isBrainState('derived/embeddings.db')).toBe(true); // legacy scaffold state
     expect(isBrainState('embeddings.db')).toBe(true);
   });
@@ -50,6 +51,7 @@ describe('rsyncExcludes', () => {
     const ex = rsyncExcludes();
     expect(ex).toContain('memory-vault/');
     expect(ex).toContain('skills-registry/');
+    expect(ex).toContain('memory-inbox/');
     expect(ex).toContain('research-queue.jsonl');
     expect(ex).toContain('*.enc');
     expect(ex.length).toBe(

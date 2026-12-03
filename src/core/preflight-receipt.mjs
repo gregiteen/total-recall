@@ -14,6 +14,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
+import { changedTaskSkills } from './task-skills.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000;
@@ -158,6 +159,9 @@ export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homed
   for (const [rel, hash] of Object.entries(hashes)) {
     if (!receipt.skills || receipt.skills[rel] !== hash) problems.push(`${rel} changed since the receipt; re-read and re-run --ack`);
   }
+  for (const skill of changedTaskSkills(receipt.task_skills || [])) {
+    problems.push(`Skill ${skill.skillId} (${skill.scope}) changed since the receipt; re-read and re-run --ack`);
+  }
   if (receipt.ready !== true) problems.push('receipt does not record ready:true');
   return { ok: problems.length === 0, problems, receipt, ageMs: Number.isFinite(ageMs) ? ageMs : null, limitMs: limit };
 }
@@ -200,7 +204,8 @@ export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) 
 
 /** Run this package's own CLI, so `ack` uses exactly the semantics every caller gets. */
 function runSelf(args, cwd) {
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', timeout: 60000, maxBuffer: Infinity });
+  const env = args[0] === 'context' ? { ...process.env, TR_CONTEXT_RECEIPT: '1' } : process.env;
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8', timeout: 60000, maxBuffer: Infinity });
   return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', code: r.status };
 }
 
@@ -220,6 +225,16 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   if (!context.ok || !/^ready:true(?:\s|$)/.test(context.out)) {
     return { ok: false, problems: ['total-recall context did not return ready:true',
       `context exit=${context.code ?? '?'}`] };
+  }
+  const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
+  let taskSkills = [], heldSkills = {};
+  if (marker) {
+    try {
+      ({ taskSkills, heldSkills } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
+    } catch (error) {
+      return { ok: false, problems: [error.message] };
+    }
   }
   const version = (context.out.match(/version:([0-9a-f]+)/) || [])[1] || null;
   const rules = run(['rules', 'verify'], root);
@@ -241,17 +256,21 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   }
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
   const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
-    sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
+    JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
+    ...(taskSkills.length && { task_skills: taskSkills }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
   // A sandboxed tool may not be able to write to the home folder, and that must not lock it out.
   const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 }));
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
   pruneSessionStamps(home, now);
-  if (session && !unchanged) recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task }, { home, now });
+  if (session && !unchanged) {
+    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills }, { home, now });
+    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
+  }
   return { ok: true, problems: [], receipt, file, skillFiles: files,
     // The notice tells a reader of `context` to go and run this command, which has just happened.
-    capsule: unchanged ? null : context.out.replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
+    capsule: unchanged ? null : context.out.replace(/^TASK-SKILL-RECEIPT: [\w-]+\n/m, '').replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
     unchanged: unchanged ? { ageMs: now - last.at } : null,
     ...(notes.length ? { notes } : {}) };
 }
@@ -289,8 +308,9 @@ export function takeCaller(root, verb, { task = '', home = os.homedir(), now = D
 const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
 
 /** This session has just been handed a capsule with these rules and skills. */
-export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '' }, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task }), { mode: 0o600 }));
+export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [] }, { home = os.homedir(), now = Date.now() } = {}) {
+  writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task,
+    ...(taskSkills.length && { task_skills: taskSkills }) }), { mode: 0o600 }));
 }
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {

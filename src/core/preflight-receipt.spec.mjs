@@ -64,6 +64,37 @@ describe('checkReceipt', () => {
     expect(result.receipt.task).toBe('EN-02');
     expect(result.receipt.capsule_version).toBe('abc123def');
   });
+  it('binds selected skill revisions and held-rule delivery without changing the same-task shortcut', () => {
+    const paths = { global: 'shared-skill', repository: 'repo-skill' };
+    for (const [scope, dir] of Object.entries(paths)) write(`${dir}/SKILL.md`, `Original ${scope} instructions`);
+    write('repo-skill/core/SKILL.md', 'Installed shared projection');
+    const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+    const prepare = () => {
+      const taskSkills = Object.entries(paths).map(([scope, dir]) => {
+        const file = path.join(root, dir, 'SKILL.md');
+        const revision = digest(JSON.stringify([{ path: 'SKILL.md', mode: fs.statSync(file).mode & 0o777, sha256: digest(fs.readFileSync(file)) }]));
+        return { skillId: 'guide', scope, path: path.dirname(file), revision, ...(scope === 'repository' && { view: 'repository-layer' }) };
+      });
+      const bindings = { taskSkills, heldSkills: { guide: 'abcd' } };
+      const marker = Buffer.from(JSON.stringify(bindings)).toString('base64url');
+      return run({ context: { ...ready, out: `ready:true tokens:12 version:abc123def rules_hash:a1\nTASK-SKILL-RECEIPT: ${marker}\nrules\n` } });
+    };
+    const config = { root, task: 'edit guide', session: 'test', home };
+    const first = acknowledge({ ...config, run: prepare() });
+    expect(first.ok).toBe(true);
+    expect(first.capsule).not.toContain('TASK-SKILL-RECEIPT');
+    expect(skillRuleState(root, 'test', { home }).delivered.guide.hash).toBe('abcd');
+    expect(acknowledge({ ...config, run: prepare() }).unchanged).toBeTruthy();
+    expect(first.receipt.task_skills.map(({ scope }) => scope)).toEqual(['global', 'repository']);
+    write('repo-skill/core/SKILL.md', 'Refreshed shared projection');
+    expect(checkReceipt(root, { home }).ok).toBe(true);
+    for (const [scope, dir] of Object.entries(paths)) {
+      write(`${dir}/SKILL.md`, `Revised ${scope} instructions`);
+      expect(checkReceipt(root, { home }).problems).toEqual([`Skill guide (${scope}) changed since the receipt; re-read and re-run --ack`]);
+      expect(acknowledge({ ...config, run: prepare() }).unchanged).toBeNull();
+      expect(checkReceipt(root, { home }).ok).toBe(true);
+    }
+  });
   it('rejects a stale receipt, a changed skill and a receipt that is not ready', () => {
     const now = Date.now();
     acknowledge({ root, run: run(), home, now });
