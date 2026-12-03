@@ -1,8 +1,15 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.30",
+  "version": "0.5.32",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
+  "skills": [
+    {
+      "id": "meta-harness",
+      "path": "./skills/meta-harness/SKILL.md",
+      "description": "Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes."
+    }
+  ],
   "gate": {
     "tasks": [
       "Run work in another agent harness",
@@ -71,6 +78,105 @@
     "alias": "cli-agents",
     "handler": "cli.mjs",
     "subcommands": [
+      {
+        "name": "profile-study-start",
+        "description": "Validate and save a multilingual repeated Lesson Review study plan",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "args": [{ "name": "configuration", "flag": "--configuration", "type": "string", "required": true, "label": "Study configuration JSON" }]
+      },
+      {
+        "name": "profile-study-round",
+        "description": "Run one recorded round and persist each model attempt and Jev forecast",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 520000,
+        "args": [
+          { "name": "study", "type": "string", "positional": true, "required": true, "label": "Study ID" },
+          { "name": "round", "type": "string", "positional": true, "required": true, "label": "Round" }
+        ]
+      },
+      {
+        "name": "profile-study-latest",
+        "description": "Read model, language and forecast accuracy totals from the latest Lesson Review study",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
+        "name": "profile-study-interactions",
+        "description": "Read every logged model attempt with its forecast and verifier evidence from the shared SSSS Lesson Review ledger",
+        "effect": "read",
+        "output": "json",
+        "args": [{ "name": "study", "type": "string", "positional": true, "label": "Study ID" }]
+      },
+      {
+        "name": "profile-study-regrade",
+        "description": "Recheck stored invocation plans with the current independent grader and preserve their original Jev forecasts",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 520000,
+        "args": [{ "name": "study", "type": "string", "positional": true, "required": true, "label": "Study ID" }]
+      },
+      {
+        "name": "profile-evaluation-run",
+        "description": "Run configured model settings against fixed held-out lesson cases and compile a Jev prediction and verification receipt",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 520000,
+        "args": [{ "name": "configuration", "flag": "--configuration", "type": "string", "required": true, "label": "Profile configuration JSON" }]
+      },
+      {
+        "name": "profile-evaluation-latest",
+        "description": "Read the latest held-out model-setting comparison, Jev forecast and human review",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
+        "name": "model-profiles",
+        "description": "Read versioned SSSS model and harness profiles",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
+        "name": "profile-evaluation-review",
+        "description": "Record a human choice from the latest evaluation's configured review options",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "batch", "type": "string", "positional": true, "required": true, "label": "Evaluation batch" },
+          { "name": "option", "type": "string", "positional": true, "required": true, "label": "Configured review option" }
+        ]
+      },
+      {
+        "name": "evaluation-run",
+        "description": "Compare two pinned Total Recall revisions on CLI and Lesson Review cases, verify on a second Mesh node, and save an SSSS receipt",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 450000,
+        "args": [
+          { "name": "baseline", "flag": "--baseline", "type": "string", "required": true, "label": "Baseline commit" },
+          { "name": "candidate", "flag": "--candidate", "type": "string", "required": true, "label": "Candidate commit" },
+          { "name": "node", "flag": "--node", "type": "string", "required": true, "label": "Evaluation node" },
+          { "name": "source", "flag": "--source", "type": "string", "required": true, "label": "Checkout on evaluation node" },
+          { "name": "verifyNode", "flag": "--verify-node", "type": "string", "required": true, "label": "Independent verification node" },
+          { "name": "verifySource", "flag": "--verify-source", "type": "string", "required": true, "label": "Checkout on verification node" }
+        ]
+      },
+      {
+        "name": "evaluation-latest",
+        "description": "Read the latest CLI and Lesson Review batch result without launching an evaluation",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
       {
         "name": "router-benchmark",
         "description": "Evaluate real capability retrieval and harness routing with versioned labels, efficiency metrics and regression thresholds; no provider calls or task dispatch; --save persists owner SSSS reports/events",
@@ -244,6 +350,13 @@
             "label": "Keep a harness listed but unused"
           }
         ]
+      },
+      {
+        "name": "active-sessions",
+        "description": "Read redacted active managed jobs on this node",
+        "effect": "read",
+        "output": "json",
+        "args": []
       },
       {
         "name": "nodes",
@@ -742,6 +855,13 @@
         "name": "usage-queue",
         "description": "List jobs waiting for included usage and their reset evidence",
         "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
+        "name": "usage-drain",
+        "description": "Start one eligible capacity-held pipeline on this node",
+        "effect": "write",
         "output": "json",
         "args": []
       },
@@ -1623,9 +1743,11 @@
       "harness-compat": "src/compat-harness.mjs",
       "reasoning-runtime": "src/reasoning.mjs",
       "background-dispatch": "src/jobs.mjs",
+      "jobs-service": "src/jobs-service.mjs",
       "process-manager": "src/process-manager.mjs",
       "gate-adapters": "src/gate-adapters/index.mjs"
     },
+    "routers": ["src/jobs-router-runtime.mjs"],
     "setup_command": "setup"
   },
   "branding": {
@@ -1687,6 +1809,12 @@
       "schedule": "*/5 * * * *",
       "command": "alerts check",
       "placement": "selected-node",
+      "timeout_ms": 60000
+    },
+    {
+      "intent": "Resume capacity-held pipelines without exceeding local usage limits",
+      "schedule": "*/5 * * * *",
+      "command": "usage-drain",
       "timeout_ms": 60000
     }
   ],

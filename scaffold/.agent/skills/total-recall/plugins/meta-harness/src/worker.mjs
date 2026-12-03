@@ -433,10 +433,24 @@ export function parseResetTime(text, now = new Date()) {
     const at = new Date(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}:${dated[5] || '00'} ${dated[6]}`);
     if (!Number.isNaN(at.getTime())) return at.toISOString();
   }
-  const clock = String(text).match(/(?:try again at|resets)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  const clock = String(text).match(/(?:try again at|resets)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([\w/+.-]+)\))?/i);
   if (clock) {
+    const hour = (+clock[1] % 12) + (/pm/i.test(clock[3]) ? 12 : 0);
+    const minute = +clock[2] || 0;
+    if (+clock[1] < 1 || +clock[1] > 12 || minute > 59) return null;
+    if (clock[4]) {
+      let time;
+      try { time = new Intl.DateTimeFormat('en-GB', { timeZone: clock[4], hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
+      catch { return null; }
+      const target = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+      const first = (Math.floor(now.getTime() / 60000) + 1) * 60000;
+      for (let candidate = first; candidate < first + 48 * 3600_000; candidate += 60000) {
+        if (time.format(candidate) === target) return new Date(candidate).toISOString();
+      }
+      return null;
+    }
     const at = new Date(now); at.setSeconds(0, 0);
-    at.setHours((+clock[1] % 12) + (/pm/i.test(clock[3]) ? 12 : 0), +clock[2] || 0);
+    at.setHours(hour, minute);
     if (at <= now) at.setDate(at.getDate() + 1);
     return at.toISOString();
   }
@@ -444,7 +458,7 @@ export function parseResetTime(text, now = new Date()) {
 }
 export function classifyFailure(message, now) {
   const text = String(message || '');
-  if (/resource_exhausted|quota|usage limit|rate.?limit|too many requests|\b429\b|out of (?:credits|extra usage|usage credits)|hit your limit|insufficient credits|credit balance (?:is )?too low|credit_balance_exhausted|session limit|requires more credits|can only afford|\b402\b/i.test(text)) return { failureKind: 'quota', resetsAt: parseResetTime(text, now) };
+  if (/resource_exhausted|quota|usage limit|rate.?limit|too many requests|\b429\b|out of (?:credits|extra usage|usage credits)|hit your (?:\d+[- ](?:hour|day|week) )?limit|insufficient credits|credit balance (?:is )?too low|credit_balance_exhausted|session limit|requires more credits|can only afford|\b402\b/i.test(text)) return { failureKind: 'quota', resetsAt: parseResetTime(text, now) };
   if (/not logged in|not authenticated|unauthenticated|please (log|sign) in|failed to authenticate|\b(?:login|oauth (?:session|token)) (?:has )?expired\b|\b401\b|invalid api key|missing_credential|no api key/i.test(text)) return { failureKind: 'auth' };
   return { failureKind: 'agent' };
 }
@@ -577,7 +591,8 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const actions = request.permissions?.write ? 'read,edit,test' : 'read';
   const task = String(request.contextTask || request.prompt).slice(0, 2000);
   const ruleArgs = request.includedPlanOnly === true ? ['--rules-only'] : [];
-  const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs]));
+  const layerArgs = request.contextLayer === 'global' ? ['--global'] : [];
+  const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs, ...layerArgs]));
   if (capsule.ready !== true || typeof capsule.context !== 'string') throw notReady('Required Total Recall context is not ready');
   const evidenceStart = capsule.evidence_start;
   const hasEvidence = evidenceStart !== undefined;
@@ -893,6 +908,10 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
 export async function runWorker(request) {
   if (request.operation === 'inspect') return { ...await inspectAgents(request.inspectOptions), defaultCwd: os.homedir() };
   if (request.operation === 'dispatch') return dispatchAgent(request);
+  if (request.operation === 'evaluation') {
+    const { runCases, gradeProfilePlans } = await import('./evaluation-cases.mjs');
+    return request.plans === undefined ? runCases(request) : gradeProfilePlans(request);
+  }
   if (request.operation === 'direct') {
     if (!Array.isArray(request.argv) || request.argv.some(arg => typeof arg !== 'string')) throw new Error('Explicit argv required');
     const useHome = request.useHome === true && request.argv[1] === 'meta-harness' && ['runtime', 'adoption'].includes(request.argv[2]);
@@ -1053,7 +1072,11 @@ export function createProgress({ file, harness, watchdog = true, stallMs = STALL
       if (entry.kind === 'step-end') { status.in_progress = Math.max(0, status.in_progress - 1); if (!status.in_progress) status.step_started_at = null; }
       if (['step-start', 'message', 'edit', 'plan', 'search'].includes(entry.kind)) status.current = entry.text;
       // A new event after a stall means the agent is working again.
-      if (stalled && status.state === 'stalled') { stalled = false; status.state = 'running'; }
+      if (stalled && status.state === 'stalled') {
+        stalled = false;
+        status.state = 'running';
+        write('resume', 'Agent activity resumed');
+      }
       write(entry.kind, entry.text, entry);
       saveStatus();
     },
@@ -1065,10 +1088,11 @@ export function createProgress({ file, harness, watchdog = true, stallMs = STALL
         const latest = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
         for (const key of ['session_id', 'capabilities', 'usage']) if (latest[key] != null) status[key] = latest[key];
       } catch { /* no prior status */ }
-      status.state = result.cancelled ? 'cancelled' : result.ok ? 'finished' : 'failed';
+      status.state = result.cancelled ? 'cancelled' : result.queued ? 'queued' : result.ok ? 'finished' : 'failed';
       status.in_progress = 0;
       status.step_started_at = null;
-      status.result = { ok: result.ok === true, ...(result.cancelled ? { cancelled: true } : {}), error: result.error || null, failureKind: result.failureKind || null };
+      status.result = { ok: result.ok === true, ...(result.cancelled ? { cancelled: true } : {}),
+        ...(result.queued ? { queued: true, queueId: result.queueId } : {}), error: result.error || null, failureKind: result.failureKind || null };
       write(result.cancelled ? 'cancel' : result.ok ? 'finish' : 'fail', result.cancelled ? 'Cancelled' : result.ok ? 'Finished' : `Failed: ${clip(result.error || 'unknown')}`);
       saveStatus();
     },
@@ -1082,7 +1106,7 @@ function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
 }
 
-export function readProgress(file, tail = 20) {
+export function readProgressStatus(file) {
   const statusFile = file.replace(/\.events\.jsonl$/, '') + '.status.json';
   let status = null;
   try { status = JSON.parse(fs.readFileSync(statusFile, 'utf8')); } catch { /* not started or not a job */ }
@@ -1090,6 +1114,11 @@ export function readProgress(file, tail = 20) {
   if (status && ['running', 'stalled'].includes(status.state) && !processAlive(status.pid)) {
     status = { ...status, state: 'failed', in_progress: 0, result: { ok: false, error: 'The job process ended without a result.', failureKind: 'lost' } };
   }
+  return status;
+}
+
+export function readProgress(file, tail = 20) {
+  const status = readProgressStatus(file);
   let events = [];
   try { events = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).slice(-tail).map(line => JSON.parse(line)); } catch { /* none yet */ }
   return { status, events };

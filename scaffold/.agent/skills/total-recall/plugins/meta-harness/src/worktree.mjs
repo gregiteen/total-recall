@@ -7,8 +7,9 @@ import { spawnSync } from 'node:child_process';
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|secrets\.enc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?)$/i;
 const git = (cwd, args, timeout = 30000, options) => {
   assertGitPointer(cwd, options);
-  return spawnSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
+  return spawnSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, input: options?.input });
 };
+export { git as runWorktreeGit };
 function must(cwd, args, what, options) {
   const result = git(cwd, args, 30000, options);
   if (result.status !== 0) throw new Error(`${what} failed: ${String(result.stderr || result.error || '').trim().slice(0, 300)}`);
@@ -97,17 +98,6 @@ export function provideDependencies(cwd, directory, { run = spawnSync } = {}) {
   return installed.status === 0 ? { action: 'installed', manager: lock[1] } : { action: 'failed', manager: lock[1] };
 }
 
-/**
- * Push a finished job's branch (A-113, Greg 2026-11-09: agents push finished work themselves).
- * Only `meta-harness/...` branches are pushed, so a job can never push a deploy branch.
- * No `origin` remote means nothing to push. Returns what happened, for the job record.
- */
-export function pushBranch(cwd, branch) {
-  if (!branch || !branch.startsWith('meta-harness/')) return { pushed: false, reason: 'not a job branch' };
-  if (git(cwd, ['remote', 'get-url', 'origin']).status !== 0) return { pushed: false, reason: 'no origin remote' };
-  const result = git(cwd, ['push', '-q', '-u', 'origin', `${branch}:${branch}`], 120000);
-  return result.status === 0 ? { pushed: true, remote: 'origin', branch } : { pushed: false, reason: String(result.stderr || result.error || '').trim().slice(0, 300) };
-}
 export const deleteBranch = (cwd, branch) => git(cwd, ['branch', '-D', branch]).status === 0;
 export function removeWorktree(cwd, directory) {
   if (!directory) return;

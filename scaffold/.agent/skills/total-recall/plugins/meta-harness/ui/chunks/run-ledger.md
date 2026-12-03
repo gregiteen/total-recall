@@ -7,7 +7,7 @@ description: Inspect work threads and track Metaharness-owned processes using re
 timestamp: "2026-11-08T09:34:00Z"
 intents: [inspect managed process, follow a work thread, find a run receipt, check agent progress]
 surfaces: [page, right]
-operations: [threads, process]
+operations: [threads, process, active-sessions]
 data: ["process:/ok"]
 ---
 

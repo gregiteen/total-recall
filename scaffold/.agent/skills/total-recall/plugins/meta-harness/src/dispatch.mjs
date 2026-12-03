@@ -3,19 +3,27 @@ import { executeOnNode } from './executor.mjs';
 import { classifyFailure, INCLUDED_BILLING, READ_ONLY_ADAPTERS, cancellationResult } from './worker.mjs';
 import { codexModelRefusal } from './codex-models.mjs';
 import { recordRunReceipt } from './learner.mjs';
-import { isGitRepo, createWorktree, removeWorktree, commitAll, deleteBranch, gitPointerProblem } from './worktree.mjs';
+import { isGitRepo, createWorktree, removeWorktree, commitAll, deleteBranch, gitPointerProblem, headCommit } from './worktree.mjs';
+import { closeOutJob } from './closeout.mjs';
 import { randomUUID } from 'node:crypto';
-import { includedAdmission, openRouterAdmission, readIncludedPolicy } from './included-usage.mjs';
+import { INCLUDED_AGENTS, includedAdmission, openRouterAdmission, readIncludedPolicy } from './included-usage.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { createModelValidator } from './model-selection.mjs';
 import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 
-export async function dispatchWithReceipt(request, { dispatchFn, node = request.node || 'local', role, complexityScore, escalatedFrom,
-  record = recordRunReceipt, replay, retryId, manageWrites = false, validateModel, usagePolicy = readIncludedPolicy, admit = includedAdmission, admitOpenRouter = openRouterAdmission } = {}) {
+export function allowsIncludedDispatch(agent, policy) {
+  return policy.enabled && INCLUDED_AGENTS.includes(agent) && !Object.hasOwn(policy.openRouter ?? {}, agent);
+}
+
+export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node = request.node || 'local', role, complexityScore, escalatedFrom, includedUsageOnly = false,
+  record = recordRunReceipt, replay, retryId, manageWrites = false, validateModel, usagePolicy = readIncludedPolicy, admit = includedAdmission, admitOpenRouter = openRouterAdmission, enforceBreaker = enforceVelocityCircuitBreaker } = {}) {
   const started = Date.now();
   if (cancellationResult()) return cancellationResult();
-  try { await enforceVelocityCircuitBreaker({ kind: request.internalReasoning ? 'reasoning' : 'dispatch' }); } catch (error) {
-    return { ok: false, agent: request.agent, failureKind: 'circuit-breaker', error: error.message, launchPrevented: true, exitCode: null, durationMs: Date.now() - started };
+  // Normal operator/coding dispatches are never stopped by the background token breaker; only autonomous internal reasoning is gated here.
+  if (request.internalReasoning) {
+    try { await enforceBreaker({ kind: 'reasoning' }); } catch (error) {
+      return { ok: false, agent: request.agent, failureKind: 'circuit-breaker', error: error.message, launchPrevented: true, exitCode: null, durationMs: Date.now() - started };
+    }
   }
   if (request.agent === 'codex' && request.model === undefined && node === 'local') {
     const refused = codexModelRefusal();
@@ -32,13 +40,16 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
   if (request.backgroundKey && request.permissions?.write === true && !ownWrites) {
     return { ok: false, failureKind: 'workspace', error: 'Keyed background writes require an isolated Git workspace.', launchPrevented: true };
   }
-  let scratch = null, branch = null, result, billingMode = null, launchPrevented = false;
+  let scratch = null, branch = null, baseCommit, result, billingMode = null, launchPrevented = false;
   try {
     let effective = request;
     const policy = await usagePolicy();
     const openRouter = Object.hasOwn(policy.openRouter ?? {}, request.agent);
     const planOnly = request.includedPlanOnly === true;
-    if (planOnly && (!policy.enabled || node !== 'local' || openRouter)) {
+    if (includedUsageOnly && (node !== 'local' || !allowsIncludedDispatch(request.agent, policy))) {
+      result = { ok: false, failureKind: 'billing-policy', error: 'This job requires included usage on its execution node.' };
+      launchPrevented = true;
+    } else if (planOnly && (!policy.enabled || node !== 'local' || openRouter)) {
       result = { ok: false, failureKind: 'billing-policy', error: 'This reasoning task requires a verified local included plan.' };
       launchPrevented = true;
     } else if (policy.enabled && node === 'local') {
@@ -53,7 +64,8 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
     if (!result) {
       if (contain || ownWrites) {
         branch = ownWrites ? `meta-harness/dispatch-${randomUUID()}` : null;
-        scratch = createWorktree(request.cwd, { ...(branch ? { branch } : {}), prefix: ownWrites ? 'meta-harness-dispatch-' : 'meta-harness-readonly-' });
+        if (branch) baseCommit = headCommit(request.cwd);
+        scratch = createWorktree(request.cwd, { ...(branch ? { branch, ref: baseCommit } : {}), prefix: ownWrites ? 'meta-harness-dispatch-' : 'meta-harness-readonly-' });
         effective = { ...effective, ...(branch ? { branch } : {}), cwd: scratch, contextCwd: request.contextCwd || request.cwd, isolated: true };
       }
       result = dispatchFn ? await dispatchFn(effective) : await executeOnNode(node, { ...effective, operation: 'dispatch' });
@@ -68,8 +80,8 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
       let keep = false;
       try {
         if (branch) {
-          const commit = commitAll(scratch, result?.cancelled ? 'meta-harness: unfinished cancelled dispatch' : 'meta-harness: dispatch changes');
-          if (commit) result = { ...result, branch, ...(result?.ok ? { commit } : { wip: commit }) };
+          const commit = commitAll(scratch, result?.cancelled ? 'meta-harness: unfinished cancelled dispatch' : 'meta-harness: dispatch changes') || headCommit(scratch);
+          if (result?.ok || commit !== baseCommit) result = { ...result, branch, baseCommit, ...(result?.ok ? { commit } : { wip: commit }) };
           else if (result?.sessionId) result = { ...result, branch };
           else deleteBranch(request.cwd, branch);
         }
@@ -78,9 +90,19 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
         if (!gitPointerProblem(scratch)) throw error;
         keep = true;
         result = { ...result, ok: false, failureKind: 'security', error: String(error.message), branch, keptWorktree: scratch };
-      } finally { if (!keep) removeWorktree(request.cwd, scratch); }
-      if (!keep && branch && !result?.branch) deleteBranch(request.cwd, branch);
+      } finally {
+        if (!keep) {
+          removeWorktree(request.cwd, scratch);
+          if (branch && !result?.branch) deleteBranch(request.cwd, branch);
+        }
+      }
     }
+  }
+  if (ownWrites && branch && result.ok) {
+    const closeout = await closeOutJob({ cwd: request.cwd, branch, baseCommit, commit: result.commit, author: request.agent,
+      task: request.contextTask || request.prompt, evidence: { goalCheck: result.goalCheck }, dispatchFn, reviewFn,
+      allowUnknownAuth: request.allowUnknownAuth === true, includedUsageOnly: includedUsageOnly || request.includedPlanOnly === true });
+    result = { ...result, ...closeout };
   }
   const durationMs = Date.now() - started;
   if (result.execution?.receiptOwner === 'destination' && result.receiptId) return { ...result, durationMs };
@@ -90,7 +112,7 @@ export async function dispatchWithReceipt(request, { dispatchFn, node = request.
     // Internal reasoning is an attempt within the caller's durable task.
     else if (!request.internalReasoning && request.queueIfExhausted !== false) {
       try {
-        const job = await queueIncludedJob(request, result, { role, replay, launchPrevented });
+        const job = await queueIncludedJob(request, result, { role, replay, launchPrevented, includedUsageOnly });
         result = { ...result, queued: true, queueId: job.id, needsReview: job.needsReview };
       } catch (error) {
         result = { ...result, queueError: error.message };

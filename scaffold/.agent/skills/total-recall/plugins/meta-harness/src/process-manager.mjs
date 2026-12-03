@@ -10,6 +10,7 @@ import { configDir, brainDir } from './paths.mjs';
 import { agentEnvironment } from './worker.mjs';
 import { normalizeToolSelection, validateHarnessOptions, shellQuote } from './compat-harness.mjs';
 import { createWorktree, removeWorktree, deleteBranch, commitAll, headCommit, isGitRepo } from './worktree.mjs';
+import { closeOutJob } from './closeout.mjs';
 
 const workerFile = fileURLToPath(new URL('./process-worker.mjs', import.meta.url));
 const logDirectory = () => path.join(brainDir(), 'logs', 'meta-harness', 'agents');
@@ -143,14 +144,14 @@ export async function spawnAgent(harness, task, options = {}, dependencies = {})
 export async function executeProcessTask(job, dependencies = {}) {
   const { dispatchWithReceipt } = await import('./dispatch.mjs');
   validateHarnessOptions(job.harness, job.options);
-  let worktree = null, branch = null, commit = null;
+  let worktree = null, branch = null, commit = null, baseCommit;
   let result;
   try {
     let cwd = job.cwd;
     if (job.options.write === true) {
       if (!isGitRepo(job.cwd)) throw new Error('Writing agent processes require a git repository for isolation');
       branch = `meta-harness/${job.id}`;
-      const baseCommit = headCommit(job.cwd);
+      baseCommit = headCommit(job.cwd);
       worktree = createWorktree(job.cwd, { branch, ref: baseCommit, prefix: 'meta-harness-process-' });
       cwd = worktree;
       updateAgentRecord(job.id, { branch, worktreePath: worktree, baseCommit });
@@ -161,7 +162,7 @@ export async function executeProcessTask(job, dependencies = {}) {
       tools: job.options.tools, settingSources: job.options.settingSources, model: job.options.model,
       allowUnknownAuth: job.options.allowUnknownAuth === true, timeoutMs: job.options.timeoutMs,
     }, { role: 'Process', node: 'local' });
-    if (result.ok && worktree) commit = commitAll(worktree, 'Metaharness managed agent work');
+    if (result.ok && worktree) commit = commitAll(worktree, 'Metaharness managed agent work') || headCommit(worktree);
   } catch (error) {
     result = { ok: false, error: error.message };
   }
@@ -169,8 +170,15 @@ export async function executeProcessTask(job, dependencies = {}) {
     if (worktree) { (dependencies.removeWorktree || removeWorktree)(job.cwd, worktree); worktree = null; }
     if (branch && !commit) { (dependencies.deleteBranch || deleteBranch)(job.cwd, branch); branch = null; }
   } catch (error) { result = { ...result, ok: false, error: `${result.error ? result.error + '; ' : ''}Isolation cleanup failed: ${error.message}` }; }
-  const record = updateAgentRecord(job.id, { status: result.ok ? 'completed' : 'failed', exitCode: result.exitCode ?? (result.ok ? 0 : 1), error: result.ok ? null : result.error,
+  if (result.ok && branch) {
+    const closeout = await closeOutJob({ cwd: job.cwd, branch, baseCommit, commit, author: job.harness, task: job.task,
+      evidence: { goalCheck: result.goalCheck }, reviewFn: dependencies.reviewFn, allowUnknownAuth: job.options.allowUnknownAuth === true });
+    result = { ...result, ...closeout };
+  }
+  const record = updateAgentRecord(job.id, { status: result.ok ? 'completed' : 'failed', exitCode: result.ok ? 0 : result.exitCode || 1, error: result.ok ? null : result.error,
     ...(result.queueId ? { queueId: result.queueId } : {}),
+    ...(result.landing ? { landing: result.landing } : {}), ...(result.failureKind ? { failureKind: result.failureKind } : {}),
+    ...(result.needsLanding ? { needsLanding: true } : {}),
     result: result.response || null, branch, commit, worktreePath: worktree, endedAt: new Date().toISOString() });
   return {
     ...record,

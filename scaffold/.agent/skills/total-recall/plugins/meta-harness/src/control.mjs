@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { configDir } from './paths.mjs';
-import { resolveJob } from './jobs.mjs';
+import { exactJob, resolveJob } from './jobs.mjs';
 
 const execute = promisify(execFile);
 export function jobPaths(job) {
@@ -57,8 +57,10 @@ function normalizeCommand(command) {
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 /** Resolve prefixes through the same owner as cancel. Remote delivery never writes a local inbox. */
-export async function appendCommand(target, command, { local = false, execFileFn = execute } = {}) {
-  const job = resolveJob(typeof target === 'string' ? target : target?.id || target?.job);
+export async function appendCommand(target, command, { local = false, exact = false, execFileFn = execute } = {}) {
+  const id = typeof target === 'string' ? target : target?.id || target?.job;
+  const job = exact ? exactJob(id) : resolveJob(id);
+  if (!job) throw new Error('Job not found.');
   if (job.result) throw new Error(`Job ${job.id} has finished.`);
   const entry = normalizeCommand(command);
   const node = job.record?.node;

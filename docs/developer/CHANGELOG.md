@@ -4,6 +4,7 @@
 - Select approved models for lesson follow-up, fail over before a write job starts, and let Metaharness set the deadline for detached fixes.
 - Review prospective rule changes against related rules and routed skill instructions before activation. An unavailable review preserves the proposed change as a draft.
 - `rules check` compares draft wording with active rules visible to the current repository and reports advisory matches using local text.
+- Bundle Metaharness 0.5.32. After an independent review approves the exact commit, the orchestrator pushes it, verifies that it reached the default branch, and removes the finished job branch.
 - Report missing shared default plugins and keep explicit Git install sources available for manual updates. Bundle Git 2.4.1 for registry reporting and safe worktree cleanup.
 - Preflight documents and admits the Git owner's standalone literal search of tracked files after a Total Recall consultation.
 

@@ -38,12 +38,11 @@ export async function priorityCacheProjects({ add, remove } = {}, store) {
   return { ok: true, roots };
 }
 
-const usageTotal = usage => (Number(usage?.inputTokens) || 0) + (Number(usage?.outputTokens) || 0);
+const usageTotal = usage => Math.max(0, (Number(usage?.inputTokens) || 0) - (Number(usage?.cachedInputTokens ?? usage?.cachedTokens) || 0)) + (Number(usage?.outputTokens) || 0);
 
 /**
  * Metaharness job records are the authoritative list of background work on this machine. Each job
- * reports its start times, harness session IDs, whether it is internal reasoning, and the largest usage
- * snapshot it reported in the window (Codex snapshots are cumulative; internal jobs are single-turn).
+ * reports real launches and per-launch usage. Owner records and mirrored frames are display copies.
  */
 export function readMetaharnessJobs({ now = Date.now(), windowMs = 3600_000, dir = path.join(configDir(), 'jobs') } = {}) {
   const since = now - windowMs;
@@ -57,25 +56,39 @@ export function readMetaharnessJobs({ now = Date.now(), windowMs = 3600_000, dir
     let raw;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     const id = name.slice(0, -'.events.jsonl'.length);
-    const starts = [], sessionIds = new Set();
-    let tokens1h = 0;
+    const starts = [], runs = [];
+    let run = null;
     for (const line of raw.split('\n')) {
       if (!line) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       const at = Date.parse(event.t);
-      // Only agent launches count. The job record's own start and the copy of a launch mirrored into the
-      // owner job's log are not runs: counting them made one launch two and tripped normal work (2026-12-01).
-      if (event.kind === 'start' && Number.isFinite(at) && !event.record && !event.mirror) starts.push(at);
-      for (const key of ['sessionId', 'session', 'rootSessionId']) {
-        if (typeof event[key] === 'string' && event[key]) sessionIds.add(event[key]);
+      if (event.kind === 'start') {
+        run = null;
+        if (Number.isFinite(at) && !event.record && !event.mirror) {
+          starts.push(at);
+          run = { sessionIds: new Set(), measured: null, legacy: 0 };
+          runs.push(run);
+        }
       }
-      const usage = event.kind === 'usage' ? event : event.kind === 'finish' ? event.usage : null;
-      if (usage && at >= since && at <= now) tokens1h = Math.max(tokens1h, usageTotal(usage));
+      if (!run) continue;
+      for (const key of ['sessionId', 'session', 'rootSessionId']) {
+        if (typeof event[key] === 'string' && event[key]) run.sessionIds.add(event[key]);
+      }
+      if (at < since || at > now || !Number.isFinite(at)) continue;
+      const usage = event.kind === 'usage' ? event.runUsage : event.kind === 'finish' ? event.usage : null;
+      if (usage && (usage.inputTokens != null || usage.outputTokens != null)) {
+        run.measured = Math.max(run.measured ?? 0, usageTotal(usage));
+      } else if (event.kind === 'usage') {
+        run.legacy = Math.max(run.legacy, usageTotal(event));
+      }
     }
     let request = null;
     try { request = JSON.parse(fs.readFileSync(path.join(dir, `${id}.session.json`), 'utf8')).request; } catch { /* a job without a saved request */ }
-    jobs.push({ id, internal: request?.internalReasoning === true, starts, sessionIds: [...sessionIds], tokens1h });
+    const usageRuns = runs.map(run => ({ sessionIds: [...run.sessionIds], tokens1h: run.measured ?? run.legacy }));
+    const sessionIds = [...new Set(usageRuns.flatMap(run => run.sessionIds))];
+    const tokens1h = usageRuns.reduce((sum, run) => sum + run.tokens1h, 0);
+    jobs.push({ id, internal: request?.internalReasoning === true, starts, sessionIds, tokens1h, usageRuns });
   }
   return jobs;
 }
@@ -92,13 +105,15 @@ export const DEFAULT_BREAKER_LIMITS = Object.freeze({
   maxHourlyTokenBurn: 15_000_000,
 });
 
-export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false } = {}) {
-  const args = ['alerts', 'send', '--title', title, '--message', message, '--severity', SEVERITY[severity] || 'info', '--source', 'meta-harness'];
+export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false, failure = false } = {}) {
+  const args = ['alerts', 'send', '--title', title, '--message', message, '--severity', SEVERITY[severity] || 'info', '--source', 'meta-harness', '--json'];
   if (eventId) args.push('--event-id', eventId);
   if (dryRun) args.push('--dry-run');
+  if (failure) args.push('--failure');
   try {
-    execFileSync(process.env.TOTAL_RECALL_BIN || 'total-recall', args, { stdio: 'pipe', timeout: 15000 });
-    return { ok: true, title };
+    const output = execFileSync(process.env.TOTAL_RECALL_BIN || 'total-recall', args, { encoding: 'utf8', stdio: 'pipe', timeout: 15000 });
+    const receipts = JSON.parse(output).map(({ channel, status }) => ({ channel, status }));
+    return { ok: true, title, delivered: receipts.some(row => ['accepted', 'duplicate'].includes(row.status)), receipts };
   } catch (error) {
     return { ok: false, title, error: String(error.stderr || error.message).slice(0, 300) };
   }
@@ -155,7 +170,9 @@ export function evaluateRunawayBreakers({ analytics = readBreakerUsage(), limits
   const internal15m = jobs.filter(job => job.internal).reduce((sum, job) => sum + starts15m(job), 0) + unlinkedInternal15m;
   const background15m = jobs.reduce((sum, job) => sum + starts15m(job), 0) + unlinkedInternal15m;
   // Ephemeral jobs (internal reasoning) leave no harness log, so their own reported usage counts instead.
-  const unloggedJobTokens1h = jobs.filter(job => !job.sessionIds.some(id => loggedSessions.has(id))).reduce((sum, job) => sum + job.tokens1h, 0);
+  const unloggedJobTokens1h = jobs.flatMap(job => job.usageRuns || [job])
+    .filter(run => !run.sessionIds.some(id => loggedSessions.has(id)))
+    .reduce((sum, run) => sum + run.tokens1h, 0);
   const tokens1h = (analytics?.rolling?.backgroundTokens || 0) + unloggedJobTokens1h;
   const interactiveTokens1h = analytics?.rolling?.interactiveTokens || 0;
   const reasons = [];

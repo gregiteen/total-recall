@@ -169,6 +169,16 @@ export function parseReviewVerdict(response) {
   return { verdict: 'NEEDS_DISCUSSION', parsed: false, riskScore: null, summary: text.slice(0, 300) || 'The reviewer returned nothing readable.', findings: [] };
 }
 
+/**
+ * A review with no verdict: the reviewer failed to run, or its reply did not parse. It says nothing
+ * about the work, so the author is not blamed and no other harness redoes the work (routes
+ * mx78jltr..mx78jonz, 2026-12-03). It still cannot clear a push.
+ */
+export function reviewUnavailable(result) {
+  if (result?.verdict === 'NO_DIFF') return false;
+  return !result?.review || result.review.parsed === false;
+}
+
 export function reviewBlocksPush(result) {
   if (result?.ok !== true) return true;
   if (result.verdict === 'NO_DIFF') return false;
@@ -222,7 +232,7 @@ async function executeLocalReview(options, selection) {
     prompt: buildReviewPrompt(diffResult.diff, { task: options.task, evidence: options.evidence, branch: options.branch || diffResult.target, stat: diffResult.stat, untracked: diffResult.untracked }),
     permissions: { read: true, write: false }, allowUnknownAuth: options.allowUnknownAuth === true,
     ...(reviewer.id === 'codex' ? { reviewTarget: { type: 'custom', instructions: buildReviewPrompt(diffResult.diff, { task: options.task, evidence: options.evidence, branch: diffResult.target }) } } : {}),
-  }, { dispatchFn: options.dispatchFn, role: 'Reviewer' }); }
+  }, { dispatchFn: options.dispatchFn, role: 'Reviewer', includedUsageOnly: options.includedUsageOnly === true }); }
   finally { removeWorktree(cwd, snapshot.directory); }
   if (!result.ok) return { ok: false, target: diffResult.target, reviewer: reviewer.id, error: result.error, failureKind: result.failureKind, excluded };
 

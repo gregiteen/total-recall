@@ -7,18 +7,109 @@ import { createProgress } from './worker.mjs';
 
 const jobsDir = () => path.join(configDir(), 'jobs');
 export const newJobId = () => `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+export const validJobId = id => typeof id === 'string' && /^[a-z0-9-]{1,120}$/.test(id);
 
-export function startJob(operation, { id = newJobId() } = {}) {
+const SECRET_PATTERNS = [
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|xox[baprs]|AIza)[A-Za-z0-9_-]{12,}/g,
+  /\b(?:token|secret|password|passwd|api[_-]?key)\s*[:=]\s*\S+/gi,
+];
+
+const REPO_DISPLAY_NAMES = {
+  'meta-harness': 'Metaharness',
+  openwiki: 'OpenWiki',
+  dsh: 'DSH',
+  'ai-models': 'AI Models',
+  'vibebrain-remote': 'VibeBrain Remote',
+  openclaw: 'OpenClaw',
+  'gro-crm': 'Gro CRM',
+  'x-api': 'X',
+  'total-recall': 'Total Recall',
+};
+
+export function humanizeRepo(repo) {
+  if (typeof repo !== 'string' || !repo.trim()) return null;
+  const clean = repo.trim().replace(/^tr-plugin-/, '');
+  if (REPO_DISPLAY_NAMES[clean]) return REPO_DISPLAY_NAMES[clean];
+  return clean.split(/[-_]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+}
+
+function redactSecrets(text) {
+  let out = text;
+  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, '[redacted]');
+  return out;
+}
+
+/** Build a crisp, human-readable, secret-redacted title for active-sessions and remote UIs. */
+export function summarizeTaskTitle(raw, { repo = null, operation = 'task', explicit = false } = {}) {
+  const project = humanizeRepo(repo);
+  let text = typeof raw === 'string' ? raw : '';
+  text = redactSecrets(text.replace(/```[\s\S]*?```/g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim());
+  text = text.replace(/^["'`#\-\s*]+/, '').trim();
+  if (!text) return project ? `${project}: ${operation}` : operation;
+  if (explicit) {
+    return text.length <= 72 ? text : `${text.slice(0, 71).trimEnd()}…`;
+  }
+
+  // Strip persona / prompt-boilerplate prefixes.
+  text = text
+    .replace(/^you are (?:an?|the) [^.!?\n]{4,120}[.!?]\s*/i, '')
+    .replace(/^(?:your (?:job|task|goal) is to|please|task:|goal:|objective:)\s+/i, '')
+    .replace(/\([^)]{1,140}\)/g, ' ')
+    .replace(/\b(?:in this repository|in this repo|in this codebase|of this plugin)\b/gi, '')
+    .replace(/\b(?:this plugin's|the plugin's)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Take the main action clause before a colon, semicolon, or sentence boundary when substantial.
+  let clause = text.split(/(?<=[.!?])\s+/)[0] || text;
+  const colonIdx = clause.indexOf(':');
+  if (colonIdx >= 14 && colonIdx <= 54) clause = clause.slice(0, colonIdx);
+  clause = clause.replace(/[.,;:\s…]+$/, '').trim();
+  if (!clause) clause = text;
+
+  const prefix = project && !clause.toLowerCase().includes(project.toLowerCase()) && (!repo || !clause.toLowerCase().includes(repo.toLowerCase()))
+    ? `${project}: `
+    : '';
+  const maxBody = Math.max(24, 62 - prefix.length);
+  let body = clause.charAt(0).toUpperCase() + clause.slice(1);
+  if (body.length > maxBody) {
+    const cut = body.slice(0, maxBody - 1);
+    const lastSpace = cut.lastIndexOf(' ');
+    body = `${(lastSpace > 18 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+  }
+  return `${prefix}${body}`;
+}
+
+function repoLabel(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return null;
+  const base = path.basename(path.resolve(cwd));
+  if (!base || base === '/' || base === process.env.USER) return null;
+  return base;
+}
+
+export function startJob(operation, { id = newJobId(), title, task, cwd } = {}) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const directory = jobsDir();
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const log = path.join(directory, `${id}.log`);
   const pidFile = path.join(directory, `${id}.pid`);
-  const record = { job: id, pid: process.pid, operation, startedAt: new Date().toISOString() };
-  fs.appendFileSync(log, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  const repo = repoLabel(cwd);
+  const explicitTitle = typeof title === 'string' && title.trim().length > 0;
+  const resolvedTitle = summarizeTaskTitle(explicitTitle ? title : task, { repo, operation, explicit: explicitTitle });
+  const record = {
+    job: id,
+    pid: process.pid,
+    operation,
+    startedAt: new Date().toISOString(),
+    title: resolvedTitle,
+    ...(explicitTitle ? { explicitTitle: true } : {}),
+    ...(repo ? { repo } : {}),
+  };
   fs.writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
   // The worker mirrors its live events into this file and owns the watchdog.
   const progress = createProgress({ file: path.join(directory, `${id}.events.jsonl`), harness: operation, watchdog: false, startFields: { record: 'job' } });
+  fs.appendFileSync(log, `${JSON.stringify(record)}\n`, { mode: 0o600 });
   return { ...record, log, finish(result) {
     progress.close(result);
     fs.appendFileSync(log, `${JSON.stringify(result)}\n`, { mode: 0o600 });
@@ -40,12 +131,74 @@ function readJob(log) {
   return { record, result };
 }
 
+/** HTTP uses exact IDs. CLI prefixes, paths and attempt aliases remain CLI-only. */
+export function exactJob(id) {
+  if (!validJobId(id)) return null;
+  const log = path.join(jobsDir(), `${id}.log`);
+  let job;
+  try { job = readJob(log); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  return job.record?.job === id ? { id, log, ...job } : null;
+}
+
+export function jobPage({ limit, offset }) {
+  const directory = jobsDir();
+  let names;
+  try { names = fs.readdirSync(directory); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  return names.filter(name => name.endsWith('.log') && validJobId(name.slice(0, -4)))
+    .flatMap(name => {
+      try { return [{ id: name.slice(0, -4), at: fs.statSync(path.join(directory, name)).mtimeMs }]; }
+      catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    })
+    .sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
+    .slice(offset, offset + limit).map(({ id }) => id);
+}
+
+/**
+ * A job branch carries its own UUID, never the job ID, so a leftover `meta-harness/dispatch-<uuid>`
+ * branch is traced through the branch saved with the job session. Accepts the branch or the UUID in it.
+ */
+export function jobForBranch(target, { directory = jobsDir() } = {}) {
+  if (typeof target !== 'string') return null;
+  const wanted = target.trim().replace(/^refs\/heads\//, '').replace(/^(?:origin\/)?meta-harness\//, '').replace(/^(?:dispatch|fork)-/, '');
+  if (wanted.length < 8 || !/^[A-Za-z0-9-]+$/.test(wanted)) return null;
+  let files;
+  try { files = fs.readdirSync(directory); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const hits = [];
+  for (const name of files) {
+    if (!name.endsWith('.session.json')) continue;
+    let branch;
+    try { branch = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')).branch; } catch { continue; }
+    if (typeof branch !== 'string' || !branch.startsWith('meta-harness/')) continue;
+    const id = branch.slice('meta-harness/'.length).replace(/^(?:dispatch|fork)-/, '');
+    if (id === wanted || id.startsWith(wanted)) hits.push({ id: name.slice(0, -'.session.json'.length), branch });
+  }
+  if (new Set(hits.map(hit => hit.branch)).size > 1) throw new Error(`More than one job branch matches ${target}. Use a longer branch ID.`);
+  // A resumed job shares its branch: the job with a log, then the newest, owns the answer.
+  return hits.find(hit => files.includes(`${hit.id}.log`)) || hits.at(-1) || null;
+}
+
+/** What a job record says about itself: its task title, branch and whether it finished. */
+export function jobSummary(id, { directory = jobsDir() } = {}) {
+  let record = null, result = null, branch = null;
+  try { ({ record = null, result } = readJob(path.join(directory, `${id}.log`))); } catch { /* attempt or session without its own log */ }
+  try { branch = JSON.parse(fs.readFileSync(path.join(directory, `${id}.session.json`), 'utf8')).branch || null; } catch { /* no saved session */ }
+  return { id, title: record?.title ?? null, operation: record?.operation ?? null, repo: record?.repo ?? null, startedAt: record?.startedAt ?? null,
+    branch: result?.branch || branch, finished: Boolean(result), ...(result ? { ok: result.ok } : {}) };
+}
+
 export function resolveJob(target) {
   if (!target) throw new Error('cancel requires a job ID or log path.');
   const directory = jobsDir();
   const prefix = path.basename(target).replace(/\.(?:log|pid|events\.jsonl|status\.json)$/, '');
   const files = fs.existsSync(directory) ? fs.readdirSync(directory) : [];
   let names = files.filter(name => name.endsWith('.log') && name.startsWith(prefix));
+  if (!names.length) {
+    const owner = jobForBranch(target, { directory });
+    if (owner && files.includes(`${owner.id}.log`)) names = [`${owner.id}.log`];
+  }
   if (!names.length) {
     // An attempt ID from watch resolves to its owning job, never directly to a PID.
     const events = files.filter(name => name.endsWith('.events.jsonl') && name.startsWith(prefix))
@@ -66,6 +219,50 @@ export const JOB_RETENTION_DAYS = 30;
 
 function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+/** Redacted current local jobs. Native interactive and remote jobs have separate owners. */
+export function activeSessions({ directory = jobsDir(), isAlive = pidAlive } = {}) {
+  const observedAt = new Date().toISOString();
+  const sessions = [];
+  let files;
+  try { files = fs.readdirSync(directory); }
+  catch (error) { if (error.code === 'ENOENT') return { ok: true, observedAt, sessions }; throw error; }
+  for (const file of files) {
+    if (!/^[a-z0-9-]+\.pid$/.test(file)) continue;
+    const job = file.slice(0, -4);
+    try {
+      const pid = Number(fs.readFileSync(path.join(directory, file), 'utf8').trim());
+      if (!Number.isSafeInteger(pid) || pid <= 1 || !isAlive(pid)) continue;
+      const info = JSON.parse(fs.readFileSync(path.join(directory, job + '.status.json'), 'utf8'));
+      if (info.pid !== pid || !['running', 'stalled'].includes(info.state)) continue;
+      let header = null;
+      try {
+        const firstLine = fs.readFileSync(path.join(directory, `${job}.log`), 'utf8').split('\n', 1)[0];
+        if (firstLine) header = JSON.parse(firstLine);
+      } catch { /* log header optional */ }
+      const repo = typeof header?.repo === 'string' ? header.repo : null;
+      const operation = typeof header?.operation === 'string' ? header.operation : null;
+      const rawTitle = typeof header?.title === 'string' ? header.title : null;
+      const displayTitle = rawTitle
+        ? (header?.explicitTitle ? rawTitle : summarizeTaskTitle(rawTitle, { repo, operation: operation || 'task' }))
+        : null;
+      sessions.push({
+        job,
+        title: displayTitle,
+        repo,
+        operation,
+        harness: info.session_id ? info.harness : null,
+        status: info.session_id ? info.state : 'starting',
+        startedAt: info.started_at,
+        observedAt: info.last_event_at || info.started_at,
+      });
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+  }
+  sessions.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+  return { ok: true, observedAt, sessions };
 }
 
 /** Inspect the exact background dispatch receipt, including orphaned reservations. */
@@ -124,13 +321,14 @@ export function pruneJobs({ retentionDays = JOB_RETENTION_DAYS, now = Date.now()
   return { ok: true, removed, kept, freedBytes };
 }
 
-export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100 } = {}) {
-  const job = resolveJob(target);
+export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100, exact = false } = {}) {
+  const job = exact ? exactJob(target) : resolveJob(target);
+  if (!job) throw new Error('Job not found.');
   if (job.result) throw new Error(`Job ${job.id} has finished${job.result.cancelled ? ' (cancelled)' : ''}.`);
   const pidFile = path.join(jobsDir(), `${job.id}.pid`);
   let pid;
   try { pid = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { /* stale or old job */ }
-  if (!Number.isSafeInteger(pid) || pid <= 1 || job.record?.pid !== pid || job.record?.job !== job.id) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || job.record?.pid !== pid || job.record?.job !== job.id) {
     throw new Error(`Job ${job.id} has no active PID record.`);
   }
   try { process.kill(pid, 'SIGTERM'); }

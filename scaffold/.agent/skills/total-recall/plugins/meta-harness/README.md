@@ -110,10 +110,19 @@ for `meta-harness`.
 `total-recall cli-agents setup` connects all nine native instruction surfaces.
 The declared setup operation also runs during daemon-owned plugin refresh.
 Every dispatched agent receives freshly assembled Total Recall task context and
-a preflight receipt. The configured context budget is honored. Complete CLI,
-plugin and composed-command inventories are supplied in a private temporary
-reference file, keeping their full metadata out of the inline prompt. That file
-is removed after execution. Setup failure or an unready context stops dispatch.
+a preflight receipt. The worker requires `ready: true` under the configured context
+budget. Dispatch supplies up to 12 task-matched commands from
+`total-recall help "<task>" --json` and points to `total-recall help "<what you need>"`
+and `total-recall <namespace> --help` for on-demand discovery. Included-plan-only
+jobs skip the initial search and still get the discovery directions. Whole CLI,
+plugin and composed-command inventories stay out of the job's context.
+
+A read-only dispatch checks the repository file paths its brief names before any
+agent starts. When the brief names commits, a tracked path must exist at a named
+commit or at its first parent; otherwise it must exist in the workspace or at
+`HEAD`. A missing path refuses the launch with `failureKind: "brief"` and the
+list `missingPaths`. Set `allowMissingPaths: true` in the request only when a
+named file is meant to be absent. A writing dispatch is not checked.
 
 `docs-refresh`, `docs-ensure`, `docs-status`, `docs-read` and `docs-search` manage
 downloaded official documentation rather than a list of links. Content is hashed,
@@ -219,12 +228,14 @@ total-recall meta-harness coordinate "describe the task" --mode pipeline --execu
 total-recall meta-harness review --staged --author <author-harness> --json
 ```
 
-Pipeline stages use isolated branches and independent verification. Council
-assessments run concurrently; race candidates require a passing deterministic
-gate. Failed stages stop subsequent work and clean failed checkouts. Deliverable
-branches remain available for review and are never merged automatically. Empty
-diffs return `NO_DIFF`; unreadable reviews never become approvals. Unknown login
-state requires explicit `--allow-unknown-auth`.
+Write jobs use isolated branches. The orchestrator gives the final verdict on
+the proposed landing commit. After approval, it pushes to the remote default
+branch, verifies the commit there, and removes the job branch. The result records
+the default-branch commit in `landing`. Resume and fork use that commit when the
+job branch has been removed. A failed review or push reports the job branch and
+the reason for recovery. Council assessments are read-only. Race candidates
+require a passing deterministic gate, and the orchestrator lands the winner.
+Unknown login state requires explicit `--allow-unknown-auth`.
 
 Single-agent remote commands use recorded mesh access and an explicit absolute
 workspace. Coordinated isolated work and gates reject unsupported remote placement;

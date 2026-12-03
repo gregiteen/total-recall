@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { configDir } from './src/paths.mjs';
 import { inspectAgents, getActiveAdapters, getCustomAdaptersDirs, loadCustomAdapters, validateCustomAdapter, adapterPath } from './src/worker.mjs';
@@ -8,16 +7,16 @@ import { inspectNode, listTargets, executeCommand, executeOnNode, hostModule, re
 import { DOC_SOURCES } from './src/documentation.mjs';
 import { runDocumentationCommand } from './src/documentation-authority.mjs';
 import { manageRuntime, validateRuntimeOperation } from './src/runtime.mjs';
-import { validateDispatchRequest } from './src/dispatch-request.mjs';
+import { dispatchRequest, launchBackgroundDispatch, launchDetachedJob, runDispatch } from './src/background-dispatch.mjs';
+import { briefPathRefusal } from './src/brief-paths.mjs';
 import { setupIntegrations } from './src/setup.mjs';
 import { maintainIntegrations } from './src/maintenance.mjs';
 import { inspectUpstreamFleet, getAgentChangelog } from './src/tracker.mjs';
 import { inspectQuotas, getBenchmarks, routeTask } from './src/router.mjs';
 import { coordinateTask } from './src/coordinator.mjs';
 import { executeRoutedTask } from './src/cascade.mjs';
-import { dispatchWithReceipt } from './src/dispatch.mjs';
 import { resolvePool } from './src/pool.mjs';
-import { checkAlerts, notifyAlert, priorityCacheProjects } from './src/alerts.mjs';
+import { checkAlerts, evaluateRunawayBreakers, notifyAlert, priorityCacheProjects } from './src/alerts.mjs';
 import { learnFromHistory, voidReceipts } from './src/learner.mjs';
 import { decomposeTask } from './capability/index.mjs';
 import { listThreads, getThread, createThread, updateThread, closeThread, deleteThread, cleanupFixtureThreads } from './src/threads.mjs';
@@ -25,7 +24,7 @@ import { readReviews } from './src/reviews.mjs';
 import { executeCodeReview } from './src/review.mjs';
 import { stopOnTermination, finishCancellation } from './src/termination.mjs';
 import { cancellationResult } from './src/worker.mjs';
-import { startJob, newJobId, cancelJob, resolveJob } from './src/jobs.mjs';
+import { startJob, cancelJob, resolveJob, jobForBranch, jobSummary } from './src/jobs.mjs';
 import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { continueJob } from './src/session-jobs.mjs';
@@ -35,6 +34,9 @@ import { chatTarget, setChatDefault } from './src/chat.mjs';
 const VALUE_FLAGS = ['--result-schema-json', '--goal', '--max-turns', '--max-budget-usd', '--max-tokens', '--result-schema', '--at', '--node', '--mode', '--orchestrator', '--branch', '--reviewer', '--thread', '--status', '--platform', '--agent', '--url', '--query', '--tier', '--threshold', '--author', '--explorer', '--architect', '--implementer', '--verifier', '--title', '--summary', '--cwd', '--tools', '--setting-sources', '--model', '--name', '--tail', '--timeout-ms', '--void', '--reason', '--approvals', '--question-timeout-ms', '--brains'];
 VALUE_FLAGS.push('--k', '--repeats', '--catalog-samples', '--corpus', '--baseline', '--min-recall', '--min-mrr', '--max-p95-ms', '--max-recall-drop', '--core-root');
 VALUE_FLAGS.push('--enable', '--disable', '--max-usage-percent');
+VALUE_FLAGS.push('--configuration');
+const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
+VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
 const BOOLEAN_VALUES = ['true', 'false'];
 
 /** A boolean flag is on when present, unless an explicit `false` follows it (`--background false`). */
@@ -68,7 +70,7 @@ export function parseArguments(args) {
   return { positional, value, has: name => flagOn(args, name) };
 }
 
-const TASK_OPERATIONS = ['dispatch', 'fork', 'resume'];
+const TASK_OPERATIONS = ['dispatch', 'fork', 'resume', 'usage-retry'];
 const PLAN_OPERATIONS = ['route', 'coordinate', 'orchestrate'];
 
 function taskMode(args) {
@@ -92,7 +94,14 @@ export async function run(argv = [], { backgroundJobId } = {}) {
     const args = argv.slice(3), operation = args[0];
     const { executes, detached } = taskMode(args);
     if (executes && !detached && !args.includes('--help') && !args.includes('-h')) {
-      job = startJob(operation, backgroundJobId ? { id: backgroundJobId } : {});
+      let title, task, cwd;
+      try {
+        const parsed = parseArguments(args);
+        title = parsed.value('--title');
+        cwd = parsed.value('--cwd') || process.cwd();
+        task = parsed.positional.join(' ');
+      } catch { /* let runOperation report flag errors */ }
+      job = startJob(operation, { ...(backgroundJobId ? { id: backgroundJobId } : {}), title, task, cwd });
       process.env.TR_METAHARNESS_JOB = job.job;
     }
     result = await runOperation(argv, { background: Boolean(backgroundJobId) });
@@ -118,36 +127,10 @@ export async function run(argv = [], { backgroundJobId } = {}) {
 
 /** Explicitly detached jobs report through the job log and thread. */
 async function detachRun(argv) {
-  const directory = path.join(configDir(), 'jobs');
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const input = argv[3] === 'dispatch' ? fs.readFileSync(0, 'utf8') : null;
-  if (input !== null && Buffer.byteLength(input) > 65536) throw new Error('Task request too large');
-  const key = input === null ? undefined : JSON.parse(input)?.backgroundKey;
-  if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key))) throw new Error('Invalid dispatch backgroundKey');
-  const id = key ? `request-${key}` : newJobId();
-  const log = path.join(directory, `${id}.log`);
-  let output;
-  try { output = fs.openSync(log, key ? 'ax' : 'a', 0o600); }
-  catch (error) {
-    if (key && error.code === 'EEXIST') return { ok: true, background: true, job: id, log, reused: true };
-    throw error;
-  }
   const entry = new URL('./cli.mjs', import.meta.url).href;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify([...withoutFlag(argv, '--background'),...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])])}, {backgroundJobId:${JSON.stringify(id)}}))`], { cwd: process.cwd(), detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env: process.env });
-  if (input !== null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
-  try {
-    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    const deadline = Date.now() + 10_000;
-    while (!fs.statSync(log).size) {
-      if (child.exitCode !== null || Date.now() > deadline) {
-        child.kill('SIGTERM');
-        throw new Error(`The background job did not record its PID. Log: ${log}`);
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    child.unref();
-  } finally { fs.closeSync(output); }
-  return { ok: true, background: true, job: id, pid: child.pid, log, follow: `The final JSON result is written to ${log}; a pipeline also records a thread.` };
+  const args = [...withoutFlag(argv, '--background'), ...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])];
+  return launchDetachedJob(id => ['--input-type=module', '-e',
+    `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(args)}, {backgroundJobId:${JSON.stringify(id)}}))`]);
 }
 
 async function runOperation(argv, { background = false } = {}) {
@@ -167,7 +150,7 @@ async function runOperation(argv, { background = false } = {}) {
     for(const command of manifest.cli.subcommands)console.log(`  ${command.name} ${(command.args || []).map(arg=>arg.flag?(arg.type==='boolean'?`[${arg.flag}]`:`${arg.flag} <${arg.name}>`):`<${arg.name}>`).join(' ')} — ${command.description}`);
     return;
   }
-  if (taskMode(args).detached) return detachRun(argv);
+  if (operation !== 'dispatch' && taskMode(args).detached) return detachRun(argv);
   const controls = () => sessionOptions({ cwd: value('--cwd') || process.cwd(),
     ...(value('--result-schema-json') !== undefined ? { resultSchema: JSON.parse(value('--result-schema-json')) } : {}),
     ...Object.fromEntries([['goal', '--goal'], ['maxTurns', '--max-turns'], ['maxBudgetUsd', '--max-budget-usd'], ['maxTokens', '--max-tokens'],
@@ -184,6 +167,62 @@ async function runOperation(argv, { background = false } = {}) {
     const json = flag => value(flag) === undefined ? undefined : JSON.parse(fs.readFileSync(value(flag), 'utf8'));
     result = await runRouterBenchmark({ ...numeric, coreRoot: value('--core-root'), allowCatalogChange: has('--allow-catalog-change'), corpus: json('--corpus'), baseline: json('--baseline'), projectRoot: value('--cwd') || process.cwd(), save: has('--save') });
     if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'evaluation-run') {
+    if (positional.length || args.slice(1).some(arg => arg.startsWith('--') && ![...EVALUATION_FLAGS, '--json'].includes(arg))) {
+      throw new Error('Evaluation accepts only the declared source and Mesh node flags');
+    }
+    const { runEvaluationBatch } = await import('./src/evaluation-batch.mjs');
+    const batch = await runEvaluationBatch({ baseline: value('--baseline'), candidate: value('--candidate'),
+      node: value('--node'), source: value('--source'), verifyNode: value('--verify-node'), verifySource: value('--verify-source') });
+    result = { ok: batch.verdict === 'verified', batch };
+    if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'profile-evaluation-run') {
+    if (positional.length || args.slice(1).some(arg => arg.startsWith('--') && !['--configuration', '--json'].includes(arg))) {
+      throw new Error('Profile evaluation accepts --configuration and --json');
+    }
+    const { evaluateProfiles, resolveEvaluationConfiguration } = await import('./src/model-profile-evaluation.mjs');
+    const batch = await evaluateProfiles(await resolveEvaluationConfiguration(value('--configuration')));
+    result = { ok: batch.comparisons.every(entry => entry.rows.every(row => row.status === 'measured')), batch };
+    if (!result.ok) process.exitCode = 1;
+  }
+  else if (['profile-study-start', 'profile-study-round', 'profile-study-latest', 'profile-study-interactions', 'profile-study-regrade'].includes(operation)) {
+    const { startProfileStudy, runProfileStudyRound, latestProfileStudy, readStudyInteractions, regradeStudy } = await import('./src/model-profile-study.mjs');
+    if (operation === 'profile-study-start') {
+      if (positional.length) throw new Error('Provide a study configuration');
+      result = await startProfileStudy(JSON.parse(value('--configuration') ?? 'null'));
+    } else if (operation === 'profile-study-round') {
+      if (positional.length !== 2) throw new Error('Provide a study ID and a round number');
+      result = await runProfileStudyRound(positional[0], Number(positional[1]));
+    } else if (operation === 'profile-study-interactions') {
+      if (positional.length > 1) throw new Error('Supply at most one study ID');
+      result = await readStudyInteractions(positional[0]);
+    } else if (operation === 'profile-study-regrade') {
+      if (positional.length !== 1) throw new Error('Provide one study ID');
+      result = await regradeStudy(positional[0]);
+    } else {
+      if (positional.length) throw new Error('Study latest accepts only --json');
+      result = await latestProfileStudy();
+    }
+    if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'profile-evaluation-latest' || operation === 'model-profiles') {
+    if (args.slice(1).some(arg => arg !== '--json')) throw new Error('Profile reads accept only --json');
+    const { readModelProfiles, readProfileEvaluation } = await import('./src/model-profile-evaluation.mjs');
+    result = await (operation === 'model-profiles' ? readModelProfiles() : readProfileEvaluation());
+  }
+  else if (operation === 'profile-evaluation-review') {
+    if (positional.length !== 2 || args.slice(1).some(arg => arg.startsWith('--') && arg !== '--json')) {
+      throw new Error('Provide a batch ID and a configured review choice');
+    }
+    const { reviewProfileEvaluation } = await import('./src/model-profile-evaluation.mjs');
+    result = await reviewProfileEvaluation(...positional);
+  }
+  else if (operation === 'evaluation-latest') {
+    if (args.slice(1).some(arg => arg !== '--json')) throw new Error('Evaluation latest accepts only --json');
+    const { latestEvaluationBatch } = await import('./src/evaluation-batch.mjs');
+    result = await latestEvaluationBatch();
   }
   else if (operation === 'status') result = {
     ...await inspectNode(value('--node') || 'local'),
@@ -202,6 +241,10 @@ async function runOperation(argv, { background = false } = {}) {
       maxUsagePercent: percent === undefined ? undefined : Number(percent) });
   }
   else if (operation === 'nodes') result = await listTargets();
+  else if (operation === 'active-sessions') {
+    const { activeSessions } = await import('./src/jobs.mjs');
+    result = activeSessions();
+  }
   else if (operation === 'adoption') {
     const node = value('--node');
     if (node && has('--all')) throw new Error('Choose either --node or --all');
@@ -237,9 +280,19 @@ async function runOperation(argv, { background = false } = {}) {
     }
     else result = { user: await users.readAgentUser(), required: users.agentUserRequired() };
   }
-  else if (['usage-queue', 'usage-retry', 'usage-cancel', 'usage-reconcile'].includes(operation)) {
+  else if (['usage-queue', 'usage-retry', 'usage-cancel', 'usage-reconcile', 'usage-drain'].includes(operation)) {
     const queue = await import('./src/usage-queue.mjs');
     if (operation === 'usage-queue') result = { ok: true, jobs: await queue.listIncludedJobs() };
+    else if (operation === 'usage-drain') {
+      const next = await queue.nextPipelineRetry();
+      if (!next) result = { ok: true, status: 'idle' };
+      else if (evaluateRunawayBreakers().tripped) result = { ok: true, status: 'in-progress', reason: 'shared-capacity' };
+      else {
+        const { readIncludedPolicy } = await import('./src/included-usage.mjs');
+        if (!(await readIncludedPolicy()).enabled) result = { ok: false, error: 'Queued pipelines need included usage enabled.' };
+        else result = { ...await detachRun([...argv.slice(0, 3), 'usage-retry', next, '--background', '--json']), queueId: next };
+      }
+    }
     else if (operation === 'usage-reconcile') result = await queue.archiveUnreplayableReasoning({ apply: has('--apply') });
     else if (!positional[0]) throw new Error('Choose a queued job ID.');
     else if (operation === 'usage-cancel') result = { ok: true, job: await queue.cancelIncludedJob(positional[0]) };
@@ -486,6 +539,11 @@ async function runOperation(argv, { background = false } = {}) {
         if (!error.message.startsWith('No job log matches')) throw error;
       }
     }
+    if (target && !file) {
+      // A branch whose session has no CLI job log (an attempt or direct session) still has its events.
+      const owner = jobForBranch(target);
+      if (owner && fs.existsSync(path.join(jobs, `${owner.id}.events.jsonl`))) file = path.join(jobs, `${owner.id}.events.jsonl`);
+    }
     if (!file) {
       const names = fs.existsSync(jobs) ? fs.readdirSync(jobs).filter(name => name.endsWith('.events.jsonl') && (!target || name.startsWith(target))) : [];
       const newest = names.map(name => ({ name, at: fs.statSync(path.join(jobs, name)).mtimeMs })).sort((a, b) => b.at - a.at)[0];
@@ -493,19 +551,20 @@ async function runOperation(argv, { background = false } = {}) {
       file = path.join(jobs, newest.name);
     }
     const { readProgress } = await import('./src/worker.mjs');
-    result = { ok: true, file, ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
+    result = { ok: true, file, job: jobSummary(path.basename(file, '.events.jsonl')), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
   }
   else if(operation==='dispatch') {
     if(!args.includes('--stdin'))throw new Error('Task requests must arrive through stdin: pass --stdin with JSON {agent, cwd, prompt}');
     const input=fs.readFileSync(0,'utf8');if(Buffer.byteLength(input)>65536)throw new Error('Task request too large');
     const body=JSON.parse(input);
-    if(value('--model')!==undefined && body?.model!==undefined && body.model!==value('--model'))throw new Error('--model and the request model differ; give the model once');
-    const request=validateDispatchRequest({...body,...controls(),...modelOption()},{background});
-    // A-107: a local dispatch streams its agent's events to a live log, announced before it starts.
-    const progressFile=(request.node||'local')==='local'?path.join(configDir(),'jobs',`${process.env.TR_METAHARNESS_JOB || `dispatch-${Date.now().toString(36)}-${request.agent}`}.events.jsonl`):undefined;
-    const edits=request.permissions?.write===true?'kept on a branch':'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to keep them';
-    if(progressFile)console.error(JSON.stringify({progress:progressFile,agent:request.agent,edits}));
-    result=await dispatchWithReceipt(progressFile?{...request,progressFile}:request,{node:request.node || 'local',role:'Dispatch',manageWrites:true});
+    if (taskMode(args).detached) {
+      // Refuse a brief that names missing files here, so the caller reads it without opening the job log.
+      const refusal = briefPathRefusal(dispatchRequest(body, controls(), value('--model'), { background: true }));
+      if (refusal) { process.exitCode = 1; return refusal; }
+      return launchBackgroundDispatch(body, { controls: controls(), model: value('--model') });
+    }
+    const request = dispatchRequest(body, controls(), value('--model'), { background });
+    result = await runDispatch(request, { jobId: process.env.TR_METAHARNESS_JOB });
     if(!result.ok)process.exitCode=1;
   }
   else if (operation === 'inspect') {

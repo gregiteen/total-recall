@@ -33,14 +33,15 @@ function publicJob({ replay, task, ...job }) {
   return { ...job, task: task.slice(0, 160), canRetry: Boolean(replay) && !job.needsReview };
 }
 
-export async function queueIncludedJob(request, result, { role, replay, launchPrevented = false } = {}) {
+export async function queueIncludedJob(request, result, { role, replay, launchPrevented = false, includedUsageOnly = false } = {}) {
   const workspace = request.contextCwd || request.cwd;
-  const direct = !replay && role === 'Dispatch' && workspace === request.cwd;
-  if (direct) replay = { kind: 'dispatch', request: destinationDispatchRequest(request) };
+  const direct = !replay && role === 'Dispatch' && (includedUsageOnly || workspace === request.cwd);
+  if (direct) replay = { kind: 'dispatch', request: destinationDispatchRequest(request),
+    ...(includedUsageOnly ? { includedUsageOnly, contextCwd: workspace, contextLayer: request.contextLayer } : {}) };
   const job = {
     id: randomUUID(), status: 'waiting', agent: request.agent, workspace, role: role || 'Dispatch',
     task: String(request.contextTask || request.prompt).slice(0, direct ? 160 : 65536),
-    reason: 'included-usage-exhausted',
+    reason: result.failureKind === 'circuit-breaker' ? 'shared-capacity' : 'included-usage-exhausted',
     resetsAt: Number.isFinite(Date.parse(result.resetsAt)) ? result.resetsAt : null,
     queuedAt: new Date().toISOString(), attempts: 0,
     needsReview: !replay || (!launchPrevented && request.permissions?.write === true),
@@ -59,6 +60,14 @@ export async function queueIncludedJob(request, result, { role, replay, launchPr
 export async function listIncludedJobs() {
   const jobs = readRows(await queueStore());
   return jobs.map(publicJob);
+}
+
+/** The scheduler starts at most one eligible pipeline retry on each node. */
+export async function nextPipelineRetry(now = Date.now()) {
+  const jobs = readRows(await queueStore());
+  if (jobs.some(job => job.status === 'running' && job.replay?.kind === 'coordinate')) return null;
+  return jobs.find(job => job.status === 'waiting' && job.replay?.kind === 'coordinate' && !job.needsReview &&
+    !(Date.parse(job.resetsAt) > now) && !(Date.parse(job.finishedAt) > now - 5 * 60_000))?.id || null;
 }
 
 /** Preserve legacy, non-replayable attempts before removing them from the waiting count. */
@@ -102,11 +111,14 @@ export async function cancelIncludedJob(id) {
 }
 
 /** Claim atomically before retry, so two callers cannot start the same job. */
-export async function retryIncludedJob(id, { dispatch, route, now = Date.now() } = {}) {
+export async function retryIncludedJob(id, { dispatch, route, coordinate, now = Date.now() } = {}) {
   if (!(await readIncludedPolicy()).enabled) throw new Error('Included usage policy must be enabled to retry.');
   const claimed = await mutateQueue(jobs => updateJob(jobs, id, job => {
     if (job.status !== 'waiting') throw new Error('Only a waiting job can be retried.');
     if (job.needsReview || !job.replay) throw new Error('Review the prior attempt and resubmit this task from its original workspace.');
+    if (job.replay.kind === 'coordinate' && jobs.some(row => row.status === 'running' && row.replay?.kind === 'coordinate')) {
+      throw new Error('Another pipeline retry is already running on this node.');
+    }
     if (Date.parse(job.resetsAt) > now) throw new Error('The provider-reported reset time has not arrived.');
     return { ...job, status: 'running', attempts: job.attempts + 1, startedAt: new Date(now).toISOString() };
   }));
@@ -114,16 +126,21 @@ export async function retryIncludedJob(id, { dispatch, route, now = Date.now() }
   try {
     if (claimed.replay.kind === 'dispatch') {
       dispatch ??= (await import('./dispatch.mjs')).dispatchWithReceipt;
-      result = await dispatch(claimed.replay.request, { role: 'Dispatch', retryId: id });
+      const { request, includedUsageOnly, contextCwd, contextLayer } = claimed.replay;
+      result = await dispatch(includedUsageOnly ? { ...request, contextCwd, contextLayer } : request,
+        { role: 'Dispatch', retryId: id, ...(includedUsageOnly ? { includedUsageOnly } : {}) });
     } else if (claimed.replay.kind === 'route') {
       route ??= (await import('./cascade.mjs')).executeRoutedTask;
       result = await route(claimed.task, { ...claimed.replay.controls, cwd: claimed.workspace, gate: claimed.replay.gate, gateOptions: claimed.replay.gateOptions,
         route: { selected: claimed.agent }, pool: [claimed.agent], retryId: id });
+    } else if (claimed.replay.kind === 'coordinate') {
+      coordinate ??= (await import('./coordinator.mjs')).coordinateTask;
+      result = await coordinate(claimed.task, { ...claimed.replay.controls, cwd: claimed.workspace, retryId: id });
     } else throw new Error('Unknown included usage job operation.');
   } catch (error) {
     result = { ok: false, failureKind: 'execution', error: error.message };
   }
-  const held = ['quota', 'billing-policy', 'auth'].includes(result.failureKind);
+  const held = claimed.replay.kind === 'coordinate' ? result.queued === true : ['quota', 'billing-policy', 'auth'].includes(result.failureKind);
   const updated = await mutateQueue(jobs => updateJob(jobs, id, job => {
     if (job.status !== 'running') throw new Error('Included usage job lost its claim.');
     return { ...job, status: result.ok ? 'completed' : held ? 'waiting' : 'failed',
@@ -133,5 +150,5 @@ export async function retryIncludedJob(id, { dispatch, route, now = Date.now() }
       lastError: result.ok ? null : result.error,
       replay: held ? job.replay : null, finishedAt: new Date().toISOString() };
   }));
-  return { ...result, job: publicJob(updated) };
+  return { ...result, job: publicJob(updated), ...(claimed.replay.kind === 'coordinate' ? { usageJob: publicJob(updated) } : {}) };
 }

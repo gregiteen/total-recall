@@ -9,13 +9,13 @@ import { recordRunReceipt } from './learner.mjs';
 import { resolvePool, localExecutionNode } from './pool.mjs';
 import { routeTask } from './router.mjs';
 import { runQualityGate } from './gate.mjs';
-import { isGitRepo, isDirty, gitPointerProblem, pushBranch, createWorktree, removeWorktree, commitAll, linkDependencies, deleteBranch, provideDependencies } from './worktree.mjs';
+import { isGitRepo, isDirty, gitPointerProblem, createWorktree, removeWorktree, commitAll, linkDependencies, deleteBranch, provideDependencies, headCommit } from './worktree.mjs';
+import { closeOutJob } from './closeout.mjs';
 import { forwardRemoteOperation } from './remote-operation.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { configDir } from './paths.mjs';
 import path from 'node:path';
 import { cancellationResult, getActiveAdapters } from './worker.mjs';
-import { executeCodeReview, reviewBlocksPush } from './review.mjs';
 import { sessionOptions } from './session/run.mjs';
 import fs from 'node:fs';
 import { jobPaths } from './control.mjs';
@@ -48,6 +48,7 @@ export async function executeRoutedTask(task, options = {}) {
   // The requested model travels with the controls, so every attempt and a queued replay run it.
   const controls = { ...sessionOptions({ ...options, cwd }), ...(options.model !== undefined ? { model: options.model } : {}) };
   if (!isGitRepo(cwd)) throw new Error('Routed execution writes on its own branch, so it must run inside a git repository');
+  const baseCommit = headCommit(cwd);
   // A chosen harness is the operator's decision. Nothing else is tried after it, so a run can never move to
   // another harness's billing; dispatch still applies every admission check.
   if (options.agent !== undefined && !getActiveAdapters().some(adapter => adapter.id === options.agent)) throw new Error(`Unknown harness ${options.agent}`);
@@ -76,11 +77,12 @@ export async function executeRoutedTask(task, options = {}) {
     tried.add(harness);
     const branch = `meta-harness/${id}-${index}-${harness}`;
     // An escalation continues from the previous attempt's unfinished work instead of starting over (A-102).
-    const directory = createWorktree(cwd, { branch, ...(carried ? { ref: carried } : {}) });
+    const startCommit = carried || baseCommit;
+    const directory = createWorktree(cwd, { branch, ref: startCommit });
     // A-107: each attempt streams its agent's events here live; the path is announced first.
     const progressFile = options.progressDir === false ? undefined
       : path.join(options.progressDir || path.join(configDir(), 'jobs'), `${id}-${index}-${harness}.events.jsonl`);
-    const attempt = { harness, branch: null, commit: null, gate: null, escalatedFrom: previous, ...(progressFile ? { progressFile } : {}) };
+    const attempt = { harness, branch: null, commit: null, startCommit, gate: null, escalatedFrom: previous, ...(progressFile ? { progressFile } : {}) };
     attempts.push(attempt);
     if (progressFile) console.error(JSON.stringify({ progress: progressFile, attempt: index, harness }));
     // A-109: the agent gets the repository's dependencies in its own checkout, so its tests run.
@@ -102,10 +104,9 @@ export async function executeRoutedTask(task, options = {}) {
       attempt.usage = result.usage;
       if (!attempt.ok && result.stderr) attempt.stderr = result.stderr;
       if (result.ok) {
-        attempt.commit = commitAll(directory, `meta-harness: ${task.slice(0, 60)}\n\nAgent: ${harness}`);
-        if (attempt.commit) attempt.branch = branch;
-        // Keep the session branch even when the goal required no repository edit.
-        else if (result.sessionId) attempt.branch = branch;
+        const tip = commitAll(directory, `meta-harness: ${task.slice(0, 60)}\n\nAgent: ${harness}`) || headCommit(directory);
+        attempt.commit = tip === baseCommit ? null : tip;
+        attempt.branch = branch;
       } else {
         attempt.error = result.error;
         attempt.failureKind = result.failureKind;
@@ -122,16 +123,6 @@ export async function executeRoutedTask(task, options = {}) {
         }
         await recordRunReceipt({ harness, role: 'Gate', task, success: attempt.gate.passed, failureKind: attempt.gate.passed ? null : 'gate', error: attempt.gate.passed ? null : attempt.gate.summary, gate: attempt.gate.status });
         attempt.ok = attempt.gate.passed;
-      }
-      if (attempt.ok && attempt.commit && !cancellationResult()) {
-        attempt.review = await (options.reviewFn || executeCodeReview)({ cwd, author: harness, task,
-          evidence: reviewEvidence(options.jobId || process.env.TR_METAHARNESS_JOB, attempt),
-          target: `HEAD...${attempt.commit}`, dispatchFn: options.dispatchFn, reviewer: options.reviewer,
-          allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses });
-        if (reviewBlocksPush(attempt.review)) {
-          attempt.ok = false; attempt.failureKind = 'review';
-          attempt.error = attempt.review.error || JSON.stringify(attempt.review.review?.findings || []) || 'Review blocked the push.';
-        }
       }
     } catch (error) {
       attempt.ok = false;
@@ -164,9 +155,19 @@ export async function executeRoutedTask(task, options = {}) {
 
     if (stopped?.cancelled) return { ...stopped, route, attempts, alerts, branch: attempt.branch, commit: attempt.commit, wip: attempt.wip, harness };
     if (attempt.ok) {
-      const push = options.push === false ? { pushed: false, reason: 'push disabled for this run' } : pushBranch(cwd, attempt.branch);
-      return { ok: true, route, goalCheck: attempt.goalCheck, structured: attempt.structured, review: attempt.review,
-        gateApplied: Boolean(options.gate), branch: attempt.branch, commit: attempt.commit, push, harness, attempts, alerts };
+      const superseded = attempts.slice(0, -1).filter(prior => prior.branch && !prior.keptWorktree)
+        .map(prior => ({ branch: prior.branch, commit: prior.commit || prior.wip || prior.startCommit }));
+      const closeout = await closeOutJob({ cwd, branch, baseCommit, commit: attempt.commit || baseCommit, author: harness, task,
+        evidence: reviewEvidence(options.jobId || process.env.TR_METAHARNESS_JOB, attempt), superseded,
+        dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer,
+        allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses });
+      Object.assign(attempt, { ok: closeout.ok, review: closeout.review, failureKind: closeout.failureKind, error: closeout.error,
+        ...(closeout.needsLanding ? { needsLanding: true } : {}) });
+      if (closeout.failureKind !== 'review') {
+        return { ...closeout, route, goalCheck: attempt.goalCheck, structured: attempt.structured,
+          gateApplied: Boolean(options.gate), branch: attempt.branch, commit: attempt.commit, baseCommit, harness, attempts, alerts };
+      }
+      carried = attempt.commit || carried;
     }
     if (stopped) return { ...stopped, route, attempts, alerts };
 
@@ -181,5 +182,6 @@ export async function executeRoutedTask(task, options = {}) {
   const lastAttempt = attempts.at(-1);
   const error = lastAttempt?.error || lastAttempt?.gate?.summary || 'No attempt passed.';
   const failureKind = lastAttempt?.failureKind || (lastAttempt?.gate?.passed === false ? 'gate' : undefined);
-  return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, ...(failureKind ? { failureKind } : {}) };
+  return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, baseCommit,
+    ...(failureKind ? { failureKind } : {}), ...(lastAttempt?.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {}) };
 }

@@ -135,7 +135,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
   const capabilities = Object.fromEntries(controls.map(key => [key, 'unsupported']));
   const pending = new Map(), requests = new Map(), turnWaiters = new Map(), completedTurns = new Set(), messages = new Map();
   const usage = { inputTokens: 0, outputTokens: 0, costUsd: null };
-  let child, lines, started, sessionId = null, activeTurn = null, sequence = 0;
+  let child, lines, started, sessionId = null, activeTurn = null, sequence = 0, model = null;
   let closed = false, exited = false, settled = false, closing, completion = null, finishTimer;
   let queued = 0, controlTail = Promise.resolve(), limitError = null, stderr = '', bytes = 0;
   let resolveDone, resolveExit;
@@ -153,7 +153,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
     if (settled) return;
     settled = true;
     clearImmediate(finishTimer);
-    const value = { ok: false, response: response(), sessionId, usage: { ...usage }, structured: null, error: null, failureKind: null, ...result };
+    const value = { ok: false, response: response(), sessionId, ...(model ? { model } : {}), usage: { ...usage }, structured: null, error: null, failureKind: null, ...result };
     emit('finish', { text: value.ok ? 'Finished' : value.error, ...value });
     resolveDone(value);
   }
@@ -307,7 +307,10 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       case 'serverRequest/resolved': requests.delete(params.requestId); break;
       case 'turn/plan/updated': emit('plan', { text: params.explanation || 'Plan updated', steps: params.plan || [] }); break;
       case 'turn/diff/updated': emit('diff', { text: params.diff || '', summary: params.diff || '' }); break;
-      case 'model/rerouted': emit('reroute', { text: `${params.fromModel} → ${params.toModel}`, from: params.fromModel, to: params.toModel, reason: params.reason }); break;
+      case 'model/rerouted':
+        if (typeof params.toModel === 'string') model = params.toModel;
+        emit('reroute', { text: `${params.fromModel} → ${params.toModel}`, from: params.fromModel, to: params.toModel, reason: params.reason });
+        break;
       case 'hook/started': case 'hook/completed':
         emit('hook', { text: params.run?.eventName || '', name: params.run?.eventName, phase: method.split('/')[1], run: params.run }); break;
       case 'thread/tokenUsage/updated': {
@@ -403,6 +406,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
           ? 'on-request' : options.approvalPolicy === 'auto' || !options.approvalPolicy ? 'never' : options.approvalPolicy });
       // The resumable handle is thread.id; thread.sessionId can name a fork's ancestor.
       sessionId = result?.thread?.id;
+      if (typeof result?.model === 'string') model = result.model;
       if (!sessionId) throw new Error('Codex returned no thread ID.');
       // Refuse before any turn when the server would persist a thread asked to be ephemeral.
       if (options.ephemeral && result.thread.ephemeral !== true) throw new Error('Codex ignored ephemeral: true; refusing to run a persistent reasoning thread.');

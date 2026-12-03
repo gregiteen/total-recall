@@ -8,12 +8,16 @@ import { readIncludedPolicy } from './included-usage.mjs';
 
 export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs';
 
-export async function hostModule(name) {
+export function hostPackageRoot() {
   const selected = process.env.TR_PACKAGE_ROOT;
   if (!selected || !path.isAbsolute(selected)) throw new Error('Verified native Total Recall host required');
   const root = fs.realpathSync(selected);
   if (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name !== 'total-recall-brain') throw new Error('Host package identity mismatch');
-  return import(pathToFileURL(path.join(root, 'src/core', `${name}.mjs`)).href);
+  return root;
+}
+
+export async function hostModule(name) {
+  return import(pathToFileURL(path.join(hostPackageRoot(), 'src/core', `${name}.mjs`)).href);
 }
 
 export async function listTargets() {
@@ -37,6 +41,7 @@ export function workerProgram(request) {
   // Materialize a portable module graph. The stdin launcher imports only Node
   // built-ins. Relative imports resolve inside this owned bundle on the node.
   const names = ['worker.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'ssss-store.mjs',
+    ...(request.operation === 'evaluation' ? ['evaluation-cases.mjs'] : []),
     ...fs.readdirSync(new URL('./session/', import.meta.url)).filter(name => name.endsWith('.mjs')).map(name => `session/${name}`)];
   const files = Object.fromEntries(names.map(name => [name, fs.readFileSync(new URL(name, import.meta.url), 'utf8')]));
   return `import fs from 'node:fs';
@@ -73,6 +78,14 @@ export async function executeOnNode(node, request, { worker = runWorker, process
   mesh ||= await hostModule('mesh');
   const target = mesh.findMeshNode(node);
   if (!target) throw new Error('Selected mesh node is not recorded');
+  if (target.self && request.operation === 'evaluation') {
+    const result = await processRunner(process.execPath, ['--input-type=module'], { input: workerProgram(request),
+      timeoutMs: request.timeoutMs, maxBytes: 64 * 1024 });
+    if (result.reason || result.exitCode !== 0) {
+      throw new Error(String(result.stderr || result.reason || 'Local evaluation worker failed').trim().slice(0, 400));
+    }
+    return JSON.parse(result.stdout);
+  }
   if (target.self && request.operation !== 'dispatch') return worker(request);
   // Route simple dispatch through the installed owner, just like a routed, coordinated or managed job.
   const dispatch = request.operation === 'dispatch';

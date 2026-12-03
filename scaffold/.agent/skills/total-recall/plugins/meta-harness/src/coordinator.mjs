@@ -11,7 +11,7 @@ import { dispatchWithReceipt } from './dispatch.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { resolvePool, localExecutionNode } from './pool.mjs';
 import { createThread, appendThreadTurn, updateThread } from './threads.mjs';
-import { executeCodeReview } from './review.mjs';
+import { closeOutJob } from './closeout.mjs';
 import { isGitRepo, isDirty, headCommit, createWorktree, removeWorktree, commitAll, diffBetween, linkDependencies, deleteBranch } from './worktree.mjs';
 import { lastJsonWith } from './json-reply.mjs';
 import { runQualityGate } from './gate.mjs';
@@ -22,6 +22,12 @@ import { createModelValidator, filterPoolByModel } from './model-selection.mjs';
 
 const OPEN_THREADS = new Set();
 const MAX_BLUEPRINT = 20000;
+const PROVIDER_REFUSALS = new Set(['quota', 'auth', 'not-ready', 'billing-policy', 'model']);
+const STAGE_GOALS = {
+  Explorer: 'Return evidence-backed findings for the Architect, including the relevant files, symbols, interfaces and any requested read-only research. Identify any evidence that could not be obtained and the reason. Leave architecture and implementation to later stages.',
+  Architect: 'Deliver an actionable blueprint, the affected files or interfaces, and the checks that will verify the task. Include dependencies and open decisions. Leave implementation to the Implementer.',
+  Verifier: 'Independently inspect the supplied commit against the blueprint and task. Report PASS or FAIL with concrete findings in the requested format. An evidence-backed FAIL is a completed verification.',
+};
 /** Implementation is the long stage: a 15-minute session fallback stopped real implementers mid-change (2026-12-01). */
 export const IMPLEMENTER_TIMEOUT_MS = 3600000;
 export const STAGE_TIMEOUT_MS = 900000;
@@ -56,7 +62,9 @@ export function assignPipelineRoles(pool = [], options = {}) {
   const implementer = options.implementer ? findById(options.implementer) : writers.find(h => h.id !== explorer.id && h.id !== architect.id) || writers.find(h => h.id !== architect.id) || (compatible ? writers[0] || null : architect);
   if (compatible && implementer && !compatible.includes(implementer.id)) throw new Error(`Selected implementer ${implementer.id} cannot run model ${options.model}`);
   if (!implementer) return { orchestrator, explorer, architect, implementer: null, verifier: null, heterogeneousFamilies: false };
-  const verifier = options.verifier ? findById(options.verifier) : sorted.find(h => h.family !== implementer.family) || null;
+  const finalReviewer = options.verifier || options.reviewer;
+  const verifier = finalReviewer ? findById(finalReviewer)
+    : orchestrator.family !== implementer.family ? orchestrator : sorted.find(h => h.family !== implementer.family) || null;
   return { orchestrator, explorer, architect, implementer, verifier, heterogeneousFamilies: Boolean(verifier) && verifier.family !== implementer.family };
 }
 
@@ -82,16 +90,40 @@ function buildStages(roles, withSubagents) {
   if (withSubagents) stages.push(stageOf('Explorer', roles.explorer, READ, 'Find the relevant files, symbols and interfaces.', { contextDigest: null }));
   stages.push(stageOf('Architect', roles.architect, READ, 'Produce the blueprint, file list and verification steps.'));
   stages.push(stageOf('Implementer', roles.implementer, WRITE, 'Write the code and tests on a dedicated branch in its own worktree.'));
-  stages.push(stageOf('Verifier', roles.verifier, READ, 'Audit the implementation commit from a different model family.', { worktreeIsolated: true, passed: null }));
+  stages.push(stageOf('Verifier', roles.verifier, READ, 'Perform the orchestrator’s final review of the landing commit.', { worktreeIsolated: true, passed: null }));
   return stages;
+}
+
+async function holdPipeline(task, options, result, agent) {
+  if (options.retryId) return { ...result, queued: true, queueId: options.retryId };
+  const controls = {
+    ...sessionOptions({ ...options, cwd: options.cwd || process.cwd() }), execute: true,
+  };
+  for (const key of ['mode', 'orchestrator', 'explorer', 'architect', 'implementer', 'verifier', 'reviewer', 'branch',
+    'subagents', 'gate', 'autoReview', 'allowSameFamily', 'model', 'timeoutMs']) {
+    if (options[key] !== undefined) controls[key] = options[key];
+  }
+  if (options.gateOptions?.tier) controls.gateOptions = { tier: options.gateOptions.tier };
+  try {
+    const job = await queueIncludedJob({ agent, cwd: options.cwd || process.cwd(), prompt: task }, result, {
+      role: 'Coordinate', launchPrevented: true, replay: { kind: 'coordinate', controls },
+    });
+    return { ...result, queued: true, queueId: job.id };
+  } catch (error) {
+    return { ...result, queueError: error.message };
+  }
 }
 
 async function runPipeline(task, poolInfo, options) {
   const started = Date.now();
   const pool = poolInfo.ready;
-  const roles = assignPipelineRoles(pool, options);
   const cwd = options.cwd || process.cwd();
   const execute = options.execute === true;
+  const preferences = { ...options };
+  if (execute) for (const role of ['orchestrator', 'explorer', 'architect', 'implementer', 'verifier']) {
+    if (poolInfo.excluded.some(row => row.harness === preferences[role] && row.failureKind === 'quota')) delete preferences[role];
+  }
+  const roles = assignPipelineRoles(pool, preferences);
   const withSubagents = options.subagents !== false;
   const stages = roles.orchestrator ? buildStages(roles, withSubagents) : [];
   if (options.model !== undefined) for (const item of stages) if (item.role === 'Implementer') item.model = options.model;
@@ -109,7 +141,6 @@ async function runPipeline(task, poolInfo, options) {
   if (!roles.heterogeneousFamilies && options.allowSameFamily !== true) throw new Error('Refusing to run: only one model family is available, so no independent Verifier exists. Pass --allow-same-family to accept self-review.');
   if (!isGitRepo(cwd)) throw new Error('A pipeline writes on its own branch, so it must run inside a git repository');
 
-  const verifier = roles.verifier || roles.implementer;
   const complexity = classifyTaskComplexity(task);
   // Validate the repository before creating lifecycle state: an unborn repository has no usable base.
   const baseCommit = headCommit(cwd);
@@ -117,27 +148,54 @@ async function runPipeline(task, poolInfo, options) {
   const thread = createThread({ title: task.slice(0, 80), task, platform: roles.orchestrator.id, model: roles.orchestrator.name, status: 'active' });
   OPEN_THREADS.add(thread.id);
   const branch = options.branch || `meta-harness/${thread.id}`;
-  const run = async (stage, harness, prompt, { workdir = cwd, permissions, role = stage.role } = {}) => {
+  const unavailable = new Map();
+  let author = null, executedLive = false;
+  const run = async (stage, preferred, prompt, { workdir = cwd } = {}) => {
     stage.status = 'running';
-    const result = await dispatchWithReceipt({ agent: harness.id, node: 'local', cwd: workdir, contextCwd: cwd, contextTask: task, prompt,
-      ...sessionOptions({ ...options, cwd }), timeoutMs: stageTimeoutMs(stage.role, options.timeoutMs), goal: stage.role === 'Implementer' ? options.goal || task.slice(0, 4000) : prompt.slice(0, 4000),
-      ...(stage.role === 'Implementer' && options.model !== undefined ? { model: options.model } : {}),
-      permissions: permissions || stage.permissions, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role, complexityScore: complexity.score });
-    stage.status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : result.queued ? 'queued' : 'failed';
-    stage.output = result.response || result.error || null;
+    const writing = stage.role === 'Implementer';
+    const verifying = stage.role === 'Verifier';
+    const sorted = [...pool].sort((a, b) => b.qualityScore - a.qualityScore);
+    const candidates = [...new Set([preferred, ...sorted].filter(Boolean))].filter(harness =>
+      (!writing || !options.modelCompatible || options.modelCompatible.includes(harness.id)) &&
+      (!verifying || options.allowSameFamily === true || harness.family !== author.family));
+    if (verifying) candidates.sort((a, b) => Number(a.family === author.family) - Number(b.family === author.family));
+    stage.attempts = [];
+    let result;
+    for (const harness of candidates) {
+      if (unavailable.has(harness.id)) {
+        result ||= unavailable.get(harness.id);
+        continue;
+      }
+      if (writing && options.allowSameFamily !== true &&
+          !pool.some(peer => peer.family !== harness.family && !unavailable.has(peer.id))) continue;
+      Object.assign(stage, { harness: harness.id, harnessName: harness.name, modelFamily: harness.family });
+      const context = stage.attempts.length && writing ? '\n\nA prior provider lost access. Inspect and continue any work in this checkout.' : '';
+      result = await dispatchWithReceipt({ agent: harness.id, node: 'local', cwd: workdir, contextCwd: cwd, contextTask: task, prompt: prompt + context,
+        ...sessionOptions({ ...options, cwd }), timeoutMs: stageTimeoutMs(stage.role, options.timeoutMs), goal: writing ? options.goal || task.slice(0, 4000) : STAGE_GOALS[stage.role],
+        ...(writing && options.model !== undefined ? { model: options.model } : {}),
+        permissions: stage.permissions, allowUnknownAuth: options.allowUnknownAuth === true, queueIfExhausted: false },
+      { dispatchFn: options.dispatchFn, role: stage.role, complexityScore: complexity.score });
+      executedLive ||= result.launchPrevented !== true;
+      stage.attempts.push({ harness: harness.id, ok: result.ok, failureKind: result.failureKind, error: result.error, resetsAt: result.resetsAt, launchPrevented: result.launchPrevented });
+      appendThreadTurn(thread.id, { role: stage.role.toLowerCase(), agent: harness.id, content: result.error || result.response || '' });
+      const readOnlyIncomplete = !writing && result.failureKind === 'agent' && result.error === 'Agent returned no completed result.';
+      if (result.ok || result.cancelled || (!readOnlyIncomplete && !PROVIDER_REFUSALS.has(result.failureKind))) break;
+      if (result.failureKind !== 'model') unavailable.set(harness.id, result);
+    }
+    result ||= { ok: false, failureKind: 'not-ready', error: verifying ? 'No independent verifier is available.' : 'No eligible provider can run this stage.', launchPrevented: true };
+    stage.status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'failed';
+    stage.output = result.ok ? result.response || null : result.error || result.response || 'Provider failed without reporting a reason.';
     for (const key of ['goalCheck', 'structured', 'sessionId', 'progressFile', 'usage']) if (result[key] !== undefined) stage[key] = result[key];
-    stage.failureKind = result.ok ? undefined : result.failureKind;
-    if (result.queueId) stage.queueId = result.queueId;
-    appendThreadTurn(thread.id, { role: role.toLowerCase(), agent: harness.id, content: stage.output || '' });
+    stage.failureKind = result.ok ? undefined : result.failureKind || 'agent';
     return result;
   };
 
-  let ok = true, commit = null, implementerDir = null, gate = null, wip = false;
+  let ok = true, commit = null, implementerDir = null, gate = null, wip = false, closeout;
   const stage = role => stages.find(item => item.role === role);
   try {
     let digest = '';
     if (withSubagents) {
-      const explorer = await run(stage('Explorer'), roles.explorer, `[ROLE: EXPLORER]\nDo not change any file. Find the files, symbols and interfaces relevant to this task:\n${task}`);
+      const explorer = await run(stage('Explorer'), roles.explorer, `[ROLE: EXPLORER]\nDo not change any file. Gather evidence, sources and read-only audit findings for the Architect. Find the files, symbols and interfaces relevant to this task. Later phases own the design, implementation and final verification.\nTask:\n${task}`);
       if (!explorer.ok) { ok = false; return finish(); }
       digest = synthesizeOneWayValve(explorer.response, { maxChars: 2000 });
       stage('Explorer').contextDigest = digest;
@@ -146,7 +204,7 @@ async function runPipeline(task, poolInfo, options) {
     if (!architect.ok) { ok = false; return finish(); }
     const blueprint = architect.response.length > MAX_BLUEPRINT ? `${architect.response.slice(0, MAX_BLUEPRINT)}\n[Blueprint shortened to ${MAX_BLUEPRINT} characters.]` : architect.response;
 
-    implementerDir = createWorktree(cwd, { branch });
+    implementerDir = createWorktree(cwd, { branch, ref: baseCommit });
     const implementer = await run(stage('Implementer'), roles.implementer, `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit; the harness commits your changes.\nTask:\n${task}\n\nBlueprint:\n${blueprint}`, { workdir: implementerDir });
     if (!implementer.ok) {
       // A failed stage after real edits (a goal check, a timeout) must not discard them: keep them on the branch.
@@ -155,8 +213,9 @@ async function runPipeline(task, poolInfo, options) {
       wip = Boolean(commit);
       return finish();
     }
-    commit = commitAll(implementerDir, `meta-harness: ${task.slice(0, 60)}\n\nImplementer: ${roles.implementer.id}`);
-    if (!commit) commit = baseCommit;
+    author = pool.find(harness => harness.id === stage('Implementer').harness);
+    commit = commitAll(implementerDir, `meta-harness: ${task.slice(0, 60)}\n\nImplementer: ${author.id}`);
+    if (!commit) commit = headCommit(implementerDir);
     stage('Implementer').commit = commit;
     updateThread(thread.id, { branch, worktreePath: null });
 
@@ -164,23 +223,36 @@ async function runPipeline(task, poolInfo, options) {
       linkDependencies(cwd, implementerDir);
       gate = await (options.gateFn || runQualityGate)(implementerDir, options.gateOptions);
       if (cancellationResult()) { ok = false; return finish(); }
-      if (!gate.passed) { ok = false; stage('Verifier').status = 'skipped'; stage('Verifier').output = `Quality gate did not pass: ${gate.summary}`; return finish(); }
+      if (!gate.passed) { ok = false; Object.assign(stage('Verifier'), { status: 'skipped', failureKind: 'gate', output: `Quality gate did not pass: ${gate.summary}` }); return finish(); }
     }
 
-    const diff = diffBetween(cwd, baseCommit, commit);
-    const verifyDir = createWorktree(cwd, { ref: commit, prefix: 'meta-harness-verify-' });
-    try {
-      const verification = await run(stage('Verifier'), verifier, `[ROLE: INDEPENDENT VERIFIER]\nYou did not write this code. Do not change any file. Run the checks you can and audit commit ${commit} for this task:\n${task}\n\nBlueprint:\n${blueprint}\n\nDiff${diff.length > 30000 ? ' (first 30000 characters; read the rest from this checkout)' : ''}:\n${diff.slice(0, 30000)}\n\nEnd your reply with exactly one JSON object: {"verdict":"PASS"|"FAIL","findings":["..."]}`, { workdir: verifyDir });
-      const parsed = verification.ok ? parseVerification(verification.response) : { parsed: false, verdict: 'NOT_RUN', findings: [] };
-      Object.assign(stage('Verifier'), { commit, verdict: parsed.verdict, findings: parsed.findings, passed: parsed.verdict === 'PASS' });
-      if (parsed.verdict !== 'PASS') { ok = false; return finish(); }
-    } finally { removeWorktree(cwd, verifyDir); }
+    const review = async ({ target }) => {
+      const [base, candidate] = target.split('...');
+      const diff = diffBetween(cwd, base, candidate);
+      const verifyDir = createWorktree(cwd, { ref: candidate, prefix: 'meta-harness-verify-' });
+      try {
+        const verification = await run(stage('Verifier'), roles.verifier, `[ROLE: INDEPENDENT VERIFIER]\nYou are the orchestrator's final reviewer. Do not change any file. Run the checks you can and audit candidate ${candidate} for this task:\n${task}\n\nBlueprint:\n${blueprint}\n\nDiff${diff.length > 30000 ? ' (first 30000 characters; read the rest from this checkout)' : ''}:\n${diff.slice(0, 30000)}\n\nEnd your reply with exactly one JSON object: {"verdict":"PASS"|"FAIL","findings":["..."]}`, { workdir: verifyDir });
+        const parsed = verification.ok ? parseVerification(verification.response) : { parsed: false, verdict: 'NOT_RUN', findings: [] };
+        const passed = parsed.verdict === 'PASS';
+        const verifier = stage('Verifier');
+        const summary = verification.ok ? `Verifier verdict: ${parsed.verdict}${parsed.findings.length ? ` (${parsed.findings.join('; ')})` : ''}` : verifier.output;
+        Object.assign(verifier, { commit: candidate, verdict: parsed.verdict, findings: parsed.findings, passed });
+        if (!passed && verification.ok) Object.assign(verifier, { status: 'failed', failureKind: 'verification', output: summary });
+        const findings = parsed.findings.filter(finding => finding && typeof finding === 'object');
+        return { ok: verification.ok, review: { reviewer: verifier.harness, parsed: parsed.parsed, verdict: passed ? 'APPROVE' : 'REQUEST_CHANGES', summary, findings } };
+      } finally { removeWorktree(cwd, verifyDir); }
+    };
 
-    if (options.autoReview) {
-      const review = await executeCodeReview({ cwd, author: roles.implementer.id, threadId: thread.id, task, target: `${baseCommit}...${commit}`, dispatchFn: options.dispatchFn, reviewer: options.reviewer, allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses });
-      stages.push({ role: 'Reviewer', harness: review.review?.reviewer || null, status: review.ok ? 'completed' : 'failed', verdict: review.review?.verdict || null, riskScore: review.review?.riskScore ?? null, output: review.review?.summary || review.error || null });
-      if (!review.ok || review.review?.verdict !== 'APPROVE') ok = false;
+    // Operational work still requires the final verdict even though it has no patch to publish.
+    if (commit === baseCommit && (await review({ target: `${baseCommit}...${commit}` })).review.verdict !== 'APPROVE') {
+      ok = false;
+      return finish();
     }
+
+    removeWorktree(cwd, implementerDir);
+    implementerDir = null;
+    closeout = await closeOutJob({ cwd, branch, baseCommit, commit, author: author.id, task, reviewFn: review });
+    ok = closeout.ok === true;
     return finish();
   } catch (error) {
     // An infrastructure failure (git, a refused commit) must still close the thread and report.
@@ -202,11 +274,29 @@ async function runPipeline(task, poolInfo, options) {
     return (async () => {
       for (const item of stages) if (item.status === 'planned') item.status = 'skipped';
       OPEN_THREADS.delete(thread.id);
-      const kept = (ok || cancelled || wip) && commit;
-      updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: kept ? branch : null, commit, baseCommit });
-      const alert = cancelled ? null : await notifyAlert({ title: ok ? 'Metaharness: pipeline passed' : 'Metaharness: pipeline failed', message: `${task.slice(0, 80)}${commit ? ` (branch ${branch})` : ''}`, severity: ok ? 'info' : 'warning' });
-      const limited = stages.find(item => item.failureKind === 'limit');
-      return { ...base, ok, ...cancelled, ...(limited ? { failureKind: 'limit', error: limited.output } : {}), goalCheck: stage('Implementer')?.goalCheck, structured: stage('Implementer')?.structured,
+      const failed = stages.find(item => item.failureKind || item.status === 'failed');
+      const failureKind = failed?.failureKind || closeout?.failureKind || 'pipeline';
+      const error = failed?.output || closeout?.error || 'Pipeline did not complete.';
+      // Replay only before a write-capable stage ran, and never reset a consumed job limit.
+      const bounded = ['maxTurns', 'maxTokens', 'maxBudgetUsd'].some(key => options[key] !== undefined);
+      const canHold = !cancelled && !commit && (!executedLive || !bounded) &&
+        !stage('Implementer')?.attempts?.some(attempt => !attempt.launchPrevented) &&
+        ['quota', 'circuit-breaker'].includes(failureKind);
+      const resets = failed?.attempts?.map(attempt => attempt.resetsAt).filter(at => Number.isFinite(Date.parse(at))).sort();
+      const hold = canHold ? await holdPipeline(task, options, { failureKind, error, resetsAt: resets?.[0] }, failed?.harness) : {};
+      const kept = (ok || cancelled || wip || closeout) && commit;
+      updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: kept ? branch : null, commit, baseCommit,
+        ...(hold.queued ? { summary: `Waiting for capacity (queue ${hold.queueId})` } : {}) });
+      const alert = cancelled || (options.retryId && hold.queued) ? null : await (options.notify || notifyAlert)({
+        title: ok ? 'Metaharness: pipeline passed' : 'Metaharness: pipeline failed',
+        message: ok ? `Pipeline ${thread.id} passed.` : `Pipeline ${thread.id}, ${failed?.role || 'coordination'}: ${failureKind}. ${hold.queued ? `Waiting for capacity (queue ${hold.queueId}). ` : ''}${error.replace(/\s+/g, ' ').slice(0, 300)}`,
+        severity: ok ? 'info' : 'critical',
+        eventId: `meta-harness-pipeline-${thread.id}`,
+        failure: !ok && ['process', 'agent', 'not-ready'].includes(failureKind),
+      });
+      return { ...base, ...closeout, ok, executedLive, launchPrevented: !executedLive, ...(!ok && !cancelled ? { failureKind, error, failedStage: failed?.role || null } : {}), ...hold, ...cancelled,
+        heterogeneousFamiliesVerified: ok && stage('Verifier').modelFamily !== author?.family,
+        goalCheck: stage('Implementer')?.goalCheck, structured: stage('Implementer')?.structured,
         sessionId: stage('Implementer')?.sessionId, progressFile: stage('Implementer')?.progressFile,
         threadId: thread.id, branch: kept ? branch : null, commit, baseCommit, ...(wip ? { wip: true } : {}), gate, warnings, durationMs: Date.now() - started, alert };
     })();
@@ -239,6 +329,7 @@ async function runRace(task, poolInfo, options) {
   if (!options.gate) return { ok: false, mode: 'race', task, executedLive: false, verification: 'unverified', gateApplied: false, error: 'A race requires a deterministic quality gate before any candidate can win.' };
   const cwd = options.cwd || process.cwd();
   if (!isGitRepo(cwd)) throw new Error('A race writes on separate branches, so it must run inside a git repository');
+  const baseCommit = headCommit(cwd);
   const id = `race-${Date.now().toString(36)}`;
   const entries = await Promise.all(seats.map(async harness => {
     const branch = `meta-harness/${id}-${harness}`;
@@ -246,9 +337,9 @@ async function runRace(task, poolInfo, options) {
     let keep = false;
     try {
       const started = Date.now();
-      directory = createWorktree(cwd, { branch });
+      directory = createWorktree(cwd, { branch, ref: baseCommit });
       const result = await dispatchWithReceipt({ agent: harness, node: 'local', cwd: directory, contextCwd: cwd, contextTask: task, ...sessionOptions({ ...options, cwd }), goal: options.goal || task.slice(0, 4000), ...(options.model !== undefined ? { model: options.model } : {}), prompt: `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit.\nTask:\n${task}`, permissions: WRITE, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Race' });
-      const commit = result.ok || result.cancelled ? commitAll(directory, `meta-harness race: ${task.slice(0, 60)}\n\nAgent: ${harness}`) : null;
+      const commit = result.ok || result.cancelled ? commitAll(directory, `meta-harness race: ${task.slice(0, 60)}\n\nAgent: ${harness}`) || headCommit(directory) : null;
       if (result.cancelled) {
         keep = Boolean(commit);
         return { ...result, harness, branch: keep ? branch : null, wip: commit };
@@ -271,7 +362,14 @@ async function runRace(task, poolInfo, options) {
   }));
   const finishers = entries.filter(entry => entry.ok).sort((a, b) => a.completedAt - b.completedAt);
   const limited = entries.some(item => item.failureKind === 'limit');
-  return { ok: !limited && finishers.length > 0, ...(limited ? { failureKind: 'limit' } : {}), ...cancellationResult(), mode: 'race', task, ...modelFields(options), executedLive: true, gateApplied: true, verification: !limited && finishers.length ? 'passed' : 'failed', winner: limited ? null : finishers[0]?.harness || null, excluded: poolInfo.excluded, candidates: entries };
+  const winner = limited ? null : finishers[0];
+  const closeout = winner && await closeOutJob({ cwd, branch: winner.branch, baseCommit, commit: winner.commit, author: winner.harness, task,
+    evidence: { gate: winner.gate, goalCheck: winner.goalCheck }, superseded: finishers.slice(1),
+    dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer,
+    allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses });
+  return { ok: Boolean(closeout?.ok), ...(limited ? { failureKind: 'limit' } : {}), ...closeout, ...cancellationResult(), mode: 'race', task,
+    ...modelFields(options), executedLive: true, gateApplied: true, verification: winner ? 'passed' : 'failed',
+    winner: winner?.harness || null, branch: winner?.branch || null, commit: winner?.commit || null, baseCommit, excluded: poolInfo.excluded, candidates: entries };
 }
 
 const modelFields = options => options.model !== undefined ? { model: options.model, modelSelection: options.modelSelection } : {};
@@ -294,9 +392,11 @@ export async function coordinateTask(taskDescription, options = {}) {
     if (mode === 'council' || mode === 'race') poolInfo = filtered.pool;
   }
   const wall = poolInfo.excluded.find(item => item.failureKind === 'quota');
-  const minimum = mode === 'race' || ((mode === 'pipeline' || mode === 'orchestrate') && options.allowSameFamily !== true) ? 2 : 1;
+  const pipeline = mode === 'pipeline' || mode === 'orchestrate';
+  const minimum = mode === 'race' || (pipeline && options.allowSameFamily !== true) ? 2 : 1;
   if (options.execute === true && wall && poolInfo.ready.length < minimum) {
     const blocked = { ok: false, failureKind: 'quota', error: 'Coordination is waiting for included usage.', resetsAt: wall.resetsAt };
+    if (pipeline) return { ...await holdPipeline(task, options, blocked, wall.harness), mode, executedLive: false, launchPrevented: true };
     const job = await queueIncludedJob({ agent: wall.harness, cwd: options.cwd || process.cwd(), prompt: task }, blocked,
       { role: 'Coordinate', launchPrevented: true });
     return { ...blocked, mode, executedLive: false, queued: true, queueId: job.id, needsReview: job.needsReview };

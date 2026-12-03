@@ -16,7 +16,7 @@ const PUBLIC_FIELDS = [
   'agent', 'cwd', 'prompt', 'permissions', 'node', 'allowUnknownAuth', 'timeoutMs',
   'model', 'tools', 'settingSources', 'allowedTools',
   'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'approvalPolicy', 'questionTimeoutMs', 'effort', 'fallbackModel', 'name',
-  'internalReasoning', 'includedPlanOnly', 'backgroundKey', 'queueIfExhausted',
+  'internalReasoning', 'includedPlanOnly', 'backgroundKey', 'queueIfExhausted', 'allowMissingPaths',
 ];
 
 /** The plugin host stops a foreground command after 10 minutes; a detached background job is not under that limit. */
@@ -62,6 +62,7 @@ export function validateDispatchRequest(request, { background = false } = {}) {
   // Only a local job gets the background limit: a remote node runs the attempt as its own foreground dispatch.
   const local = request.node === undefined || request.node === 'local';
   if (request.includedPlanOnly !== undefined && typeof request.includedPlanOnly !== 'boolean') throw new Error('includedPlanOnly must be a boolean');
+  if (request.allowMissingPaths !== undefined && typeof request.allowMissingPaths !== 'boolean') throw new Error('allowMissingPaths must be a boolean');
   if (request.includedPlanOnly && (!local || request.allowUnknownAuth)) throw new Error('Included-plan dispatch requires a verified local harness');
   if (request.backgroundKey !== undefined && (!background || !local || typeof request.backgroundKey !== 'string' || !/^[a-f0-9]{32}$/.test(request.backgroundKey))) {
     throw new Error('backgroundKey must be 32 lowercase hexadecimal characters on a local background dispatch');
