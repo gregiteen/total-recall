@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 vi.mock('./plugin-loader.mjs', async importOriginal => ({ ...await importOriginal(), discoverPlugins: () => [] }));
 vi.mock('./logger.mjs', () => ({ logger: { info() {}, warn() {}, debug() {} } }));
 vi.mock('./config.mjs', () => ({ brainDir: '/tmp/brain-update-test', ROOT: '/tmp/brain-update-test' }));
@@ -351,12 +352,20 @@ describe('uniform brain updates', () => {
       return link;
     }
 
+    function cacheManifest(storeDir, link) {
+      const manifest = fs.readFileSync(path.join(link, 'package.json'));
+      const hash = createHash('sha512').update(manifest).digest('hex');
+      const dir = path.join(storeDir, 'files', hash.slice(0, 2));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, hash.slice(2)), manifest);
+    }
+
     function pnpm(install, config = { virtualStoreType: 'global' }) {
       return execWithInstall((cmd, args, options) => {
         expect(cmd).toBe('pnpm');
         if (args[0] === 'config') return { status: 0, stdout: JSON.stringify(config[args[2]]) || '' };
         if (args[0] === 'store') return { status: 0, stdout: store() + '\n' };
-        if (args[0] === 'install' && install) return install(options.cwd, args);
+        if (args[0] === 'install' && install) return install(options.cwd, args, options.env);
         throw new Error(`Unexpected pnpm command: ${args.join(' ')}`);
       });
     }
@@ -443,7 +452,7 @@ describe('uniform brain updates', () => {
       expect(exec.mock.calls.every(([cmd]) => cmd === 'npm')).toBe(true);
     });
 
-    it.each(['foreign', 'redirected'])('fails apply and restores pins and lock when pnpm reports success with a %s target', async invalid => {
+    it.each(['foreign', 'redirected', 'redirected inside the store'])('fails apply and restores pins and lock when pnpm reports success with a %s target', async invalid => {
       const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: old } });
       const file = path.join(root, 'package.json');
       const before = fs.readFileSync(file, 'utf8');
@@ -452,12 +461,14 @@ describe('uniform brain updates', () => {
       record(root);
       project(root, name, old);
       const exec = pnpm(() => {
-        const selected = path.join(tmp, 'foreign');
-        const link = project(root, name, current, { dir: selected });
-        if (invalid === 'redirected') {
+        const inside = invalid === 'redirected inside the store';
+        const selected = inside ? links() : path.join(tmp, 'foreign');
+        const graph = inside ? 'b'.repeat(64) : hash;
+        const link = project(root, name, current, { dir: selected, graph });
+        if (invalid !== 'foreign') {
           const versionDir = path.join(links(), '@', name, current);
           fs.mkdirSync(versionDir, { recursive: true });
-          fs.symlinkSync(path.join(selected, '@', name, current, hash), path.join(versionDir, hash), 'dir');
+          fs.symlinkSync(path.join(selected, '@', name, current, graph), path.join(versionDir, hash), 'dir');
           fs.unlinkSync(link);
           fs.symlinkSync(path.join(versionDir, hash, 'node_modules', name), link, 'dir');
         }
@@ -466,9 +477,135 @@ describe('uniform brain updates', () => {
       });
       const result = await run([root], exec, { dryRun: false });
       expect(result).toMatchObject({ failed: 1, updated: 0 });
-      expect(result.results[0].error).toMatch(/verification failed.*outside.*selected global virtual store/);
+      expect(result.results[0].error).toMatch(invalid === 'redirected inside the store'
+        ? /verification failed.*does not directly target/
+        : /verification failed.*outside.*virtual store/);
       expect(fs.readFileSync(file, 'utf8')).toBe(before);
       expect(fs.readFileSync(lock, 'utf8')).toBe('lockfileVersion: "9.0"\n');
+    });
+
+    it('rejects symlinked modules metadata in a currently selected store', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      record(root);
+      project(root, name, current);
+      const metadata = path.join(root, 'node_modules/.modules.yaml');
+      const foreign = path.join(tmp, 'metadata.yaml');
+      fs.renameSync(metadata, foreign);
+      fs.symlinkSync(foreign, metadata);
+      const result = await run([root], pnpm());
+      expect(result).toMatchObject({ failed: 1, results: [{ error: expect.stringMatching(/regular node_modules\/.modules.yaml/) }] });
+    });
+
+    it('treats an ancestor-only package as absent and changes just the pin and lock', async () => {
+      installed(tmp, name, current);
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: old } });
+      const exec = pnpm((cwd, args) => {
+        expect(cwd).toBe(root);
+        expect(args).toEqual(['install', '--no-frozen-lockfile', '--lockfile-only', '--ignore-scripts']);
+        return { status: 0 };
+      });
+      expect(await run([root], exec)).toMatchObject({ not_installed: 1, failed: 0, results: [{ packages: [{ installed: null }] }] });
+      expect(await run([root], exec, { dryRun: false })).toMatchObject({
+        updated: 1, failed: 0, results: [{ packages: [{ installed: null }] }],
+      });
+      expect(fs.existsSync(path.join(root, 'node_modules'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).devDependencies[name]).toBe(current);
+    });
+
+    it('installs into the owner when an ancestor-only resolution has explicit install authorization', async () => {
+      installed(tmp, name, current);
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@10.28.0', devDependencies: { [name]: current } });
+      const exec = pnpm((cwd, args) => {
+        expect(args).toEqual(['install', '--no-frozen-lockfile']);
+        installed(cwd, name, current);
+        return { status: 0 };
+      });
+      expect(await run([root], exec, { dryRun: false, installMissing: true })).toMatchObject({ failed: 0, updated: 1 });
+    });
+
+    it('rejects a dangling direct link even when an ancestor has the package', async () => {
+      installed(tmp, name, current);
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      fs.mkdirSync(path.join(root, 'node_modules'));
+      fs.symlinkSync('../foreign', path.join(root, 'node_modules', name));
+      expect(await run([root], pnpm())).toMatchObject({
+        failed: 1, results: [{ error: expect.stringMatching(/linked package manifest is missing/) }],
+      });
+    });
+
+    it.each(['store', 'mode'])('migrates from a verified previous %s and verifies the new projection', async change => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const priorStore = path.join(tmp, 'previous', 'v11');
+      const priorLinks = path.join(priorStore, 'links');
+      record(root, priorStore, priorLinks);
+      const link = project(root, name, current, { dir: priorLinks });
+      cacheManifest(priorStore, link);
+      const exec = pnpm((cwd, args, env) => {
+        expect(args).toEqual(['install', '--no-frozen-lockfile']);
+        expect(env.CI).toBe('true');
+        if (change === 'store') {
+          record(cwd);
+          project(cwd, name, current);
+        } else {
+          fs.unlinkSync(link);
+          installed(cwd, name, current);
+        }
+        return { status: 0 };
+      }, { virtualStoreType: change === 'store' ? 'global' : 'project' });
+      expect(await run([root], exec)).toMatchObject({ would_update: 1, up_to_date: 0, failed: 0 });
+      expect(exec.mock.calls.some(([, args]) => args[0] === 'install')).toBe(false);
+      expect(await run([root], exec, { dryRun: false })).toMatchObject({ updated: 1, failed: 0 });
+    });
+
+    it('requires the selected global projection when migrating out of a project virtual store', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const dir = path.join(root, 'node_modules/.pnpm');
+      const slot = path.join(dir, `${name}@${current}`);
+      installed(slot, name, current);
+      const link = path.join(root, 'node_modules', name);
+      fs.symlinkSync(path.relative(path.dirname(link), path.join(slot, 'node_modules', name)), link);
+      record(root, store(), dir);
+      expect(await run([root], pnpm())).toMatchObject({ would_update: 1, failed: 0 });
+      expect(await run([root], pnpm(() => ({ status: 0 })), { dryRun: false })).toMatchObject({
+        updated: 0, failed: 1, results: [{ error: expect.stringMatching(/verification failed.*virtualStoreDir does not match/) }],
+      });
+      const exec = pnpm(cwd => { record(cwd); project(cwd, name, current); return { status: 0 }; });
+      expect(await run([root], exec, { dryRun: false })).toMatchObject({ updated: 1, failed: 0 });
+    });
+
+    it.each([null, '../global-override'])('uses only the global override %s in explicit global mode', async override => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const dir = override === null ? links() : path.resolve(root, override);
+      record(root, store(), dir);
+      project(root, name, current, { dir });
+      const exec = pnpm(undefined, { virtualStoreType: 'global', globalVirtualStoreDir: override, virtualStoreDir: '../project-store' });
+      expect(await run([root], exec)).toMatchObject({ up_to_date: 1, failed: 0 });
+      expect(exec.mock.calls.some(([, args]) => args[2] === 'virtualStoreDir')).toBe(false);
+    });
+
+    it.each(['', ' ', 'one\ntwo', 3, true, []])('rejects the invalid global directory override %j', async override => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      record(root);
+      project(root, name, current);
+      const exec = pnpm(undefined, { virtualStoreType: 'global', globalVirtualStoreDir: override });
+      expect(await run([root], exec)).toMatchObject({
+        failed: 1, results: [{ error: expect.stringMatching(/globalVirtualStoreDir must be a non-empty single-line path/) }],
+      });
+    });
+
+    it('reuses the current shared package when only its declared pin changes', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: `^${current}` } });
+      record(root);
+      const link = project(root, name, current);
+      const target = fs.realpathSync(link);
+      const exec = pnpm((cwd, args) => {
+        expect(args).toEqual(['install', '--no-frozen-lockfile']);
+        expect(fs.realpathSync(link)).toBe(target);
+        expect(JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'))).devDependencies[name]).toBe(current);
+        return { status: 0 };
+      });
+      expect(await run([root], exec, { dryRun: false })).toMatchObject({ updated: 1, failed: 0 });
+      expect(fs.realpathSync(link)).toBe(target);
     });
   });
 
