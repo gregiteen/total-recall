@@ -71,7 +71,8 @@ function inspectStage(directory, row, exec) {
     return [name, path.relative(fs.realpathSync(directory), file)];
   });
   const version = exec(process.execPath, [path.join(directory, bins[required]), '--version'], { encoding: 'utf8', timeout: 20_000 });
-  if (version.status !== 0 || !String(version.stdout).trim().endsWith(row.latest)) throw new Error(`Staged ${required} did not report version ${row.latest}`);
+  const reported = String(version.stdout || '').trim().split(/\s+/).at(-1)?.replace(/^v/, '');
+  if (version.status !== 0 || reported !== row.latest) throw new Error(`Staged ${required} did not report version ${row.latest}`);
   return paths;
 }
 
@@ -80,7 +81,14 @@ function publishStagedPackage({ row, root, directory, bins, exchange }) {
   const binDir = path.resolve(root, '..', '..', 'bin');
   const alreadyInstalled = fs.lstatSync(live, { throwIfNoEntry: false });
   if (alreadyInstalled && !alreadyInstalled.isDirectory()) throw new Error('Global install is not a package directory');
-  const previous = alreadyInstalled && npmBins(manifest(live));
+  if (alreadyInstalled && fs.existsSync(path.join(live, '.git'))) {
+    throw new Error(`Source checkout appeared during staging: ${row.package}`);
+  }
+  const livePackage = alreadyInstalled && manifest(live);
+  if (comparePackageVersions(livePackage?.version, row.latest) === 1) {
+    throw new Error(`A newer version appeared during staging: ${row.package}`);
+  }
+  const previous = livePackage && npmBins(livePackage);
   for (const [name, entry] of Object.entries(previous || {})) {
     const currentLink = fs.lstatSync(path.join(binDir, name), { throwIfNoEntry: false });
     if (currentLink && !bins.some(([nextName, nextEntry]) => nextName === name && path.resolve(directory, nextEntry) === path.resolve(directory, entry))) {

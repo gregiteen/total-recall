@@ -130,6 +130,33 @@ describe('updateGlobalBrainPackages', () => {
       expect(failed.results[0]).toMatchObject({ status: 'failed', error: 'registry disconnected', installed: '3.52.17' });
       expect(version(bin)).toBe('3.52.17');
       expect(fs.existsSync(path.join(live, 'src/core/daemon-loop.mjs'))).toBe(true);
+
+      const next = { ...versions, 'total-recall-brain': '3.52.18' };
+      const stageWith = (change) => (cmd, args, opts) => {
+        if (cmd !== 'npm') return spawnSync(cmd, args, opts);
+        if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+        const prefix = args[args.indexOf('--prefix') + 1];
+        const staged = path.join(prefix, 'lib/node_modules/total-recall-brain');
+        write(staged, 'total-recall-brain', next['total-recall-brain'], 'total-recall');
+        change(staged);
+        return { status: 0 };
+      };
+      const incomplete = updateGlobalBrainPackages({
+        versions: next,
+        exec: stageWith(staged => fs.unlinkSync(path.join(staged, 'src/core/daemon-loop.mjs'))),
+      });
+      expect(incomplete.results[0]).toMatchObject({
+        status: 'failed', error: expect.stringContaining('daemon-loop.mjs'), installed: '3.52.17',
+      });
+      expect(version(bin)).toBe('3.52.17');
+
+      const checkoutAppeared = updateGlobalBrainPackages({
+        versions: next, exec: stageWith(() => fs.mkdirSync(path.join(live, '.git'))),
+      });
+      expect(checkoutAppeared.results[0]).toMatchObject({
+        status: 'failed', error: expect.stringContaining('Source checkout appeared'), installed: '3.52.17',
+      });
+      expect(version(bin)).toBe('3.52.17');
       expect(fs.readdirSync(root).filter(name => name.startsWith('.total-recall-stage-'))).toEqual([]);
     } finally {
       if (server?.pid && server.exitCode === null && server.signalCode === null) {
