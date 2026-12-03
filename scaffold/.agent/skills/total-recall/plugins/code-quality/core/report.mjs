@@ -65,10 +65,10 @@ const sevLabel = ['error', 'warning', 'info']
 console.log(
   `\n code-quality — ${report.toolchain} — ${report.totalFindings} finding(s)${sevLabel ? ` (${sevLabel})` : ''}`
 );
-console.log(`   ran ${report.ranChecks.join(', ')} at tier=${report.tier} in ${(report.durationMs / 1000).toFixed(1)}s, ${ageMin}min ago`);
+console.log(`   ran ${view.ranChecks.join(', ')} at tier=${view.tier}${view.host ? ` on ${view.host}` : ''} in ${(report.durationMs / 1000).toFixed(1)}s, ${ageMin}min ago`);
 
-if (report.skippedChecks?.length) {
-  console.log(`     NOT run: ${report.skippedChecks.map((c) => `${c.id}(${c.tier})`).join(', ')} — this is partial coverage.`);
+if (view.skippedChecks.length) {
+  console.log(`     NOT run: ${view.skippedChecks.map((c) => `${c.id}(${c.tier})`).join(', ')} — this is partial coverage.`);
 }
 if (report.infrastructureFailure) {
   const bad = report.checks.filter((c) => c.spawnError || c.timedOut);

@@ -6,6 +6,7 @@
  *   snapshot --node <name>   put the exact source under test on the test node (git file list only)
  *   ensure [--all]           set up gates where there are none; never overwrites a list
  *   coverage [--json]        which registered repositories have gates, and how old their reports are
+ *   status [--json]          this node's quality status and optional private findings
  *   gate-status --json       one-line check that `startup check` runs
  *   plugin-check [--json]    validate the plugin in this repository; exits 1 on a problem
  *   gate list|add|remove     edit the repo's gate list
@@ -24,8 +25,13 @@ import { CORE_DIR, findSkillDir, runCore } from './commands/run-core.mjs';
 import { printCachedReport, wantsStructuredReport } from './core/report-data.mjs';
 import { ensureGates, NEEDS_ATTENTION } from './core/ensure.mjs';
 import { fleetCoverage, gateStatus, repoCoverage } from './core/coverage.mjs';
+import { fleetStatus } from './core/fleet-status.mjs';
+import { gateRunStore, globalFleetStores } from './core/fleet-io.mjs';
+import { currentFleet, sampleNode, watchFleet } from './core/fleet-observations.mjs';
+import { repairCase, watchRepairs } from './core/fleet-repair.mjs';
 import { registeredProjects, DEFAULT_ACTIVE_DAYS } from './core/fleet.mjs';
 import { checkPlugin, formatPluginCheck } from './core/plugin-check.mjs';
+import { normalizeTier } from './core/tier.mjs';
 
 const SHORTHAND = new Set(['get', 'set', 'unset', 'validate', 'schema', 'rebuild', 'import', 'check']);
 
@@ -119,7 +125,14 @@ export async function run(argv = []) {
   if (verb === 'report') {
     try {
       if (rest.includes('--help') || rest.includes('-h')) {
-        console.log('Usage: total-recall code-quality report [worst|type|file|count|raw|json|--json|--review-diagnostics [--json]]');
+        console.log('Usage: total-recall code-quality report [worst|type|file|count|raw|json|--json|--review-diagnostics [--json]|--runs [--json]]');
+        return;
+      }
+      if (rest.includes('--runs')) {
+        if (rest.some(arg => !['--runs', '--json'].includes(arg))) { fail('Use report --runs [--json].', 2); return; }
+        const store = await gateRunStore(path.join(findSkillDir(), 'reports'));
+        const runs = store.readTail(20).map(run => ({ ...run, tier: normalizeTier(run.tier) ?? run.tier }));
+        console.log(JSON.stringify({ runs }, null, 2));
         return;
       }
       if (wantsStructuredReport(rest)) {
@@ -157,6 +170,79 @@ export async function run(argv = []) {
     return;
   }
 
+  if (verb === 'status') {
+    const usage = 'Usage: total-recall code-quality status [--findings | --inventory [--probe]] [--json]';
+    if (rest.includes('--help') || rest.includes('-h')) { console.log(usage); return; }
+    if (rest.some(arg => !['--inventory', '--probe', '--findings', '--json'].includes(arg)) ||
+        (rest.includes('--inventory') && rest.includes('--findings')) ||
+        (rest.includes('--probe') && !rest.includes('--inventory'))) { fail(usage, 2); return; }
+    try {
+      if (rest.includes('--inventory')) { console.log(JSON.stringify(await sampleNode({ probe: rest.includes('--probe') }))); return; }
+      const result = await fleetStatus({ includeFindings: rest.includes('--findings') });
+      if (rest.includes('--json')) { console.log(JSON.stringify(result, null, 2)); return; }
+      const { counts, anomalies, findings = [] } = result;
+      console.log(`Code Quality on this node is ${result.status}. ${counts.affected} of ${counts.active} active repositories need attention. ${counts.registered} registered, ${counts.missingPaths} missing paths.`);
+      for (const [kind, count] of Object.entries(anomalies)) if (count) console.log(`  ${kind}: ${count}`);
+      for (const finding of findings) console.log(`  ${finding.project}: ${finding.kinds.join(', ')} (${finding.report.verdict})`);
+    } catch (err) { fail(err.message, err.exitCode || 1); }
+    return;
+  }
+
+  if (verb === 'fleet-report' || verb === 'fleet-watch') {
+    const watch = verb === 'fleet-watch';
+    const usage = watch ? 'Usage: total-recall code-quality fleet-watch [--expect <host[,host]>] [--notify] [--dry-run] [--json]'
+      : 'Usage: total-recall code-quality fleet-report [--json]';
+    if (rest.includes('--help') || rest.includes('-h')) { console.log(usage); return; }
+    const expected = valueOf(rest, '--expect');
+    const extras = rest.filter((arg, index) => arg !== '--json' &&
+      (!watch || (!['--expect', '--notify', '--dry-run'].includes(arg) && rest[index - 1] !== '--expect')));
+    if (extras.length || (rest.includes('--expect') && (expected === undefined || expected.startsWith('--')))) {
+      fail(usage, 2); return;
+    }
+    try {
+      const stores = await globalFleetStores();
+      const report = watch ? await watchFleet(stores, { expect: expected === undefined ? undefined : [...new Set(expected.split(',').filter(Boolean))],
+        notify: rest.includes('--notify'), dryRun: rest.includes('--dry-run') }) : currentFleet(stores);
+      if (rest.includes('--json')) { console.log(JSON.stringify(report, null, 2)); return; }
+      console.log(report.at ? `Fleet quality observed at ${report.at} on ${report.nodes.length} Mesh nodes.` : 'No fleet status has been collected on this brain.');
+      for (const node of report.nodes) console.log(`  ${node.node}: ${node.transport}, heartbeat ${node.heartbeat}${node.transport === 'observed' ? `, quality ${node.sample.status}` : ''}`);
+    } catch (error) { fail(error.message, 1); }
+    return;
+  }
+
+  if (verb === 'repair') {
+    const usage = 'Usage: total-recall code-quality repair [--repo <path> [--execute] | --verify <case-id>] [--json]';
+    if (rest.includes('--help') || rest.includes('-h')) { console.log(usage); return; }
+    const repository = valueOf(rest, '--repo');
+    const verify = valueOf(rest, '--verify');
+    const execute = rest.includes('--execute');
+    if (rest.some((arg, i) => !['--repo', '--verify', '--execute', '--json'].includes(arg) &&
+        rest[i - 1] !== '--repo' && rest[i - 1] !== '--verify') ||
+        ['--repo', '--verify'].some(flag => rest.includes(flag) && (!valueOf(rest, flag) || valueOf(rest, flag).startsWith('--'))) ||
+        (verify && (repository || execute)) || (!verify && !repository)) { fail(usage, 2); return; }
+    try {
+      const result = await repairCase(await globalFleetStores(), { repository, verify, execute });
+      if (rest.includes('--json')) console.log(JSON.stringify(result, null, 2));
+      else console.log(`Quality repair case ${result.id} for ${result.project} is ${result.state}.`);
+      if (result.state.endsWith('-failed') || result.state === 'dispatch-unconfirmed') process.exitCode = 1;
+    } catch (error) { fail(error.message, 1); }
+    return;
+  }
+
+  if (verb === 'repair-watch') {
+    const usage = 'Usage: total-recall code-quality repair-watch [--allow <path[,path]>] [--notify] [--json]';
+    if (rest.includes('--help') || rest.includes('-h')) { console.log(usage); return; }
+    const allowed = valueOf(rest, '--allow');
+    if (rest.some((arg, i) => !['--allow', '--notify', '--json'].includes(arg) && rest[i - 1] !== '--allow') ||
+        (rest.includes('--allow') && (allowed === undefined || allowed.startsWith('--')))) { fail(usage, 2); return; }
+    try {
+      const result = await watchRepairs(await globalFleetStores(), { allow: allowed?.split(',').filter(Boolean), notify: rest.includes('--notify') });
+      if (rest.includes('--json')) console.log(JSON.stringify(result, null, 2));
+      else console.log(`Code Quality automatic repair is ${result.status}.`);
+    } catch (error) { fail(error.message, 1); }
+    return;
+  }
+
   if (verb === 'plugin-check') {
     if (rest.includes('--help') || rest.includes('-h')) { console.log('Usage: total-recall code-quality plugin-check [--json]\nValidate the plugin in this repository: manifest, referenced files, UI blocks and versions.'); return; }
     try {
@@ -174,13 +260,13 @@ export async function run(argv = []) {
     const json = rest.includes('--json');
     const repoArg = valueOf(rest, '--repo');
     const options = rest.filter((arg, i) => arg !== '--json' && arg !== '--repo' && rest[i - 1] !== '--repo');
-    const tier = options.length ? options[1] : 'fast';
+    const tier = normalizeTier(options.length ? options[1] : 'fast');
     const emitFailure = (exitCode, error) => {
       if (json) console.log(JSON.stringify({ ok: false, exitCode, error }));
       else console.error(error);
       process.exitCode = exitCode;
     };
-    if ((options.length && (options.length !== 2 || options[0] !== '--tier')) || !['fast', 'full'].includes(tier)) {
+    if ((options.length && (options.length !== 2 || options[0] !== '--tier')) || !tier) {
       return emitFailure(2, usage);
     }
     try {

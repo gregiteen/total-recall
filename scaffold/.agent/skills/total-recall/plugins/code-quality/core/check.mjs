@@ -27,16 +27,19 @@
  */
 
 import { spawn, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   readFileSync, writeFileSync, openSync, writeSync, closeSync,
-  unlinkSync, existsSync, mkdirSync, statSync, readdirSync, realpathSync
+  unlinkSync, existsSync, mkdirSync, statSync, readdirSync, realpathSync, renameSync
 } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stateDir } from './state.mjs';
 import { ensureGateDependencies } from './dependencies.mjs';
+import { gateRunStore, qualityLog } from './fleet-io.mjs';
+import { hostRoot } from './host.mjs';
+import { normalizeTier } from './tier.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,12 +65,9 @@ const flagValue = (f) => {
 const STEAL_LOCK = hasFlag('--steal-lock');
 const NO_GLOBAL_LOCK = hasFlag('--no-global-lock');
 const ONLY = flagValue('--only');
-const TIER = flagValue('--tier') || 'fast';
-
-// Tiers keep the default run laptop-safe. Each repo decides what belongs in
-// `fast` (cheap, local), `full` (conformance suites, test runs), and `remote`
-// (work that must run on a dedicated test machine, never a small laptop).
-const TIER_ORDER = { fast: 1, full: 2, remote: 3 };
+const requestedTier = hasFlag('--tier') ? flagValue('--tier') : 'fast';
+const TIER = normalizeTier(requestedTier);
+const checkTier = check => normalizeTier(check.tier ?? 'fast');
 
 // 'git' normally; 'filesystem' when the workspace has no .git (e.g. an rsynced
 // remote test copy). grep gates then walk the tree instead of scanning nothing.
@@ -85,8 +85,10 @@ function loadConfig() {
     );
   }
   let cfg;
+  let contents;
   try {
-    cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+    contents = readFileSync(CONFIG_PATH, 'utf8');
+    cfg = JSON.parse(contents);
   } catch (err) {
     fail(`config.json is not valid JSON: ${err.message}`);
   }
@@ -119,10 +121,10 @@ function loadConfig() {
     } else if (!Array.isArray(c.cmd) || c.cmd.length === 0) {
       problems.push(`${where}: needs "cmd" (array) or kind:"grep-forbid"`);
     }
-    if (c.tier && !['fast', 'full', 'remote'].includes(c.tier)) problems.push(`${where}: unknown tier "${c.tier}"`);
+    if (c.tier !== undefined && !normalizeTier(c.tier)) problems.push(`${where}: unknown tier "${c.tier}"`);
   });
   if (problems.length) fail(`config.json is invalid:\n   - ${problems.join('\n   - ')}`);
-  return cfg;
+  return { config: cfg, configDigest: createHash('sha256').update(contents).digest('hex') };
 }
 
 function fail(msg, code = 1) {
@@ -130,7 +132,7 @@ function fail(msg, code = 1) {
   process.exit(code);
 }
 
-const config = loadConfig();
+const { config, configDigest } = loadConfig();
 const REPO_ROOT = path.resolve(
   flagValue('--repo') || config.repoRoot || path.resolve(SKILL_DIR, '../../..')
 );
@@ -681,26 +683,49 @@ function runCheck(check) {
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
-async function main() {
-  const wantTier = TIER_ORDER[TIER];
-  if (!wantTier) fail(`Unknown --tier ${TIER} (expected: fast | full | remote)`);
+async function isSanctionedHost(expected, hostname) {
+  if (typeof expected !== 'string') return false;
+  const hostLabel = value => value.trim().toLowerCase().replace(/\.$/, '');
+  const target = hostLabel(expected);
+  const local = hostLabel(hostname);
+  if (target === local || target === local.replace(/\.local$/, '')) return true;
 
-  const checks = ONLY
-    ? config.checks.filter((c) => c.id === ONLY)
-    : config.checks.filter((c) => (TIER_ORDER[c.tier || 'fast'] ?? 1) <= wantTier);
+  try {
+    const runtime = pathToFileURL(path.join(hostRoot(), 'src/core/plugin-runtime.mjs'));
+    const { loadPluginModule } = await import(runtime.href);
+    const mesh = await loadPluginModule('mesh', 'mesh', { projectRoot: REPO_ROOT });
+    if (!mesh.getMeshSelf()) return false;
+    const node = await mesh.resolveMeshNode(expected);
+    return node?.self === true && !node.vault_only;
+  } catch {
+    return false;
+  }
+}
+
+async function main() {
+  if (!TIER) fail(`Invalid --tier ${requestedTier ?? '(missing)'} (expected: fast | full)`, 2);
+
+  const checks = config.checks.filter(check => ONLY
+    ? check.id === ONLY
+    : TIER === 'full' || checkTier(check) === 'fast');
 
   if (checks.length === 0) {
     fail(ONLY ? `No check matches --only ${ONLY}` : `No checks at tier "${TIER}" or below.`);
   }
 
-  const skipped = config.checks.length - checks.length;
-  if (skipped > 0 && !ONLY) {
+  const host = os.hostname();
+  const sanctionedHost = process.env.TR_CODE_QUALITY_NODE || config.remoteNode;
+  const includesFullTier = TIER === 'full' || checks.some(check => checkTier(check) === 'full');
+  if (includesFullTier && sanctionedHost && !await isSanctionedHost(sanctionedHost, host)) {
+    fail(`Full gates require the configured test host ${sanctionedHost}. Current host: ${host}.`, 2);
+  }
+
+  const skippedChecks = config.checks.filter(check => !checks.includes(check))
+    .map(check => ({ id: check.id, tier: checkTier(check) }));
+  if (skippedChecks.length && !ONLY) {
     // Never let a bounded run look like full coverage.
-    const names = config.checks
-      .filter((c) => (TIER_ORDER[c.tier || 'fast'] ?? 1) > wantTier)
-      .map((c) => `${c.id}(${c.tier})`)
-      .join(', ');
-    console.error(`ℹ  [code-quality] tier=${TIER}: skipping ${skipped} higher-tier check(s): ${names}`);
+    const names = skippedChecks.map(check => `${check.id}(${check.tier})`).join(', ');
+    console.error(`ℹ  [code-quality] tier=${TIER}: skipping ${skippedChecks.length} higher-tier check(s): ${names}`);
   }
 
   if (config.globalLock !== false && !NO_GLOBAL_LOCK) {
@@ -713,7 +738,8 @@ async function main() {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
   const testedHead = gitHead();
-  console.error(` [code-quality] ${config.toolchain} — ${checks.length} check(s) in ${REPO_ROOT}`);
+  const cleanAtStart = cleanSource();
+  console.error(` [code-quality] ${config.toolchain} — tier=${TIER}, ${checks.length} check(s) on ${host} in ${REPO_ROOT}`);
 
   const dependencies = await ensureGateDependencies(REPO_ROOT, { enabled: config.installDependencies !== false });
   if (dependencies.action === 'failed') {
@@ -743,17 +769,21 @@ async function main() {
   const sources = trackedSources();
   const report = {
     schema: 3,
+    runId: randomUUID(),
     toolchain: config.toolchain,
     repoRoot: REPO_ROOT,
     tier: TIER,
+    host,
     // Coverage is stated explicitly so a partial run can never be mistaken
     // for a clean full run when someone reads the report later.
     ranChecks: results.map((r) => r.id),
-    skippedChecks: config.checks.filter((c) => !checks.includes(c)).map((c) => ({ id: c.id, tier: c.tier || 'fast' })),
+    skippedChecks,
     startedAt,
     finishedAt: new Date().toISOString(),
     durationMs: Date.now() - startedMs,
     gitHead: testedHead,
+    configDigest,
+    cleanSource: cleanAtStart && testedHead === gitHead() && cleanSource(),
     sourceFileCount: sources.length,
     dependencies,
     checks: results.map(({ raw, findings: _f, ...meta }) => meta),
@@ -763,7 +793,9 @@ async function main() {
   };
 
   mkdirSync(REPORT_DIR, { recursive: true });
-  writeFileSync(REPORT_JSON, JSON.stringify(report, null, 2));
+  const candidate = `${REPORT_JSON}.${report.runId}.tmp`;
+  writeFileSync(candidate, JSON.stringify(report, null, 2));
+  renameSync(candidate, REPORT_JSON);
   writeFileSync(REPORT_TXT, results.map((r) => `# ${r.id}\n${r.raw.trim()}`).join('\n\n'));
 
   console.error(
@@ -788,10 +820,28 @@ async function main() {
   );
   const toolFailed = results.some((r) => !r.ok);
   const blocking = findings.filter((f) => f.severity !== 'warning' && f.severity !== 'info');
+  const exitCode = report.infrastructureFailure || opaqueFailure ? 2 : toolFailed || blocking.length ? 1 : 0;
+  const receipt = {
+    runId: report.runId, startedAt, finishedAt: report.finishedAt, revision: testedHead, tier: TIER, host, exitCode,
+    configuration: configDigest, cleanSource: report.cleanSource,
+    ran: report.checks.length, skipped: report.skippedChecks.length, blocking: blocking.length,
+    failedGates: results.filter(result => !result.ok).map(result => result.id).filter(id => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(id)),
+  };
+  try {
+    (await gateRunStore(REPORT_DIR)).append(receipt, { idempotencyKey: report.runId });
+    await qualityLog('Recorded repository gate run', receipt);
+  } catch {
+    console.error(JSON.stringify({ subsystem: 'code-quality', level: 'warn', message: 'Gate run receipt could not be recorded', runId: report.runId }));
+  }
   releaseLocks();
-  process.exit(
-    report.infrastructureFailure || opaqueFailure ? 2 : toolFailed || blocking.length ? 1 : 0
-  );
+  process.exit(exitCode);
+}
+
+function cleanSource() {
+  try {
+    return execFileSync('git', ['status', '--porcelain=v1', '--untracked-files=all'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() === '';
+  } catch { return false; }
 }
 
 main().catch((err) => {

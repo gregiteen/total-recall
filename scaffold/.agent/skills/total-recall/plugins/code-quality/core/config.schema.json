@@ -11,7 +11,7 @@
     "notes": { "description": "Free-form notes for people. Never read by the runner." },
     "repoDescription": { "type": "string", "description": "What quality means in this repo" },
     "repoRoot": { "type": "string", "description": "Override the repo root (default: three levels above the skill)" },
-    "remoteNode": { "type": "string", "minLength": 1, "description": "Mesh node that runs the gates for the pre-push hook" },
+    "remoteNode": { "type": "string", "minLength": 1, "description": "Sanctioned host for full gates and Mesh destination for the pre-push hook" },
     "remoteRepo": { "type": "string", "minLength": 1, "description": "Absolute path of the source snapshot on that node (see `code-quality snapshot`)" },
     "remotePath": { "type": "string", "description": "PATH prefix to use on that node, e.g. /opt/homebrew/bin" },
     "globalLock": { "type": "boolean", "default": true, "description": "Take the machine-wide lock so only one check runs per host" },
@@ -46,7 +46,7 @@
         "required": ["id"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
-          "tier": { "type": "string", "enum": ["fast", "full", "remote"], "default": "fast" },
+          "tier": { "type": "string", "enum": ["fast", "full", "remote"], "default": "fast", "description": "Use fast or full. An existing remote declaration is read as full." },
           "kind": { "type": "string", "enum": ["command", "grep-forbid"] },
           "description": { "type": "string" },
           "cmd": {

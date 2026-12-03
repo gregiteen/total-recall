@@ -11,7 +11,17 @@ export function reportState(repo) {
   if (!fs.existsSync(file)) return { status: 'missing', at: null, ageDays: null };
   const view = buildReportView(file, { cwd: repo });
   const at = view.finishedAt || view.startedAt || null;
-  return { status: view.status, at, ageDays: at ? Math.floor((Date.now() - Date.parse(at)) / 86_400_000) : null, blocking: view.blockingFindings ?? null };
+  const time = Date.parse(at);
+  return {
+    status: view.status,
+    at: Number.isFinite(time) ? at : null,
+    ageDays: Number.isFinite(time) ? Math.floor((Date.now() - time) / 86_400_000) : null,
+    blocking: view.blockingFindings ?? null,
+    revision: view.gitHead ?? null,
+    currentRevision: view.currentHead ?? null,
+    changedSinceRun: view.changedSinceRun?.length ?? null,
+    skipped: view.skippedChecks?.length ?? null,
+  };
 }
 
 export async function repoCoverage(repo, { host } = {}) {

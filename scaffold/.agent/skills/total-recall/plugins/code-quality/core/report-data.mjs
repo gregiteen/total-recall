@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateDir } from './state.mjs';
+import { normalizeTier } from './tier.mjs';
 
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.vue', '.svelte']);
 
@@ -93,7 +94,8 @@ export function buildReportView(reportFile, { now = Date.now(), inspectGit = tru
 
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const hard = findings.filter((f) => f.severity !== 'warning' && f.severity !== 'info');
-  const skipped = Array.isArray(report.skippedChecks) ? report.skippedChecks : [];
+  const tier = normalizeTier(report.tier) ?? report.tier;
+  const skipped = (report.skippedChecks ?? []).map(check => ({ ...check, tier: normalizeTier(check.tier) ?? check.tier }));
   const gates = report.checks.map((c) => ({
     id: c.id,
     ok: Boolean(c.ok),
@@ -134,7 +136,7 @@ export function buildReportView(reportFile, { now = Date.now(), inspectGit = tru
       ? `HEAD moved from ${String(report.gitHead).slice(0, 8)} to ${fresh.head.slice(0, 8)}`
       : `${fresh.changed.length} source file(s) changed after the run started`);
   }
-  if (skipped.length) set('partial', `Not run (tier ${report.tier}): ${skipped.map((s) => `${s.id}(${s.tier})`).join(', ')}`);
+  if (skipped.length) set('partial', `Not run (tier ${tier}): ${skipped.map((s) => `${s.id}(${s.tier})`).join(', ')}`);
 
   return {
     reportFile,
@@ -143,7 +145,11 @@ export function buildReportView(reportFile, { now = Date.now(), inspectGit = tru
     clean: status === 'clean',
     toolchain: report.toolchain,
     repoRoot,
-    tier: report.tier,
+    tier,
+    host: typeof report.host === 'string' ? report.host : null,
+    runId: typeof report.runId === 'string' ? report.runId : null,
+    configDigest: typeof report.configDigest === 'string' ? report.configDigest : null,
+    cleanSource: report.cleanSource === true,
     gitHead: report.gitHead ?? null,
     currentHead: fresh?.head ?? null,
     startedAt: report.startedAt,

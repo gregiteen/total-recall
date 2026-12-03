@@ -1,9 +1,9 @@
 {
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "code-quality",
-  "name": "Code Quality Gates",
-  "version": "0.4.1",
-  "description": "Fail-closed deterministic code-quality gates, lint rules, and test compliance reporting.",
+  "name": "Code Quality",
+  "version": "0.4.3",
+  "description": "Repository quality status, gate coverage, lint rules, and test compliance reporting.",
   "author": "Total Recall contributors",
   "license": "MIT",
   "use_cases": [
@@ -13,6 +13,7 @@
     "tasks": [
       "Run this repository's quality gates",
       "Read the latest gate report",
+      "Check fleet quality status and triage repository anomalies",
       "Set up or change a repository's gates"
     ],
     "owned_commands": []
@@ -23,12 +24,13 @@
     "subcommands": [
       {
         "name": "report",
-        "description": "Read the latest gate report or --review-diagnostics, with --json for machine output. Never starts a check",
-        "effect": "read"
+        "description": "Read the latest gate report, review diagnostics, or read up to 20 durable run receipts. Never starts a check",
+        "effect": "read",
+        "args": [{ "name": "runs", "flag": "--runs", "type": "boolean", "label": "Show recent durable gate runs" }]
       },
       {
         "name": "run",
-        "description": "Run the selected repository's configured fast or full gates once and persist the report",
+        "description": "Run the fast gates or all configured gates (full) on this host and save the report",
         "effect": "write",
         "timeoutMs": 600000,
         "args": [
@@ -112,6 +114,74 @@
         "description": "Validate the plugin in this repository: manifest, referenced files, UI blocks and versions. Exits 1 on a problem",
         "effect": "read",
         "timeoutMs": 60000
+      },
+      {
+        "name": "status",
+        "description": "Read this node's repository quality status and optionally list private findings",
+        "effect": "read",
+        "output": "json",
+        "timeoutMs": 120000,
+        "args": [
+          {
+            "name": "findings",
+            "flag": "--findings",
+            "type": "boolean",
+            "label": "Include private repository findings"
+          },
+          {
+            "name": "inventory",
+            "flag": "--inventory",
+            "type": "boolean",
+            "label": "Include the redacted node plugin inventory"
+          },
+          {
+            "name": "probe",
+            "flag": "--probe",
+            "type": "boolean",
+            "label": "Probe declared read-only plugin status operations"
+          }
+        ]
+      },
+      {
+        "name": "fleet-report",
+        "description": "Read persisted Mesh quality, plugin inventory, and heartbeat evidence",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "fleet-watch",
+        "description": "Collect authorized Mesh status and record quality and heartbeat transitions",
+        "effect": "write",
+        "output": "json",
+        "timeoutMs": 180000,
+        "args": [
+          { "name": "expect", "flag": "--expect", "type": "string", "label": "Comma-separated always-on Mesh hosts" },
+          { "name": "notify", "flag": "--notify", "type": "boolean", "label": "Deliver heartbeat alerts" },
+          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Show the proposed observation without saving" }
+        ]
+      },
+      {
+        "name": "repair",
+        "description": "Inspect, dispatch, or independently verify a source-bound software quality case",
+        "effect": "write",
+        "output": "json",
+        "timeoutMs": 570000,
+        "args": [
+          { "name": "repo", "flag": "--repo", "type": "string", "label": "Registered repository path" },
+          { "name": "execute", "flag": "--execute", "type": "boolean", "label": "Dispatch the scoped repair" },
+          { "name": "verify", "flag": "--verify", "type": "string", "label": "Verify a recorded repair case ID" }
+        ]
+      },
+      {
+        "name": "repair-watch",
+        "description": "Dispatch and verify repairs for explicitly authorized registered checkouts",
+        "effect": "write",
+        "output": "json",
+        "timeoutMs": 570000,
+        "args": [
+          { "name": "allow", "flag": "--allow", "type": "string", "label": "Comma-separated authorized checkout paths" },
+          { "name": "notify", "flag": "--notify", "type": "boolean", "label": "Deliver repair escalation alerts" }
+        ]
       }
     ]
   },
@@ -122,6 +192,20 @@
     ],
     "timeout_ms": 10000
   },
+  "tasks": [
+    {
+      "intent": "Collect Mesh quality evidence and escalate expected heartbeat gaps",
+      "schedule": "* * * * *",
+      "placement": "selected-node",
+      "command": "fleet-watch --notify --json"
+    },
+    {
+      "intent": "Advance bounded Code Quality repairs and verify completed work",
+      "schedule": "* * * * *",
+      "placement": "selected-node",
+      "command": "repair-watch --notify --json"
+    }
+  ],
   "runtime": {
     "modules": {
       "project-provision": "./core/provision.mjs"
@@ -131,7 +215,7 @@
     {
       "name": "code-quality-check",
       "handler": "./commands/check.mjs",
-      "description": "Run this repo's gates once and write reports/latest.json (--tier fast|full|remote, --only <id>).",
+      "description": "Run this repo's gates on this host and write reports/latest.json (--tier fast|full, --only <id>).",
       "background": true
     },
     {
@@ -222,9 +306,9 @@
     ]
   },
   "branding": {
-    "name": "Code Quality Gates",
+    "name": "Code Quality",
     "color": "#eab308",
-    "badge": "Quality Gate",
+    "badge": "Quality",
     "font": "space-grotesk"
   },
   "status": {
@@ -238,15 +322,22 @@
   "reuse": {
     "commands": [
       "total-recall ssss status",
-      "total-recall decision status"
+      "total-recall decision status",
+      "total-recall plugin-manager list",
+      "total-recall mesh nodes",
+      "total-recall mesh exec",
+      "total-recall alerts send",
+      "total-recall meta-harness dispatch",
+      "total-recall meta-harness watch",
+      "total-recall git worktree"
     ],
-    "owned": "Deterministic repository quality gates, lint/test compliance checks, snapshot manifests, and gate reports."
+    "owned": "Repository quality status and anomalies, deterministic gates, lint/test compliance checks, snapshot manifests, and gate reports."
   },
   "skills": [
     {
       "id": "code-quality",
       "path": "./skills/code-quality/SKILL.md",
-      "description": "Fail-closed deterministic code-quality gates, lint rules, and test compliance reporting."
+      "description": "Check fleet quality status, triage repository anomalies and run deterministic code-quality gates."
     }
   ]
 }

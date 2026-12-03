@@ -26,9 +26,9 @@ The detector proposes gates. The run needs a Total Recall project brain and conf
 
 - Runs each configured gate once, as a background job, and writes `reports/latest.json`. There is no daemon.
 - Gate kinds: a command (typecheck, lint, tests, conformance suites) with an output parser (`tsc`, `eslint-stylish`, `eslint-compact`, `biome`, `flake8`, `mypy`, `black`, `generic`), or `grep-forbid`, which turns a written repository invariant into a failing gate. A `grep-forbid` pattern can read its terms from a file with `patternFile`, for words a published config must not contain.
-- Tiers (`fast`, `full`, `remote`) keep heavy work off small machines. A bounded run lists the gates it skipped.
+- `fast` is the default and runs the fast checks. `full` runs every configured check, including test suites. A bounded run lists the gates it skipped.
 - Locking is fail-closed and machine-wide, so only one check runs per host. `--steal-lock` recovers a dead or unverifiable lock and refuses to take one from a verified running check.
-- Reports record coverage, the git head and source freshness. A gate that scans zero files, or a tool that fails without parseable output, is never reported as clean.
+- Reports record the tier, execution host, gate coverage, Git revision and source freshness. A gate that scans zero files, or a tool that fails without parseable output, is never reported as clean.
 
 ## Install into a repository
 
@@ -44,10 +44,12 @@ total-recall code-quality config check      # contract, drift, and gate-command 
 
 ```bash
 total-recall code-quality gate list
-total-recall code-quality-check --tier fast # run the gates once; background job
+total-recall code-quality run --tier full   # run all configured gates once; background job
 total-recall code-quality report            # latest report; never starts a check
 total-recall code-quality report file src/  # findings for one path
 ```
+
+The runner executes in the current checkout. When `remoteNode` is set, full gates require that machine's local hostname or Mesh identity. `TR_CODE_QUALITY_NODE` retains its role as the operator override. `remoteRepo` and `remotePath` remain available to pre-push callers that manage transport. Existing gate declarations and older invocations using `remote` are accepted as `full`. Existing configurations can be opened and run as they are.
 
 ## Gates in every repository
 
@@ -66,7 +68,7 @@ total-recall code-quality ensure --all --dry-run
 
 ## Verify on the Mac mini
 
-Run development gates in the local isolated checkout on the Mac mini. Start the one-shot check in a background job and read its final report and exit. The plugin's `snapshot` command is an optional transfer mechanism for installations that configure a separate test node. The owner workflow runs directly on the Mac mini.
+Run development gates in the existing checkout on the Mac mini. Start the one-shot check in a background job and read its final report and exit. The plugin's `snapshot` command is an optional transfer mechanism for installations that configure a separate test node. The owner workflow runs directly on the Mac mini.
 
 ## Where things live
 
@@ -79,7 +81,7 @@ The canonical gate list is a `skill_config` record in the repository's Total Rec
 
 ## Data and network access
 
-The core runs only the commands in the repository's own config, with the repository as working directory. It reads tracked source files and any `patternFile` for `grep-forbid` gates and writes only `reports/` and lock files. It makes no network requests. Commands you configure may.
+The core runs gates from the repository's own config with the repository as working directory. It reads tracked source files and any `patternFile` for `grep-forbid` gates and writes `reports/` and lock files. When needed, it queries local Mesh identity to verify the sanctioned host. Configured gate commands may use the network.
 
 ## Development
 
@@ -105,7 +107,7 @@ For structured output, use `total-recall code-quality report --json`. The existi
 Send work here to run a repository's quality gates, read the last report, or set gates up. Each check is one run with a machine-wide lock, so run it in the background and read the report.
 
 ```bash
-total-recall code-quality-check --tier fast
+total-recall code-quality run --tier full
 total-recall code-quality report
 total-recall code-quality detect
 total-recall code-quality config check
