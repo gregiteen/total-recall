@@ -87,9 +87,41 @@ The task `cli update --scheduled` runs daily on every node.
 ## Across the mesh
 
 ```bash
-total-recall git fleet --all-nodes    # dirty, unpushed, behind, diverged, stale stashes, abandoned worktrees, unmerged
+total-recall git fleet --all-nodes    # repository status and every linked worktree
 total-recall git where <commit>       # machines and checkouts that contain a commit
 ```
+
+## Automatic worktree cleanup
+
+```bash
+total-recall git worktree-sweep --json
+total-recall git worktree-sweep --apply --json
+```
+
+The sweep fetches the default branch advertised by each repository's origin.
+It removes a linked worktree when all of its commits are reachable from that
+branch, its files and commit are at least six hours old, and the checkout has
+no changes, protected ignored files, Git operation markers or running processes.
+Use `--min-idle-hours` to set a different threshold. A failed fetch prevents
+any removal in that repository. The sweep keeps branch refs and individually
+prunes eligible missing-folder records. The JSON report names each kept
+worktree and its reasons, commits and changed paths. It lists shared stashes
+recorded for each removed branch so the stash can be retrieved by object ID.
+
+Ignored build and cache directories, Total Recall derived indexes and Code
+Quality reports are disposable. An ignored regular file also qualifies if it
+has identical bytes at the same path in the primary checkout. For other
+rebuildable paths, repeat `total-recall git config --add totalrecall.sweepDisposable
+'tmp/generated-*/'` with positive path globs relative to the checkout root. A
+trailing slash applies to directories only. Use `--global` to apply the
+setting across repositories. The report names up to five protected paths and
+identifies possibly stale Git operation markers.
+
+A merge through the Git plugin also removes a clean, unused linked checkout
+when its branch lands in the local default branch. Automations runs the sweep
+at minute 23 of each hour on each node. The apply report is
+`<global brain>/logs/git-worktree-sweep.json`. The scheduled run sends an
+operator notice when a worktree older than seven days still holds work.
 
 ## Unmerged work
 

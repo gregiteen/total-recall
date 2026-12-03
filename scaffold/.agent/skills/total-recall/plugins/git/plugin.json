@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "git",
   "name": "Git",
-  "version": "2.3.8",
+  "version": "2.4.1",
   "description": "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change.",
   "author": "Total Recall",
   "license": "MIT",
@@ -30,6 +30,12 @@
       "intent": "Check and update the git CLI",
       "schedule": "17 6 * * *",
       "command": "cli update --scheduled",
+      "placement": "per-node"
+    },
+    {
+      "intent": "Remove clean, merged and idle linked Git worktrees",
+      "schedule": "23 * * * *",
+      "command": "worktree-sweep --apply --scheduled --json",
       "placement": "per-node"
     }
   ],
@@ -141,9 +147,35 @@
       },
       {
         "name": "fleet",
-        "description": "Dirty, unpushed, behind, diverged, stale stashes and abandoned worktrees across registered repositories; --all-nodes for the mesh",
+        "description": "Repository state and every linked worktree across registered repositories; --all-nodes for the mesh",
         "effect": "read",
         "timeout_ms": 600000
+      },
+      {
+        "name": "worktree-sweep",
+        "description": "Preview or remove clean, merged, idle linked worktrees across registered repositories",
+        "effect": "destructive",
+        "timeout_ms": 600000,
+        "args": [
+          {
+            "name": "apply",
+            "flag": "--apply",
+            "type": "boolean",
+            "label": "Remove eligible worktrees"
+          },
+          {
+            "name": "minIdleHours",
+            "flag": "--min-idle-hours",
+            "type": "number",
+            "label": "Minimum idle hours (default 6)"
+          },
+          {
+            "name": "scheduled",
+            "flag": "--scheduled",
+            "type": "boolean",
+            "label": "Send an operator notice for old work that needs review"
+          }
+        ]
       },
       {
         "name": "unmerged",
@@ -379,7 +411,8 @@
   "reuse": {
     "commands": [
       "total-recall auth secret",
-      "total-recall ssss status"
+      "total-recall ssss status",
+      "total-recall alerts send"
     ],
     "owned": "Secret-firewalled commits and pushes, worktree management, unmerged branch detection, and fleet repository hygiene."
   },

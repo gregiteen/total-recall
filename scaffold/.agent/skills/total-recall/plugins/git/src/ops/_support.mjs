@@ -38,16 +38,16 @@ export function gitText(ctx, args, options) {
 }
 
 /** Do not forward child diagnostics: an auth failure can contain a credential. */
-export function tr(ctx, args) {
+export function tr(ctx, args, acceptedStatuses = [0]) {
   const result = spawnSync(ctx.env?.GIT_PLUGIN_TR_BIN || 'total-recall', args, {
     cwd: ctx.cwd, env: ctx.env, encoding: 'utf8', shell: false,
     timeout: 30000, maxBuffer: 64 * 1024 * 1024,
   });
-  if (result.error || result.status !== 0) throw new Error(`Total Recall ${args.slice(0, 3).join(' ')} failed`);
+  if (result.error || !acceptedStatuses.includes(result.status)) throw new Error(`Total Recall ${args.slice(0, 3).join(' ')} failed`);
   return result.stdout;
 }
-export function trJson(ctx, args) {
-  try { return JSON.parse(tr(ctx, args)); }
+export function trJson(ctx, args, acceptedStatuses) {
+  try { return JSON.parse(tr(ctx, args, acceptedStatuses)); }
   catch { throw new Error(`Total Recall ${args.slice(0, 3).join(' ')} returned no valid result`); }
 }
 

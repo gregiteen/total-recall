@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { failure, gitText, output } from './_support.mjs';
-import { registeredPathState, registeredRepositories } from './fleet.mjs';
+import { registeredPathState, registeredRepositories } from './_registry.mjs';
 
 /**
  * Work that never reached the default branch: local branches with commits the
@@ -154,8 +154,8 @@ async function run(args, ctx) {
   try {
     const unknown = args.filter(a => a !== '--registered');
     if (unknown.length) throw new Error('Use unmerged [--registered] [--json]');
-    let directories;
-    if (args.includes('--registered')) directories = registeredRepositories(ctx);
+    let directories, registryErrors = [];
+    if (args.includes('--registered')) ({ directories, errors: registryErrors } = registeredRepositories(ctx));
     else {
       const top = ctx.git(['rev-parse', '--path-format=absolute', '--show-toplevel']);
       if (top.status !== 0) throw new Error('Not inside a git repository; use --registered for every registered repository');
@@ -165,10 +165,12 @@ async function run(args, ctx) {
       try { return inspectUnmerged(directory, ctx); }
       catch (error) { return { path: directory, error: error.message, outstanding: 0, branches: [], kept: [], worktrees: [], prunable: [] }; }
     });
-    const ok = repositories.every(repo => !repo.error);
+    const ok = !registryErrors.length && repositories.every(repo => !repo.error);
     const outstanding = repositories.reduce((n, repo) => n + repo.outstanding, 0);
-    const summary = summarize(repositories);
-    output(ctx, { ok, outstanding, summary, repositories }, textReport(repositories, summary));
+    const summary = summarize(repositories) + (registryErrors.length
+      ? ` ${registryErrors.length} malformed project registry ${registryErrors.length === 1 ? 'row' : 'rows'} skipped.` : '');
+    output(ctx, { ok, outstanding, summary, repositories, ...(registryErrors.length ? { registryErrors } : {}) },
+      [...registryErrors.map(entry => entry.error), textReport(repositories, summary)].join('\n'));
     return ok ? 0 : 1;
   } catch (error) { return failure(ctx, error); }
 }
