@@ -323,6 +323,155 @@ describe('uniform brain updates', () => {
     expect(fs.existsSync(path.join(b, '.total-recall-update.lock'))).toBe(false);
   });
 
+  describe('pnpm global virtual store', () => {
+    const name = 'total-recall-brain';
+    const current = versions[name];
+    const old = '3.39.0';
+    const store = () => path.join(tmp, 'store', 'v11');
+    const links = () => path.join(store(), 'links');
+    const hash = 'a'.repeat(64);
+
+    function record(owner, storeDir = store(), virtualStoreDir = links()) {
+      const modules = path.join(owner, 'node_modules');
+      fs.mkdirSync(storeDir, { recursive: true });
+      fs.mkdirSync(modules, { recursive: true });
+      fs.writeFileSync(path.join(modules, '.modules.yaml'), JSON.stringify({
+        packageManager: 'pnpm@11.28.5', nodeLinker: 'isolated', storeDir,
+        virtualStoreDir: path.relative(modules, virtualStoreDir),
+      }));
+    }
+
+    function project(root, key, version, { dir = links(), pkg = name, graph = hash } = {}) {
+      const slot = path.join(dir, pkg.startsWith('@') ? pkg : `@/${pkg}`, version, graph);
+      installed(slot, pkg, version);
+      const link = path.join(root, 'node_modules', key);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(path.relative(path.dirname(link), path.join(slot, 'node_modules', pkg)), link, 'dir');
+      return link;
+    }
+
+    function pnpm(install, config = { virtualStoreType: 'global' }) {
+      return execWithInstall((cmd, args, options) => {
+        expect(cmd).toBe('pnpm');
+        if (args[0] === 'config') return { status: 0, stdout: JSON.stringify(config[args[2]]) || '' };
+        if (args[0] === 'store') return { status: 0, stdout: store() + '\n' };
+        if (args[0] === 'install' && install) return install(options.cwd, args);
+        throw new Error(`Unexpected pnpm command: ${args.join(' ')}`);
+      });
+    }
+
+    it('reports two current consumers of the same physical package without installing', async () => {
+      const roots = ['one', 'two'].map(dir => manifest(path.join(tmp, dir), {
+        packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current },
+      }));
+      const paths = roots.map(root => {
+        record(root);
+        return fs.realpathSync(project(root, name, current));
+      });
+      expect(paths[0]).toBe(paths[1]);
+      const exec = pnpm();
+      expect(await run(roots, exec)).toMatchObject({ up_to_date: 2, would_update: 0, failed: 0 });
+      expect(exec.mock.calls.some(([, args]) => args[0] === 'install')).toBe(false);
+    });
+
+    it('verifies an updated scoped alias in a nested workspace consumer', async () => {
+      const owner = manifest(path.join(tmp, 'workspace'), { packageManager: 'pnpm@10.28.0', workspaces: ['apps/*'] });
+      const pkg = '@gregiteen/ssss-cli';
+      const key = '@ssss/cli';
+      const dir = path.join(tmp, 'shared');
+      const root = manifest(path.join(owner, 'apps/app'), { dependencies: { [key]: `npm:${pkg}@0.10.1` } });
+      record(owner, store(), dir);
+      const link = project(root, key, '0.10.1', { dir, pkg });
+      const exec = pnpm((cwd, args) => {
+        expect(cwd).toBe(owner);
+        expect(args).toEqual(['install', '--no-frozen-lockfile']);
+        project(root, key, versions[pkg], { dir, pkg });
+        return { status: 0 };
+      }, { enableGlobalVirtualStore: true, virtualStoreDir: '../shared' });
+      expect(await run([owner], exec)).toMatchObject({ would_update: 1, failed: 0 });
+      expect(await run([owner], exec, { dryRun: false })).toMatchObject({
+        updated: 1, failed: 0, results: [{ packages: [{ installed: versions[pkg] }] }],
+      });
+      expect(fs.realpathSync(link)).toBe(path.join(dir, pkg, versions[pkg], hash, 'node_modules', pkg));
+      expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).dependencies[key]).toBe(`npm:${pkg}@${versions[pkg]}`);
+    });
+
+    it.each([
+      ['foreign link', { dir: 'foreign' }, false, /outside.*selected global virtual store/],
+      ['forged store record', { dir: 'foreign' }, true, /storeDir.*pnpm store path/],
+      ['malformed graph directory', { graph: 'fabricated' }, false, /package layout/],
+      ['wrong package name', { pkg: 'fake-brain' }, false, /package layout/],
+    ])('flags a %s during dry run', async (_label, options, forged, error) => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const selected = path.join(tmp, 'foreign');
+      fs.mkdirSync(links(), { recursive: true });
+      record(root, forged ? selected : store(), forged ? selected : links());
+      project(root, name, current, { ...options, dir: options.dir && selected });
+      const exec = pnpm();
+      const result = await run([root], exec);
+      expect(result).toMatchObject({ failed: 1, up_to_date: 0, results: [{ status: 'failed' }] });
+      expect(result.results[0].error).toMatch(error);
+      expect(exec.mock.calls.some(([, args]) => args[0] === 'install')).toBe(false);
+    });
+
+    it('rejects forged virtualStoreDir metadata even when storeDir is correct', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const foreign = path.join(tmp, 'foreign');
+      fs.mkdirSync(links(), { recursive: true });
+      record(root, store(), foreign);
+      project(root, name, current, { dir: foreign });
+      const result = await run([root], pnpm());
+      expect(result).toMatchObject({ failed: 1, results: [{ error: expect.stringMatching(/virtualStoreDir does not match/) }] });
+    });
+
+    it('requires the effective global mode even for a correctly shaped store entry', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      record(root);
+      project(root, name, current);
+      const result = await run([root], pnpm(undefined, { virtualStoreType: 'project', enableGlobalVirtualStore: true }));
+      expect(result).toMatchObject({ failed: 1, results: [{ error: expect.stringMatching(/not selected a global virtual store/) }] });
+    });
+
+    it('continues to accept a normal project virtual store without probing pnpm', async () => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: current } });
+      const slot = path.join(root, 'node_modules', '.pnpm', `${name}@${current}`);
+      installed(slot, name, current);
+      fs.symlinkSync(path.join('.pnpm', `${name}@${current}`, 'node_modules', name), path.join(root, 'node_modules', name), 'dir');
+      const exec = execWithInstall();
+      expect(await run([root], exec)).toMatchObject({ up_to_date: 1, failed: 0 });
+      expect(exec.mock.calls.every(([cmd]) => cmd === 'npm')).toBe(true);
+    });
+
+    it.each(['foreign', 'redirected'])('fails apply and restores pins and lock when pnpm reports success with a %s target', async invalid => {
+      const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: old } });
+      const file = path.join(root, 'package.json');
+      const before = fs.readFileSync(file, 'utf8');
+      const lock = path.join(root, 'pnpm-lock.yaml');
+      fs.writeFileSync(lock, 'lockfileVersion: "9.0"\n');
+      record(root);
+      project(root, name, old);
+      const exec = pnpm(() => {
+        const selected = path.join(tmp, 'foreign');
+        const link = project(root, name, current, { dir: selected });
+        if (invalid === 'redirected') {
+          const versionDir = path.join(links(), '@', name, current);
+          fs.mkdirSync(versionDir, { recursive: true });
+          fs.symlinkSync(path.join(selected, '@', name, current, hash), path.join(versionDir, hash), 'dir');
+          fs.unlinkSync(link);
+          fs.symlinkSync(path.join(versionDir, hash, 'node_modules', name), link, 'dir');
+        }
+        fs.writeFileSync(lock, 'updated lock');
+        return { status: 0 };
+      });
+      const result = await run([root], exec, { dryRun: false });
+      expect(result).toMatchObject({ failed: 1, updated: 0 });
+      expect(result.results[0].error).toMatch(/verification failed.*outside.*selected global virtual store/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(fs.readFileSync(lock, 'utf8')).toBe('lockfileVersion: "9.0"\n');
+    });
+  });
+
   it('refuses preview downgrades and respects another updater lock', async () => {
     const root = manifest(path.join(tmp, 'app'), { dependencies: { 'total-recall-brain': '3.40.0' } });
     installed(root, 'total-recall-brain', '3.40.0');

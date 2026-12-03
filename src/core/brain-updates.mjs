@@ -72,10 +72,14 @@ export function acquireBrainUpdateLock(lock, { waitMs = 600000, pollMs = 1000, i
   }
 }
 
+function brainPackageFile(root, key) {
+  const paths = createRequire(path.join(root, 'package.json')).resolve.paths(key) || [];
+  return paths.map(dir => path.join(dir, key, 'package.json')).find(file => fs.existsSync(file));
+}
+
 export function installedBrainPackage(root, key) {
   try {
-    const paths = createRequire(path.join(root, 'package.json')).resolve.paths(key) || [];
-    const file = paths.map(dir => path.join(dir, key, 'package.json')).find(file => fs.existsSync(file));
+    const file = brainPackageFile(root, key);
     if (!file) return { version: null, file: null };
     return { version: read(file).version, file: fs.realpathSync(file) };
   } catch { return { version: null, file: null }; }
@@ -227,6 +231,77 @@ export function installEnv(env = process.env) {
   return kept;
 }
 
+const inNodeModules = (root, file) => Boolean(file) && file.startsWith(path.join(root, 'node_modules') + path.sep);
+
+/** The installed modules record is evidence of placement, not authority for selecting a store. */
+function selectedPnpmGlobalStore(owner, exec) {
+  const modules = path.join(owner, 'node_modules');
+  const record = path.join(modules, '.modules.yaml');
+  if (!fs.lstatSync(record).isFile()) throw new Error('Expected a regular node_modules/.modules.yaml');
+  const metadata = YAML.parse(fs.readFileSync(record, 'utf8'));
+  if (metadata?.nodeLinker !== 'isolated' || typeof metadata.packageManager !== 'string'
+    || !metadata.packageManager.startsWith('pnpm@')
+    || typeof metadata.storeDir !== 'string' || !path.isAbsolute(metadata.storeDir)
+    || typeof metadata.virtualStoreDir !== 'string' || !metadata.virtualStoreDir) {
+    throw new Error('Invalid pnpm store metadata in node_modules/.modules.yaml');
+  }
+  const query = args => {
+    const result = exec('pnpm', args, { cwd: owner, env: installEnv(), encoding: 'utf8', timeout: 15000 });
+    if (result.status !== 0) throw new Error(`pnpm ${args.join(' ')} failed: ${result.error?.message || `exit ${result.status}`}`);
+    return result.stdout?.trim() || '';
+  };
+  const config = key => {
+    const value = query(['config', 'get', key, '--json']);
+    return !value || value === 'undefined' ? null : JSON.parse(value);
+  };
+  const type = config('virtualStoreType');
+  const globalStoreEnabled = type === 'global' || (type === null && config('enableGlobalVirtualStore') === true);
+  if (!globalStoreEnabled) throw new Error('pnpm has not selected a global virtual store');
+  const store = query(['store', 'path']);
+  if (!path.isAbsolute(store) || /[\r\n]/.test(store)) throw new Error('pnpm store path did not return an absolute path');
+  if (fs.realpathSync(metadata.storeDir) !== fs.realpathSync(store)) {
+    throw new Error('Installed storeDir does not match pnpm store path');
+  }
+  const override = config('globalVirtualStoreDir') ?? config('virtualStoreDir');
+  const configured = override == null ? path.join(store, 'links') : path.resolve(owner, override);
+  const recorded = path.resolve(modules, metadata.virtualStoreDir);
+  const real = fs.realpathSync(configured);
+  if (fs.realpathSync(recorded) !== real) {
+    throw new Error('Installed virtualStoreDir does not match the selected global virtual store');
+  }
+  return { configured, recorded, real };
+}
+
+function verifyPnpmGlobalTarget(owner, root, key, actual, exec, stores) {
+  try {
+    if (!stores.has(owner)) stores.set(owner, selectedPnpmGlobalStore(owner, exec));
+    const { configured, recorded, real } = stores.get(owner);
+    const relative = path.relative(real, actual.file);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      throw new Error('Package resolves outside the selected global virtual store');
+    }
+    const [scope, name, version, graph, ...rest] = relative.split(path.sep);
+    const pkg = canonical(key);
+    const [expectedScope, expectedName] = pkg.startsWith('@') ? pkg.split('/') : ['@', pkg];
+    if (scope !== expectedScope || name !== expectedName || version !== actual.version
+      || !/^[a-f0-9]{64}$/.test(graph) || rest.join('/') !== `node_modules/${pkg}/package.json`
+      || read(actual.file).name !== pkg) {
+      throw new Error('Package does not match the pnpm global virtual store package layout');
+    }
+    const source = brainPackageFile(root, key);
+    const link = source && path.dirname(source);
+    if (!link || ![root, owner].some(dir => link === path.join(dir, 'node_modules', key)) || !isLink(link)) {
+      throw new Error('Expected a direct node_modules link to the selected global virtual store entry');
+    }
+    const target = path.resolve(path.dirname(link), fs.readlinkSync(link), 'package.json');
+    if (![configured, recorded, real].some(store => target === path.join(store, relative))) {
+      throw new Error('Package link does not directly target the selected global virtual store entry');
+    }
+  } catch (error) {
+    throw new Error(`pnpm global virtual store verification failed (${key}): ${error.message}`, { cause: error });
+  }
+}
+
 /** The brains maintenance provisions: each update root that has a brain, plus the selected brain. */
 function maintainedBrains(roots, brainDir) {
   const brains = roots.map(root => ({ root, brain: path.join(root, '.agent', 'skills', 'total-recall') }))
@@ -302,6 +377,7 @@ export async function updateAllBrains(opts = {}) {
   try { consumers = discoverBrainConsumers(roots, { installedPlugins, onError: (root, error) => errors.push({ root, status: 'failed', error: error.message }) }); }
   catch (error) { return { failed: 1, skipped: true, reason: error.message, results: [] }; }
   const groups = new Map();
+  const pnpmStores = new Map();
   const results = [...errors];
   // These run under the shared install, which the global and source updates verify.
   const consumerRoots = new Set(consumers.map(consumer => consumer.root));
@@ -322,12 +398,23 @@ export async function updateAllBrains(opts = {}) {
       row.status = 'failed'; row.error = 'Newer local/preview package; refusing an implicit downgrade'; continue;
     }
     const shared = isLink(path.join(owner.owner, 'node_modules')) || isLink(path.join(consumer.root, 'node_modules'));
-    const needsChange = shared || (!consumer.runtimeOnly && overridesLag(consumer.pkg, versions)) || consumer.deps.some(dep => {
-      const pinLags = !consumer.runtimeOnly && dep.declared !== targetSpec(dep.key, versions[dep.package]);
-      if (keepAsFound(dep, installMissing, consumer.root, owner.owner)) return pinLags;
-      return pinLags || dep.version !== versions[dep.package]
-        || !dep.file?.startsWith(path.join(owner.owner, 'node_modules') + path.sep);
-    });
+    let needsInstall = shared;
+    try {
+      if (!shared) for (const dep of consumer.deps) {
+        if (keepAsFound(dep, installMissing, consumer.root, owner.owner)) continue;
+        let placed = inNodeModules(owner.owner, dep.file);
+        if (!placed && dep.file && owner.manager === 'pnpm' && !inNodeModules(consumer.root, dep.file)) {
+          verifyPnpmGlobalTarget(owner.owner, consumer.root, dep.key, dep, exec, pnpmStores);
+          placed = true;
+        }
+        needsInstall ||= dep.version !== versions[dep.package] || !placed;
+      }
+    } catch (error) {
+      row.status = 'failed'; row.error = error.message; continue;
+    }
+    const needsPin = !consumer.runtimeOnly && (overridesLag(consumer.pkg, versions)
+      || consumer.deps.some(dep => dep.declared !== targetSpec(dep.key, versions[dep.package])));
+    const needsChange = needsInstall || needsPin;
     if (!needsChange) {
       // Kept as found: report the missing tree, install nothing.
       if (consumer.deps.some(dep => !dep.version)) row.status = 'not_installed';
@@ -335,7 +422,7 @@ export async function updateAllBrains(opts = {}) {
     }
     row.status = dryRun ? (consumer.deps.some(dep => !dep.version) ? 'not_installed' : 'would_update') : 'pending';
     if (!groups.has(owner.owner)) groups.set(owner.owner, { ...owner, consumers: [] });
-    groups.get(owner.owner).consumers.push({ consumer, row });
+    groups.get(owner.owner).consumers.push({ consumer, row, needsInstall });
   }
   if (!dryRun) for (const group of groups.values()) {
     const saved = new Map();
@@ -347,10 +434,7 @@ export async function updateAllBrains(opts = {}) {
     // release without writing either; pnpm cannot, so it keeps the pin.
     const runtimeOnly = group.consumers.every(({ consumer }) => consumer.runtimeOnly);
     const unpinned = runtimeOnly && group.manager === 'npm';
-    const needsInstall = group.consumers.some(({ consumer }) =>
-      isLink(path.join(consumer.root, 'node_modules')) || consumer.deps.some(dep =>
-        !keepAsFound(dep, installMissing, consumer.root, group.owner)
-        && (dep.version !== versions[dep.package] || !dep.file?.startsWith(path.join(group.owner, 'node_modules') + path.sep))));
+    const needsInstall = group.consumers.some(entry => entry.needsInstall);
     try {
       lockFd = acquireBrainUpdateLock(lock, opts.lockWaitMs === undefined ? {} : { waitMs: opts.lockWaitMs });
       for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml']) {
@@ -392,25 +476,29 @@ export async function updateAllBrains(opts = {}) {
       const install = exec(group.manager, args, { cwd: group.owner, env: installEnv(), encoding: 'utf8',
         timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
       if (install.status !== 0) throw new Error(install.error?.message || install.stderr?.trim().slice(-1500) || `Install exited ${install.status}`);
+      const installedPnpmStores = new Map();
       for (const { consumer, row } of group.consumers) {
-        row.packages = row.packages.map(dep => ({ ...dep, installed: installedBrainPackage(consumer.root, dep.key).version }));
         // A consumer may legitimately resolve the package from its own node_modules — nested plugin
         // directories do exactly that. Requiring the owner's hoisted copy reported a correct install
         // as a failure and rolled the whole batch back, which is why 30 consumers never updated.
-        const allowedRoots = [
-          path.join(group.owner, 'node_modules') + path.sep,
-          path.join(consumer.root, 'node_modules') + path.sep,
-        ];
-        const placed = (file) => Boolean(file) && allowedRoots.some((root) => file.startsWith(root));
-        const bad = consumer.deps.find(dep => {
+        const placed = file => inNodeModules(group.owner, file) || inNodeModules(consumer.root, file);
+        const failure = `Installed release verification failed: ${consumer.root}`;
+        row.packages = row.packages.map((reported, index) => {
+          const dep = consumer.deps[index];
           const actual = installedBrainPackage(consumer.root, dep.key);
-          if (keepAsFound(dep, installMissing, consumer.root, group.owner) && !actual.file) return false;
-          return actual.version !== versions[dep.package] || !placed(actual.file);
+          const resolved = { ...reported, installed: actual.version };
+          if (keepAsFound(dep, installMissing, consumer.root, group.owner) && !actual.file) return resolved;
+          if (!actual.file || actual.version !== versions[dep.package]) throw new Error(`${failure} (${dep.key})`);
+          if (placed(actual.file)) return resolved;
+          if (group.manager !== 'pnpm') throw new Error(`${failure} (${dep.key})`);
+          try { verifyPnpmGlobalTarget(group.owner, consumer.root, dep.key, actual, exec, installedPnpmStores); }
+          catch (error) { throw new Error(`${failure}: ${error.message}`, { cause: error }); }
+          return resolved;
         });
         // A link is only a fault when it escapes every legitimate root; a self-contained one is fine.
         const linkPath = path.join(consumer.root, 'node_modules');
         const linked = isLink(linkPath) && !placed(path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath)));
-        if (bad || linked) throw new Error(`Installed release verification failed: ${consumer.root}${bad ? ` (${bad.key})` : ' (shared link)'}`);
+        if (linked) throw new Error(`${failure} (shared link)`);
         row.status = 'updated';
       }
     } catch (error) {
