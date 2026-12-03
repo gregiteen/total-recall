@@ -8,7 +8,11 @@ metadata:
 
 # Total Recall
 
-**Lesson Review & flagging.** A Lesson Review agent reads every session transcript to capture patterns, facts, rules, skill gaps, command gaps, and unresolved problems. Use `total-recall flag "<problem>" [--fix "<how>"]` to queue follow-up fixes for any problem found outside your current task so Metaharness resolves it through the owning repository's protocol.
+**Metaharness task routing.** The main interactive Chat agent stays with the user. Clarify the request, own the implementation plan and its dependencies, and anticipate upcoming work. Dispatch every execution task through Metaharness with `total-recall meta-harness route "<task>" --execute --json`. Track jobs and check the returned evidence. Manage each PR or landing branch through checks, review, requested fixes, and authorized landing. Verify closure and report the result. A Metaharness worker executes its assignment directly to avoid recursive dispatch.
+
+**Lesson Review & flagging.** Whenever you find a problem, run `total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]` from the owning registered repository checkout. The CLI records that checkout path so the follow-up can run after a temporary worktree is removed. The Lesson Review follow-up queue sends the problem to Metaharness for investigation and repair.
+
+Lesson Review also reads session transcripts to capture patterns, facts, rules, skill gaps, command gaps, and unresolved problems.
 
 Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --help`). Run `total-recall context "task description" --action read,edit,test` before action; read the complete capsule and require `ready:true`. Each applicable rule is delivered as independently verified concise wording or its full original. Capsule size targets never limit rule delivery. Use `total-recall rules concise --status` for coverage. Refresh when the task, action, project, rules or skills change.
 

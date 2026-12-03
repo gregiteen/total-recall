@@ -13,6 +13,30 @@ import { ruleFingerprint, conciseSourceHash } from './context-policy.mjs';
 
 const coreSrcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+function expectStartupRouting(text) {
+  expect(text).toContain('The main interactive Chat agent stays with the user.');
+  expect(text).toContain('Clarify the request, own the implementation plan and its dependencies, and anticipate upcoming work.');
+  expect(text).toContain('Dispatch every execution task through Metaharness');
+  expect(text).toContain('total-recall meta-harness route "<task>" --execute --json');
+  expect(text).toContain('Track jobs and check the returned evidence.');
+  expect(text).toContain('Manage each PR or landing branch through checks, review, requested fixes, and authorized landing.');
+  expect(text).toContain('Verify closure and report the result.');
+  expect(text).toContain('A Metaharness worker executes its assignment directly to avoid recursive dispatch.');
+  expect(text).toContain('Whenever you find a problem, run `total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]` from the owning registered repository checkout.');
+  expect(text).toContain('The CLI records that checkout path so the follow-up can run after a temporary worktree is removed.');
+  expect(text).toContain('The Lesson Review follow-up queue sends the problem to Metaharness for investigation and repair.');
+  expect(text).not.toMatch(/Do the work yourself|outside your current (scope|task)/);
+}
+
+it('includes the routing policy in bootstrap instructions', async () => {
+  expectStartupRouting(await buildRulesBlock(null, [], { bootstrap: true }));
+});
+
+it('includes the routing policy in the scaffold skill', () => {
+  const skill = fs.readFileSync(path.resolve(coreSrcDir, '../scaffold/.agent/skills/total-recall/SKILL.md'), 'utf8');
+  expectStartupRouting(skill);
+});
+
 describe('instruction artifact integrity', () => {
   async function withBrain(layer, test) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-artifacts-'));
@@ -84,8 +108,7 @@ describe('instruction artifact integrity', () => {
       expect(entry).toMatch(/Total Recall: start here\n\n\*\*CLI-first execution\.\*\*/);
       expect(entry).toContain('total-recall composable-cli create');
       expect(entry).toContain('total-recall automations');
-      expect(entry).toContain('Lesson Review');
-      expect(entry).toContain('total-recall flag');
+      expectStartupRouting(entry);
       expect(entry).toContain('tr-preflight --ack');
       for (const copied of ['PROBE-RULE-BODY', 'Built-in commands', 'Mandatory Plugin Enforcement', 'Composable Commands']) expect(entry).not.toContain(copied);
       expect(Buffer.byteLength(entry)).toBeLessThan(2048);

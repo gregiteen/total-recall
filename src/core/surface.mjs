@@ -394,6 +394,11 @@ export function selectTier1Rules(rules = []) {
     Number(r.importance) >= 5 || (Array.isArray(r.tags) && r.tags.includes('tier:1')));
 }
 
+// Mirror this guidance in the scaffold Total Recall skill.
+const STARTUP_ROUTING = `**Metaharness task routing.** The main interactive Chat agent stays with the user. Clarify the request, own the implementation plan and its dependencies, and anticipate upcoming work. Dispatch every execution task through Metaharness with \`total-recall meta-harness route "<task>" --execute --json\`. Track jobs and check the returned evidence. Manage each PR or landing branch through checks, review, requested fixes, and authorized landing. Verify closure and report the result. A Metaharness worker executes its assignment directly to avoid recursive dispatch.
+
+**Lesson Review & flagging.** Whenever you find a problem, run \`total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]\` from the owning registered repository checkout. The CLI records that checkout path so the follow-up can run after a temporary worktree is removed. The Lesson Review follow-up queue sends the problem to Metaharness for investigation and repair.`;
+
 export async function buildRulesBlock(skillsDir, nodes = [], {
   consumer = 'ide', derivedDir, vaultDir, projectRoot, actions = [], bootstrap = false, total,
 } = {}) {
@@ -422,6 +427,8 @@ export async function buildRulesBlock(skillsDir, nodes = [], {
 Run CLI help, then run \`total-recall context "task description" --action <actions>\` BEFORE ACTING. Read the complete capsule and require ready:true. Treat uncertain applicability as required. Use \`total-recall compact "task" --expand <slug>\` for a rule's original text.
 
 Refresh when the task, actions, repository, rules or skills change. Read relevant skill references as needed.
+
+${STARTUP_ROUTING}
 
 ` :
     `## Active Rules: ${counts('invariants')} invariants, ${counts('preferences')} preferences, ${counts('anti-patterns')} corrections`;
@@ -492,16 +499,15 @@ function prependDirectives(authored, rulesBlock) {
  */
 export const ENTRY_BLOCK = `# Total Recall: start here
 
-**CLI-first execution.** Use the Total Recall CLI as the primary way to execute work. Discover existing operations with \`total-recall --help\` and \`total-recall plugin library\`. Keep scripts in registered commands from their first run. Register new scripts and reusable command sequences with \`total-recall composable-cli create\`. Use \`total-recall automations\` to schedule and run recurring work.
-
-**Lesson Review & flagging.** A Lesson Review agent reads every session transcript to extract patterns, facts, rules, skill gaps, command gaps, and unresolved problems. Whenever you notice a bug, gap, or follow-up task outside your current scope, queue it immediately with \`total-recall flag "<problem>" [--fix "<how>"]\` so Metaharness fixes it through the repository's protocol.
+**CLI-first execution.** Use the Total Recall CLI for operations. Register new scripts and reusable command sequences with \`total-recall composable-cli create\` before running them. Use \`total-recall automations\` to schedule and run recurring work.
 
 This repository uses Total Recall. Its rules are not copied into this file: they are compiled for your task when you acknowledge preflight.
 
 1. Read \`.agent/skills/total-recall/SKILL.md\`.
 2. Run \`total-recall tr-preflight --ack --task "<task>" --action read,edit,test\` and read everything it prints. Those are the rules for this task. Re-run \`tr-preflight --ack\` whenever the task, action, or repository changes. Until it passes, working tools are denied.
-3. Do the work yourself. To hand work to another agent harness, use \`total-recall meta-harness route "<task>" --execute --json\`.
-4. Look commands and architecture up when needed: \`total-recall --help\`, \`total-recall <namespace> --help\`, \`total-recall plugin library\`, \`total-recall openwiki hubs --json\`.`;
+3. Look commands and architecture up when needed with \`total-recall --help\`, \`total-recall <namespace> --help\`, \`total-recall plugin library\`, and \`total-recall openwiki hubs --json\`.
+
+${STARTUP_ROUTING}`;
 
 async function writeShim(shimPath, skillsDir, nodes = [], { vaultDir, derivedDir, force = false } = {}) {
   const shimDir = path.dirname(shimPath);
