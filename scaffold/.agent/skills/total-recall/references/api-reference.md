@@ -136,35 +136,7 @@ Performs a high-performance vector search across all memory nodes and session hi
 
 ---
 
-### 7. Queue Autonomous Research
-Queues a complex topic to the background research daemon.
-
-*   **Method / Route**: `POST /api/research`
-*   **Headers**: `Content-Type: application/json`
-*   **Example curl**:
-    ```bash
-    curl -X POST \
-      -H "Authorization: Bearer <YOUR_PAT_TOKEN>" \
-      -H "Content-Type: application/json" \
-      -d '{ "topic": "Next.js 15 Server Actions best practices", "priority": "high" }' \
-      <YOUR_BRAIN_URL>/api/research
-    ```
-
----
-
-### 8. List Research Agenda
-Retrieves all topics currently on the background research agenda with their statuses.
-
-*   **Method / Route**: `GET /api/research`
-*   **Example curl**:
-    ```bash
-    curl -H "Authorization: Bearer <YOUR_PAT_TOKEN>" \
-      <YOUR_BRAIN_URL>/api/research
-    ```
-
----
-
-### 9. Trigger Surface Recompilation
+### 7. Trigger Surface Recompilation
 Triggers a manual rebuild of derived index caches, surface instructions, and routes.
 
 *   **Method / Route**: `POST /api/vault/compile`
@@ -177,7 +149,7 @@ Triggers a manual rebuild of derived index caches, surface instructions, and rou
 
 ---
 
-### 10. Archive or Delete a Memory Node
+### 8. Archive or Delete a Memory Node
 Deletes a memory node from the local filesystem vault.
 
 *   **Method / Route**: `DELETE /api/memory/:slug`
