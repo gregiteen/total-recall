@@ -25,7 +25,8 @@ vi.mock('../core/preflight-receipt.mjs', async original => ({ ...await original(
   writeSkillRuleIndex: (root, skills) => { receipts.index.push(skills); },
   recordSkillRuleDelivery: (root, session, hashes) => { receipts.delivered.push({ session, hashes }); },
   recordCapsuleDelivery: () => {},
-  takeCaller: () => receipts.session }));
+  callerIsCurrent: () => true,
+  takeCaller: () => receipts.session && { session: receipts.session } }));
 import context, { skillRulesLine } from './context.mjs';
 const originalExitCode = process.exitCode;
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.session = null; });

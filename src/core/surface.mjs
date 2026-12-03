@@ -18,6 +18,8 @@ import { composedCommandDirectoriesWithProviders } from './composed-command-reso
 import { fileURLToPath } from 'url';
 import { buildLocalSearchIndex } from './fast-recall.mjs';
 import { selectRules, assembleContext, curatedRules, renderRule } from './context-policy.mjs';
+import { legacyRuleContributions, mergeGlobalRuleNodes } from './rule-source.mjs';
+export { legacyRuleContributions, mergeGlobalRuleNodes } from './rule-source.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
 import { buildPluginCatalogWithProviders, refreshPluginCatalog } from './plugin-catalog.mjs';
 import { syncPluginCapabilities } from './plugin-capability-store.mjs';
@@ -126,16 +128,6 @@ function generateCanvas(nodes, vaultDir) {
 
 const DIRECTIVES_BEGIN = '<!-- BEGIN INJECTED ACTIVE DIRECTIVES: do not edit by hand; rebuilt by total-recall surface -->';
 const DIRECTIVES_END = '<!-- END INJECTED ACTIVE DIRECTIVES -->';
-
-function extractRuleContent(filePath) {
-  if (!fs.existsSync(filePath)) return '';
-  const content = fs.readFileSync(filePath, 'utf8');
-  const parts = content.split('---');
-  if (parts.length >= 3) {
-    return parts.slice(2).join('---').trim();
-  }
-  return content.trim();
-}
 
 /**
  * Load cache of compacted rules.
@@ -344,14 +336,6 @@ export function readContextBudget(skillsDir) {
     /* ignore a malformed override */
   }
   return { ...DEFAULT_CONTEXT_BUDGET, ...out };
-}
-
-export function legacyRuleContributions(skillsDir) {
-  if (!skillsDir) return [];
-  return ['invariants', 'preferences', 'corrections'].map(name => ({
-    id: `legacy:${name}`, required: true,
-    text: extractRuleContent(path.join(skillsDir, 'total-recall', 'rules', `${name}.md`)),
-  })).filter(item => item.text);
 }
 
 export function buildInstalledPluginsSummary(projectRoot = process.cwd()) {
@@ -715,28 +699,12 @@ async function compilePointers(instructionsFile, skillsDir, nodes = [], { vaultD
   return files.length;
 }
 
-/**
- * Main surface compilation entry point.
- */
-/**
- * Mark global rule candidates for admission by the repository policy.
- * A project rule with the same slug overrides a global one.
- */
-export function mergeGlobalRuleNodes(projectNodes, globalNodes) {
-  const own = new Set(projectNodes.filter((n) => RULE_CATEGORIES.has(n.category)).map((n) => n.slug));
-  const inherited = globalNodes
-    .filter((n) => RULE_CATEGORIES.has(n.category) && !own.has(n.slug))
-    .map((n) => ({ ...n, _layer: 'global' }));
-  return [...projectNodes, ...inherited];
-}
-
-const RULE_CATEGORIES = new Set(['invariants', 'preferences', 'anti-patterns']);
-
 function globalVaultFor(vaultDir) {
   const globalVault = path.join(globalBrainDir, 'memory-vault');
   return path.resolve(globalVault) === path.resolve(vaultDir) ? null : globalVault;
 }
 
+/** Main surface compilation entry point. */
 export async function compileSurface({
   vaultDir, skillsDir, derivedDir, instructionsFile, force = false, semantic = true,
   // Re-embed unchanged text too. Surfaces are often forced; vectors are incremental by content.

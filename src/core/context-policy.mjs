@@ -77,7 +77,7 @@ export function ruleAppliesToRepo(node, repo) {
 /** Apply repository ownership and sharing before interpreting action tags.
  * Unknown actions still activate every admitted restriction.
  */
-export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), globalScope = false, bootstrap = false, now = Date.now() } = {}) {
+export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), globalScope = false, bootstrap = false, now = Date.now(), includeSuperseded = false } = {}) {
   const repo = path.basename(projectRoot).toLowerCase();
   const applicable = nodes.filter(node => {
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
@@ -107,7 +107,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
     if (bootstrap) return false;
     return true;
   });
-  return applicable.filter(node => !applicable.some(other => other !== node && other.subject && other.subject === node.subject &&
+  return applicable.filter(node => includeSuperseded || !applicable.some(other => other !== node && other.subject && other.subject === node.subject &&
     other.supersedes?.includes(node.slug))).sort((a, b) =>
     Number(b.priority === 'absolute') - Number(a.priority === 'absolute') || (b.importance || 3) - (a.importance || 3) || String(a.slug).localeCompare(String(b.slug)));
 }

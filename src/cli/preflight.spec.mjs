@@ -1,14 +1,21 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setBrainEnabled } from '../core/brain-registry.mjs';
 import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 
 // These run the real entry point in a child process, the way every hook does.
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
+const OFFLINE = `--import=${pathToFileURL(path.resolve(path.dirname(BIN), '../scripts/fixtures/no-fetch.mjs')).href}`;
+const READ_ACK = ['tr-preflight', '--ack', '--task', 'spec', '--action', 'read'];
+const WORK_CONTEXT = ['context', 'spec', '--action', 'read,edit,test'];
+function runFixtureCli(args, cwd, env) {
+  const result = spawnSync(process.execPath, [BIN, ...args], { cwd, env: { ...env, NODE_OPTIONS: OFFLINE }, encoding: 'utf8', timeout: 30000 });
+  expect(result.status, result.stderr || result.stdout).toBe(0);
+}
 let home;
 let bare;
 let repo;
@@ -392,6 +399,10 @@ describe('receipts count per session', () => {
   };
   const WORK = { tool: 'write', path: 'a' };
   const ACK = 'total-recall tr-preflight --ack --task "spec" --action read';
+  const ackIn = session => {
+    expect(gate({ tool: 'shell', command: ACK, session_id: session }).code).toBe(0);
+    runFixtureCli(READ_ACK, repo, env());
+  };
 
   beforeAll(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-home-'));
@@ -423,13 +434,13 @@ describe('receipts count per session', () => {
     expect(denied.answer.fix).toContain('tr-preflight --ack');
   });
   it('lets the session pass once it has run the acknowledgement, and no other session', () => {
-    expect(gate({ tool: 'shell', command: ACK, session_id: 'A' }).code).toBe(0);
+    ackIn('A');
     expect(gate({ tool: 'shell', command: 'total-recall fx route "x"', session_id: 'A' }).code).toBe(0);
     expect(gate({ ...WORK, session_id: 'A' }).code).toBe(0);
     expect(gate({ ...WORK, session_id: 'B' }).answer.rule).toBe('receipt:session');
   });
   it('always lets a session reach the commands that repair it', () => {
-    for (const command of [ACK, 'total-recall tr-preflight --help', 'total-recall context "x"', 'total-recall recall "x"', 'cd . && total-recall tr-preflight --ack', 'total-recall tr-preflight --ack --task "a; b"']) {
+    for (const command of ['total-recall tr-preflight --ack --task "repair a named session" --action read', 'total-recall tr-preflight --help', 'total-recall context "x"', 'total-recall recall "x"', 'cd . && total-recall tr-preflight --ack', 'total-recall tr-preflight --ack --task "a; b"']) {
       expect(gate({ tool: 'shell', command, session_id: `repair-${command.length}` }).code, command).toBe(0);
     }
     expect(gate({ tool: 'read', path: path.join(repo, '.agent/skills/total-recall/SKILL.md'), session_id: 'reader' }).code).toBe(0);
@@ -459,11 +470,15 @@ describe('receipts count per session', () => {
   it('counts a new session as delegated after an acknowledged session starts a subagent', () => {
     const fresh = () => gate({ ...WORK, session_id: `child-${Math.random()}` });
     expect(fresh().code).toBe(2);
-    expect(gate({ tool: 'shell', command: ACK, session_id: 'parent' }).code).toBe(0);
-    expect(gate({ tool: 'agent', session_id: 'parent' }).code).toBe(0);
-    const child = fresh();
-    expect(child.code).toBe(0);
-    expect(child.answer.warned).toBeUndefined();
+    ackIn('parent');
+    try {
+      expect(gate({ tool: 'agent', session_id: 'parent' }).code).toBe(0);
+      const child = fresh();
+      expect(child.code).toBe(0);
+      expect(child.answer.warned).toBeUndefined();
+    } finally {
+      for (const name of fs.readdirSync(state())) if (name.startsWith('delegated-')) fs.rmSync(path.join(state(), name));
+    }
   });
   it('does not open that window for a session that never acknowledged', () => {
     for (const name of fs.readdirSync(state())) if (name.startsWith('delegated-')) fs.rmSync(path.join(state(), name));
@@ -482,14 +497,16 @@ describe('receipts count per session', () => {
     fs.chmodSync(state(), 0o500);
     try {
       expect(gate({ ...WORK, session_id: 'sandboxed' }).code).toBe(2);
-      expect(gate({ tool: 'shell', command: ACK, session_id: 'sandboxed' }).code).toBe(0);
+      ackIn('sandboxed');
+      const stamp = `session-ack-${sessionKey('sandboxed')}.stamp`;
+      expect(fs.existsSync(path.join(state(), stamp))).toBe(false);
+      expect(fs.readdirSync(tmp).some(dir => fs.existsSync(path.join(tmp, dir, stamp)))).toBe(true);
       expect(gate({ tool: 'shell', command: ROUTE, session_id: 'sandboxed' }).code).toBe(0);
       expect(gate({ ...WORK, session_id: 'sandboxed' }).code).toBe(0);
     } finally { fs.chmodSync(state(), 0o700); }
   });
   it('asks again once the session has passed the receipt window', () => {
-    const stamped = gate({ tool: 'shell', command: ACK, session_id: 'old-session' });
-    expect(stamped.code).toBe(0);
+    ackIn('old-session');
     expect(gate({ tool: 'shell', command: ROUTE, session_id: 'old-session' }).code).toBe(0);
     const expired = () => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { cwd: repo, input: JSON.stringify({ cwd: repo, ...WORK, session_id: 'old-session' }), encoding: 'utf8', env: env({ TR_PREFLIGHT_MAX_AGE_MIN: '60' }) });
     expect(expired().status).toBe(0);
@@ -501,7 +518,7 @@ describe('receipts count per session', () => {
     expect(answer.reason).toContain('lapsed after 60 minutes');
   });
   it('tells a prompt hook the acknowledgement lapsed, not that it never happened', () => {
-    expect(gate({ tool: 'shell', command: ACK, session_id: 'lapsed-prompt' }).code).toBe(0);
+    ackIn('lapsed-prompt');
     for (const name of fs.readdirSync(state()).filter((entry) => entry.startsWith('session-ack-'))) fs.writeFileSync(path.join(state(), name), JSON.stringify({ at: Date.now() - 2 * 60 * 60 * 1000, root: repo }));
     const r = spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd: repo, input: JSON.stringify({ cwd: repo, session_id: 'lapsed-prompt' }), encoding: 'utf8', env: env() });
     const { reminder } = JSON.parse(r.stdout.trim().split('\n').pop());
@@ -528,18 +545,18 @@ describe('receipts count per session', () => {
   it('tells a bare capsule command which session is running it', () => {
     const task = 'note this session';
     expect(gate({ tool: 'shell', command: `total-recall tr-preflight --ack --task "${task}"`, session_id: 'noted' }).code).toBe(0);
-    expect(takeCaller(repo, 'ack', { task, home })).toBe('noted');
+    expect(takeCaller(repo, 'ack', ['--task', task], { home })?.session).toBe('noted');
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"`, session_id: 'noted' }).code).toBe(0);
-    expect(takeCaller(repo, 'context', { task, home })).toBe('noted');
+    expect(takeCaller(repo, 'context', [task], { home })?.session).toBe('noted');
   });
   it('leaves no note for a cut command, a subagent or a harness with no session id', () => {
     const task = 'note nothing';
-    expect(gate({ tool: 'shell', command: ACK, session_id: 'cut' }).code).toBe(0);
+    ackIn('cut');
     expect(gate({ tool: 'shell', command: ROUTE, session_id: 'cut' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}" | head -80`, session_id: 'cut' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"`, session_id: 'parent', agent_id: 'child' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"` }).code).toBe(0);
-    expect(takeCaller(repo, 'context', { task, home })).toBeNull();
+    expect(takeCaller(repo, 'context', [task], { home })).toBeNull();
   });
   it('forgets the capsule when the session is compacted or cleared, and only then', () => {
     const hook = (input) => spawnSync(process.execPath, [BIN, 'preflight', 'session-start'], { cwd: repo, input, encoding: 'utf8', env: env() });
@@ -556,7 +573,7 @@ describe('receipts count per session', () => {
     expect(denied.err.match(/tr-preflight --ack/g)).toHaveLength(1);
   });
   it('lets an acknowledged session work without routing its own task, even where a plugin declares a router', () => {
-    expect(gate({ tool: 'shell', command: ACK, session_id: 'unrouted' }).code).toBe(0);
+    ackIn('unrouted');
     expect(gate({ ...WORK, session_id: 'unrouted' }).answer).toEqual({ decision: 'allow', rule: 'receipt:fresh' });
     expect(gate({ tool: 'shell', command: 'npm test', session_id: 'unrouted' }).code).toBe(0);
   });
@@ -593,13 +610,16 @@ describe('an agent is not bound to one repo', () => {
   };
   const WORK = { tool: 'write', path: 'a' };
   const READ = { tool: 'read', path: 'a' };
-  const receive = (brain, session, now = Date.now()) => recordCapsuleDelivery(brain, session, { rulesHash: 'a', skills: {} }, { home, now });
+  const receive = (brain, session) => {
+    expect(gate(brain, { tool: 'shell', command: 'total-recall context "spec" --action read,edit,test', session_id: session }).code).toBe(0);
+    runFixtureCli(WORK_CONTEXT, brain, env());
+  };
   const remind = (cwd, payload) => JSON.parse(spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd, input: JSON.stringify({ cwd, ...payload }), encoding: 'utf8', env: env() }).stdout.trim().split('\n').pop()).reminder;
   const ACK = 'total-recall tr-preflight --ack --task "spec" --action read';
   const ready = (args) => (args[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa rules_hash:bb', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 });
   const ackIn = (cwd, session) => {
     expect(gate(cwd, { tool: 'shell', command: ACK, session_id: session }).code).toBe(0);
-    expect(acknowledge({ root: cwd, task: 'spec', home, session, run: ready }).ok).toBe(true);
+    runFixtureCli(READ_ACK, cwd, env());
   };
   const folder = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); made.push(dir); return dir; };
   const withSkills = (prefix = 'tr-pf-repo-') => {
@@ -670,7 +690,7 @@ describe('an agent is not bound to one repo', () => {
   it('answers check and the prompt hook for the agent, not the folder it moved into', () => {
     ackIn(first, 'asker');
     const check = () => spawnSync(process.execPath, [BIN, 'tr-preflight', '--check', '--json'], { cwd: other, encoding: 'utf8', env: env() });
-    expect(gate(other, { tool: 'shell', command: 'total-recall tr-preflight --check', session_id: 'asker' }).code).toBe(0);
+    expect(gate(other, { tool: 'shell', command: 'total-recall tr-preflight --check --json', session_id: 'asker' }).code).toBe(0);
     expect(check().status).toBe(0);
     expect(check().status).toBe(1);
     const reminder = remind(other, { session_id: 'asker' });
@@ -717,8 +737,7 @@ describe('an agent is not bound to one repo', () => {
       const parent = withSkills();
       const child = nestedIn(parent);
       ackIn(first, 'fetched');
-      vi.stubEnv('_TR_TEST_AGENT_DIR', '');
-      try { recordCapsuleDelivery(child, 'fetched', { rulesHash: 'a', skills: {} }, { home }); } finally { vi.unstubAllEnvs(); }
+      receive(child, 'fetched');
       expect(gate(parent, { ...WORK, session_id: 'fetched' }).answer.warned).toBeUndefined();
     });
     it('tells a reader once, and how to get them', () => {
@@ -744,7 +763,7 @@ describe('an agent is not bound to one repo', () => {
       expect(gate(first, { tool: 'shell', command: use, session_id: 'worker' }).code).toBe(0);
       expect(gate(other, { tool: 'shell', command: 'total-recall recall "spec" --local', session_id: 'worker' }).code).toBe(0);
       expect(gate(other, { ...READ, session_id: 'worker' }).code).toBe(0);
-      receive(other, 'worker');
+      runFixtureCli(WORK_CONTEXT, other, env());
       expect(gate(other, { ...WORK, session_id: 'worker' }).code).toBe(0);
       expect(gate(first, { ...WORK, session_id: 'worker' }).code).toBe(0);
     });
@@ -756,7 +775,12 @@ describe('an agent is not bound to one repo', () => {
     });
     it('does not count a capsule the session received too long ago to still have', () => {
       ackIn(first, 'old-capsule');
-      receive(other, 'old-capsule', Date.now() - 3 * 60 * 60 * 1000);
+      const state = path.join(home, '.agent', 'tr-preflight');
+      const existing = new Set(fs.readdirSync(state));
+      receive(other, 'old-capsule');
+      const file = fs.readdirSync(state).find(name => name.startsWith('capsule-') && !existing.has(name));
+      const stamp = path.join(state, file);
+      fs.writeFileSync(stamp, JSON.stringify({ ...JSON.parse(fs.readFileSync(stamp, 'utf8')), at: Date.now() - 3 * 60 * 60 * 1000 }));
       expect(gate(other, { ...WORK, session_id: 'old-capsule' }).answer.rule).toBe('arrival');
     });
     it('notices a file in another repository, and a command that changes into one', () => {
@@ -770,7 +794,7 @@ describe('an agent is not bound to one repo', () => {
       expect(gate(first, { ...WORK, session_id: 'quiet' }).answer.warned).toBeUndefined();
       expect(gate(noSkills, { ...WORK, session_id: 'quiet' }).answer.warned).toBeUndefined();
       expect(gate(first, { tool: 'write', path: path.join(home, '.agent', 'skills', 'total-recall', 'x'), session_id: 'quiet' }).answer.warned).toBeUndefined();
-      recordCapsuleDelivery(other, 'quiet', { rulesHash: 'a', skills: {} }, { home });
+      receive(other, 'quiet');
       expect(gate(other, { ...WORK, session_id: 'quiet' }).answer.warned).toBeUndefined();
     });
     it('leaves a subagent out of it, without using up the note', () => {
@@ -854,7 +878,7 @@ describe('an agent is not bound to one repo', () => {
       try {
         remind(first, { session_id: 'prompt-sandboxed' });
         expect(gate(first, { ...WORK, session_id: 'prompt-sandboxed' }).answer.rule).toBe('receipt:prompt');
-        expect(gate(first, { tool: 'shell', command: ACK, session_id: 'prompt-sandboxed' }).code).toBe(0);
+        ackIn(first, 'prompt-sandboxed');
         expect(gate(first, { ...WORK, session_id: 'prompt-sandboxed' }).code).toBe(0);
       } finally { fs.chmodSync(stateDir, 0o700); }
     });
@@ -1010,11 +1034,11 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { cwd: repo, input: JSON.stringify({ cwd: repo, ...call }), encoding: 'utf8', env: env(extra) });
     return { code: r.status, answer: JSON.parse(r.stdout.trim().split('\n').pop()), err: r.stderr };
   };
-  const ready = (args) => (args[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa rules_hash:bb', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 });
   const folder = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); made.push(dir); return dir; };
   const enter = (session) => {
     expect(gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "spec" --action read', session_id: session }).code).toBe(0);
-    expect(acknowledge({ root: repo, task: 'spec', home, session, run: ready }).ok).toBe(true);
+    runFixtureCli(READ_ACK, repo, env());
+    writeSkillRuleIndex(repo, { mesh: { hash: 'h1', count: 2 }, plugin: { hash: 'p1', count: 1 } }, { home });
   };
   const MESH = { tool: 'shell', command: 'total-recall mesh nodes' };
   const WORK = { tool: 'write', path: 'a' };
@@ -1025,7 +1049,6 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     const dir = folder('tr-pf-skill-repo-');
     for (const base of [home, dir]) for (const rel of SKILLS) { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `${base} ${rel}`); }
     repo = findRoot(dir);
-    writeSkillRuleIndex(repo, { mesh: { hash: 'h1', count: 2 }, plugin: { hash: 'p1', count: 1 } }, { home });
   });
   afterAll(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -1041,7 +1064,7 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     const deliver = gate({ tool: 'shell', command: 'total-recall context --skill mesh', session_id: 'caller' });
     expect(deliver.code).toBe(0);
     // The gate tells the command which session it is, which is how the delivery gets recorded.
-    expect(takeCaller(repo, 'context', { home })).toBe('caller');
+    expect(takeCaller(repo, 'context', ['--skill', 'mesh'], { home })?.session).toBe('caller');
     recordSkillRuleDelivery(repo, 'caller', { mesh: 'h1' }, { home });
     expect(gate({ ...MESH, session_id: 'caller' }).code).toBe(0);
   });

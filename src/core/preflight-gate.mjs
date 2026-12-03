@@ -169,7 +169,7 @@ export function isBlockedGrep(command, options = {}) {
  * (redirections split on `&`); it only has to find commands, not run them.
  * @returns {{ words: string[], heredoc: string }[]}
  */
-export function shellCommands(command) {
+export function shellCommands(command, { keepDoubleQuotedBackslashes = false } = {}) {
   const text = String(command || '');
   const commands = [];
   let current = { words: [], heredoc: '' };
@@ -195,7 +195,12 @@ export function shellCommands(command) {
       let j = i + 1;
       let value = '';
       while (j < text.length && text[j] !== '"') {
-        if (text[j] === '\\' && j + 1 < text.length) { value += text[j + 1]; j += 2; } else { value += text[j]; j += 1; }
+        if (text[j] === '\\' && j + 1 < text.length) {
+          const next = text[j + 1];
+          if (keepDoubleQuotedBackslashes && !['$', '`', '"', '\\', '\n'].includes(next)) value += '\\';
+          if (!keepDoubleQuotedBackslashes || next !== '\n') value += next;
+          j += 2;
+        } else { value += text[j]; j += 1; }
       }
       word = (word ?? '') + value;
       i = j;
@@ -230,6 +235,14 @@ export function shellCommands(command) {
   }
   endCommand();
   return commands;
+}
+
+/** Arguments passed to the capsule or check handler after the standalone command was admitted. */
+export function callerArguments(command, verb) {
+  const words = shellCommands(command, { keepDoubleQuotedBackslashes: true }).at(-1)?.words || [];
+  let start = words[0] === 'npx' ? 1 : 0;
+  start += words[start] === 'node' ? 2 : 1;
+  return words.slice(start + (verb === 'context' ? 1 : 2));
 }
 
 const SEARCH_TOOLS = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'zegrep', 'zfgrep', 'bzgrep', 'xzgrep', 'lzgrep', 'zstdgrep',
@@ -646,9 +659,11 @@ export function decide(call, deps) {
         + `No work may start until it passes. ${OPEN_COMMANDS} ${nextStep(call)}`);
     }
     if (tool !== 'agent' && deps.sessionAcknowledged && !deps.sessionAcknowledged(receipt)) {
-      const lapsed = deps.sessionLapsed ? deps.sessionLapsed() : false;
+      const lapsed = deps.sessionLapsed ? deps.sessionLapsed(receipt) : false;
       const state = lapsed === 'compacted'
         ? `this session was compacted or cleared, so it no longer has the rules it acknowledged (directory: ${call.cwd || 'unknown'}).`
+        : lapsed === 'sources-changed'
+        ? `this session's acknowledgment does not match the current rule and skill sources (directory: ${call.cwd || 'unknown'}).`
         : lapsed
         ? `this session's acknowledgement lapsed${receipt.limitMs ? ` after ${minutes(receipt.limitMs)} minutes` : ''} (directory: ${call.cwd || 'unknown'}). A newer receipt from another agent does not renew it.`
         : `this session has not acknowledged (directory: ${call.cwd || 'unknown'}). A receipt from another agent does not count.`;
