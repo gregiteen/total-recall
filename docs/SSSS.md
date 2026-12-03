@@ -86,6 +86,8 @@ decay:
 Always write to a temporary file first, then synchronously execute `fs.renameSync()` to overwrite the target path. `rename` is atomic on POSIX-compliant filesystems, preventing partial file corruption.
 ```
 
+`routes_to_skills` is optional metadata. The compiler carries it into the memory-layer index. The current runtime selects applicable rules through repository scope, lifecycle and action policy. The field does not affect skill delivery or rule selection.
+
 #### Category Taxonomy
 - `invariants/`: Absolute rules that must never be bypassed. Injected directly into Tier 1 shims.
 - `patterns/`: Best practices and standard operations ("Always do X").
@@ -171,19 +173,12 @@ schema_version: 1
 
 # Code Quality
 
-## Authoritative Rules (compiled from memory-vault)
-
-<!-- BEGIN INJECTED MEMORY: do not edit by hand; rebuilt by total-recall surface -->
-<!-- @route: hybrid-bm25, generated_at: 2026-05-25T14:02:00Z -->
-
-- **never-run-tsc-directly** (confidence 1.0, importance 5):
-  NEVER run tsc or eslint directly. Always use standard skills scripts.
-
-<!-- END INJECTED MEMORY -->
-
 ## Mechanics
-...
+
+Run the repository's configured quality checks and read the result for the current revision.
 ```
+
+Since 3.52.15, Total Recall delivers applicable vault rules through `total-recall context` and its instruction surfaces. Skill Manager removes the old generated memory blocks from authorized skill packages and updates affected optimization manifests. This prevents stale copies and duplicate rule text while preserving authored instructions.
 
 ---
 

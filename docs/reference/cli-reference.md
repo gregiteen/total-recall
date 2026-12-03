@@ -189,8 +189,7 @@ Search local metadata and indexed full text across enabled memory layers.
 ---
 
 ### `compile`
-Rebuilds the `INSTRUCTIONS.md` and associated IDE client shims from the canonical memory vault nodes.
-- **What it does**: Reads all valid `invariant`, `preference`, and `correction` nodes. Discards expired notes. Injects the entire **Installed Agent Skills** inventory (`.agent/skills/`) and the OpenWiki summary. Automatically updates `.cursorrules`, `CLAUDE.md`, `AGENTS.md`, and all other active environment shims.
+Rebuilds `INSTRUCTIONS.md` and managed client shims from the canonical memory vault. Task-specific rule delivery uses `total-recall context`. Skill packages hold authored workflow instructions. See [the skill manifest specification](../SSSS.md#34-skill-manifest-specification-type-skill).
 - **Usage**:
   ```bash
   npx total-recall compile [options]
@@ -202,7 +201,7 @@ Rebuilds the `INSTRUCTIONS.md` and associated IDE client shims from the canonica
 
 ### `rebuild`
 Performs a deep, cold-start re-compilation of the surface projection.
-- **What it does**: Completely discards the `memory-derived/` cached indexes. Parses the entire `memory-vault/` from scratch, rebuilds the embedding indexes asynchronously, and then triggers `compile` to inject the instructions, skills, and OpenWiki summaries.
+Rebuilds the graph and memory-layer indexes and instruction surfaces from canonical memory. It keeps the incremental embeddings database and CLI semantic index, waits for compilation, then checks for drift and verifies the instruction surface.
 - **Usage**:
   ```bash
   npx total-recall rebuild
