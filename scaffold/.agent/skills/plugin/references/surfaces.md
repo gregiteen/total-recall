@@ -69,6 +69,10 @@ Every surface a plugin can declare, with the exact fields for each.
 
 The handler must emit JSON under `--json` on **every** subcommand, exit non-zero on failure with the real error on stderr, and answer `--help` without resolving credentials.
 
+### Integration coverage
+
+Check each underlying integration against its current official documentation. Cover its full supported feature set. Exercise every supported action, setting and secure credential operation through the CLI. Verify parity between the CLI and the interfaces that expose those workflows. Exercise failure paths with real calls or targeted tests. A manifest declaration alone does not establish coverage.
+
 ## Memory
 
 ```json
@@ -91,7 +95,7 @@ Adds a category to the vault. Use when the capability contributes a new kind of 
 "skills": [ { "id": "host-telemetry", "path": "./skills/host-telemetry/SKILL.md" } ]
 ```
 
-Required. Every plugin ships `skills/<id>/SKILL.md` and declares it here. The skill matches the plugin's current commands, options, limits and failure behaviour, and it changes in the same change as the plugin: a plugin change without a skill update fails the plugin check. `total-recall plugin create` writes the first version unless `--no-skill` is passed. Agents read the skill before they use the plugin.
+Required. Every plugin ships `skills/<id>/SKILL.md` and declares it here. Update the skill in the same change as the plugin. Match the current commands, options, limits and failure behaviour. `total-recall plugin create` writes the first version unless `--no-skill` is passed. Agents read the skill before they use the plugin.
 
 ## Tasks
 

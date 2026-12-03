@@ -10,6 +10,7 @@
 
 These hold for the Home, every panel and every block.
 
+- Expose every supported setting in the Home. A generic placeholder action fails acceptance.
 - Build each interface for the plugin's real operational domain: a DNS record table, scanner findings, checkout sessions, ticket tier inventory, deployment slots. Give it direct integration controls that run real owner operations.
 - Design each plugin individually from its declared branding: its real mark, a distinct high-contrast palette, its own typography and geometry, and purposeful motion. No emoji, and nothing that could sit unchanged on another plugin.
 - Never use cyberpunk as a theme or an aesthetic.
