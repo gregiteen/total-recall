@@ -58,7 +58,7 @@ Follow the repository's preflight, project and test instructions. Discover the c
 
 ```sh
 total-recall code-quality --help
-total-recall code-quality run --tier remote
+total-recall code-quality run --tier full
 npm run check:package
 npm run check:ssss-registry
 npm run check:plugin-versions

@@ -179,15 +179,14 @@
     },
     {
       "id": "test",
-      "tier": "remote",
-      "description": "Full vitest suite — REMOTE ONLY. Running it locally violates the never-run-heavy-node-processes-on-the-laptop invariant; the v2 daemon incident pinned this 8GB machine at load 644. Run on the Mac Mini.",
+      "tier": "full",
+      "description": "Run the complete Vitest suite on the configured test machine.",
       "cmd": [
         "npm",
         "test"
       ],
       "parser": "generic",
-      "timeoutSeconds": 1800,
-      "remoteHint": "Use total-recall mesh ssh <test-node> with its recorded access; run the full suite only on the Mac Mini."
+      "timeoutSeconds": 1800
     }
   ]
 }
