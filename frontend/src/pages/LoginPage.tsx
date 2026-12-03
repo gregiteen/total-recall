@@ -14,9 +14,10 @@ import BrandMark from "../components/brand/BrandMark"
 
 interface Props {
   onAuthenticated: () => void
+  onCancel?: () => void
 }
 
-export default function LoginPage({ onAuthenticated }: Props) {
+export default function LoginPage({ onAuthenticated, onCancel }: Props) {
   const [password, setPassword] = useState("")
   const [newPassword, setNewPassword] = useState("")
   const [error, setError] = useState("")
@@ -314,6 +315,7 @@ export default function LoginPage({ onAuthenticated }: Props) {
               </>
             ) : isFirstTime ? "Create Password & Continue" : needsReset ? "Save & Continue" : "Sign In"}
           </button>
+          {onCancel && <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel plugin sign-in</button>}
         </form>
 
         {window.isSecureContext === false && <p role="status">Installation and passkeys require an HTTPS connection.</p>}

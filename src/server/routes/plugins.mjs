@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createStoreAcquisition } from './plugin-store-acquisition.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import matter from "../../core/frontmatter.mjs";
@@ -33,6 +34,18 @@ let activationTail = Promise.resolve();
 // Omitted selectors use the serving project. Explicit selectors resolve only
 // through registered brains, without accepting host paths from a request.
 const projectRoot = () => process.cwd();
+const storeAcquisition = createStoreAcquisition({
+  isInstalled: id => discoverPlugins(projectRoot()).some(plugin => plugin.id === id && plugin.valid && plugin.scope !== 'scaffold'),
+  install: (source, storeDeps) => installPlugin(source, { projectRoot: projectRoot(), storeDeps }),
+});
+router.get('/api/plugins/store/:id', requireAuth, requireScope('config:read'), async (req, res) => {
+  const result = await storeAcquisition.lookup(req.params.id);
+  res.status(result.status).json(result.body);
+});
+router.post('/api/plugins/store/:id/add', requireAuth, requireScope('config:write'), async (req, res) => {
+  const result = await storeAcquisition.add(req.params.id);
+  res.status(result.status).json(result.body);
+});
 
 function surfaceTarget(req, id) {
   return id === undefined ? { brainDir: BRAIN_DIR, projectRoot: projectRoot() } : resolvePluginBrainTargets([id], req.auth)[0];

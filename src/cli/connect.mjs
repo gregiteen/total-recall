@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { agentDir as configAgentDir, brainDir as configBrainDir, xdgConfigHome, trBrain, trPat } from '../core/config.mjs';
+import { agentDir as configAgentDir, xdgConfigHome, trBrain } from '../core/local-config.mjs';
 import { resolveConnectionToken, saveBackendConnection } from '../core/connection-token.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolveAgentDir, getBothBrains, detectProjectBrain } from './agent-dir.mjs';
 import { discoverRepoSkills, projectSkillsAsCommands } from './skill-projection.mjs';
+import dotHandoff from './dot-handoff.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Resolve templates dir relative to this file (src/cli/ → ../../templates/)
@@ -219,6 +220,12 @@ export const CLIENTS = {
     // Symlinks memory-vault into the Obsidian vault as "Total Recall/"
     folderName: 'Total Recall'
   },
+  dot: {
+    label: 'Dot',
+    mode: 'manual',
+    enforcement: 'advisory',
+    enforcementReason: 'User-selected local Markdown handoff'
+  },
   generic: {
     label: 'Generic OpenAI-Compatible Client',
     mode: 'api',
@@ -270,6 +277,7 @@ function printHelp() {
     cline
     claude-code
     codex
+    dot               Prepare a manual local Markdown handoff
     antigravity
     grok
     replit
@@ -709,6 +717,7 @@ export function readTokenStdin(opts = {}, readStdin = () => fs.readFileSync(0, '
 }
 
 export default async function connect(args) {
+  if (args[0] === 'dot') return dotHandoff(args.slice(1));
   const opts = parseArgs(args);
   if (opts.help || !opts.client) {
     printHelp();
@@ -720,6 +729,7 @@ export default async function connect(args) {
     // Thrown, not exited: init and setup call this in-process and report a failure for one client.
     throw new Error(`Unknown option for connect: ${opts.unknown.join(' ')}. Nothing was changed. connect has no dry run; see: total-recall connect --help`);
   }
+  const { trPat } = await import('../core/config.mjs');
   // Consumed before any other work, so no later subprocess can take it and a bad input stops here.
   if (opts.tokenStdin) opts.token = readTokenStdin(opts);
   // Only a token the operator supplied is saved; one resolved from Auth or a legacy file is never copied.

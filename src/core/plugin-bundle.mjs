@@ -254,6 +254,98 @@ export function writeEntriesAtomic(pluginsDir, id, entries) {
   return dest;
 }
 
+const REPLACED_PREFIX = '.replaced-';
+const STALE_REPLACED_MS = 10 * 60 * 1000;
+
+/**
+ * Finish or undo a replacement that stopped part-way. A copy set aside by
+ * `replacePluginAtomic` is the last complete install: when the plugin directory
+ * is missing it is moved back. Leftover set-aside copies are removed only once
+ * they are old enough that no replacement can still be using them.
+ * @returns {{ restored: string|null, removed: string[] }}
+ */
+export function recoverInterruptedReplace(pluginsDir, id, { now = Date.now() } = {}) {
+  const result = { restored: null, removed: [] };
+  if (!fs.existsSync(pluginsDir)) return result;
+  const dest = path.join(pluginsDir, id);
+  const asides = fs.readdirSync(pluginsDir)
+    .filter((name) => name.startsWith(`${REPLACED_PREFIX}${id}-`) && /^[0-9a-f]{8}$/.test(name.slice(`${REPLACED_PREFIX}${id}-`.length)))
+    .map((name) => ({ name, full: path.join(pluginsDir, name), mtime: fs.statSync(path.join(pluginsDir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  if (!fs.lstatSync(dest, { throwIfNoEntry: false }) && asides.length) {
+    const newest = asides.shift();
+    fs.renameSync(newest.full, dest);
+    result.restored = newest.name;
+  }
+  for (const aside of asides) {
+    if (now - aside.mtime < STALE_REPLACED_MS) continue;
+    fs.rmSync(aside.full, { recursive: true, force: true });
+    result.removed.push(aside.name);
+  }
+  return result;
+}
+
+/**
+ * Replace an installed copy with the files of `sourceDir`, keeping the entries
+ * named in `preserve` (installed dependencies by default).
+ *
+ * The new files are staged in a directory discovery ignores. The installed copy
+ * is renamed aside, the stage is renamed into place and the preserved entries
+ * are moved across, so the plugin directory is never a mix of two versions. Any
+ * failure puts the previous copy back. A process that dies between the renames
+ * leaves the previous copy set aside for `recoverInterruptedReplace`.
+ *
+ * Synchronous and free of the SSSS operation service: required plugins are
+ * refreshed during bootstrap, before the kernel can write a record.
+ */
+export function replacePluginAtomic(sourceDir, pluginsDir, id, { preserve = ['node_modules'], rename = fs.renameSync } = {}) {
+  if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{1,63}$/.test(id)) throw new Error('Invalid plugin id');
+  const dest = path.join(pluginsDir, id);
+  const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
+  if (!stat) throw new Error(`Plugin '${id}' is not installed at ${dest}`);
+  // A link is its owner's checkout. Replacing it would move that repository aside.
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`Plugin '${id}' is linked or not a directory and cannot be replaced in place`);
+  const entries = readPluginEntries(sourceDir);
+  for (const e of entries) {
+    assertSafeRelativePath(e.path);
+    if (isBrainState(e.path)) throw new Error(`Plugin source contains brain-local state: ${e.path}`);
+  }
+  if (!entries.some((e) => e.path === 'plugin.json')) throw new Error(`Plugin source ${sourceDir} has no plugin.json`);
+  const suffix = crypto.randomBytes(4).toString('hex');
+  const staging = path.join(pluginsDir, `.staging-${id}-${suffix}`);
+  const aside = path.join(pluginsDir, `${REPLACED_PREFIX}${id}-${suffix}`);
+  try {
+    for (const e of entries) {
+      const target = path.join(staging, ...e.path.split('/'));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, e.data, { mode: e.mode });
+    }
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  rename(dest, aside);
+  const moved = [];
+  try {
+    rename(staging, dest);
+    for (const name of preserve) {
+      const from = path.join(aside, name);
+      if (!fs.lstatSync(from, { throwIfNoEntry: false })) continue;
+      rename(from, path.join(dest, name));
+      moved.push(name);
+    }
+  } catch (err) {
+    // Put the previous copy back exactly as it was, preserved entries included.
+    for (const name of moved) fs.renameSync(path.join(dest, name), path.join(aside, name));
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.renameSync(aside, dest);
+    throw err;
+  }
+  fs.rmSync(aside, { recursive: true, force: true });
+  return dest;
+}
+
 /** Copy a local plugin directory into `pluginsDir` atomically (same exclusions as bundles). */
 export function copyPluginAtomic(sourceDir, pluginsDir, id) {
   const entries = readPluginEntries(sourceDir);

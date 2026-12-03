@@ -78,12 +78,14 @@ Wire an IDE editor or client application to your remote brain.
   ```bash
   npx total-recall connect <client> [options]
   ```
-- **Clients**: `claude-code`, `cursor`, `codex`, `antigravity`, `gemini`, `grok`, `replit`, `lovable`, `windsurf`, `devin`, `trae`, `goose`, `aider`, `pi`, `hermes`, `dsh`, `openclaw`, `http-api`, `obsidian`, `generic`
+- **Clients**: `claude-code`, `cursor`, `codex`, `antigravity`, `gemini`, `grok`, `replit`, `lovable`, `windsurf`, `devin`, `trae`, `goose`, `aider`, `pi`, `hermes`, `dsh`, `openclaw`, `http-api`, `obsidian`, `generic`, `dot`
 - **Options**:
   - `--brain <url>`: remote brain API base URL.
   - `--token <pat>`: Personal Access Token to embed in generated config targets.
   - `--vault <path>`: Obsidian vault target directory path.
   - `--force`: Overwrite existing projection and rules files.
+
+For a manual Dot handoff, use `total-recall connect dot --from <file.md> --out <new-file.md> [--json]`. See the [Dot handoff guide](../IDE_INTEGRATION.md#6-dot-manual-markdown-handoff).
 
 *Symlink clients (`claude-code`, `codex`, `antigravity`, `gemini`, `grok`, `replit`, `lovable`, `windsurf`, `devin`, `pi`, `dsh`, `openclaw`) create a platform symlink linking editor shims (such as `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, or `replit.md`) to the compiled rules. File-based clients (`cursor`, `cline`, `hermes`, `aider`) write standard rule and memory files directly.*
 

@@ -15,6 +15,7 @@ import { DEFAULT_PLUGIN_IDS, REQUIRED_INSTALLATION_PLUGIN_IDS } from './default-
 import { comparePackageVersions } from './package-version.mjs';
 import { preparePluginDependencies } from './plugin-dependencies.mjs';
 import { resolveRelocatedGlobalBrainDir } from './global-brain-relocation.mjs';
+import { replacePluginAtomic, recoverInterruptedReplace } from './plugin-bundle.mjs';
 
 const require = createRequire(import.meta.url);
 export const BUNDLED_PLUGIN_DIR = bundledPluginsDir();
@@ -189,6 +190,8 @@ function installDefaultsInto(brainDir, sourceDir) {
   for (const id of DEFAULT_PLUGIN_IDS) {
     const target = path.join(brainDir, 'plugins', id);
     const source = bundledPluginSource(id, sourceDir);
+    // A refresh that died between its renames left the last complete copy set aside.
+    recoverInterruptedReplace(path.dirname(target), id);
     if (!fs.existsSync(target)) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.cpSync(source, target, {
@@ -197,9 +200,8 @@ function installDefaultsInto(brainDir, sourceDir) {
       });
       refreshed.push(id);
     } else if (isStaleInstall(id, target, source)) {
-      // Keep installed dependencies when refreshing the bundled plugin files.
-      for (const entry of fs.readdirSync(target)) if (entry !== 'node_modules') fs.rmSync(path.join(target, entry), { recursive: true, force: true });
-      for (const entry of fs.readdirSync(source)) if (entry !== 'node_modules') fs.cpSync(path.join(source, entry), path.join(target, entry), { recursive: true });
+      // Staged and renamed into place, keeping installed dependencies; a failure restores the previous copy.
+      replacePluginAtomic(source, path.dirname(target), id);
       refreshed.push(id);
     }
     preparePluginDependencies(target);

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import * as api from './api';
@@ -38,7 +38,7 @@ vi.mock('./utils/onboarding', () => ({
 
 // Mock the components since App contains a lot of them and we just want to test routing/auth logic
 vi.mock('./pages/LoginPage', () => ({
-  default: ({ onAuthenticated }: { onAuthenticated: () => void }) => <div data-testid="login-page"><button onClick={onAuthenticated}>Login</button></div>
+  default: ({ onAuthenticated, onCancel }: { onAuthenticated: () => void; onCancel?: () => void }) => <div data-testid="login-page"><button onClick={onAuthenticated}>Login</button>{onCancel && <button onClick={onCancel}>Cancel plugin sign-in</button>}</div>
 }));
 vi.mock('./pages/MemoryPage', () => ({ default: () => <div data-testid="memory-page" /> }));
 vi.mock('./pages/SettingsPage', () => ({ default: () => <div data-testid="settings-page" /> }));
@@ -173,5 +173,53 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByTestId('onboarding-page')).toBeInTheDocument();
     });
+  });
+});
+
+describe('Store plugin sign-in handoff', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function start(id: string, state: 'available' | 'paid' | 'added' = 'available') {
+    window.history.replaceState({}, '', '/plugins/store/' + id);
+    vi.mocked(api.checkSession).mockResolvedValue(false);
+    vi.mocked(onboarding.isOnboardingComplete).mockReturnValue(false);
+    const requests = vi.fn(async (url: string, options: RequestInit) => {
+      const plugin = { id, name: 'Fixture plugin', description: 'Example description' };
+      if (url === '/api/plugins/store/' + id) return Response.json({ success: true, plugin, state });
+      if (url === '/api/plugins/store/' + id + '/add' && options.method === 'POST') return Response.json({ success: true, plugin, state: 'added' });
+      return Response.json({ nodes: [], brains: [] });
+    });
+    vi.stubGlobal('fetch', requests);
+    render(<App />);
+    return requests;
+  }
+
+  it('keeps the URL through sign-in and adds only after confirmation', async () => {
+    const requests = start('free-demo');
+    const login = await screen.findByRole('button', { name: 'Login' });
+    expect(requests).not.toHaveBeenCalledWith('/api/plugins/store/free-demo', expect.anything());
+    fireEvent.click(login);
+    const add = await screen.findByRole('button', { name: 'Add plugin' });
+    expect(window.location.pathname).toBe('/plugins/store/free-demo');
+    expect(requests).not.toHaveBeenCalledWith('/api/plugins/store/free-demo/add', expect.anything());
+    fireEvent.click(add);
+    expect(await screen.findByText('Added to this host.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add plugin' })).not.toBeInTheDocument();
+    expect(requests.mock.calls.filter(([url]) => url.endsWith('/add'))).toHaveLength(1);
+  });
+
+  it('cancels sign-in without looking up or adding a plugin', async () => {
+    const requests = start('free-demo');
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel plugin sign-in' }));
+    expect(window.location.pathname).toBe('/');
+    expect(requests.mock.calls.some(([url]) => url.startsWith('/api/plugins/store/'))).toBe(false);
+  });
+
+  it('has no Add action for a paid listing without a purchase flow', async () => {
+    const requests = start('paid-demo', 'paid');
+    fireEvent.click(await screen.findByRole('button', { name: 'Login' }));
+    expect(await screen.findByText(/needs a separate Store license/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add plugin' })).not.toBeInTheDocument();
+    expect(requests.mock.calls.some(([url]) => url.endsWith('/add'))).toBe(false);
   });
 });

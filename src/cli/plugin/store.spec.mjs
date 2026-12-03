@@ -43,6 +43,15 @@ describe('Plugin Store Client store:<id> resolver (STORE-04)', () => {
     ).rejects.toThrow(/requires a valid signed license key/i);
   });
 
+  it('blocks free-only Add on the authoritative catalog without requesting a paid bundle', async () => {
+    let calls = 0;
+    await expect(installPlugin('store:paid-demo', { storeDeps: {
+      storeUrl: baseUrl, requireFree: true, licenseKey: 'fixture-unused-license',
+      fetchImpl: (...args) => { calls++; return fetch(...args); },
+    } })).rejects.toMatchObject({ code: 'store-license-required' });
+    expect(calls).toBe(1);
+  });
+
   it('rejects missing plugin ids cleanly', async () => {
     await expect(
       installPlugin('store:nonexistent-plugin', { storeDeps: { storeUrl: baseUrl } })

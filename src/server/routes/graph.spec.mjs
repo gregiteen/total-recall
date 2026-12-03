@@ -50,6 +50,11 @@ vi.mock('../../core/conflict-detector.mjs', () => ({
   resolveConflict: vi.fn(),
 }));
 
+vi.mock('../../core/brain-registry.mjs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  readRegisteredProjects: () => [{ name: 'selected', brainDir: path.join(TEST_DIR, 'selected') }],
+}));
+
 vi.mock('./_shared.mjs', async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -61,8 +66,8 @@ vi.mock('./_shared.mjs', async (importOriginal) => {
     INSTRUCTIONS,
     ROOT,
     // Original resolveVaultFromQuery closes over real VAULT_DIR — pin to test vault
-    resolveVaultFromQuery: () => VAULT_DIR,
-    pathsForVault: () => ({
+    resolveVaultFromQuery: (req, options) => req.query.brain ? actual.resolveVaultFromQuery(req, options) : VAULT_DIR,
+    pathsForVault: vault => vault !== VAULT_DIR ? actual.pathsForVault(vault) : ({
       brainDir: BRAIN_DIR,
       derivedDir: DERIVED_DIR,
       skillsDir: SKILLS_DIR,
@@ -90,6 +95,7 @@ describe('Graph Router', () => {
     [
       path.join(PREF_DIR, 'dashboard-enhanced.md'),
       path.join(DERIVED_DIR, 'graph-index.jsonl'),
+      path.join(DERIVED_DIR, 'skill-routes.jsonl'),
       path.join(SKILLS_DIR, 'total-recall', 'references', 'valid-name.md')
     ].forEach(f => {
       if (fs.existsSync(f)) fs.unlinkSync(f);
@@ -115,6 +121,26 @@ describe('Graph Router', () => {
       expect(res.status).toBe(200);
       expect(Array.isArray(res.body.nodes)).toBe(true);
       expect(Array.isArray(res.body.routes)).toBe(true);
+    });
+  });
+
+  describe('selected graph isolation', () => {
+    it('never falls back to the default when the selected project has no graph', async () => {
+      const selected = path.join(TEST_DIR, 'selected');
+      fs.mkdirSync(path.join(selected, 'memory-vault', 'preferences'), { recursive: true });
+      fs.writeFileSync(path.join(selected, 'memory-vault', 'preferences', 'dashboard-enhanced.md'), '');
+      fs.writeFileSync(path.join(PREF_DIR, 'dashboard-enhanced.md'), '');
+      fs.writeFileSync(path.join(DERIVED_DIR, 'graph-index.jsonl'), '{"id":"default-node"}\n');
+      fs.writeFileSync(path.join(DERIVED_DIR, 'skill-routes.jsonl'), '{"id":"default-route"}\n');
+      const response = await request(app).get('/api/graph').query({ brain: 'project:selected' });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ nodes: [], routes: [] });
+      const defaultResponse = await request(app).get('/api/graph');
+      expect(defaultResponse.body).toMatchObject({ nodes: [{ id: 'default-node' }], routes: [{ id: 'default-route' }] });
+
+      const missing = await request(app).get('/api/graph').query({ brain: 'project:unknown' });
+      expect(missing.status).toBe(404);
+      expect(missing.body).toEqual({ error: 'Selected brain is unavailable' });
     });
   });
 

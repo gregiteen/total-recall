@@ -1,3 +1,12 @@
+## Unreleased
+
+- A default plugin refreshed by a package upgrade is replaced as one unit. The new files are staged, the installed copy is renamed aside and the stage renamed into place, keeping installed dependencies; a failure puts the previous copy back, and a refresh that was killed part-way is undone on the next start. The refresh used to delete the installed files and copy the new ones in place, so an interruption left a required plugin such as auth half-written.
+- `plugin list` and `plugin info` state who keeps a plugin current (`managed_by`: `owner`, `package` or `install`) and no longer report a linked plugin as modified. `plugin update --check` says whether each default plugin matches the bundle this package ships (`package_state`). `plugin list --json` names scheduled tasks that never run because no node is selected (`placement_state`, `selected_node`).
+- The dashboard can add a plugin from the configured Plugin Store: `GET /api/plugins/store/:id` and `POST /api/plugins/store/:id/add`, with a sign-in step that can be cancelled.
+- `total-recall connect dot --from <file.md> --out <new-file.md>` makes a local copy of selected project Markdown for a manual Dot handoff.
+
+These four changes come from the 2026-11-28 launch work kept on `wip/main-checkout-rebase`. Its prepared-rules files, core page notes and identical-text rule dedupe were not merged: concise rule wording, the Page Notes plugin and near-duplicate review replaced them.
+
 ## 3.52.20 — 2026-12-02
 
 - Lessons Reviewer records an evidence-backed choice between a general rule and a scoped skill change. Skill-specific placements go to Skill Manager. Long review windows retain their source offsets across bounded requests.

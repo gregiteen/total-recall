@@ -1,4 +1,4 @@
-import { listInstalledPlugins } from '../../core/plugin-store.mjs';
+import { listInstalledPlugins, unplacedTasks } from '../../core/plugin-store.mjs';
 import { projectPluginsDir, globalPluginsDir } from '../../core/plugin-loader.mjs';
 
 function stripAnsi(str) {
@@ -50,7 +50,8 @@ export async function listPlugins(args = []) {
   console.log(line('├', '┼', '┤'));
 
   for (const p of plugins) {
-    const source = p.source.kind === 'peer' ? `peer ${p.source.peer_hostname}` : p.source.kind;
+    // The filesystem decides whether it is a link; an older record may still call it a copy.
+    const source = p.linked ? 'link' : p.source.kind === 'peer' ? `peer ${p.source.peer_hostname}` : p.source.kind;
     const status = !p.valid
       ? '\x1b[31minvalid\x1b[0m'
       : p.modified_since_install ? '\x1b[33mmodified\x1b[0m' : '\x1b[32mok\x1b[0m';
@@ -73,6 +74,12 @@ export async function listPlugins(args = []) {
       console.log(`  ${inv.id}:`);
       for (const err of inv.errors) console.log(`    - ${err}`);
     }
+  }
+  const unplaced = unplacedTasks(plugins);
+  if (unplaced.length > 0) {
+    console.log(`\n⚠️  Scheduled tasks that never run (selected-node task with no node selected):`);
+    for (const task of unplaced) console.log(`  ${task.plugin}: ${task.command}  [${task.schedule}]`);
+    console.log('  Inspect them with: total-recall automations list --local --source plugin-tasks --state unplaced');
   }
   const modified = plugins.filter(p => p.modified_since_install);
   if (modified.length > 0) {

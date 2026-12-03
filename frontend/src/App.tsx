@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
-import { BrowserRouter, Routes, Route, NavLink, Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, NavLink, Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { checkSession, logout, registerUnauthedCallback, fetchHealth } from './api'
 import type { HealthData } from './types'
 import DashboardOverview from './components/DashboardOverview'
 import LoginPage from './pages/LoginPage'
+import PluginStoreAddPage from './pages/PluginStoreAddPage'
 import MemoryPage from './pages/MemoryPage'
 import SettingsPage from './pages/SettingsPage'
 import NetworkPage from './pages/NetworkPage'
@@ -90,7 +91,7 @@ function AccountMenu({ onLogout }: { health?: HealthData | null; onLogout: () =>
 function OnboardingRedirect() {
   const location = useLocation()
   // First visit: force guided onboarding until complete (local flag or vault profile)
-  if (!isOnboardingComplete() && !['/onboarding', '/plugins', '/help'].includes(location.pathname)) {
+  if (!isOnboardingComplete() && !['/onboarding', '/plugins', '/help'].includes(location.pathname) && !location.pathname.startsWith('/plugins/store/')) {
     return <Navigate to="/onboarding" replace />
   }
 
@@ -122,6 +123,7 @@ function MainContent({ activeBrainId }: { activeBrainId: string }) {
           <Route path="/skills" element={<Navigate to="/plugins?id=skill-manager" replace />} />
           <Route path="/openwiki" element={<Navigate to="/plugins?id=openwiki" replace />} />
           <Route path="/plugins" element={<LegacyPluginsRoute />} />
+          <Route path="/plugins/store/:id" element={<PluginStoreAddPage />} />
           <Route path="/integrations" element={<Navigate to="/plugins?id=meta-harness" replace />} />
           <Route path="/keys" element={<Navigate to="/secrets" replace />} />
           <Route path="/settings" element={<SettingsPage activeBrainId={activeBrainId} />} />
@@ -158,6 +160,7 @@ const SIDEBAR_IDLE_MS = 5000
 
 function Dashboard() {
   const location = useLocation()
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const requestedEdge = new URLSearchParams(location.search).get('drawer') === 'help' ? 'right' : null
   const [drawerEntry, setDrawerEntry] = useState<{ key: string; edge: WorkspaceEdge | null }>(
@@ -278,7 +281,9 @@ function Dashboard() {
 
   // Unauthed — show login screen only
   if (authState === 'unauthed') {
-    return <LoginPage onAuthenticated={handleAuthenticated} />
+    const storeIntent = /^\/plugins\/store\/[a-z][a-z0-9-]{1,63}$/.test(location.pathname)
+    return <LoginPage onAuthenticated={handleAuthenticated}
+      onCancel={storeIntent ? () => navigate('/', { replace: true }) : undefined} />
   }
 
   // Authed — render full dashboard
