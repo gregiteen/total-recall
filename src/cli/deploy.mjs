@@ -46,40 +46,12 @@ import crypto from 'node:crypto';
 import { loadPluginModule } from '../core/plugin-runtime.mjs';
 import { writeFileSecure } from '../core/secure-file.mjs';
 import { authStoreDir } from '../core/connection-token.mjs';
+import { expandProcessPath } from '../core/path-expansion.mjs';
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// ─── Robust PATH-Expansion for LaunchAgents & background processes ─────────────
-try {
-  const HOME = os.homedir();
-  const commonPaths = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(HOME, '.local/bin'),
-    path.join(HOME, '.nvm/versions/node/v24.12.0/bin'),
-    path.join(HOME, '.npm-global/bin'),
-    path.join(HOME, 'bin'),
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin'
-  ];
-
-  const nvmVersionsDir = path.join(HOME, '.nvm', 'versions', 'node');
-  if (fs.existsSync(nvmVersionsDir)) {
-    const versions = fs.readdirSync(nvmVersionsDir);
-    for (const v of versions) {
-      commonPaths.unshift(path.join(nvmVersionsDir, v, 'bin'));
-    }
-  }
-
-  const activePaths = process.env.PATH ? process.env.PATH.split(path.delimiter) : [];
-  const uniquePaths = Array.from(new Set([...activePaths, ...commonPaths])).filter(p => fs.existsSync(p));
-  process.env.PATH = uniquePaths.join(path.delimiter);
-} catch (e) {
-  // Silent fallback
-}
+expandProcessPath();
 const ROOT = path.join(__dirname, '..', '..');
 const AGENT_DIR = path.join(os.homedir(), '.agent');
 const BRAIN_DIR = path.join(AGENT_DIR, 'skills', 'total-recall');

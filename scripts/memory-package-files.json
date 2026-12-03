@@ -35,6 +35,7 @@
   "src/core/ollama-embeddings.mjs",
   "src/core/operation-validator.mjs",
   "src/core/parallel-context.mjs",
+  "src/core/path-expansion.mjs",
   "src/core/plugin-bundle.mjs",
   "src/core/plugin-context.mjs",
   "src/core/plugin-contracts/app-cli.mjs",
