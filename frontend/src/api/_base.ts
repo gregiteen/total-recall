@@ -20,11 +20,26 @@ let onUnauthed: UnauthedCallback | null = null
 export function registerUnauthedCallback(cb: UnauthedCallback) { onUnauthed = cb }
 export function clearUnauthedCallback() { onUnauthed = null }
 
+let bearer: { token: string; origin: string; deviceId?: string } | undefined
+
+/** Use the credential supplied by the caller's authenticated device flow for this API origin. */
+export function setApiBearerToken(token: string | null, deviceId?: string) {
+  bearer = token ? { token, deviceId, origin: new URL(API_BASE || window.location.origin, window.location.href).origin } : undefined
+}
+
+export function getApiDeviceId() { return bearer?.deviceId }
+
 export async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const activeBrain = localStorage.getItem('total-recall-active-brain');
   const headers = new Headers(options.headers || {});
   if (activeBrain) {
     headers.set('x-total-recall-brain', activeBrain);
+  }
+  if (bearer && !headers.has('Authorization')) {
+    const target = new URL(url, window.location.href)
+    if (target.origin === bearer.origin && /^\/(?:api\/|v1\/|auth\/me$)/.test(target.pathname)) {
+      headers.set('Authorization', `Bearer ${bearer.token}`)
+    }
   }
 
   const res = await fetch(url, { credentials: 'include', ...options, headers })

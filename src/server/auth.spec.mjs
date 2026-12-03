@@ -246,8 +246,7 @@ describe('session cookie Secure flag', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // The server has no HTTPS listener — it only ever calls app.listen() — so a
-  // Secure cookie derived from config intent rather than the live connection is
+  // Over the plain HTTP listener, a Secure cookie derived from config intent rather than the live connection is
   // silently dropped by the browser on every origin except localhost. Login
   // returned 200 with no session stored, and the next request 401'd back to the
   // login page. That locked the dashboard out over its mesh bind.

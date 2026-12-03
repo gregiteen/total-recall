@@ -1,4 +1,5 @@
 import { apiFetch, getApiBase } from './_base'
+import type { DeviceClass } from '../device'
 
 export type DrawerSide = 'right' | 'bottom'
 export interface PanelRef { plugin: string; element: string }
@@ -12,6 +13,10 @@ export interface DrawerRevision { config: DrawerConfig; version: string | null }
 export interface DrawerHistory { version: string | null; history: { version: string; savedAt: string; config: DrawerConfig }[] }
 export interface PluginDesignChoice { markdown: string | null; version: string | null }
 export interface PluginDesign { revision: string | null; css: string; components: string[] }
+export type ChunkSize = 'glance' | 'compact' | 'regular' | 'wide'
+export interface HomeLayoutItem { chunk: string; size: ChunkSize; hidden: boolean }
+export interface HomeLayout { device_class: DeviceClass; items: HomeLayoutItem[] }
+export interface HomeLayoutRevision { layout: HomeLayout | null; version: string | null }
 export interface WorkspaceChunk {
   key: string
   plugin: string
@@ -19,6 +24,7 @@ export interface WorkspaceChunk {
   title: string
   description: string
   surfaces: string[]
+  sizes?: ChunkSize[]
   panel?: string
   operations?: string[]
   data?: string[]
@@ -50,11 +56,26 @@ export function readWorkspaceComposition(plugin: string, signal: AbortSignal, br
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await apiFetch(getApiBase() + path, { cache: 'no-store', ...options })
   if (!response.headers.get('content-type')?.includes('application/json')) {
-    throw new Error('This server does not support saved drawer layouts yet.')
+    throw new Error('The workspace request did not return JSON.')
   }
   const data = await response.json()
-  if (!response.ok) throw new Error(data.error?.message || data.error || 'Could not load the workspace layout.')
+  if (!response.ok) throw Object.assign(new Error(data.error?.message || data.error || 'Could not load the workspace layout.'), { status: response.status })
   return data as T
+}
+
+function homeLayoutPath(device: string, plugin: string, brainId?: string) {
+  const query = brainId ? `?brain=${encodeURIComponent(brainId)}` : ''
+  return `/api/layouts/${encodeURIComponent(device)}/${encodeURIComponent(plugin)}${query}`
+}
+
+export function readHomeLayout(device: string, plugin: string, brainId: string | undefined, signal: AbortSignal) {
+  return request<HomeLayoutRevision>(homeLayoutPath(device, plugin, brainId), { signal })
+}
+
+export function saveHomeLayout(device: string, plugin: string, brainId: string | undefined, layout: HomeLayout, version: string | null) {
+  return request<HomeLayoutRevision>(homeLayoutPath(device, plugin, brainId), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...layout, version }),
+  })
 }
 
 // Drawer layouts are private per brain; every call names one brain explicitly.

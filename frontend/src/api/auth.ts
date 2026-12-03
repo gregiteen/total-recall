@@ -1,10 +1,10 @@
 // ─── Auth domain ──────────────────────────────────────────────────────────────
 
-import { API_BASE } from './_base'
+import { API_BASE, apiFetch, setApiBearerToken } from './_base'
 
 export async function checkSession(): Promise<boolean> {
   try {
-    const res = await fetch(API_BASE + '/auth/me', { credentials: 'include' })
+    const res = await apiFetch(API_BASE + '/auth/me', { cache: 'no-store' })
     return res.ok
   } catch {
     return false
@@ -69,6 +69,7 @@ export async function setupPassword(newPassword: string): Promise<{ ok: boolean;
 }
 
 export async function logout(): Promise<void> {
+  setApiBearerToken(null)
   await fetch(API_BASE + '/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {})
 }
 

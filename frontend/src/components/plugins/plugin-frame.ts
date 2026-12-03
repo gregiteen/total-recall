@@ -1,4 +1,5 @@
 import type { PluginInfo } from '../../api/plugins'
+import type { DeviceClass } from '../../device'
 
 const inlineJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
 
@@ -10,14 +11,14 @@ export function browserPluginOperations(plugin: PluginInfo) {
 }
 
 /** Owner code runs in an opaque origin, with no dashboard DOM/storage or direct network. */
-export function pluginFrameDocument(source: string, tag: string, channel: string, theme: Record<string, string> = {}, pluginId = '', commandTimeouts: Record<string, number> = {}, operations: readonly string[] = [], credentialPanel = false, authInventory = false, authChanges = false) {
-  return `<!doctype html><html><head>
+export function pluginFrameDocument(source: string, tag: string, channel: string, theme: Record<string, string> = {}, pluginId = '', commandTimeouts: Record<string, number> = {}, operations: readonly string[] = [], credentialPanel = false, authInventory = false, authChanges = false, device: DeviceClass = 'desktop') {
+  return `<!doctype html><html data-device="${device}"><head>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${channel}' blob:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src data:${authChanges ? '' : ' https:'}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Cabinet+Grotesk:wght@700;800&family=Chivo+Mono:wght@500;700&family=Cinzel:wght@600;700;900&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Mono:wght@500&family=DM+Sans:wght@500;700&family=Fraunces:opsz,wght@9..144,600;9..144,800&family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700&family=Lexend:wght@600;800&family=Newsreader:ital,opsz,wght@0,6..72,600;1,6..72,600&family=Orbitron:wght@700;900&family=Outfit:wght@500;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
-<style>html,body{margin:0;padding:0;background:transparent;color:var(--text-primary)}*{box-sizing:border-box}</style>
+<style>html,body{margin:0;padding:0;background:transparent;color:var(--text-primary)}body{container-type:inline-size}*{box-sizing:border-box}</style>
 </head><body><script nonce="${channel}" type="module">
 const channel=${inlineJson(channel)};
 const pending=new Map();let sequence=0;
@@ -31,6 +32,7 @@ window.addEventListener('message',event=>{
  if(event.source!==parent||event.data?.channel!==channel)return;
  if(event.data.type==='design'&&typeof event.data.css==='string'){
   designStyle.textContent=event.data.css;
+  if(['phone','tablet','desktop','display'].includes(event.data.device))document.documentElement.dataset.device=event.data.device;
   return;
  }
  if(event.data.type!=='result')return;

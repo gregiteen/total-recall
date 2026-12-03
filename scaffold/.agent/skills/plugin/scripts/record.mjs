@@ -163,7 +163,7 @@ if (want('--home') && manifest && (manifest.ui?.home || only.includes('--home'))
         pageBlocks++;
         for (const operation of chunk.operations || []) covered.add(operation);
       }
-      record('home', 'PASS', 'SSSS block', chunk.key);
+      record('home', 'PASS', 'SSSS block', `${chunk.key} (sizes: ${(chunk.sizes || ['regular']).join(', ')})`);
     } catch (error) {
       record('home', 'FAIL', 'SSSS block', `${file}: ${String(error.stdout || error.message).trim().slice(0, 500)}`);
     }

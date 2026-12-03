@@ -310,6 +310,7 @@ function Dashboard() {
                     <AccountMenu health={health} onLogout={handleLogout} />
                   </div>
                 </header>
+                {window.isSecureContext === false && <p role="status">Installation and passkeys require an HTTPS connection.</p>}
                 <div className="workspace-body" hidden={!!page}>
                   <MainContent activeBrainId={activeBrainId} />
                 </div>

@@ -122,6 +122,7 @@ import { rulesRouter }    from './routes/rules.mjs';
 import notificationsRouter from './routes/notifications.mjs';
 import pluginsRouter      from './routes/plugins.mjs';
 import uiChunksRouter     from './routes/ui-chunks.mjs';
+import uiLayoutsRouter    from './routes/ui-layouts.mjs';
 // ollamaUrl removed — CLI agents replace Ollama
 import {
   AGENT_DIR,
@@ -237,6 +238,7 @@ router.use(rulesRouter);
 router.use(notificationsRouter);
 router.use(pluginsRouter);
 router.use(uiChunksRouter);
+router.use(uiLayoutsRouter);
 for (const pluginRouter of await (await import('../core/plugin-runtime.mjs')).loadPluginRouters()) router.use(pluginRouter);
 
 export { router as restRouter };

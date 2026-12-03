@@ -6,6 +6,8 @@
 4. Use CSS and accessible HTML for presentation. Declare browser-safe operations and their argument types so a block can accept input and run the real owner command in place. For specialized controls, bind the native panel and keep its effect and permission checks. Mutations require deliberate operator input. Keep user records, secrets, executable HTML, and raw provider output out of Decision requests. Send only the approved intent and eligible block metadata. Validate every returned ID before composing the page. Keep the owner Home useful if Decision abstains or is unavailable.
 5. Run `node <skill>/scripts/record.mjs . --home` and compare the bindings from `total-recall plugin chunks coverage --plugin <id> --json` with the owner inventory. A valid schema and a keyword fallback establish local coverage only. Verify a successful authorized Decision request separately when configured, plus the rendered Home and the main workflow in an isolated preview.
 
+Declare supported tile sizes with optional `sizes: [glance, compact, regular, wide]`. List each supported size once. A block with no declaration supports `regular`. The host validates the declaration and lets users choose among the supported sizes. Use container queries for the tile width and `html[data-device]` for the host device class. Keep the block usable at each declared size.
+
 ## Design rules
 
 These hold for the Home, every panel and every block.

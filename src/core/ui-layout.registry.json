@@ -1,0 +1,23 @@
+{
+  "registry": "ui-layout",
+  "extends": "ssss",
+  "version": "0.1.0",
+  "description": "A person's arrangement of a plugin Home on one device.",
+  "document_primitives": {
+    "layout": {
+      "family": "capability",
+      "append_only": false,
+      "portability": "tenant_private",
+      "filename_convention": "system/layouts/<device>/<plugin>.md",
+      "required_fields": ["type", "title", "description", "timestamp", "device", "plugin", "device_class", "items"],
+      "optional_fields": ["settings", "x_portability"],
+      "immutable_fields": ["device", "plugin"],
+      "enums": { "device_class": ["phone", "tablet", "desktop", "display"], "x_portability": ["tenant_private"] },
+      "patterns": {
+        "device": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+        "plugin": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+      },
+      "notes": "Items are ordered records with chunk, size and hidden fields. A chunk can be named by its owner-local ID or a qualified plugin:chunk key. Layouts do not change owner designs or published compositions."
+    }
+  }
+}

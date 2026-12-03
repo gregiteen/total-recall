@@ -316,7 +316,8 @@ export default function LoginPage({ onAuthenticated }: Props) {
           </button>
         </form>
 
-        {(!needsReset && !isFirstTime && providers?.passkey?.has_passkeys) && (
+        {window.isSecureContext === false && <p role="status">Installation and passkeys require an HTTPS connection.</p>}
+        {(window.isSecureContext !== false && !needsReset && !isFirstTime && providers?.passkey?.has_passkeys) && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: -4 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "6px 0" }}>
               <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
