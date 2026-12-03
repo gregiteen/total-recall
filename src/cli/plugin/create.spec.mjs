@@ -224,6 +224,12 @@ Instructions here.
     const dir = sharedPlugin('acme-sync');
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     expect(manifest.secrets).toEqual([expect.objectContaining({ key: 'ACME_API_KEY', required: true })]);
+    // Only the Auth plugin takes key entry, so every generated text sends the operator to it.
+    const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
+    for (const text of [manifest.secrets[0].description, readme]) {
+      expect(text).toContain('total-recall auth secret set ACME_API_KEY --stdin');
+      expect(text).not.toMatch(/paste|plugin UI|save-token/i);
+    }
     // No credential-entry UI is generated: that pattern produced the shared
     // scaffold face this contract removed.
     expect(manifest.ui).toBeUndefined();

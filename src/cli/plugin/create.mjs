@@ -242,10 +242,10 @@ export async function createPlugin(args = []) {
   };
   if (useCases.length > 0) manifest.use_cases = useCases;
 
-  // A plugin with a provider credential can save it through the shared Auth CLI.
+  // Only the Auth plugin takes key entry. The description sends the operator to it.
   if (apiKeys.length) {
     withCli = true;
-    manifest.secrets = apiKeys.map((key) => ({ key, description: `${pluginName} service API key (paste it in the plugin UI)`, required: true }));
+    manifest.secrets = apiKeys.map((key) => ({ key, description: `${pluginName} service API key. Store it with the Auth plugin: total-recall auth secret set ${key} --stdin`, required: true }));
   }
 
   if (category) {
@@ -457,7 +457,7 @@ export default generateContext;
   if (withCli) lines.push(`- **CLI Command**: \`npx total-recall ${id}\``);
   if (withTask) lines.push(`- **Scheduled task**: \`${taskCommand}\` at \`${taskSchedule}\` (selected node; implement the command and choose a node before use)`);
   if (asksForUi) lines.push('- **UI**: author the plugin workspace and its native panels for this plugin’s own function. Declare the panels in `ui.elements[]`.');
-  if (apiKeys.length) lines.push('- **API key**: paste it in the plugin UI (`save-token` event) or pipe it to `npx total-recall ' + id + ' token set --stdin`; stored as `' + apiKeys[0] + '` in the secrets store');
+  if (apiKeys.length) lines.push('- **API key**: store it with the Auth plugin: `total-recall auth secret set ' + apiKeys[0] + ' --stdin`. To verify it against the service first, pipe it to `npx total-recall ' + id + ' token set --stdin`. The plugin Home shows only whether the key is present.');
   lines.push(
     "",
     "## Using this from an agent",
