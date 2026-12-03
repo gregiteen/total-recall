@@ -11,6 +11,7 @@ node <skill>/scripts/record.mjs . --json
 Then work the list, and record the actual outcome of each. Do not tick a box you did not test.
 
 - [ ] `total-recall plugin info <id>` reports no errors and no warnings.
+- [ ] `total-recall code-quality plugin-check --json` passes in the plugin repository. Compare the primary skill's version with the plugin release and review its commands, options, limits and failure guidance against the working CLI.
 - [ ] Every surface the function needs is declared, and nothing unused.
 - [ ] Each shared dependency uses its existing owner command or a vendored brick. The reuse gate passes and the workflow tests exercise the declared interfaces.
 - [ ] Every operation has typed arguments and an effect.

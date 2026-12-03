@@ -5,9 +5,9 @@ import { bundledSkillManifest } from 'tr-plugin-skill-manager/bundled-skills';
 import { bundledPluginSource } from '../src/core/plugin-loader.mjs';
 
 const name = 'tr-plugin-skill-manager';
-const version = '1.2.4';
-const integrity = 'sha512-kCPb47CmmXA+4RDyk3gVnEkuYnV9H2kiSER11MqW0HaZGWv7wUHAYbojKiIt6AifPEsFpIuFYkJ2QcScAJCjhw==';
-const revision = '0f695167ea6f94ca8047985349eb7bf24436213e871fa2049746b5627d1d09a4';
+const version = '1.2.5';
+const integrity = 'sha512-I2wclNJ7HS6CtNsjOdl4Wh8uH9Ua/AUE+LswFFlnk65XlAngyLknWi5rvtare5rFUR9FWdT1rsBCV8OieFoy8w==';
+const revision = 'd23a0f96e98d09f1edc691941f3efb33650011dcd7833089794391ea8fb5e085';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 export function readScaffoldSkillArtifact(root) {
