@@ -89,6 +89,7 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(first).toMatchObject({ success: false, job: expect.stringMatching(/^request-/), retryAt: expect.any(String) });
     expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'claude', model: 'haiku', includedPlanOnly: true, queueIfExhausted: false } });
     expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
+    expect(calls[0].input).not.toHaveProperty('timeoutMs');
     finish(first.job, { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' });
     const fallback = await run({ execution_job: first.job });
     expect(fallback.job).not.toBe(first.job);

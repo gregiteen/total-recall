@@ -670,9 +670,10 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   const { job, binding } = next;
   const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
   const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
+  // The detached job uses Metaharness's coding deadline.
   const input = JSON.stringify({ agent: binding.name, model: binding.model || undefined, cwd,
     prompt: lessonFixPrompt(task.payload), backgroundKey: makeKey(binding.name),
-    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true }, timeoutMs: 540_000 });
+    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true } });
   const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
     { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
   let reply = null;
