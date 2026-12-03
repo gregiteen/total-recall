@@ -6,6 +6,20 @@
 4. Use CSS and accessible HTML for presentation. Declare browser-safe operations and their argument types so a block can accept input and run the real owner command in place. For specialized controls, bind the native panel and keep its effect and permission checks. Mutations require deliberate operator input. Keep user records, secrets, executable HTML, and raw provider output out of Decision requests. Send only the approved intent and eligible block metadata. Validate every returned ID before composing the page. Keep the owner Home useful if Decision abstains or is unavailable.
 5. Run `node <skill>/scripts/record.mjs . --home` and compare the bindings from `total-recall plugin chunks coverage --plugin <id> --json` with the owner inventory. A valid schema and a keyword fallback establish local coverage only. Verify a successful authorized Decision request separately when configured, plus the rendered Home and the main workflow in an isolated preview.
 
+## Design rules
+
+These hold for the Home, every panel and every block.
+
+- Expose every supported setting in the Home. A generic placeholder action fails acceptance.
+- Build each interface for the plugin's real operational domain: a DNS record table, scanner findings, checkout sessions, ticket tier inventory, deployment slots. Give it direct integration controls that run real owner operations.
+- Design each plugin individually from its declared branding: its real mark, a distinct high-contrast palette, its own typography and geometry, and purposeful motion. No emoji, and nothing that could sit unchanged on another plugin.
+- Never use cyberpunk as a theme or an aesthetic.
+- Never put audio-equipment decoration on a plugin that is not about audio: no equalizers, no spectrum analyzers, no media-player skins.
+- Show the brand identity once. Never repeat the brand header inside the interface, and never wrap the interface in a second outer frame.
+- Use the space densely and deliberately.
+
+## Sensitive and terminal-only operations
+
 For an operation that can return a credential, declare `sensitive_output: true` in its CLI metadata. A block may document the operation. Leave its private response fields out of `data` and route credential work through the owning CLI or Auth controls.
 
 Reserve host file arguments with `terminal_only_args`. Use `terminal_only: true` for a wholly terminal operation, including a positional host path or a foreground server. Its safe response fields can stay indexed. Use `sensitive_output` when the result itself carries credentials or private pairing material.

@@ -2,7 +2,7 @@
 
 Every surface a plugin can declare, with the exact fields for each.
 
-**Declare only what the capability needs.** An unused surface is noise; a missing one hides the capability. Identity is required; everything else is optional and independent.
+**Declare only what the capability needs.** An unused surface is noise; a missing one hides the capability. Identity, a skill, a Home and the gate are required of every plugin; every other surface is optional and independent.
 
 ---
 
@@ -69,6 +69,10 @@ Every surface a plugin can declare, with the exact fields for each.
 
 The handler must emit JSON under `--json` on **every** subcommand, exit non-zero on failure with the real error on stderr, and answer `--help` without resolving credentials.
 
+### Integration coverage
+
+Check each underlying integration against its current official documentation. Cover its full supported feature set. Exercise every supported action, setting and secure credential operation through the CLI. Verify parity between the CLI and the interfaces that expose those workflows. Exercise failure paths with real calls or targeted tests. A manifest declaration alone does not establish coverage.
+
 ## Memory
 
 ```json
@@ -91,7 +95,7 @@ Adds a category to the vault. Use when the capability contributes a new kind of 
 "skills": [ { "id": "host-telemetry", "path": "./skills/host-telemetry/SKILL.md" } ]
 ```
 
-Instruction an agent loads on demand.
+Required. Every plugin ships `skills/<id>/SKILL.md` and declares it here. Update the skill in the same change as the plugin. Match the current commands, options, limits and failure behaviour. `total-recall plugin create` writes the first version unless `--no-skill` is passed. Agents read the skill before they use the plugin.
 
 ## Tasks
 
@@ -108,6 +112,8 @@ Five-field cron. `command` must be a declared subcommand.
 ```
 
 Live behaviour rather than a command. Module keys are lowercase kebab-case.
+
+A plugin with runtime has on and off controls. Catalogs and agent surfaces show the status the runtime actually reports, active or inactive, and a status change compiles automatically.
 
 ## UI — native Home
 

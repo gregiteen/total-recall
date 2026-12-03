@@ -11,7 +11,7 @@ Read [surfaces](../references/surfaces.md) and select only what this function ne
 | Memory | adds a new kind of knowledge to the vault |
 | Context | must change what agents read at the start of a task |
 | CLI | offers operations an operator or an agent invokes |
-| Skills | ships instruction an agent loads on demand |
+| Skills | always — every plugin ships a skill matching its current commands |
 | Tasks | must run on a schedule without being asked |
 | Runtime | provides live behaviour rather than a command |
 | UI | always — every plugin has a face |
