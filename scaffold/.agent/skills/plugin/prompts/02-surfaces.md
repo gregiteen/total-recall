@@ -14,12 +14,12 @@ Read [surfaces](../references/surfaces.md) and select only what this function ne
 | Skills | always — every plugin ships a skill matching its current commands |
 | Tasks | must run on a schedule without being asked |
 | Runtime | provides live behaviour rather than a command |
-| UI | always — every plugin has a face |
+| UI | always — every plugin has a native Home and SSSS blocks |
 | Deploy | is deployed into other applications |
 | Distribution | is shared, sold, or operated as a service |
 | Composition | builds on other bricks rather than starting from zero |
 
-A plugin might be only a memory category. Only a generator. Only a router. Only a skill pack. A CLI with no UI beyond its card. Several at once.
+A plugin might be only a memory category. Only a generator. Only a router. Only a skill pack. A CLI whose only interface is a small Home. Several at once.
 
 ## Correct means
 

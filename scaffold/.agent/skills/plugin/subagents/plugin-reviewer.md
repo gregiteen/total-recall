@@ -16,7 +16,7 @@ Work from the [anti-patterns](../references/anti-patterns.md) catalogue. It is t
 
 **Fabrication.** Seeded readings, invented API results, hard-coded status claims, fixed text where a command belongs. Grep the Home and the CLI for literals that could be a fabricated value: a hostname, a percentage, a latency, a status word, a session id.
 
-**Reassuring defaults.** A default that reports success, health or cleanliness the plugin has not verified. This is the most damaging pattern found: a card read three fields the command never returns and defaulted to `"Up to date"`, so a repository with three unpushed commits rendered as clean. For every value on the Home, trace it to the command field it came from — and prove the field exists in the command's real output.
+**Reassuring defaults.** A default that reports success, health or cleanliness the plugin has not verified. This is the most damaging pattern found: an interface read three fields the command never returns and defaulted to `"Up to date"`, so a repository with three unpushed commits rendered as clean. For every value on the Home, trace it to the command field it came from — and prove the field exists in the command's real output.
 
 **Credential violations.** A second store; a secret in `argv`; a secret in a log or stdout; an input that accepts a key; error text telling the user to install another product.
 

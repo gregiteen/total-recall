@@ -23,7 +23,7 @@ Every surface a plugin can declare, with the exact fields for each.
 | Field | Rule |
 | --- | --- |
 | `id` | lowercase kebab-case, matching the repository `tr-plugin-<id>` |
-| `name` | plain and descriptive; never an invented brand for a wrapper of someone else's service |
+| `name` | the plugin's own brand name for a plugin of our own; the provider's name for a wrapper of someone else's service |
 | `version` | semver |
 | `description` | at least five characters, one sentence, no filler |
 | `author`, `license` | authorship and license, as shipped |
@@ -244,6 +244,10 @@ A default plugin reaches existing installs only when its version goes up, so rai
 | `header` | `plain`, `ledger-rule`, `band`, `tab-strip`, `badge-left` |
 | `logo` | relative `.svg` or `.png` inside the plugin; a real mark, never an emoji or generic icon |
 | `provider` | for a wrapper of someone else's API: set it and keep that provider's name and brand rather than inventing your own |
+
+There are two kinds of plugin, and each has one brand. A plugin of our own gets its own brand: its own name, mark, palette and typography. A wrapper of someone else's API is that provider's product in Total Recall, so it keeps the provider's name and brand and declares `provider`.
+
+A wholesale infrastructure vendor is a different thing from a wrapped provider. The commercial domains, phone and text plugins are products of our own, sold under their own brands, and the vendors that supply them are never shown to customers: not in the Home, blocks, CLI output, manifest or branding. Those plugins declare no `provider`.
 
 ---
 

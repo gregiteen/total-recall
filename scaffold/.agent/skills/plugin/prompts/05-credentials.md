@@ -38,4 +38,4 @@ Evidence: a scaffolded panel rendered `<input type="password">` and dispatched t
 node <skill>/scripts/record.mjs . --secrets
 ```
 
-Fails if a secret is reachable in `argv`, in stdout, in a log, or in the rendered card.
+Fails if a secret is reachable in `argv`, in stdout, in a log, or in the rendered Home.

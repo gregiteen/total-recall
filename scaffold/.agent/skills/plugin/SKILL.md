@@ -3,7 +3,7 @@ name: plugin
 description: Author, review or fix a Total Recall plugin (tr-plugin-*). Declare real operations and data, author its bespoke Home and SSSS UI blocks, and compose pages through Decision.
 repo_scoped: false
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
   source: total-recall-brain
 ---
 
@@ -30,8 +30,8 @@ True of every plugin, whatever it turns out to be. Check every one before callin
 3. **Machine-facing output is structured.** A command emits JSON under `--json` and exits non-zero on failure, so an agent acts on a result instead of scraping prose.
 4. **Credentials are declared, never held.** Resolved only through `total-recall auth secret`. Never a second store, never `argv`, never an ambient environment variable, never a log. Credential presence and saving go through Auth, and the interface tells a missing credential apart from a credential check that could not run.
 5. **Real data only.** Every value traces to something that actually returned it. No seeded readings, no placeholders, no example defaults, no reassuring badges. A failure is reported as a failure, with the time of the last attempt.
-6. **Owner design.** Ship a bespoke root `DESIGN.md` and a Home for the main workflows, live status and next actions. Hand-author the interface in the owner repository. Never generate, scaffold or bulk-edit plugin UI with a script. Apply the [design rules](references/generative-home.md#design-rules) to every surface.
-7. **Composable coverage.** Ship reusable SSSS blocks for every routine workflow and meaningful safe data point. Provide editable inputs and real actions where the workflow needs them. Agents can author additional blocks and place them on a page. Jev selects from validated candidates through Decision.
+6. **Owner design.** Ship a bespoke root `DESIGN.md` and a Home for the main workflows, live status and next actions. A plugin is presented by its native Home and its SSSS blocks, and by nothing else. Hand-author every Home and every block in the owner repository for that plugin. `total-recall plugin create` may scaffold the manifest and the file skeleton; no script generates, scaffolds or bulk-edits plugin UI. Give a plugin of our own its own [brand](references/surfaces.md#branding). Apply the [design rules](references/generative-home.md#design-rules) to every surface.
+7. **Composable coverage.** Ship reusable SSSS blocks for every routine workflow and for meaningful safe data. Coverage is measured in workflows, never as one block for each operation and output field. Provide editable inputs and real actions where the workflow needs them. Agents can author additional blocks and place them on a page. Jev selects from validated candidates through Decision.
 8. **Fail closed.** A missing credential, a failed provider or an unreachable peer is an explicit error, never a success state. When a provider changes its response shape, adapt to it and report what could not be read; never render the old shape as current data.
 9. **Copy.** No filler words, and no sentence ends with a preposition.
 10. **Native only.** A new plugin or scaffold uses SSSS state and shared Auth, with no legacy imports and no compatibility fallbacks. Product state and audit history are written as validated SSSS operation and event envelopes. Prove that from the executable mutation paths and conformance evidence, never from a schema declaration or the presence of a brain.
@@ -47,10 +47,10 @@ True of every plugin, whatever it turns out to be. Check every one before callin
 | --- | --- | --- | --- |
 | 1 | [Establish the function](prompts/01-function.md) | the users, the tasks, the reused plugins and bricks | owner interfaces and gaps are identified |
 | 2 | [Choose the surfaces](prompts/02-surfaces.md) | the manifest's surface set | each declared surface is used |
-| 3 | [Scaffold, then stop generating](prompts/03-scaffold.md) | repository skeleton | it exists, tests run |
+| 3 | [Scaffold, then stop generating](prompts/03-scaffold.md) | manifest and file skeleton | it exists, tests run |
 | 4 | [Write the CLI as an agent interface](prompts/04-cli.md) | operations, args, effects, JSON | `record.mjs` passes |
 | 5 | [Declare credentials and settings](prompts/05-credentials.md) | `secrets[]`, `configuration` | one credential path, auth |
-| 6 | [Design the Home and blocks](references/generative-home.md) | `DESIGN.md`, native panels, SSSS blocks | validate every block and check coverage |
+| 6 | [Design the Home and blocks](references/generative-home.md) | `DESIGN.md`, native panels, SSSS blocks | validate every block, check workflow coverage, and check Decision when it is configured |
 | 7 | [Extract the scaffold](prompts/07-scaffold.md) | the capability for another app | runs with Total Recall absent |
 | 8 | [Verify and report](prompts/08-verify.md) | a truthful report | `record.mjs` passes every check |
 

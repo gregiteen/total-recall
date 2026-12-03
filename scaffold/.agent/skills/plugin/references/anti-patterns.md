@@ -1,6 +1,6 @@
 # Anti-patterns
 
-Every entry below was observed in a real plugin in this ecosystem, with the evidence. They are the failure modes this recipe exists to prevent. Each is a rejection, not a preference.
+Every entry below was observed in a real plugin in this ecosystem, with the evidence. Many were found in plugin cards. Cards are retired: a plugin is now presented by its native Home and SSSS blocks, and each rule applies to those. They are the failure modes this recipe exists to prevent. Each is a rejection, not a preference.
 
 ---
 
@@ -12,7 +12,7 @@ Every entry below was observed in a real plugin in this ecosystem, with the evid
 
 **Hard-coded claims.** A header rendered `Stripe API (Live Secret)` and `HMAC-SHA256 Verified` with no command behind either. A merchant with no key and no webhook secret saw an identical card.
 
-**Fixed text where a command belongs.** `card_face.metrics` held literal strings such as `ONLINE`. The validator rejects it; the card must never carry it.
+**Fixed text where a command belongs.** `card_face.metrics` held literal strings such as `ONLINE`. The validator rejects it; a Home or block must never carry fixed text of that kind.
 
 > **Rule.** A value appears only if a command or the host returned it. If a source fails, show the failure and when it was last attempted.
 
@@ -40,22 +40,22 @@ Related: a missing upstream comparison becoming `unpushedCommits: 0` instead of 
 
 - Core enforced a closed allowlist of seven layouts, so a bespoke arrangement could not be declared even in principle.
 - One engine rendered every card through a shared widget vocabulary. **24 of 34 plugins shared a byte-identical card signature**; Stripe, Domains and Tickets — three unrelated domains — were the same layout.
-- 30 plugins shipped a real bespoke `card.js` that the card face never mounted.
+- 30 plugins shipped a real bespoke interface module that the rendered face never mounted.
 - The scaffolder generated a stub panel and an empty `DESIGN.md`, which is the mechanism that produced the uniformity.
 
-> **Rule.** No layout vocabulary anywhere. A face that could be dropped onto another plugin is a failed face.
+> **Rule.** No layout vocabulary anywhere. A Home or block that could be dropped onto another plugin has failed.
 
 ## Invented brands
 
 | Plugin | Invented wordmark | Real identity |
 | --- | --- | --- |
 | Stripe wrapper | `PAYFORGE` | Stripe's own |
-| git-sentinel | `[BLAME//GAME]` | plain descriptive name |
-| system-monitor | `[PULSE//CHECK]` | plain descriptive name |
+| git-sentinel | `[BLAME//GAME]` | the brand its manifest declares |
+| system-monitor | `[PULSE//CHECK]` | the brand its manifest declares |
 
 Two of the three also carried colour values contradicting their own manifest.
 
-> **Rule.** A wrapper of someone else's API keeps that provider's name and brand. A first-party plugin uses a plain descriptive name and its own mark. Never an emoji, never a generic icon.
+> **Rule.** A plugin of our own gets its own brand, declared once in its manifest and used consistently. A wrapper of someone else's API keeps that provider's name and brand. A wholesale vendor behind a commercial plugin is neither: see [Branding](surfaces.md#branding). Never an emoji, never a generic icon.
 
 ## Values that break the capability elsewhere
 
@@ -68,7 +68,7 @@ Two of the three also carried colour values contradicting their own manifest.
 ## Host leaks into a scaffold
 
 - A vendored brick shelled out to the `total-recall` binary for every credential read: with `TOTAL_RECALL_BIN=/nonexistent` it failed with `Auth credential read failed`.
-- It shipped `ui/card.js`, whose only data channel is `host.run` — a host that application does not have.
+- It shipped the plugin's dashboard interface, whose only data channel is `host.run` — a host that application does not have.
 - **19 of 34 plugins** carry this runtime dependency, and every one of them is vendorable.
 
 > **Rule.** A scaffold runs with Total Recall absent. Its tests must fail if it spawns a process.
@@ -86,7 +86,7 @@ Two of the three also carried colour values contradicting their own manifest.
 
 ## Dark-surface blindness
 
-The dashboard is **dark-only** (`--text-primary: #f1f5f9`, zero `prefers-color-scheme` rules), but cards were authored and verified against a white test page. Light-theme state colours were therefore unreadable in production, including the verdict line.
+The dashboard is **dark-only** (`--text-primary: #f1f5f9`, zero `prefers-color-scheme` rules), but interfaces were authored and verified against a white test page. Light-theme state colours were therefore unreadable in production, including the verdict line.
 
 > **Rule.** Design and verify on the tokens the host actually injects.
 
