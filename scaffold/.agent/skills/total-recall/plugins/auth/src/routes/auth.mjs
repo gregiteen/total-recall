@@ -2,6 +2,14 @@ import express from 'express';
 import { createGoogleOAuth } from '../google-oauth.mjs';
 import { listPasskeys, beginAuthentication, finishAuthentication } from '../webauthn-store.mjs';
 import { hostSecretsBrainDir } from '../host-secrets-store.mjs';
+import { importHostModule } from '../host-runtime.mjs';
+import { createDevicesRouter } from './devices.mjs';
+
+// A host content-brain override must not change where Bearer credentials live.
+const servingBrain = process.env.TR_BRAIN && process.env.TR_PACKAGE_ROOT
+  ? (await importHostModule('src/core/local-config.mjs')).brainDir
+  : undefined;
+
 export function createAuthRouter({ auth, logger, BRAIN_DIR, googleOAuth }) {
 const { requireAuth, requireScope, authRateLimiter, isLocalRequest, loadSecurityConfig,
   loginHandler, logoutHandler, changePasswordHandler, signSessionToken,
@@ -12,6 +20,8 @@ const browserCookieOptions = req => ({ httpOnly: true, secure: req.secure === tr
 
 const authRouter = express.Router();
 authRouter.use('/auth', authRateLimiter());
+const deviceBrainDir = BRAIN_DIR === process.env.TR_BRAIN && servingBrain ? servingBrain : BRAIN_DIR;
+authRouter.use(createDevicesRouter({ brainDir: deviceBrainDir, auth, logger }));
 
 // ─── Consolidated Auth Routes ──────────────────────────────────────────────────
 
