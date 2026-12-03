@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { discoverPlugins, resolvePluginFile, globalPluginsDir, validatePluginManifest, PACKAGE_ROOT } from './plugin-loader.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { logger } from './logger.mjs';
+import { events } from './host-events.mjs';
+export { events };
 
 /**
  * Start every daemon service an active plugin declares in `runtime.daemon`.
@@ -206,7 +208,10 @@ export async function loadPluginRouters({ projectRoot = process.cwd(), discover 
       const file = resolvePluginFile(plugin.dir, relative);
       const stamp = statStamp(file);
       const module = await Promise.race([
-        importModule(pathToFileURL(file).href),
+        Promise.resolve(importModule(pathToFileURL(file).href)).then(async (owner) => {
+          if (typeof owner.default === 'function') return owner;
+          return { default: await owner.createRouter?.({ events }) };
+        }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Plugin router module load timed out')), loadTimeoutMs); }),
       ]);
       if (typeof module.default !== 'function') throw new Error('router must export middleware');

@@ -43,4 +43,16 @@ describe('SSSS Core Contract route', () => {
     const res = await request(app).post('/api/v1/ssss').send({ type: 'patch' });
     expect(res.status).toBe(400);
   });
+
+  it('refuses direct mutations to the file receipt namespace', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use(ssssRouter);
+    const res = await request(app).post('/api/v1/ssss').send({
+      type: 'delete',
+      path: 'SYSTEM/FILE-RECEIPTS/name/000000000000001.md',
+    });
+    expect(res.status).toBe(403);
+    expect(processOperationAsync).not.toHaveBeenCalled();
+  });
 });

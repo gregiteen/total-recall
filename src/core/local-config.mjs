@@ -28,6 +28,7 @@ const configSchema = z.object({
   researchCooldownMs: z.preprocess((val) => val === undefined || val === '' ? 3600000 : parseInt(String(val), 10), z.number().int().default(3600000)),
   nodeEnv: z.string().default('production'),
   port: z.preprocess((val) => val === undefined || val === '' ? 3000 : parseInt(String(val), 10), z.number().int().default(3000)),
+  filesMaxBytes: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(50 * 1024 * 1024),
   // No default: when HOST is unset, the server auto-binds to the mesh IP if
   // available (see resolveServerHost), falling back to loopback otherwise.
   host: z.string().optional(),
@@ -102,6 +103,7 @@ const rawConfig = {
   researchCooldownMs: process.env.RESEARCH_COOLDOWN_MS,
   nodeEnv: process.env.NODE_ENV,
   port: process.env.PORT,
+  filesMaxBytes: process.env.TR_FILES_MAX_BYTES,
   host: process.env.HOST,
   display: process.env.DISPLAY,
   trBrain: process.env.TR_BRAIN,

@@ -23,6 +23,7 @@ import {
 import { detectDirectWrites } from '@ssss/cli/guard';
 import { checkRuleLength } from './rule-length.mjs';
 import { validateMemoryNode } from './total-recall-memory-validator.mjs';
+import fileReceiptRegistry from './file-receipt.registry.json' with { type: 'json' };
 import {
   TOTAL_RECALL_HOST_EXTENSION,
   listCoreTypes,
@@ -182,7 +183,7 @@ export function createTotalRecallRegistrySet(options = {}) {
   return composeRegistryLayers({
     core: base.core,
     installed: [...packageExtensions.values()],
-    repository: [host],
+    repository: [host, fileReceiptRegistry],
   });
 }
 
