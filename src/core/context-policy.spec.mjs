@@ -21,6 +21,37 @@ describe('curation fingerprint (R-RB6)', () => {
   });
 });
 describe('explicit context policy', () => {
+  it('admits shared rules only when they have a repository grant before applying action scope', () => {
+    const global = (slug, tags = [], extra = {}) => rule(slug, tags, { _layer: 'global', ...extra });
+    const source = [
+      rule('local'),
+      global('unscoped', [], { priority: 'absolute' }),
+      global('action-only', ['context:action:read']),
+      global('shared-universal', ['context:universal']),
+      global('shared-here', [], { project: 'current' }),
+      global('shared-elsewhere', ['context:universal'], { project: 'elsewhere' }),
+      global('local-grant'),
+      global('applicability-only'),
+      global('stale-grant'),
+    ];
+    const entries = {
+      'global:local-grant': { enabled: true, actions: ['edit'], source_hash: ruleFingerprint(source[6]) },
+      'global:applicability-only': { actions: ['read'], source_hash: ruleFingerprint(source[7]) },
+      'global:stale-grant': { enabled: true, actions: ['read'], source_hash: ruleFingerprint({ ...source[8], body: 'prior' }) },
+    };
+    const policy = rule('policy', ['context:policy'], { category: 'decisions', body: JSON.stringify({ rules: entries }) });
+    const nodes = curatedRules([...source, policy]);
+    const options = { projectRoot: '/fixture/current' };
+    const slugs = opts => selectRules(nodes, { ...options, ...opts }).map(node => node.slug);
+
+    expect(slugs({ actions: ['read'] })).toEqual(['local', 'shared-here', 'shared-universal']);
+    expect(slugs({ actions: ['edit'] })).toEqual(['local', 'local-grant', 'shared-here', 'shared-universal']);
+    expect(slugs({ bootstrap: true })).toEqual(['shared-universal']);
+    expect(slugs({ actions: ['read'], globalScope: true })).toContain('unscoped');
+    expect(selectRules(curatedRules([...source, policy, { ...policy, slug: 'duplicate-policy' }]),
+      { ...options, actions: ['edit'] }).map(node => node.slug)).not.toContain('local-grant');
+  });
+
   it('separates modality from activation and preserves unknown rules', () => {
     const nodes = [rule('unknown'), rule('universal', ['context:universal']), rule('publish', ['context:action:publish'], { modality: 'must' })];
     expect(selectRules(nodes, { actions: ['edit'] }).map(n => n.slug)).toEqual(['universal', 'unknown']);

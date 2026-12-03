@@ -28,7 +28,8 @@ describe('context compiler required coverage', () => {
     expect((await compileContext({ nodes, query: 'deployment', includeKnowledge: true })).context).toContain('manual');
   });
   it('uses explicit curation only while the canonical source still matches', async () => {
-    const rule = { slug: 'release', category: 'invariants', status: 'active', body: 'Full release constraint.', _layer: 'global' };
+    const rule = { slug: 'release', category: 'invariants', status: 'active', body: 'Full release constraint.', _layer: 'global',
+      tags: ['context:universal'] };
     const policy = { slug: 'routing', category: 'decisions', status: 'active', tags: ['context:policy'],
       body: JSON.stringify({ rules: { 'global:release': { source_hash: ruleFingerprint(rule), actions: ['publish'], directive: 'Release constraint.' } } }) };
     expect((await compileContext({ nodes: [rule, policy], actions: ['read'] })).context).toBe('');

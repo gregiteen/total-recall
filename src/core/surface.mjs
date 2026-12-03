@@ -719,11 +719,8 @@ async function compilePointers(instructionsFile, skillsDir, nodes = [], { vaultD
  * Main surface compilation entry point.
  */
 /**
- * The rule nodes a project's instruction surfaces are built from: the global
- * brain's rules plus the project's own. A project rule with the same slug
- * wins, so a repo can override a global rule; everything else in the global
- * vault stays search-only. Without this every repo carried only its own vault,
- * and a rule saved with `remember --global` reached no repo at all.
+ * Mark global rule candidates for admission by the repository policy.
+ * A project rule with the same slug overrides a global one.
  */
 export function mergeGlobalRuleNodes(projectNodes, globalNodes) {
   const own = new Set(projectNodes.filter((n) => RULE_CATEGORIES.has(n.category)).map((n) => n.slug));

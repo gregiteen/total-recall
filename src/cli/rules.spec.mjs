@@ -119,6 +119,19 @@ describe('rules CLI', () => {
     expect(validatePolicyFile(f, state).warnings[0]).toMatch(/hand-written wording is ignored/);
   });
 
+  it('preserves an explicitly enabled sharing grant when saving policy', () => {
+    const f = tmp();
+    try {
+      const global = { ...nodes[1], _layer: 'global' };
+      const entry = { source_hash: ruleFingerprint(global), actions: ['edit'], enabled: true };
+      fs.writeFileSync(f, JSON.stringify({ rules: { 'global:short-rule': entry } }));
+      const state = { ids: new Map([['global:short-rule', global]]) };
+      expect(validatePolicyFile(f, state)).toEqual({ clean: { 'global:short-rule': entry }, errors: [], warnings: [] });
+    } finally {
+      fs.rmSync(path.dirname(f), { recursive: true });
+    }
+  });
+
   it('verify exits 1 when the capsule is over budget', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await rules(['verify', '--budget', '10']);
@@ -255,6 +268,9 @@ describe('rules CLI', () => {
     const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-rules-global-'));
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(os, 'homedir').mockReturnValue(process.cwd());
+    const exists = fs.existsSync;
+    const checkout = vi.spyOn(fs, 'existsSync').mockImplementation(file =>
+      file === path.join(process.cwd(), '.git') ? false : exists(file));
     try {
       fs.mkdirSync(path.join(brainDir, 'memory-vault'));
       brains = { global: { brainDir }, project: null };
@@ -262,6 +278,11 @@ describe('rules CLI', () => {
       const report = JSON.parse(log.mock.calls.flat().join('\n'));
       expect(report.ok).toBe(true);
       expect(report.capsules.some(capsule => capsule.rules > 0)).toBe(true);
+      checkout.mockRestore();
+      log.mockClear();
+      await rules(['verify', '--budget', '100000', '--json']);
+      const repository = JSON.parse(log.mock.calls.flat().join('\n'));
+      expect(repository.capsules.every(capsule => capsule.rules === 0)).toBe(true);
       await expect(rules(['draft'])).rejects.toThrow('enabled project brain');
 
       brains.project = project;

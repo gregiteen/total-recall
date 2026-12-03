@@ -16,6 +16,7 @@ import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import remember from './remember.mjs';
 import edit from './edit.mjs';
 import { readConfigValue } from './config.mjs';
+import { findRoot } from '../core/preflight-receipt.mjs';
 
 const POLICY_SLUG = 'context-policy';
 const ALL_ACTIONS = [...CONTEXT_ACTIONS];
@@ -79,12 +80,13 @@ function loadState({ allowGlobal = false } = {}) {
   const brains = getBothBrains();
   const own = brains.project && isBrainEnabled(brains.project.brainDir) ? brains.project.brainDir : null;
   const global = brains.global && isBrainEnabled(brains.global.brainDir) ? brains.global.brainDir : null;
-  // A repository with no brain gets a capsule from the shared brain, so that is what verify checks there.
-  const globalScope = allowGlobal && !brains.project;
-  if (!own && !globalScope) throw new Error('rules needs an enabled project brain (run from the repo, or total-recall init --project)');
+  if (!own && !(allowGlobal && !brains.project)) throw new Error('rules needs an enabled project brain (run from the repo, or total-recall init --project)');
   if (!own && (!global || !fs.existsSync(path.join(global, 'memory-vault')))) throw new Error('rules verify needs an enabled global brain');
   // The repository is the brain's root, not this folder: a subfolder or a nested checkout has the same rules.
-  const projectRoot = brains.project?.projectRoot || process.cwd();
+  const root = brains.project?.projectRoot || findRoot();
+  const checkout = fs.existsSync(path.join(root, '.git'));
+  const projectRoot = brains.project?.projectRoot || (checkout ? root : process.cwd());
+  const globalScope = !brains.project && !checkout;
   const repo = path.basename(projectRoot).toLowerCase();
   // Rules scoped to other repos never reach this capsule, so they are neither audited nor curated here.
   const nodes = mergeGlobalRuleNodes(own ? getNodes(path.join(own, 'memory-vault')) : [],
@@ -112,18 +114,18 @@ function loadState({ allowGlobal = false } = {}) {
     if (!n) orphan.push(id);
     else if (!curationMatches(entry, n)) stale.push(id);
   }
-  return { own, global, projectRoot, nodes: live, all, node, policy, health, ids, stale, orphan };
+  return { own, global, projectRoot, globalScope, nodes: live, all, node, policy, health, ids, stale, orphan };
 }
 
 
-function capsuleTokens(nodes, actions, projectRoot) {
-  const rules = selectRules(curatedRules(nodes), { actions, projectRoot });
+function capsuleTokens(nodes, actions, projectRoot, globalScope = false) {
+  const rules = selectRules(curatedRules(nodes), { actions, projectRoot, globalScope });
   return { tokens: estimateTokens(rules.map(n => renderRule(n)).join('\n\n---\n\n')), count: rules.length };
 }
 
 function sizes(state) {
   const sets = [[], ...ALL_ACTIONS.map(a => [a]), ['edit', 'publish']];
-  return sets.map(actions => ({ actions: actions.join(',') || '(none)', ...capsuleTokens(state.nodes, actions, state.projectRoot) }));
+  return sets.map(actions => ({ actions: actions.join(',') || '(none)', ...capsuleTokens(state.nodes, actions, state.projectRoot, state.globalScope) }));
 }
 
 function parseFlags(args, valued = []) {
@@ -221,7 +223,7 @@ function draft(args) {
   const text = JSON.stringify({ rules }, null, 1);
   if (flags.out) { fs.writeFileSync(flags.out, text + '\n'); console.log(`Wrote ${todo.length} scaffold entries to ${flags.out} (largest first).`); }
   else console.log(text);
-  console.error('Edit each entry to set "actions" or replace it with {"enabled": false, "reason": "..."} to exclude locally. Then: total-recall rules apply <file>.');
+  console.error('Set "actions" for applicability. Set "enabled": true to share a global rule with this repository, or set "enabled": false with a reason to exclude locally. Then: total-recall rules apply <file>.');
 }
 
 
@@ -234,6 +236,7 @@ export function validatePolicyFile(file, state, { allowExclude = false } = {}) {
     const n = state.ids.get(id);
     if (!n) { errors.push(`${id}: no such rule (use layer:slug)`); continue; }
     if (!curationMatches(entry, n)) { errors.push(`${id}: stale source_hash (rule changed; re-run draft)`); continue; }
+    if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') { errors.push(`${id}: enabled must be a boolean`); continue; }
     if (entry.enabled === false) {
       if (!allowExclude) { errors.push(`${id}: excluding a rule drops it from context; shorten it instead (or pass --allow-exclude)`); continue; }
       if (typeof entry.reason !== 'string' || !entry.reason.trim()) { errors.push(`${id}: exclusion needs a non-empty reason`); continue; }
@@ -243,7 +246,7 @@ export function validatePolicyFile(file, state, { allowExclude = false } = {}) {
     const acts = entry.actions;
     if (!Array.isArray(acts) || !acts.length || acts.some(a => a !== 'universal' && !CONTEXT_ACTIONS.has(a))) { errors.push(`${id}: actions must be supported actions or "universal"`); continue; }
     if (entry.directive !== undefined) warnings.push(`${id}: hand-written wording is ignored; use rules concise --run`);
-    clean[id] = { source_hash: entry.source_hash, actions: acts };
+    clean[id] = { source_hash: entry.source_hash, actions: acts, ...(entry.enabled === true && { enabled: true }) };
   }
   return { clean, errors, warnings };
 }

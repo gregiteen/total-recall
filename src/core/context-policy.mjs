@@ -4,6 +4,7 @@ import path from 'node:path';
 export const RULE_CATEGORIES = new Set(['invariants', 'preferences', 'anti-patterns']);
 export const CONTEXT_ACTIONS = new Set(['read', 'edit', 'test', 'build', 'publish', 'deploy', 'secrets', 'network', 'memory', 'skills', 'project']);
 const ACTION_ALIASES = Object.freeze({ compose: 'edit', create: 'edit', plan: 'project' });
+const PROJECT_SHARING_GRANT = Symbol('project sharing grant');
 export const estimateTokens = text => Math.ceil(String(text || '').length / 4);
 
 /**
@@ -57,7 +58,8 @@ export function curatedRules(nodes, now = Date.now()) {
       !Array.isArray(entry.actions) || !entry.actions.length || entry.actions.some(a => a !== 'universal' && !CONTEXT_ACTIONS.has(a)) ||
       (entry.directive !== undefined && typeof entry.directive !== 'string')) return node;
     const tags = (node.tags || []).filter(t => !t.startsWith('context:action:') && t !== 'context:universal');
-    return { ...node, _contextTags: [...tags, ...entry.actions.map(a => a === 'universal' ? 'context:universal' : `context:action:${a}`)] };
+    return { ...node, [PROJECT_SHARING_GRANT]: entry.enabled === true,
+      _contextTags: [...tags, ...entry.actions.map(a => a === 'universal' ? 'context:universal' : `context:action:${a}`)] };
   });
 }
 
@@ -72,17 +74,20 @@ export function ruleAppliesToRepo(node, repo) {
   return true;
 }
 
-/** Applicability is explicit validated memory tags, independent of obligation.
- * Unknown rules remain required in task capsules. No inference from prose.
+/** Apply repository ownership and sharing before interpreting action tags.
+ * Unknown actions still activate every admitted restriction.
  */
-export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), bootstrap = false, now = Date.now() } = {}) {
+export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), globalScope = false, bootstrap = false, now = Date.now() } = {}) {
   const repo = path.basename(projectRoot).toLowerCase();
   const applicable = nodes.filter(node => {
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
     if (ruleRoutes(node).length) return false;
-    const tags = node._contextTags ?? (Array.isArray(node.tags) ? node.tags : []);
+    const sourceTags = Array.isArray(node.tags) ? node.tags : [];
+    if (node._layer === 'global' && !globalScope && !node.project &&
+        !node[PROJECT_SHARING_GRANT] && !sourceTags.includes('context:universal')) return false;
+    const tags = node._contextTags ?? sourceTags;
     if (tags.includes('context:universal')) return true;
     const triggers = tags.flatMap(t => {
       if (typeof t !== 'string') return [];

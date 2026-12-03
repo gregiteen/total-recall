@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
@@ -20,7 +21,12 @@ export function loadContextNodes(layer) {
   const nodes = own ? mergeGlobalRuleNodes(getNodes(path.join(own, 'memory-vault')), global ? getNodes(path.join(global, 'memory-vault')) : []) :
     getNodes(path.join(global, 'memory-vault')).map(n => ({ ...n, _layer: 'global' }));
   // The repository is the brain's root, not this folder: a subfolder or a nested checkout has the same rules.
-  return { nodes, projectRoot: (own && brains.project.projectRoot) || process.cwd(), skillsDir: path.dirname(own || global),
+  const root = brains.project?.projectRoot || findRoot();
+  const checkout = existsSync(path.join(root, '.git'));
+  const projectRoot = brains.project?.projectRoot || (checkout ? root : process.cwd());
+  const globalScope = layer === 'global' || (!brains.project && !checkout);
+  const skillsDir = path.dirname(own || global);
+  return { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir: own || globalScope ? skillsDir : null,
     derivedDirs: [own, global].filter(Boolean).map(dir => path.join(dir, 'memory-derived')),
     indexScopes: [own && { layer: 'project', derivedDir: path.join(own, 'memory-derived') },
       global && { layer: 'global', derivedDir: path.join(global, 'memory-derived') }].filter(Boolean) };
@@ -76,7 +82,7 @@ export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
     console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--project|--global]
        total-recall context --skill <id>[,<id>]   Deliver the rules held for those skills. The gate requires this before a skill's commands run.
-Delivers each applicable rule as verified concise wording or its full original, with task evidence. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
+Delivers each applicable rule as verified concise wording or its full original, with task evidence. Repository context includes explicitly shared global rules. Use --global to inspect the global brain. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
     return;
   }
   const { layer, remainingArgs } = parseLayerFlag(args);
@@ -109,11 +115,11 @@ Delivers each applicable rule as verified concise wording or its full original, 
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
     else throw new Error(`Unknown context option: ${flag}`);
   }
-  const { nodes, projectRoot, skillsDir, derivedDirs, indexScopes } = loadContextNodes(layer);
+  const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes } = loadContextNodes(layer);
   const derivedDir = derivedDirs[0];
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
-  const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot,
-    derivedDir, indexScopes, contributions: legacyRuleContributions(skillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
+  const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
+    derivedDir, indexScopes, contributions: legacyRuleContributions(legacySkillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');

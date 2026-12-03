@@ -441,11 +441,15 @@ describe('mergeGlobalRuleNodes', () => {
     }
   });
 
-  it('renders an inherited global rule in the project rules block', async () => {
-    const merged = mergeGlobalRuleNodes([], [{ ...rule('global-rule', 'anti-patterns'), title: 'Global correction', modality: 'must' }]);
+  it('renders explicitly shared global rules in the project rules block', async () => {
+    const merged = mergeGlobalRuleNodes([], [
+      { ...rule('global-rule', 'anti-patterns'), title: 'Global correction', modality: 'must', tags: ['context:universal'] },
+      { ...rule('personal-rule', 'preferences'), title: 'Private preference' },
+    ]);
     const block = await buildRulesBlock(null, merged);
     expect(block).toContain('1 corrections');
     expect(block).toContain('Global correction');
+    expect(block).not.toContain('Private preference');
   });
 });
 

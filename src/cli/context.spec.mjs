@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 const extraNodes = vi.hoisted(() => []);
+const globalNodes = vi.hoisted(() => []);
 vi.mock('./agent-dir.mjs', () => ({
-  parseLayerFlag: args => ({ layer: 'project', remainingArgs: args }),
-  getBothBrains: () => ({ project: { brainDir: '/fixture/brain' } }),
+  parseLayerFlag: args => ({ layer: args.includes('--global') ? 'global' : 'auto', remainingArgs: args.filter(arg => arg !== '--global') }),
+  getBothBrains: () => ({ project: { brainDir: '/fixture/brain' }, global: { brainDir: '/fixture/global' } }),
 }));
-vi.mock('../core/vault-cache.mjs', () => ({ getNodes: () => [
+vi.mock('../core/vault-cache.mjs', () => ({ getNodes: dir => dir === '/fixture/global/memory-vault' ? globalNodes : [
   { slug: 'required', category: 'invariants', status: 'active', body: 'Preserve records.' },
   { slug: 'manual', category: 'facts', status: 'active', body: 'deployment '.repeat(500) },
   ...extraNodes,
 ] }));
-vi.mock('../core/surface.mjs', () => ({ mergeGlobalRuleNodes: nodes => nodes, legacyRuleContributions: () => [] }));
+vi.mock('../core/surface.mjs', () => ({
+  mergeGlobalRuleNodes: (nodes, shared) => [...nodes, ...shared.map(node => ({ ...node, _layer: 'global' }))],
+  legacyRuleContributions: () => [],
+}));
 vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: () => true }));
 vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixture' }));
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
@@ -24,8 +28,30 @@ vi.mock('../core/preflight-receipt.mjs', async original => ({ ...await original(
   takeCaller: () => receipts.session }));
 import context, { skillRulesLine } from './context.mjs';
 const originalExitCode = process.exitCode;
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.session = null; });
+afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.session = null; });
 describe('context CLI', () => {
+  it('delivers project rules and explicit shared rules while preserving global inspection', async () => {
+    globalNodes.push(
+      { slug: 'personal', category: 'preferences', status: 'active', body: 'Keep the travel log.' },
+      { slug: 'shared', category: 'invariants', status: 'active', tags: ['context:universal'], body: 'Respect consent.' },
+    );
+    extraNodes.push({ slug: 'project-edit', category: 'invariants', status: 'active', tags: ['context:action:edit'], body: 'Review pending changes.' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const args = ['report status', '--rules-only', '--format', 'json'];
+    const read = async (...extra) => {
+      await context([...args, ...extra]);
+      return JSON.parse(log.mock.calls.at(-1)[0]).context;
+    };
+
+    const projectRead = await read('--action', 'read');
+    expect(projectRead).toContain('Preserve records.');
+    expect(projectRead).toContain('Respect consent.');
+    expect(projectRead).not.toContain('Keep the travel log.');
+    expect(projectRead).not.toContain('Review pending changes.');
+    expect(await read('--action', 'edit')).toContain('Review pending changes.');
+    expect(await read('--global', '--action', 'read')).toContain('Keep the travel log.');
+  });
+
   it('prints complete rule text at a one-token target in both formats', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await context(['deployment', '--format', 'json', '--budget', '1']);
