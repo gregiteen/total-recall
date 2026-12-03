@@ -8,7 +8,9 @@
 - The dashboard can add a plugin from the configured Plugin Store: `GET /api/plugins/store/:id` and `POST /api/plugins/store/:id/add`, with a sign-in step that can be cancelled.
 - `total-recall connect dot --from <file.md> --out <new-file.md>` makes a local copy of selected project Markdown for a manual Dot handoff.
 
-These four changes come from the 2026-11-28 launch work kept on `wip/main-checkout-rebase`. Its prepared-rules files, core page notes and identical-text rule dedupe were not merged: concise rule wording, the Page Notes plugin and near-duplicate review replaced them.
+The four changes above come from the 2026-11-28 launch work kept on `wip/main-checkout-rebase`. Its prepared-rules files, core page notes and identical-text rule dedupe were not merged: concise rule wording, the Page Notes plugin and near-duplicate review replaced them.
+
+- `remember`, lesson placement and changes to active rules through `edit` or `rules sort` check nearby active rules and routed skill text through included-plan reasoning. `remember --supersedes <slug>` archives a confirmed conflicting rule before activating its replacement. If review is unavailable, the proposed rule stays a draft. Lesson conflicts produce a draft and one operator question in `lessons status`.
 
 ## 3.52.20 — 2026-12-02
 

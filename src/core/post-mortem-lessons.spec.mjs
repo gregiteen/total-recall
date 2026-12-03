@@ -268,7 +268,7 @@ it('tells the reviewer what makes a directive standing and that unsure means tas
   expect(system).toContain('When unsure, use "task"');
   expect(system).toContain('Never turn skill guidance into a general rule');
 });
-it('records an existing rule alongside a new rule without editing the original directive', async () => {
+it('keeps the existing directive and files the contradictory standing lesson as a draft', async () => {
   callLocalRuntime.mockResolvedValue(JSON.stringify({ ...emptyReview, rules: [
     { title: 'Tabs', description: 'Use tabs.', evidence: 'Prompt 117', scope: 'standing', placement: general },
     { title: 'Spaces', description: 'Use four spaces.', evidence: 'Prompt 117', scope: 'standing', placement: general },
@@ -281,16 +281,23 @@ it('records an existing rule alongside a new rule without editing the original d
   const vaultDir = path.join(brain, 'memory-vault');
   const existing = 'Use tabs.';
   expect((await writeNodeValidatedAsync({ slug: 'lesson-rule-tabs', category: 'invariants', title: 'Tabs', status: 'active', body: existing }, vaultDir)).success).toBe(true);
-  const saved = [];
   const reason = vi.fn(async prompt => JSON.stringify(JSON.parse(prompt).lesson.content === existing
     ? { id: 'local:lesson-rule-tabs', relationship: 'equivalent' } : { id: null }));
-  const rememberRule = (content, options) => rememberLessonRule(content, { ...options, reason, sharedBrain: brain, execute: (binary, args, opts, done) => {
-    saved.push(content);
-    done(null, '', '');
-  } });
+  const judge = async prompt => {
+    const { candidate, neighbours } = JSON.parse(prompt);
+    return JSON.stringify({ contradicts: candidate.text === existing ? [] : [
+      { slug: neighbours[0].slug, quote_new: candidate.text, quote_old: existing },
+    ] });
+  };
+  const rememberRule = (content, options) => rememberLessonRule(content, {
+    ...options, reason, sharedBrain: brain, contradictionOptions: { reason: judge },
+  });
   const result = await runPostMortem(file, { ...opts, vaultDir, rememberRule, fromTurn: 1, toTurn: Infinity });
   expect(result.error).toBeUndefined();
   expect(result.duplicates).toBe(1);
-  expect(saved).toEqual(['Use four spaces.']);
-  expect(loadNodes(vaultDir)).toMatchObject([{ body: existing, x_citations: expect.arrayContaining([expect.objectContaining({ source: 'lesson-review' })]) }]);
+  expect(result.placements.map(placement => placement.status)).toEqual(['duplicate', 'draft']);
+  expect(loadNodes(vaultDir)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ body: existing, status: 'active', x_citations: expect.arrayContaining([expect.objectContaining({ source: 'lesson-review' })]) }),
+    expect.objectContaining({ body: 'Use four spaces.', status: 'draft', x_contradicts: ['lesson-rule-tabs'] }),
+  ]));
 });

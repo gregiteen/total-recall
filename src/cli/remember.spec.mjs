@@ -8,6 +8,7 @@ import remember from './remember.mjs';
 import recall from './recall.mjs';
 import { saveEmbeddingToIndex } from '../core/embeddings.mjs';
 import { DUPLICATE_RULE_EXIT_CODE } from '../core/lesson-memory.mjs';
+import { loadNodes } from '../core/vault.mjs';
 
 describe('remember and recall CLI commands', () => {
   let tmpAgentDir;
@@ -222,4 +223,98 @@ Core Invariants`
     expect(vaultFiles()).toEqual(before);
     expect(fs.readdirSync(path.join(vaultDir, 'invariants'))).toEqual(['invariants-duplicate-spec.md']);
   });
+
+  it('refuses conflicting rules, stages unavailable reviews, and explicitly supersedes through the real CLI', () => {
+    const home = path.join(tmpAgentDir, 'home');
+    const project = path.join(home, 'project');
+    const root = target => path.join(target, '.agent', 'skills', 'total-recall');
+    const globalVault = path.join(root(home), 'memory-vault');
+    const projectVault = path.join(root(project), 'memory-vault');
+    const plugins = path.join(home, 'plugins');
+    const runtime = path.join(plugins, 'meta-harness');
+    const skillManager = path.join(plugins, 'skill-manager');
+    fs.mkdirSync(runtime, { recursive: true });
+    fs.mkdirSync(skillManager);
+    fs.mkdirSync(projectVault, { recursive: true });
+    fs.writeFileSync(path.join(runtime, 'plugin.json'), JSON.stringify({
+      id: 'meta-harness', name: 'Reasoning fixture', version: '1.0.0', description: 'Deterministic included-plan review', scaffold: true,
+      runtime: { modules: { 'reasoning-runtime': 'reason.mjs' } },
+    }));
+    fs.writeFileSync(path.join(runtime, 'reason.mjs'), `
+      export async function callIncludedPlanRuntime(payload) {
+        const { candidate, neighbours, skillText } = JSON.parse(payload);
+        if (candidate.slug === 'offline') throw new Error('No included plan is available');
+        return JSON.stringify({ contradicts: [...neighbours.filter(node => node.slug === 'old-rule'),
+          ...skillText.filter(node => candidate.text.startsWith('Delete'))].map(node => ({
+          slug: node.slug, quote_new: candidate.text, quote_old: node.text,
+        })) });
+      }
+    `);
+    fs.writeFileSync(path.join(skillManager, 'plugin.json'), JSON.stringify({
+      id: 'skill-manager', name: 'Skill fixture', version: '1.0.0', description: 'Registered skill export fixture', scaffold: true,
+      cli: { command: 'skill-manager', handler: 'export.mjs', subcommands: [{ name: 'export', effect: 'read', description: 'Export a skill' }] },
+    }));
+    fs.writeFileSync(path.join(skillManager, 'export.mjs'), `
+      import { createHash } from 'node:crypto';
+      import path from 'node:path';
+      const hash = x => createHash('sha256').update(x).digest('hex');
+      export default function([operation, skillId, flag, scope]) {
+        if (operation !== 'export' || flag !== '--scope' || skillId !== 'logs') throw new Error('Unexpected export');
+        if (scope === 'repository') {
+          console.log(JSON.stringify({ ok: false, code: 'SOURCE_NOT_REGISTERED', error: 'No repository layer' }));
+          process.exitCode = 1;
+          return;
+        }
+        const content = 'Retain staging access logs indefinitely.';
+        const files = [{ path: 'SKILL.md', mode: 420, sha256: hash(content) }];
+        console.log(JSON.stringify({ status: 'exported', skillId, scope, content,
+          source: { path: path.resolve('skills/logs'), files, revision: hash(JSON.stringify(files)) } }));
+      }
+    `);
+    const env = { ...process.env, HOME: home, TR_RUNTIME_PLUGINS_DIR: plugins };
+    delete env.AGENT_DIR;
+    delete env._TR_TEST_AGENT_DIR;
+    const cli = path.resolve('bin/total-recall.mjs');
+    const runCommand = (...args) => spawnSync(process.execPath, [cli, ...args], {
+      cwd: project, encoding: 'utf8', timeout: 30000, env,
+    });
+    const run = (...args) => runCommand('remember', ...args);
+    const oldText = 'Retain staging access logs indefinitely.';
+    const newText = 'Delete staging access logs after seven days.';
+    const first = run('invariant', oldText, '--global', '--slug', 'old-rule');
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+
+    const blocked = run('invariant', newText, '--project', '--slug', 'replacement', '--force', '--no-dedup');
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).toContain(`[replacement] ${newText}`);
+    expect(blocked.stderr).toContain(`[old-rule] ${oldText}`);
+    expect(blocked.stderr).toContain('--supersedes old-rule');
+    expect(loadNodes(projectVault).some(node => node.slug === 'replacement')).toBe(false);
+
+    const wrong = run('invariant', newText, '--project', '--slug', 'replacement', '--supersedes', 'unrelated');
+    expect(wrong.status).toBe(1);
+    expect(wrong.stderr).toContain('--supersedes must name an active rule');
+    expect(loadNodes(globalVault).find(node => node.slug === 'old-rule').status).toBe('active');
+
+    const unavailable = run('invariant', newText, '--project', '--slug', 'offline');
+    expect(unavailable.status).toBe(1);
+    expect(unavailable.stderr).toContain('Saved draft [offline]');
+    expect(loadNodes(projectVault).find(node => node.slug === 'offline')).toMatchObject({ status: 'draft', x_contradicts: [] });
+
+    const replaced = run('invariant', newText, '--project', '--slug', 'replacement', '--supersedes', 'old-rule');
+    expect(replaced.status, replaced.stdout + replaced.stderr).toBe(0);
+    expect(loadNodes(projectVault).find(node => node.slug === 'replacement')).toMatchObject({ status: 'active', supersedes: ['old-rule'] });
+    expect(loadNodes(globalVault).find(node => node.slug === 'old-rule')).toMatchObject({
+      status: 'archived', superseded_by: 'replacement', body: oldText,
+    });
+
+    const skillConflict = run('invariant', newText, '--project', '--slug', 'routed', '--routes-to-skills', 'logs');
+    expect(skillConflict.status).toBe(1);
+    expect(skillConflict.stderr).toContain(`[skill:logs:global] ${oldText}`);
+    expect(loadNodes(projectVault).some(node => node.slug === 'routed')).toBe(false);
+    const edited = runCommand('edit', 'replacement', '--project', '--routes-to-skills', 'logs');
+    expect(edited.status).toBe(1);
+    expect(edited.stderr).toContain(`[skill:logs:global] ${oldText}`);
+    expect(loadNodes(projectVault).find(node => node.slug === 'replacement').routes_to_skills).toEqual([]);
+  }, 60000);
 });

@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import matter from 'gray-matter';
 import edit, { applyEdit, findNodeFile, parseEditArgs } from './edit.mjs';
+
+vi.mock('../core/runtime.mjs', () => ({ callIncludedPlanRuntime: async () => '{"contradicts":[]}' }));
 
 const baseNode = {
   type: 'memory',

@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import matter from '../core/frontmatter.mjs';
 import { resolveBrainDir, parseLayerFlag, getBothBrains } from './agent-dir.mjs';
 import { withTargetBrains } from './brain-target.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
 import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import { isSafeVaultName } from '../core/vault.mjs';
+import { RULE_CATEGORIES } from '../core/context-policy.mjs';
+import { contradictionMessage, resolveContradiction, ruleRevisionDraft, withRuleSaveLock } from '../core/rule-contradiction.mjs';
 
 const PRIORITIES = ['absolute', 'high', 'normal', 'low'];
 const MODALITIES = ['must', 'must_not', 'should', 'should_not', 'descriptive', 'preference'];
@@ -210,7 +213,8 @@ async function editInBrain(args) {
     return;
   }
 
-  const { data, content } = matter(fs.readFileSync(found.filePath, 'utf8'));
+  const raw = fs.readFileSync(found.filePath, 'utf8');
+  const { data, content } = matter(raw);
   const { node, changed } = applyEdit({ ...data, body: content.trim() }, parsed);
   const layerLabel = `[${found.layer}]`;
   const relPath = path.relative(path.dirname(found.vaultDir), found.filePath);
@@ -220,7 +224,37 @@ async function editInBrain(args) {
     return;
   }
 
-  const result = await writeNodeValidatedAsync(node, found.vaultDir);
+  const globalVaultDir = path.join(getBothBrains().global.brainDir, 'memory-vault');
+  const projectRoot = getBothBrains().project?.projectRoot || process.cwd();
+  const rule = RULE_CATEGORIES.has(node.category);
+  const write = async () => {
+    if (rule && node.status === 'active' && !node.superseded_by &&
+        changed.some(field => ['body', 'routes_to_skills', 'status', 'modality', 'tags', 'superseded_by'].includes(field))) {
+      const decision = await resolveContradiction(node, { vaultDir: found.vaultDir, globalVaultDir, projectRoot });
+      if (decision.action === 'block') return { refusal: contradictionMessage(node, decision) };
+      if (decision.action === 'draft') {
+        const draft = ruleRevisionDraft(node, decision);
+        const saved = await writeNodeValidatedAsync(draft, found.vaultDir);
+        if (!saved.success) return saved;
+        return { refusal: `${contradictionMessage(node, decision)}. Saved draft [${draft.slug}].` };
+      }
+      if (node.x_contradicts || node.x_rule_review) {
+        delete node.x_contradicts;
+        delete node.x_rule_review;
+        delete node.x_review_hold;
+      }
+    }
+    return writeNodeValidatedAsync(node, found.vaultDir, {
+      path: path.relative(found.vaultDir, found.filePath).split(path.sep).join('/'),
+      expectedBeforeHash: `sha256:${createHash('sha256').update(raw).digest('hex')}`,
+    });
+  };
+  const result = rule ? await withRuleSaveLock([found.vaultDir, globalVaultDir], write) : await write();
+  if (result.refusal) {
+    console.error(result.refusal);
+    process.exitCode = 1;
+    return;
+  }
   if (!result.success) {
     const errors = result.validation?.errors || [result.error || 'unknown validation failure'];
     console.error(`  ❌ Validation failed: ${errors.join('; ')}`);

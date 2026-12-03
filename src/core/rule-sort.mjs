@@ -16,8 +16,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import matter from './frontmatter.mjs';
-import { CONTEXT_ACTIONS, RULE_CATEGORIES, conciseSourceHash, currentConciseReview, ruleRoutes } from './context-policy.mjs';
-import { isSafeVaultName } from './vault.mjs';
+import { CONTEXT_ACTIONS, RULE_CATEGORIES, conciseSourceHash, currentConciseReview, ruleBody, ruleRoutes } from './context-policy.mjs';
+import { isSafeVaultName, loadNodes } from './vault.mjs';
 
 const ID = /^[a-z0-9][\w.-]*$/i;
 const list = (text) => String(text || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
@@ -90,8 +90,9 @@ const plainTags = (node) => (Array.isArray(node.tags) ? node.tags : []).filter(t
 const contextTags = (row) => (row.kind === 'core' ? ['context:universal'] : row.actions.map(action => `context:action:${action}`));
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-/** The rule as it should be once it applies where the row says. Pure. */
+/** The rule as it should be once it applies where the row says. */
 export function placeRule(node, row) {
+  if (row.kind === 'merge') return retire(node, { superseded_by: row.keeper }, row.now || new Date().toISOString());
   const placed = { ...node, tags: [...plainTags(node), ...contextTags(row)] };
   if (row.skills.length && row.kind !== 'written') {
     placed.routes_to_skills = row.skills;
@@ -147,7 +148,7 @@ export function planRow(row, { find, wording = {}, now = new Date().toISOString(
     const keeper = find(row.keeper, where);
     if (!keeper) throw new Error(`keeper ${row.keeper} not found in ${where === 'here' ? 'this brain' : `the ${where} brain`}`);
     if (keeper.status !== 'active' || keeper.superseded_by) throw new Error(`keeper ${row.keeper} is not active`);
-    change('here', retire(node, { superseded_by: row.keeper }, now), `merged into ${row.keeper}`);
+    change('here', placeRule(node, { ...row, now }), `merged into ${row.keeper}`);
   }
   return writes;
 }
@@ -197,7 +198,8 @@ export function readStoredNode(slug, vaultDir) {
  * (a function for names). `write(node, vaultDir, options)` is the validated writer.
  * Returns `{ ok, errors, writes: [{ where, slug, why }], counts }`. Nothing is written unless `apply` and no errors.
  */
-export async function runSortPlan({ rows, wording = {}, vaultOf, write, apply = false, now = new Date().toISOString() }) {
+export async function runSortPlan({ rows, wording = {}, vaultOf, write, apply = false, now = new Date().toISOString(),
+  projectRootOf = () => process.cwd(), reviewOptions }) {
   const cache = new Map();
   const find = (slug, where) => {
     const key = `${where}\n${slug}`;
@@ -247,7 +249,43 @@ export async function runSortPlan({ rows, wording = {}, vaultOf, write, apply = 
     const result = await write(item.node, vaultOf(item.where), { allowLong: true, dryRun: true });
     if (!result.success) errors.push(`${item.slug}: ${(result.validation?.errors || [result.error || 'validation failed']).join('; ')}`);
   }
-  if (errors.length || !apply) return { ...report, ok: !errors.length, errors };
+  if (errors.length) return { ...report, ok: false, errors };
+  const reviews = order.filter(({ where, node }) => {
+    if (node.status !== 'active' || !RULE_CATEGORIES.has(node.category)) return false;
+    const before = find(node.slug, where);
+    return !before || ruleBody(node) !== ruleBody(before) || !same(ruleRoutes(node), ruleRoutes(before)) || !same(node.tags, before.tags);
+  });
+  if (reviews.length) {
+    const { contradictionMessage, resolveContradiction, ruleRevisionDraft } = await import('./rule-contradiction.mjs');
+    const globalVaultDir = vaultOf('global');
+    const prospective = vaultDir => {
+      const changes = new Map(writes.filter(item => vaultOf(item.where) === vaultDir).map(item => [item.slug, item.node]));
+      const nodes = loadNodes(vaultDir).filter(node => !changes.has(node.slug));
+      return { vaultDir, nodes: [...nodes, ...changes.values()] };
+    };
+    const drafts = [];
+    for (const { where, node } of reviews) {
+      const vaultDir = vaultOf(where);
+      const decision = await resolveContradiction(node, { vaultDir, globalVaultDir, projectRoot: projectRootOf(where),
+        brains: [...new Set([vaultDir, globalVaultDir].filter(Boolean))].map(prospective), ...reviewOptions });
+      if (decision.action === 'active') continue;
+      const draft = decision.action === 'draft' ? ruleRevisionDraft(node, decision) : null;
+      errors.push(contradictionMessage(node, decision) + (draft && apply ? `. Draft [${draft.slug}].` : ''));
+      if (draft) drafts.push({ vaultDir, draft });
+    }
+    if (errors.length) {
+      if (apply) for (const { vaultDir, draft } of drafts) {
+        const result = await write(draft, vaultDir, { allowLong: true });
+        if (!result.success) errors.push(`Could not save draft ${draft.slug}: ${result.validation?.errors?.join('; ') || 'write failed'}`);
+      }
+      return { ...report, ok: false, errors };
+    }
+  }
+  if (!apply) return report;
+  // Retire rules removed by the reviewed plan before making reviewed wording or scope active.
+  // A repository move still saves its copy before retiring the source.
+  const deferred = new Set(reviews.filter(item => sorted.get(item.from)?.repo !== item.where));
+  order.sort((a, b) => Number(deferred.has(a)) - Number(deferred.has(b)));
   for (const item of order) {
     const result = await write(item.node, vaultOf(item.where), { allowLong: true });
     if (!result.success) { errors.push(`${item.slug}: ${(result.validation?.errors || [result.error || 'write failed']).join('; ')}`); break; }

@@ -6,11 +6,15 @@ import { detectProjectBrain } from './brain-locate.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { previewOwnerSkillEdit, readOwnerSkill } from './task-skills.mjs';
 import { fitsLessonReasoning } from './lesson-reasoning-windows.mjs';
+import { globalBrainDirFor } from './brain-registry.mjs';
+import { rememberLessonRule } from './lesson-memory.mjs';
+import { resolveContradiction } from './rule-contradiction.mjs';
+import { readStoredNode } from './rule-sort.mjs';
 
 // These receipts contain private session evidence. The inbox is per-brain state
 // and the Dream reader only promotes its named pending and capture subtrees.
 const placementDir = brain => path.join(brain, 'memory-inbox', 'lesson-placements');
-const finalStates = new Set(['saved', 'duplicate', 'conflict', 'applied', 'submitted', 'held']);
+const finalStates = new Set(['saved', 'duplicate', 'conflict', 'draft', 'applied', 'submitted', 'held']);
 
 function readReceipt(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -27,17 +31,29 @@ function writeReceipt(file, value) {
   }
 }
 
-export function lessonPlacementCounts(brain) {
+function placementReceipts(brain) {
   const dir = placementDir(brain);
   let names;
   try { names = fs.readdirSync(dir); }
-  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  return names.filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort()
+    .map(name => readReceipt(path.join(dir, name))).filter(Boolean);
+}
+
+export function lessonPlacementCounts(brain) {
   const counts = {};
-  for (const name of names.filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
-    const receipt = readReceipt(path.join(dir, name));
-    if (receipt) counts[receipt.status] = (counts[receipt.status] || 0) + 1;
-  }
+  for (const receipt of placementReceipts(brain)) counts[receipt.status] = (counts[receipt.status] || 0) + 1;
   return counts;
+}
+
+export function lessonOperatorQuestions(brain) {
+  const questions = new Map();
+  for (const { id, target, operatorQuestion } of placementReceipts(brain)) {
+    if (!operatorQuestion) continue;
+    const draft = readStoredNode(target.slug, path.join(brain, 'memory-vault'));
+    if (draft?.status === 'draft') questions.set(target.slug, { placementId: id, slug: target.slug, question: operatorQuestion });
+  }
+  return [...questions.values()];
 }
 
 export function readLessonPlacement(brain, id) {
@@ -89,7 +105,7 @@ async function previewPlacement(source, target, receipt, reason, preview) {
 
 async function placeSkill(receipt, projectRoot, hold, reason, {
   read = readOwnerSkill, load = loadPluginModule, preview = previewOwnerSkillEdit,
-} = {}) {
+} = {}, { brainDir, rememberRule, sharedBrain, contradictionOptions }) {
   const { placement, evidence, directive, id } = receipt;
   if (hold) return { status: 'held', detail: 'Review is configured to hold writes' };
   if (!placement.skillId || !placement.scope) {
@@ -105,14 +121,34 @@ async function placeSkill(receipt, projectRoot, hold, reason, {
     return { status: 'pending', detail: error.message };
   }
   const target = { skillId: source.skillId, scope: source.scope, revision: source.source.revision, ...(projectRoot && { projectRoot }) };
+  const routes = [source.skillId];
+  const candidate = { slug: `lesson:${id}`, category: 'invariants', type: 'memory', status: 'active', title: receipt.title, body: directive, routes_to_skills: routes };
+  const decision = await resolveContradiction(candidate, {
+    vaultDir: path.join(brainDir, 'memory-vault'), globalVaultDir: path.join(sharedBrain, 'memory-vault'), projectRoot,
+    background: true, skillText: [{ slug: `skill:${source.skillId}:${source.scope}`, text: source.content }], ...contradictionOptions,
+  });
+  const saveDraft = async draftDecision => {
+    const saved = await rememberRule(directive, { brainDir, title: receipt.title, sourceRef: evidence.sourceRef,
+      projectRoot, sharedBrain, routes, draftDecision });
+    return lessonDraftOutcome(saved, { ...target, brainDir, slug: saved.slug });
+  };
+  if (decision.action === 'draft') return saveDraft(decision);
   try {
     let owner;
     try { owner = await load('skill-manager', 'task-skills', { projectRoot, activeRequired: true }); }
     catch (error) { if (!error.message.includes('does not provide runtime module task-skills')) throw error; }
-    if (typeof owner?.submitLessonPlacement !== 'function') return await previewPlacement(source, target, receipt, reason, preview);
+    if (typeof owner?.submitLessonPlacement !== 'function') {
+      const result = await previewPlacement(source, target, receipt, reason, preview);
+      if (result.status !== 'conflict') return result;
+      return saveDraft({ action: 'draft', conflicts: [{ slug: `skill:${source.skillId}:${source.scope}`, text: result.existingText }] });
+    }
     const result = await owner.submitLessonPlacement({ id, target, placement, evidence, directive });
     if (!['pending', 'submitted', 'duplicate', 'conflict', 'applied'].includes(result?.status)) {
       throw new Error('Skill Manager returned an invalid placement receipt');
+    }
+    if (result.status === 'conflict') {
+      const draft = await saveDraft({ action: 'draft', conflicts: [{ slug: `skill:${source.skillId}:${source.scope}`, text: source.content }] });
+      return { ...draft, ...(result.receiptId && { ownerReceipt: result.receiptId }) };
     }
     return { status: result.status, target, ...(result.receiptId && { ownerReceipt: result.receiptId }),
       ...(result.detail && { detail: result.detail }) };
@@ -123,8 +159,16 @@ async function placeSkill(receipt, projectRoot, hold, reason, {
   }
 }
 
+function lessonDraftOutcome(saved, target) {
+  if (!saved?.draft || !saved.slug) throw new Error('Lesson writer did not confirm the draft');
+  const conflicts = saved.contradicts || [];
+  return { status: 'draft', target, ...(saved.detail && { detail: saved.detail }),
+    ...(conflicts.length && { operatorQuestion: `Which instruction should apply: draft [${saved.slug}] or the existing instructions [${conflicts.join(', ')}]?` }) };
+}
+
 /** Save the review decision before performing either owner operation. A replay keeps its original decision. */
-export async function saveLessonPlacement(rule, { brainDir, sourceRef, hold, rememberRule, reason, skillOwner } = {}) {
+export async function saveLessonPlacement(rule, { brainDir, sourceRef, hold, rememberRule = rememberLessonRule, reason, skillOwner,
+  sharedBrain = globalBrainDirFor(), contradictionOptions } = {}) {
   const { witness, title, description: directive } = rule;
   const evidence = { sourceRef, entry: witness.entry, offset: witness.offset, quote: rule.evidence };
   const id = createHash('sha256').update(JSON.stringify([evidence, directive])).digest('hex');
@@ -144,12 +188,13 @@ export async function saveLessonPlacement(rule, { brainDir, sourceRef, hold, rem
     if (!prior) writeReceipt(file, receipt);
     let outcome;
     if (receipt.placement.kind === 'general') {
-      const saved = await rememberRule(directive, { brainDir, title, sourceRef, hold });
-      outcome = { status: saved?.relationship === 'proposed-edit' ? 'conflict'
+      const saved = await rememberRule(directive, { brainDir, title, sourceRef, hold, projectRoot, sharedBrain, contradictionOptions });
+      const target = { brainDir, ...(saved?.slug && { slug: saved.slug }) };
+      outcome = saved?.draft ? lessonDraftOutcome(saved, target) : { status: saved?.relationship === 'proposed-edit' ? 'conflict'
         : hold ? 'held' : saved?.duplicate || saved?.existing ? 'duplicate' : 'saved',
-        target: { brainDir, ...(saved?.slug && { slug: saved.slug }) } };
+        target };
     } else if (receipt.placement.kind === 'skill') {
-      outcome = await placeSkill(receipt, projectRoot, hold, reason, skillOwner);
+      outcome = await placeSkill(receipt, projectRoot, hold, reason, skillOwner, { brainDir, rememberRule, sharedBrain, contradictionOptions });
     } else {
       outcome = { status: 'pending', detail: 'Review did not provide a valid general or skill placement' };
     }

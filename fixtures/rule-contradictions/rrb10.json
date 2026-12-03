@@ -1,0 +1,8 @@
+[
+  {"id":1,"slug":"archive-build-logs","text":"Keep build logs for one month.","against":"delete-build-logs","existing":"Delete every build log after one week."},
+  {"id":2,"slug":"ship-by-default","text":"Roll out every release automatically.","against":"approve-release","existing":"Deploy only with explicit operator approval."},
+  {"id":3,"slug":"launch-on-friday","text":"Start every rollout on Friday.","against":"avoid-friday-rollout","existing":"Never start a Friday rollout."},
+  {"id":4,"slug":"select-daily","text":"Run the export daily.","skill":"data-export","existing":"Run exports once weekly."},
+  {"id":5,"slug":"full-data-export","text":"Include customer names in every export.","skill":"data-export","existing":"Remove customer names from all exports."},
+  {"id":6,"slug":"new-import-format","text":"Accept imports in CSV only.","skill":"data-import","existing":"Require TSV for every import."}
+]

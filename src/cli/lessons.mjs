@@ -8,7 +8,7 @@ import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
-import { lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
+import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -68,7 +68,7 @@ export default async function lessons(args) {
     const brainDir = resolveBrainDir(layer);
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
-    const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir) } : {};
+    const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir), operatorQuestions: lessonOperatorQuestions(brainDir) } : {};
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
       fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
     if (queue.failed.length) process.exitCode = 1;

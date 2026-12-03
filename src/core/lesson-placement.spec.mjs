@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { lessonPlacementCounts, readLessonPlacement, saveLessonPlacement } from './lesson-placement.mjs';
+import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, saveLessonPlacement } from './lesson-placement.mjs';
+import { loadNodes } from './vault.mjs';
+import { writeNodeValidatedAsync } from './validated-write.mjs';
 
 let brainDir;
-beforeEach(() => { brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-placement-')); });
-afterEach(() => fs.rmSync(brainDir, { recursive: true, force: true }));
+beforeEach(() => { brainDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-placement-')), 'skills', 'total-recall'); });
+afterEach(() => fs.rmSync(path.resolve(brainDir, '../..'), { recursive: true, force: true }));
 const rule = { title: 'Instruction retention', description: 'Retain the operator-approved section.', evidence: 'Keep the approved section.',
   witness: { entry: 2, offset: 3 }, placement: { kind: 'skill', reason: 'Applies to skill review', skillId: 'guide', scope: 'global' } };
 const revision = 'a'.repeat(64);
@@ -16,7 +18,8 @@ it('submits the source revision and exact evidence once through the owner and ne
   const submitLessonPlacement = vi.fn().mockResolvedValue({ status: 'submitted', receiptId: 'owner-receipt' });
   const skillOwner = { read: vi.fn().mockResolvedValue(source), load: vi.fn().mockResolvedValue({ submitLessonPlacement }) };
   const rememberRule = vi.fn();
-  const options = { brainDir, sourceRef: 'session/turns/1-5', rememberRule, skillOwner };
+  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', rememberRule, skillOwner,
+    contradictionOptions: { reason: async () => '{"contradicts":[]}' } };
   const receipt = await saveLessonPlacement(rule, options);
   expect(receipt).toMatchObject({ status: 'submitted', ownerReceipt: 'owner-receipt', target: { revision } });
   expect(submitLessonPlacement).toHaveBeenCalledWith(expect.objectContaining({ directive: rule.description,
@@ -28,16 +31,49 @@ it('submits the source revision and exact evidence once through the owner and ne
   expect(rememberRule).not.toHaveBeenCalled();
 });
 
-it('preserves the conflicting owner text and leaves incomplete targets pending', async () => {
+it('saves a conflicting skill rule as a draft, asks once, and leaves incomplete targets pending', async () => {
   const load = vi.fn().mockRejectedValue(new Error('Plugin skill-manager does not provide runtime module task-skills'));
   const preview = vi.fn();
-  const rememberRule = vi.fn();
-  const options = { brainDir, sourceRef: 'session/turns/1-5', rememberRule, skillOwner: { read: vi.fn().mockResolvedValue(source), load, preview },
-    reason: vi.fn().mockResolvedValue(JSON.stringify({ kind: 'conflict', before: source.content })) };
-  expect(await saveLessonPlacement(rule, options)).toMatchObject({ status: 'conflict', existingText: source.content, target: { revision } });
+  const judge = vi.fn(async payload => {
+    const { candidate, skillText } = JSON.parse(payload);
+    return JSON.stringify({ contradicts: [{ slug: skillText[0].slug, quote_new: candidate.text, quote_old: source.content }] });
+  });
+  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', skillOwner: { read: vi.fn().mockResolvedValue(source), load, preview },
+    contradictionOptions: { reason: judge } };
+  const draft = await saveLessonPlacement(rule, options);
+  expect(draft).toMatchObject({ status: 'draft', detail: expect.stringContaining(source.content), target: { revision } });
+  expect(await saveLessonPlacement(rule, options)).toEqual(draft);
+  expect(loadNodes(path.join(brainDir, 'memory-vault'))).toMatchObject([
+    { slug: draft.target.slug, status: 'draft', routes_to_skills: ['guide'], x_contradicts: ['skill:guide:global'] },
+  ]);
+  expect(lessonOperatorQuestions(brainDir)).toEqual([{ placementId: draft.id, slug: draft.target.slug, question: draft.operatorQuestion }]);
   expect(await saveLessonPlacement({ ...rule, description: 'Keep the approved source.', placement: { kind: 'skill', reason: 'Skill-specific' } }, options))
     .toMatchObject({ status: 'pending', placement: { kind: 'skill' } });
-  expect(lessonPlacementCounts(brainDir)).toEqual({ conflict: 1, pending: 1 });
-  expect(rememberRule).not.toHaveBeenCalled();
+  expect(lessonPlacementCounts(brainDir)).toEqual({ draft: 1, pending: 1 });
+  expect(judge).toHaveBeenCalledTimes(1);
+  expect(load).not.toHaveBeenCalled();
   expect(preview).not.toHaveBeenCalled();
+});
+
+it('keeps active rules in force when general lessons contradict them or have no model', async () => {
+  const vault = path.join(brainDir, 'memory-vault');
+  const old = 'Delete the operator-approved section.';
+  expect((await writeNodeValidatedAsync({ slug: 'older', category: 'invariants', status: 'active', body: old }, vault)).success).toBe(true);
+  const general = { ...rule, placement: { kind: 'general', reason: 'Applies to reviews' } };
+  const reason = vi.fn(async payload => {
+    const { candidate, neighbours } = JSON.parse(payload);
+    return JSON.stringify({ contradicts: [{ slug: neighbours[0].slug, quote_new: candidate.text, quote_old: old }] });
+  });
+  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', contradictionOptions: { reason } };
+  const conflict = await saveLessonPlacement(general, options);
+  expect(conflict).toMatchObject({ status: 'draft', operatorQuestion: expect.stringContaining('older') });
+  expect(await saveLessonPlacement(general, options)).toEqual(conflict);
+  const unavailable = await saveLessonPlacement({ ...general, description: 'Preserve the operator-approved section for five years.' }, {
+    ...options, contradictionOptions: { reason: async () => { throw new Error('no model'); } },
+  });
+  expect(unavailable).toMatchObject({ status: 'draft', detail: expect.stringContaining('no model') });
+  expect(lessonOperatorQuestions(brainDir)).toHaveLength(1);
+  expect(loadNodes(vault).map(node => [node.status, node.x_contradicts])).toEqual(expect.arrayContaining([
+    ['draft', ['older']], ['draft', []], ['active', undefined],
+  ]));
 });

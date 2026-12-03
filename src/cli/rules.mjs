@@ -404,14 +404,15 @@ function sortBrain(flags) {
   if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) throw new Error('No enabled brain in selected scope');
   const vault = (brain) => (brain && fs.existsSync(path.join(brain.brainDir, 'memory-vault')) ? path.join(brain.brainDir, 'memory-vault') : null);
   const vaultOf = (where) => (where === 'here' ? vault(selected) : where === 'global' ? vault(brains.global) : vault(named(where)));
-  return { selected, vaultOf, isGlobal: Boolean(brains.global && path.resolve(selected.brainDir) === path.resolve(brains.global.brainDir)) };
+  const projectRootOf = where => (where === 'here' ? selected : where === 'global' ? brains.global : named(where))?.projectRoot || process.cwd();
+  return { selected, vaultOf, projectRootOf, isGlobal: Boolean(brains.global && path.resolve(selected.brainDir) === path.resolve(brains.global.brainDir)) };
 }
 
 /** Apply a reviewed plan that puts every rule in one place, or report where rules stand (R-RB10). */
 async function sort(args) {
   const { flags, rest } = parseFlags(args, ['brain', 'wording', 'record']);
   if (flags.help) return help();
-  const { selected, vaultOf, isGlobal } = sortBrain(flags);
+  const { selected, vaultOf, projectRootOf, isGlobal } = sortBrain(flags);
   if (flags.status) {
     const status = sortStatus(getNodes(vaultOf('here')));
     if (flags.json) console.log(JSON.stringify(status));
@@ -431,7 +432,9 @@ async function sort(args) {
     wording = all[isGlobal ? 'global' : 'project'] || {};
   }
   const before = sortStatus(getNodes(vaultOf('here'))).counts;
-  const report = await runSortPlan({ rows: plan.rows, wording, vaultOf, write: writeNodeValidatedAsync, apply: Boolean(flags.apply) });
+  const { withRuleSaveLock } = await import('../core/rule-contradiction.mjs');
+  const report = await withRuleSaveLock(['here', 'global', ...plan.rows.map(row => row.repo).filter(Boolean)].map(vaultOf),
+    () => runSortPlan({ rows: plan.rows, wording, vaultOf, projectRootOf, write: writeNodeValidatedAsync, apply: Boolean(flags.apply) }));
   let after = before;
   if (report.applied) {
     const { invalidate } = await import('../core/vault-cache.mjs');

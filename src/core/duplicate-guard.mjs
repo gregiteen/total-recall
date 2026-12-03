@@ -180,6 +180,8 @@ export function checkDuplicateRule(candidate, options = {}) {
     jaccardThreshold = 0.45,
     containmentThreshold = 0.60,
     cosineThreshold = 0.82,
+    exactOnly = false,
+    ignore = () => false,
   } = options;
 
   if (!candidate || !RULE_CATEGORIES.has(candidate.category)) {
@@ -225,11 +227,13 @@ export function checkDuplicateRule(candidate, options = {}) {
   }
 
   for (const existing of allNodes) {
+    if (ignore(existing)) continue;
     const existingBody = (existing.body || '').trim();
     const existingNorm = existingBody.toLowerCase().replace(/\s+/g, ' ');
 
     // 1. Exact or near-exact normalized body match
-    if (candidateNorm.length > 10 && (candidateNorm === existingNorm || existingNorm.includes(candidateNorm) || candidateNorm.includes(existingNorm))) {
+    if (candidateNorm.length > 10 && (candidateNorm === existingNorm ||
+        (!exactOnly && (existingNorm.includes(candidateNorm) || candidateNorm.includes(existingNorm))))) {
       const surfaceLoc = findSurfaceLocation(existing.slug, projectRoot);
       return {
         isDuplicate: true,
@@ -238,6 +242,7 @@ export function checkDuplicateRule(candidate, options = {}) {
         surfaceLoc,
       };
     }
+    if (exactOnly) continue;
 
     // 2. Token Jaccard similarity & Containment
     const existingTokens = tokenize(

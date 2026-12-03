@@ -2,11 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { withTargetBrains } from './brain-target.mjs';
-import { resolveAgentDir, resolveBrainDir, parseLayerFlag, getBothBrains, defaultLayerForCategory, resolveSurfaceDir } from './agent-dir.mjs';
-import { compileSurface } from '../core/surface.mjs';
+import { resolveBrainDir, parseLayerFlag, getBothBrains, defaultLayerForCategory } from './agent-dir.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
 import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import { defaultTitleFromBody } from '../core/memory-title.mjs';
+import { RULE_CATEGORIES, ruleRoutes } from '../core/context-policy.mjs';
+import { isSafeVaultName } from '../core/vault.mjs';
+import { readStoredNode } from '../core/rule-sort.mjs';
+import { contradictionDraft, contradictionMessage, resolveContradiction, ruleRevisionDraft, withRuleSaveLock,
+  writeRuleReplacement } from '../core/rule-contradiction.mjs';
+import { DUPLICATE_RULE_EXIT_CODE } from '../core/lesson-memory.mjs';
 
 function printHelp() {
   console.log(`
@@ -34,6 +39,9 @@ function printHelp() {
     --slug <custom-slug>      Define custom kebab-case slug
     --title <custom-title>    Define custom human-readable title
     --status <state>          active | draft | archived (default: active)
+    --routes-to-skills <ids>  Comma-separated skill IDs to compare and route this rule to
+    --supersedes <slug>       Archive a conflicting active rule named by review. Repeat for several
+                              Use the printed global: or project: prefix when a slug is shared
     --subject <string>        SPO Subject (default: system)
     --predicate <string>      SPO Predicate (default: remembers_fact)
     --object <string>         SPO Object (default: brain)
@@ -90,7 +98,7 @@ async function rememberInBrain(args) {
   const type = layerArgs[0];
   const bodyContent = layerArgs[1];
 
-  if (!type || !bodyContent || type === '--help' || type === '-h') {
+  if (!type || !bodyContent || type === '--help' || type === '-h' || layerArgs.slice(2).includes('--help')) {
     printHelp();
     return;
   }
@@ -163,6 +171,8 @@ async function rememberInBrain(args) {
   let related = [];
   let expiresAt = null;
   let allowLong = false;
+  let routes = [];
+  const supersedes = new Set();
 
   for (let i = 2; i < layerArgs.length; i++) {
     const arg = layerArgs[i];
@@ -241,7 +251,17 @@ async function rememberInBrain(args) {
         i++;
       }
     } else if (arg === '--no-dedup') {
-      // Skips the duplicate guard below; remember never archives another node.
+      // Only the duplicate guard can be skipped.
+    } else if (arg === '--routes-to-skills') {
+      routes = (val || '').split(',').map(id => id.trim().toLowerCase());
+      if (!routes.every(id => isSafeVaultName(id) && !id.includes('..'))) throw new Error('--routes-to-skills needs comma-separated skill IDs');
+      i++;
+    } else if (arg === '--supersedes') {
+      if (!val || !isSafeVaultName(val.replace(/^(global|project):/, ''))) {
+        throw new Error('--supersedes needs the slug of a conflicting active rule');
+      }
+      supersedes.add(val);
+      i++;
     } else if (arg === '--allow-long') {
       allowLong = true;
     } else if (arg === '--universal') {
@@ -251,12 +271,14 @@ async function rememberInBrain(args) {
     }
   }
 
-  const resolvedAgentDir = resolveAgentDir(layer);
   const resolvedBrainDir = resolveBrainDir(layer);
-  const skillsDir = path.join(resolvedAgentDir, 'skills');
   const vaultDir = path.join(resolvedBrainDir, 'memory-vault');
   const derivedDir = path.join(resolvedBrainDir, 'memory-derived');
-  const instructionsFile = path.join(resolveSurfaceDir(layer), 'INSTRUCTIONS.md');
+  const globalVaultDir = path.join(getBothBrains().global.brainDir, 'memory-vault');
+  const projectRoot = project?.projectRoot || process.cwd();
+  const activeRule = RULE_CATEGORIES.has(category) && status === 'active';
+  if (supersedes.size && !activeRule) throw new Error('--supersedes requires an active rule.');
+  if (routes.length && !RULE_CATEGORIES.has(category)) throw new Error('--routes-to-skills requires a rule category.');
   const layerLabel = layer === 'project' ? '[project]' : '[global]';
 
   // Create individual SSSS v2 node in the vault
@@ -298,7 +320,7 @@ async function rememberInBrain(args) {
     contradicts: [],
     tags: finalTags,
     related,
-    routes_to_skills: [],
+    routes_to_skills: [...new Set(routes)],
     sentiment_polarity: type.toLowerCase() === 'preference' ? 'preference' : 'descriptive',
     sentiment_target: subject,
     modality,
@@ -321,30 +343,47 @@ async function rememberInBrain(args) {
     node.immutable = true;
   }
 
-  // Hermes-grade fail-closed duplicate guard: prevent writing duplicate rules/invariants
-  if (!layerArgs.includes('--force') && !layerArgs.includes('--no-dedup')) {
-    try {
-      const { assertNoDuplicateRule } = await import('../core/duplicate-guard.mjs');
-      assertNoDuplicateRule(node, {
-        vaultDir,
-        derivedDir,
-        globalVaultDir: path.join(getBothBrains().global.brainDir, 'memory-vault'),
-        projectRoot: (project && project.projectRoot) ? project.projectRoot : process.cwd(),
-      });
-    } catch (err) {
-      if (err.code === 'ERR_DUPLICATE_RULE') {
-        // A distinct code so a lesson review can tell "already saved" from a real failure.
-        // Nothing is written for a duplicate; every other failure keeps exit code 1.
-        const { DUPLICATE_RULE_EXIT_CODE } = await import('../core/lesson-memory.mjs');
-        process.exit(DUPLICATE_RULE_EXIT_CODE);
-      }
-      throw err;
+  const guardDuplicate = activeRule && !layerArgs.includes('--force') && !layerArgs.includes('--no-dedup');
+  const options = { vaultDir, derivedDir, globalVaultDir, projectRoot };
+  const save = async () => {
+    const { assertNoDuplicateRule } = await import('../core/duplicate-guard.mjs');
+    if (guardDuplicate && !supersedes.size) {
+      const scope = rule => JSON.stringify([rule.project, rule.modality, ruleRoutes(rule).sort(),
+        (rule.tags || []).filter(tag => tag.startsWith('context:')).sort()]);
+      assertNoDuplicateRule(node, { ...options, exactOnly: true, ignore: existing => scope(existing) !== scope(node) });
     }
+    const decision = activeRule ? await resolveContradiction(node, { ...options, supersedes: [...supersedes] }) : { action: 'active', archives: [] };
+    if (decision.action === 'block') {
+      const retry = decision.conflicts.length && decision.conflicts.every(item => !item.skill && item.node.slug !== node.slug)
+        ? `\nTo replace the conflicting rules, retry with ${decision.conflicts.map(item => `--supersedes ${item.slug}`).join(' ')}.` : '';
+      return { refusal: contradictionMessage(node, decision) + retry };
+    }
+    if (decision.action === 'draft') {
+      const existing = readStoredNode(node.slug, vaultDir);
+      const draft = existing?.status === 'active' ? ruleRevisionDraft(node, decision) : contradictionDraft(node, decision);
+      const written = await writeNodeValidatedAsync(draft, vaultDir, { allowLong });
+      if (!written.success) return written;
+      return { refusal: `${contradictionMessage(node, decision)}. Saved draft [${draft.slug}].` };
+    }
+    if (guardDuplicate) {
+      const archivedPaths = new Set(decision.archives.map(item => item.node._filePath));
+      assertNoDuplicateRule(node, { ...options, ignore: existing => archivedPaths.has(existing._filePath) });
+    }
+    if (!decision.archives.length) return writeNodeValidatedAsync(node, vaultDir, { allowLong });
+    const written = await writeRuleReplacement(node, vaultDir, decision.archives, { allowLong });
+    return { ...written, archivedGlobal: vaultDir !== globalVaultDir && decision.archives.some(item => item.vaultDir === globalVaultDir) };
+  };
+  let vaultResult;
+  try { vaultResult = activeRule ? await withRuleSaveLock([vaultDir, globalVaultDir], save) : await save(); }
+  catch (error) {
+    if (error.code === 'ERR_DUPLICATE_RULE') { process.exit(DUPLICATE_RULE_EXIT_CODE); return; }
+    throw error;
   }
-
-  // Saving memory never optimizes or archives other canonical documents.
-
-  const vaultResult = await writeNodeValidatedAsync(node, vaultDir, { allowLong });
+  if (vaultResult.refusal) {
+    console.error(vaultResult.refusal);
+    process.exitCode = 1;
+    return;
+  }
   if (!vaultResult.success) {
     console.error(`  ❌ Validation failed: ${vaultResult.validation.errors.join('; ')}`);
     if (vaultResult.repair) {
@@ -363,7 +402,8 @@ async function rememberInBrain(args) {
   // Automatically recompile surfaces and local indexes
   const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
   const compiled = await autoCompileSurfaces({ layer, force: true });
-  if (!compiled) {
+  const globalCompiled = !vaultResult.archivedGlobal || await autoCompileSurfaces({ layer: 'global', force: true });
+  if (!compiled || !globalCompiled) {
     process.exitCode = 1;
   }
 }

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { carryConciseReview, mergedKeeper, parseDestination, parseSortPlan, placeRule, planRow, runSortPlan, sortStatus } from './rule-sort.mjs';
 import { conciseSourceHash, currentConciseReview, selectRules, selectSkillRules } from './context-policy.mjs';
+import { writeNodeValidatedAsync } from './validated-write.mjs';
+import { loadNodes } from './vault.mjs';
 
 const rule = (slug, extra = {}) => ({ slug, category: 'invariants', status: 'active', title: slug, body: `Do ${slug}.`, tags: ['topic'], ...extra });
 const NOW = '2026-12-02T00:00:00.000Z';
@@ -142,6 +144,35 @@ describe('running a plan', () => {
     const report = await runSortPlan({ rows: parseSortPlan('a\trepo:nowhere').rows, ...options, apply: true });
     expect(report).toMatchObject({ ok: false, applied: false, errors: ['a: no brain named nowhere'] });
     expect(written).toEqual([]);
+  });
+
+  it('refuses contradictory keeper wording and staged skill routes before applying the plan', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-sort-review-'));
+    const vaultDir = path.join(dir, 'memory-vault');
+    try {
+      for (const node of [rule('keeper', { body: 'Keep the logs for seven days.' }), rule('old', { body: 'Keep the logs for seven days without exception.' })]) {
+        expect((await writeNodeValidatedAsync(node, vaultDir)).success).toBe(true);
+      }
+      const judge = async payload => {
+        const { candidate, neighbours, skillText } = JSON.parse(payload);
+        return JSON.stringify({ contradicts: [...neighbours, ...skillText].map(item =>
+          ({ slug: item.slug, quote_new: candidate.text, quote_old: item.text })) });
+      };
+      const base = { vaultOf: where => where === 'here' ? vaultDir : null, write: writeNodeValidatedAsync, apply: true };
+      const refused = await runSortPlan({ ...base, rows: [], wording: { keeper: 'Erase the logs immediately.' }, reviewOptions: { reason: judge } });
+      expect(refused).toMatchObject({ ok: false, applied: false, errors: [expect.stringContaining('[old] Keep the logs')] });
+      const routed = await runSortPlan({ ...base, rows: parseSortPlan('old\tarchive\nkeeper\tskill:logs').rows,
+        reviewOptions: { reason: judge, readSkills: async () => [{ slug: 'skill:logs:global', text: 'Erase the logs immediately.' }] } });
+      expect(routed).toMatchObject({ ok: false, applied: false, errors: [expect.stringContaining('[skill:logs:global] Erase')] });
+      const unavailable = await runSortPlan({ ...base, rows: [], wording: { keeper: 'Erase the logs immediately.' },
+        reviewOptions: { reason: async () => { throw new Error('no model'); } } });
+      expect(unavailable).toMatchObject({ ok: false, applied: false, errors: [expect.stringContaining('Draft')] });
+      expect(loadNodes(vaultDir)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ slug: 'old', status: 'active' }),
+        expect.objectContaining({ slug: 'keeper', status: 'active', body: 'Keep the logs for seven days.' }),
+        expect.objectContaining({ status: 'draft', x_rule_revision_of: 'keeper', body: 'Erase the logs immediately.' }),
+      ]));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

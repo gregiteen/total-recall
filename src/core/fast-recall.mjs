@@ -8,6 +8,24 @@ const caches = new Map();
 const words = text => [...new Set(String(text).toLowerCase().match(/[\p{L}\p{N}_-]+/gu) || [])];
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 
+/** Partial-term local recall over a current snapshot, without building a projection. */
+export function rankLocalNeighbours(query, documents, { terms = words, text } = {}) {
+  const wanted = new Set(terms(query));
+  const matches = documents.map(document => {
+    const tokens = new Set(terms(text(document)));
+    return { document, tokens, matching: [...wanted].filter(term => tokens.has(term)) };
+  });
+  const frequency = new Map();
+  for (const { matching } of matches) {
+    for (const term of matching) frequency.set(term, (frequency.get(term) || 0) + 1);
+  }
+  return matches.map(({ document, tokens, matching }) => ({
+    document,
+    score: matching.reduce((total, term) => total + 1 / frequency.get(term), 0) /
+      Math.sqrt(Math.max(1, tokens.size)),
+  }));
+}
+
 /**
  * A light English stem, so a query word also finds its plural, past and
  * progressive forms (decommission, decommissioned, decommissioning). Short
