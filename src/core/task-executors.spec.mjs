@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveExecutor, dispatchTask, listExecutorIds } from './task-executors.mjs';
+import { finalizeLessonWindow } from './lessons.mjs';
+import { addTask, resolveQueueDir, transitionTaskStatus } from './task-envelope.mjs';
 
 describe('task-executors.mjs', () => {
   it('exports resolveExecutor', () => {
@@ -56,7 +58,7 @@ describe('task-executors.mjs', () => {
     expect(await dispatchTask({ slug: 'research-acquisition-empty', executor: 'research' }, { brainDir: '/fixture' }))
       .toMatchObject({ success: false, error: 'unsupported' });
   });
-  it('a finished lesson review marks its range done and deletes only its own review window', async () => {
+  it('keeps the review window until the completion receipt is durable and then deletes only its own window', async () => {
     const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-exec-'));
     try {
       const dir = path.join(brainDir, 'lesson-reviews');
@@ -67,13 +69,24 @@ describe('task-executors.mjs', () => {
       const outside = path.join(brainDir, 'transcript.jsonl');
       fs.writeFileSync(outside, '{"role":"user","content":"x"}\n');
       const ctx = { brainDir, vaultDir: path.join(brainDir, 'memory-vault'), sessionsDir: path.join(brainDir, 'sessions'), runtimeConfig: {} };
-      const result = await dispatchTask({ slug, executor: 'lesson-review',
-        payload: { sessionPath: window, fromTurn: 1, toTurn: 3, sessionId: 'abc' } }, ctx);
-      expect(result.success).toBe(true);
+      const queueDir = resolveQueueDir(brainDir);
+      const task = addTask({ slug, executor: 'lesson-review', intent: 'Review a saved fixture window',
+        payload: { sessionPath: window, fromTurn: 1, toTurn: 3, sessionId: 'abc' } }, queueDir);
+      const claim = await transitionTaskStatus(queueDir, task, 'in-progress', { expectedStatus: 'pending' });
+      const result = await dispatchTask(claim.task, { ...ctx, deferLessonWindowCleanup: true });
+      expect(result).toMatchObject({ success: true, lessonReceipt: { status: 'reviewed' } });
+      expect(fs.existsSync(window)).toBe(true);
+      expect(fs.existsSync(path.join(dir, `${slug}.done`))).toBe(false);
+      const completion = await transitionTaskStatus(queueDir, claim.task, 'completed', {
+        expectedStatus: 'in-progress', lessonReceipt: result.lessonReceipt,
+      });
+      expect(completion.success).toBe(true);
+      finalizeLessonWindow(brainDir, completion.task);
       expect(fs.existsSync(path.join(dir, `${slug}.done`))).toBe(true);
       expect(fs.existsSync(window)).toBe(false);
       await dispatchTask({ slug: 'lesson-review-abc-4-6', executor: 'lesson-review',
         payload: { sessionPath: outside, fromTurn: 4, toTurn: 6, sessionId: 'abc' } }, ctx);
+      expect(fs.existsSync(path.join(dir, 'lesson-review-abc-4-6.done'))).toBe(true);
       expect(fs.existsSync(outside)).toBe(true);
     } finally { fs.rmSync(brainDir, { recursive: true, force: true }); }
   });

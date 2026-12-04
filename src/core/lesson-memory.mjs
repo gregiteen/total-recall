@@ -49,7 +49,7 @@ export async function rememberLessonRule(content, { brainDir, title, sourceRef, 
     }
 
     const decision = draftDecision || await resolveContradiction(candidate, {
-      vaultDir, globalVaultDir, projectRoot: repository, background: true, ...contradictionOptions,
+      vaultDir, globalVaultDir, projectRoot: repository, background: true, reason, retryDeferred: Boolean(reason), ...contradictionOptions,
     });
     if (decision.action === 'draft') {
       const draft = contradictionDraft(candidate, decision);

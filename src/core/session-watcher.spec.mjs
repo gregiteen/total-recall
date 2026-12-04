@@ -440,8 +440,9 @@ describe('scanAndIngest', () => {
       expect(fs.readFileSync(cancelled.payload.sessionPath, 'utf8')).toBe(original);
 
       const queued = review(2, JSON.stringify({ role: 'user', content: 'Review the fixture.' }) + '\n');
-      expect(await dispatchTask(queued, { brainDir, vaultDir: path.join(brainDir, 'vault'), runtimeConfig: { agents: [] } }))
-        .toMatchObject({ success: true, output: 'Lesson review skipped: internal Total Recall job' });
+      const skipped = await dispatchTask(queued, { brainDir, vaultDir: path.join(brainDir, 'vault'), runtimeConfig: { agents: [] } });
+      expect(skipped).toMatchObject({ success: true, output: 'Lesson review skipped: internal Total Recall job',
+        lessonReceipt: { status: 'internal-job', attempts: [] } });
       expect(fs.existsSync(path.join(windows, `${queued.slug}.done`))).toBe(true);
       expect(fs.existsSync(queued.payload.sessionPath)).toBe(false);
 

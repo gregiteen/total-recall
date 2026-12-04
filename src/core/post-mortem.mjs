@@ -14,6 +14,7 @@ import { rememberLessonRule } from './lesson-memory.mjs';
 import { isInternalTranscript } from './internal-sessions.mjs';
 import { fitsLessonReasoning, lessonEvidenceRecords, lessonReasoningBatches, LESSON_REASONING_MAX_BYTES } from './lesson-reasoning-windows.mjs';
 import { saveLessonPlacement } from './lesson-placement.mjs';
+import { acquireBrainUpdateLock } from './brain-updates.mjs';
 
 /**
  * Total Recall Session Post-Mortem Engine
@@ -200,8 +201,8 @@ export function deriveSessionProject(sessionPath) {
  * @returns {object} The seven review category arrays plus processing metadata, or a skip/error result.
  */
 export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeConfig, fromTurn, toTurn,
-  sourceRef, hold = false, rememberRule = rememberLessonRule, reason = callLocalRuntime, skillOwner } = {}) {
-  if (!fs.existsSync(sessionPath)) return { error: `Lesson transcript not found: ${sessionPath}` };
+  sourceRef, hold = false, rememberRule = rememberLessonRule, reason = callLocalRuntime, skillOwner, sharedBrain } = {}) {
+  if (!fs.existsSync(sessionPath)) return { error: `Lesson transcript not found: ${sessionPath}`, terminal: true };
   // Reviewing Total Recall's own reasoning only files reviews of reviews.
   const entries = readLessonEntries(sessionPath);
   if (isInternalTranscript(entries)) {
@@ -248,12 +249,12 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
   const placements = [];
   for (const rule of ruleCandidates) {
     try {
-      const receipt = await saveLessonPlacement(rule, { brainDir: reviewBrainDir, sourceRef: sessionSlug, hold, rememberRule, reason, skillOwner });
+      const receipt = await saveLessonPlacement(rule, { brainDir: reviewBrainDir, sourceRef: sessionSlug, hold, rememberRule, reason, skillOwner, sharedBrain });
       placements.push({ id: receipt.id, status: receipt.status, placement: receipt.placement, target: receipt.target });
       if (['duplicate', 'conflict'].includes(receipt.status)) duplicates++;
     } catch (error) {
       if (error.code !== 'REASONING_DEFERRED') throw error;
-      return { ...summary, duplicates, error: error.message, deferred: true, retryAfterMs: error.retryAfterMs };
+      return { ...summary, placements, duplicates, error: error.message, deferred: true, retryAfterMs: error.retryAfterMs };
     }
   }
 
@@ -293,16 +294,18 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
     fs.mkdirSync(queueDir, { recursive: true });
   }
 
-  for (const gap of skillGaps) {
-    writeSkillGapTask(queueDir, {
+  const skillTasks = [];
+  for (const gap of hold ? [] : skillGaps) {
+    const slug = writeSkillGapTask(queueDir, {
       topic: gap.topic || 'unknown',
       description: gap.description || '',
       sourceSession: sessionSlug,
     });
+    if (slug) skillTasks.push(slug);
   }
 
   // Problems the session left unresolved become fixes, dispatched through Metaharness (LESSON-FIX-01).
-  const fixes = queueLessonFixes(queueDir, unresolved, { entries: reviewed, sourceSession: sessionSlug });
+  const fixes = hold ? [] : queueLessonFixes(queueDir, unresolved, { entries: reviewed, sourceSession: sessionSlug });
 
   // Violations are review evidence. They never silently rewrite or escalate a rule.
   for (const violation of violations) {
@@ -321,7 +324,7 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
     message: `Session ${sessionSlug}: ${patterns.length} patterns, ${facts.length} facts, ${skillGaps.length} gaps, ${violations.length} violations, ${ruleCandidates.length} rules (${duplicates} duplicate), ${taskScopedRules} task-scoped not saved`,
   });
 
-  return { ...summary, placements, duplicates, taskScopedRules, fixes, registrations };
+  return { ...summary, placements, duplicates, taskScopedRules, fixes, registrations, skillTasks };
 }
 
 /** At most this many fixes per review window, so one bad review cannot flood Metaharness. */
@@ -346,7 +349,7 @@ export function queueLessonCommandRegistrations(queueDir, gaps, { entries, sourc
     const evidenceFolders = recordedFolders(matches);
     const folders = evidenceFolders.length ? evidenceFolders : reviewFolders;
     const [cwd] = folders;
-    if (folders.length !== 1 || cwd === os.homedir() || cwd === path.parse(cwd).root) continue;
+    if (folders.length !== 1 || cwd === os.homedir() || cwd === path.parse(cwd).root || isEphemeralWorkdir(cwd)) continue;
     const slug = queueFix(queueDir, { problem: description.trim(), evidence, cwd, sourceSession, commandName: name });
     if (slug) queued.push(slug);
   }
@@ -392,15 +395,23 @@ export function queueLessonFixes(queueDir, unresolved, { entries, sourceSession,
 export function queueFix(queueDir, { problem, evidence, fix, cwd, sourceSession, commandName }) {
   const key = commandName ? `command\n${commandName}` : problem;
   const slug = `lesson-fix-${crypto.createHash('sha256').update(`${cwd}\n${key}`).digest('hex').slice(0, 16)}`;
-  if (getTask(queueDir, slug)) return null;
-  addTask({
-    slug, kind: 'maintenance', executor: 'lesson-fix', category: 'lesson-fix', priority: 40,
-    intent: commandName ? `Register reusable command ${commandName}` : `Fix what a session left unresolved: ${problem}`,
-    payload: { problem, evidence, fix: String(fix || '').trim(), cwd, ...(commandName ? { commandName } : {}) },
-    status: 'pending', created_by: 'post-mortem-engine', source_session: sourceSession,
-    origin: { agent: 'post-mortem-engine', session_id: sourceSession },
-  }, queueDir);
-  return slug;
+  fs.mkdirSync(queueDir, { recursive: true });
+  const lock = path.join(queueDir, `.${slug}.lock`);
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 1000, pollMs: 25 });
+  try {
+    if (getTask(queueDir, slug)) return null;
+    addTask({
+      slug, kind: 'maintenance', executor: 'lesson-fix', category: 'lesson-fix', priority: 40,
+      intent: commandName ? `Register reusable command ${commandName}` : `Fix what a session left unresolved: ${problem}`,
+      payload: { problem, evidence, fix: String(fix || '').trim(), cwd, ...(commandName ? { commandName } : {}) },
+      status: 'pending', created_by: 'post-mortem-engine', source_session: sourceSession,
+      origin: { agent: 'post-mortem-engine', session_id: sourceSession },
+    }, queueDir);
+    return slug;
+  } finally {
+    try { if (fs.statSync(lock).ino === fs.fstatSync(fd).ino) fs.unlinkSync(lock); }
+    finally { fs.closeSync(fd); }
+  }
 }
 
 // ─── Draft Node Writers ─────────────────────────────────────────────────────────
@@ -477,6 +488,7 @@ function writeSkillGapTask(queueDir, { topic, description, sourceSession }) {
   const body = `## Objective\nThe agent encountered a skill gap for "${topic}".\n\n${description}\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.`;
 
   addTask({ ...data, intent: data.reason, body, origin: { agent: 'post-mortem-engine', session_id: sourceSession } }, queueDir);
+  return slug;
 }
 
 // ─── Rule Compliance Auditor ────────────────────────────────────────────────────

@@ -125,7 +125,8 @@ async function placeSkill(receipt, projectRoot, hold, reason, {
   const candidate = { slug: `lesson:${id}`, category: 'invariants', type: 'memory', status: 'active', title: receipt.title, body: directive, routes_to_skills: routes };
   const decision = await resolveContradiction(candidate, {
     vaultDir: path.join(brainDir, 'memory-vault'), globalVaultDir: path.join(sharedBrain, 'memory-vault'), projectRoot,
-    background: true, skillText: [{ slug: `skill:${source.skillId}:${source.scope}`, text: source.content }], ...contradictionOptions,
+    background: true, reason, retryDeferred: Boolean(reason),
+    skillText: [{ slug: `skill:${source.skillId}:${source.scope}`, text: source.content }], ...contradictionOptions,
   });
   const saveDraft = async draftDecision => {
     const saved = await rememberRule(directive, { brainDir, title: receipt.title, sourceRef: evidence.sourceRef,
@@ -188,7 +189,7 @@ export async function saveLessonPlacement(rule, { brainDir, sourceRef, hold, rem
     if (!prior) writeReceipt(file, receipt);
     let outcome;
     if (receipt.placement.kind === 'general') {
-      const saved = await rememberRule(directive, { brainDir, title, sourceRef, hold, projectRoot, sharedBrain, contradictionOptions });
+      const saved = await rememberRule(directive, { brainDir, title, sourceRef, hold, projectRoot, sharedBrain, reason, contradictionOptions });
       const target = { brainDir, ...(saved?.slug && { slug: saved.slug }) };
       outcome = saved?.draft ? lessonDraftOutcome(saved, target) : { status: saved?.relationship === 'proposed-edit' ? 'conflict'
         : hold ? 'held' : saved?.duplicate || saved?.existing ? 'duplicate' : 'saved',

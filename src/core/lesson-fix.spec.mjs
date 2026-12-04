@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { queueLessonFixes, MAX_LESSON_FIXES } from './post-mortem.mjs';
 import { listTasks } from './task-envelope.mjs';
-import { isAutomaticLessonTask, lessonsHeldUntil } from './internal-sessions.mjs';
-import { selectLessonRuntime } from './lesson-models.mjs';
+import { isAutomaticLessonTask } from './internal-sessions.mjs';
 import { lessonFixPrompt, resolveExecutor, runLessonFix } from './task-executors.mjs';
 
 const dirs = [];
@@ -51,7 +50,7 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(prompt).toMatch(/docs\/projects\/in-progress/);
     expect(prompt).toMatch(/action log/);
     expect(prompt).toMatch(/isolated checkout/);
-    expect(prompt).toMatch(/Return the test result/);
+    expect(prompt).toMatch(/return the test result/);
   });
 
   it('routes registration to Composable CLI using transcript excerpts as evidence', () => {
@@ -62,140 +61,116 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(prompt).not.toContain('commit, push and publish');
   });
 
-  function dispatchFixture() {
+  function fixture() {
     const cwd = tmp();
-    const calls = [];
-    const task = { slug: 'lesson-fix-test', created_at: '2026-12-03T18:00:00Z',
-      payload: { problem: 'Repair cache pruning', evidence: 'Original transcript quote', fix: 'Reuse the prune command', cwd } };
-    const runtimeConfig = { agents: [{ name: 'claude', model: 'haiku' }, { name: 'codex', model: 'gpt-6-luna' },
-      { name: 'hermes', model: 'unapproved' }] };
-    const ctx = { brainDir: cwd, runtimeConfig };
-    const outcomes = new Map();
-    const inspectBackgroundDispatch = vi.fn(id => outcomes.get(id) || { state: 'missing' });
-    const loadOwner = async () => ({ inspectBackgroundDispatch });
-    const selectLessonFixTarget = vi.fn(async (_task, { approvedPairs }) => {
-      const { harness, model } = approvedPairs.at(-1);
-      return { ok: true, selected: harness, model };
-    });
-    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget }));
-    const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
-    const resolveRuntime = vi.fn(async config => selectLessonRuntime(config, profile));
-    const spawn = (_cmd, args, options) => {
-      const input = JSON.parse(options.input);
-      calls.push({ args, input, cwd: options.cwd });
-      return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
+    const task = { slug: 'lesson-fix-test', created_at: '2026-12-03T18:00:00Z', executor: 'lesson-fix',
+      payload: { problem: 'Repair cache pruning', evidence: 'Original transcript quote', cwd } };
+    const ctx = { brainDir: cwd, runtimeConfig: { agents: [{ name: 'codex' }] } };
+    const legacy = new Map();
+    const jobs = new Map();
+    const inspectBackgroundDispatch = vi.fn(id => legacy.get(id) || { state: 'missing' });
+    const owner = {
+      runJobAction: vi.fn(async (_action, { id }) => {
+        if (!jobs.has(id)) throw Object.assign(new Error('Job not found'), { status: 404 });
+        return jobs.get(id);
+      }),
+      submitLessonOrchestration: vi.fn(async ({ key }) => {
+        const job = `request-${key}`;
+        jobs.set(job, { operation: 'orchestrate', state: 'running' });
+        return { ok: true, job };
+      }),
     };
     const now = () => Date.parse('2026-12-03T18:12:00Z');
-    const jobId = (...binding) => `request-${createHash('sha256')
+    const legacyId = (...binding) => `request-${createHash('sha256')
       .update(JSON.stringify([task.slug, task.created_at, cwd, 0, ...binding])).digest('hex').slice(0, 32)}`;
+    const readCommand = vi.fn();
+    const readEquivalent = vi.fn(async () => true);
     const run = (patch = {}) => runLessonFix({ ...task, ...patch }, ctx, {
-      spawn, loadOwner, loadReasoningOwner, now, resolveRuntime,
+      loadOwner: async module => module === 'jobs-service' ? owner : { inspectBackgroundDispatch }, now, readCommand, readEquivalent,
     });
-    const finish = (job, result) => outcomes.set(job, { state: 'finished', result });
-    return { calls, cwd, finish, now, outcomes, run, jobId, inspectBackgroundDispatch, selectLessonFixTarget,
-      loadReasoningOwner, resolveRuntime };
+    return { task, cwd, owner, run, jobs, legacy, legacyId, readCommand, readEquivalent };
   }
 
-  it('dispatches the exact selected pair and excludes its attempted binding after a quota refusal', async () => {
-    const { calls, cwd, finish, outcomes, run, jobId, selectLessonFixTarget } = dispatchFixture();
+  it('submits one keyed orchestration and reconciles recovery and terminal readback', async () => {
+    const { cwd, owner, run, jobs } = fixture();
     const first = await run();
-    expect(first).toMatchObject({ success: false, job: jobId('codex'), retryAt: expect.any(String) });
-    expect(selectLessonFixTarget).toHaveBeenNthCalledWith(1, 'Repair cache pruning\nSuggested fix: Reuse the prune command', { cwd,
-      approvedPairs: [{ harness: 'claude', model: 'haiku' }, { harness: 'codex', model: 'gpt-6-luna' }],
+    expect(first.lessonReceipt.status).toBe('accepted');
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledOnce();
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledWith({
+      key: first.job.slice(8), cwd, goal: expect.stringContaining('Original transcript quote'), includedPlanOnly: true,
+      autoLand: false, permissions: { read: true, write: true }, approvalPolicy: 'operator',
     });
-    expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'codex', model: 'gpt-6-luna', includedPlanOnly: true,
-      queueIfExhausted: false, permissions: { read: true, write: true }, prompt: expect.stringContaining('Original transcript quote') } });
-    expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
-    expect(calls[0].input).not.toHaveProperty('timeoutMs');
-    finish(first.job, { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' });
-    const fallback = await run({ execution_job: first.job });
-    expect(fallback.job).toBe(jobId('claude'));
-    expect(calls[1].input).toMatchObject({ agent: 'claude', model: 'haiku' });
-    expect(selectLessonFixTarget).toHaveBeenNthCalledWith(2, expect.any(String), {
-      cwd, approvedPairs: [{ harness: 'claude', model: 'haiku' }],
-    });
-    outcomes.set(fallback.job, { state: 'running' });
-    expect(await run({ execution_job: first.job })).toMatchObject({ job: fallback.job });
-    finish(fallback.job, { ok: true });
-    expect(await run({ execution_job: fallback.job })).toMatchObject({ success: true, job: fallback.job });
-    expect(calls).toHaveLength(2);
-    expect(selectLessonFixTarget).toHaveBeenCalledTimes(2);
-    expect(lessonsHeldUntil(cwd)).toBeNull();
-  });
-
-  it.each(['binding', 'legacy', 'recorded'])('recovers a %s receipt before selection and leaves unrelated jobs alone', async kind => {
-    const { calls, outcomes, run, jobId, inspectBackgroundDispatch, loadReasoningOwner, resolveRuntime } = dispatchFixture();
-    const receipt = { binding: jobId('codex'), legacy: jobId(), recorded: `request-${'a'.repeat(32)}` }[kind];
-    const patch = kind === 'recorded' ? { execution_job: receipt } : {};
-    const unrelated = `request-${'b'.repeat(32)}`;
-    const unrelatedStatus = { state: 'finished', result: { ok: false, cancelled: true } };
-    outcomes.set(unrelated, structuredClone(unrelatedStatus));
-    outcomes.set(receipt, { state: 'running' });
-    resolveRuntime.mockRejectedValue(new Error('Profile unavailable during receipt recovery'));
-    expect(await run(patch)).toMatchObject({ success: false, job: receipt, retryAt: expect.any(String) });
-    outcomes.set(receipt, { state: 'finished', result: { ok: true } });
-    expect(await run(patch)).toMatchObject({ success: true, job: receipt });
-    expect(resolveRuntime).not.toHaveBeenCalled();
-    expect(loadReasoningOwner).not.toHaveBeenCalled();
-    expect(inspectBackgroundDispatch).not.toHaveBeenCalledWith(unrelated);
-    expect(outcomes.get(unrelated)).toEqual(unrelatedStatus);
-    expect(calls).toEqual([]);
-  });
-
-  it('defers a selection without allocating a job or advancing the attempt', async () => {
-    const { calls, cwd, run, selectLessonFixTarget } = dispatchFixture();
-    selectLessonFixTarget.mockResolvedValue({ ok: false, selected: null, model: null,
-      deferred: { failureKind: 'quota', reason: 'Included quota exhausted', resetsAt: '2026-12-03T19:10:00Z' } });
-    expect(await run()).toEqual({ success: false, error: 'Included quota exhausted', retryAt: '2026-12-03T19:10:00.000Z' });
-    expect(calls).toEqual([]);
-    expect(lessonsHeldUntil(cwd)).toBeNull();
-  });
-
-  it.each([
-    [{ ok: false, selected: null, failureKind: 'decision', error: 'Decision abstained' }, 'Decision abstained'],
-    [{ ok: true, selected: 'codex', model: 'haiku' }, 'ineligible Lesson Fix harness or model'],
-    [{ ok: true, selected: 'hermes', model: 'unapproved' }, 'ineligible Lesson Fix harness or model'],
-  ])('dispatches nothing on an unsuccessful or out-of-policy selection', async (selection, error) => {
-    const { calls, run, selectLessonFixTarget } = dispatchFixture();
-    selectLessonFixTarget.mockResolvedValue(selection);
-    expect(await run()).toMatchObject({ success: false, error: expect.stringContaining(error) });
-    expect(calls).toEqual([]);
-  });
-
-  it('reports a missing selector export without using the first approved binding', async () => {
-    const { calls, run, loadReasoningOwner } = dispatchFixture();
-    loadReasoningOwner.mockResolvedValue({});
-    expect(await run()).toMatchObject({ success: false, error: 'Update Metaharness to enable Lesson Fix target selection' });
-    expect(calls).toEqual([]);
-  });
-
-  it('defers only the fix until the earliest reset when all approved harnesses are out of quota', async () => {
-    const { cwd, finish, run, now } = dispatchFixture();
-    const first = await run();
-    finish(first.job, { failureKind: 'quota', launchPrevented: true, resetsAt: '2026-12-03T22:10:00Z' });
-    const fallback = await run({ execution_job: first.job });
-    finish(fallback.job, { failureKind: 'quota', launchPrevented: true, resetsAt: '2026-12-03T19:10:00Z' });
-    expect(await run({ execution_job: fallback.job })).toMatchObject({
-      success: false, executionAttempt: 1, retryAt: '2026-12-03T19:10:00.000Z',
-    });
-    expect(lessonsHeldUntil(cwd, now())).toBeNull();
-  });
-
-  it('does not retry a writing job that already started and then ran out of quota', async () => {
-    const { calls, finish, run } = dispatchFixture();
-    const first = await run();
-    finish(first.job, { failureKind: 'quota', error: 'Stopped after editing files' });
+    // A crash after submit can lose the local task link. Read the owner before any second submit.
+    expect(await run()).toMatchObject({ job: first.job, lessonReceipt: { status: 'running' } });
+    jobs.set(first.job, { operation: 'orchestrate', state: 'queued', recovery: { resetsAt: '2026-12-03T19:00:00Z' } });
     expect(await run({ execution_job: first.job })).toMatchObject({
-      success: false, terminal: true, job: first.job, error: expect.stringContaining('Stopped after editing files'),
+      retryAt: '2026-12-03T19:00:00.000Z', lessonReceipt: { status: 'queued' },
     });
-    expect(calls).toHaveLength(1);
+    jobs.set(first.job, { operation: 'orchestrate', state: 'finished', result: { ok: true } });
+    expect(await run({ execution_job: first.job })).toMatchObject({ success: true, job: first.job });
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledOnce();
   });
 
-  it('excludes defaults, unapproved models and disabled harnesses from Lessons', () => {
-    const agent = { name: 'claude', model: 'haiku' };
-    const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
-    const other = [{ name: 'codex' }, { name: 'agy', model: 'frontier' }, { name: 'pi', model: 'gpt-6-luna', enabled: false }];
-    expect(selectLessonRuntime({ agents: [...other, agent] }, profile).agents).toEqual([agent]);
-    expect(() => selectLessonRuntime({ agents: other }, profile)).toThrow('explicit Metaharness model');
+  it('fails closed with a durable retry while installed orchestration lacks the admission contract', async () => {
+    const { owner, run } = fixture();
+    delete owner.submitLessonOrchestration;
+    expect(await run()).toMatchObject({
+      error: expect.stringContaining('keyed included-plan orchestration'), retryAt: '2026-12-03T18:42:00.000Z',
+      lessonReceipt: { status: 'blocked' },
+    });
+  });
+
+  it('keeps an ambiguous submission on one key and stops after bounded attempts', async () => {
+    const { owner, run } = fixture();
+    owner.submitLessonOrchestration.mockRejectedValue(new Error('Transport interrupted'));
+    let result = await run();
+    const key = result.job;
+    for (let n = 0; n < 3; n++) {
+      result = await run({ execution_job: key, lesson_receipt: result.lessonReceipt });
+    }
+    expect(result).toMatchObject({ job: key, terminal: true, lessonReceipt: { status: 'missing-receipt' } });
+    expect(new Set(owner.submitLessonOrchestration.mock.calls.map(([request]) => request.key)).size).toBe(1);
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledTimes(4);
+  });
+
+  it('reads legacy dispatched jobs without trying a new orchestration', async () => {
+    const { legacy, legacyId, run, owner } = fixture();
+    const job = legacyId('codex');
+    legacy.set(job, { state: 'running' });
+    expect(await run()).toMatchObject({ job, lessonReceipt: { status: 'running' } });
+    legacy.set(job, { state: 'finished', result: { ok: false, error: 'Session timeout' } });
+    expect(await run({ execution_job: job })).toMatchObject({ job, terminal: true, error: expect.stringContaining('Session timeout') });
+    legacy.delete(job);
+    expect(await run({ execution_job: job })).toMatchObject({ job, terminal: true, lessonReceipt: { status: 'missing-receipt' } });
+    expect(owner.submitLessonOrchestration).not.toHaveBeenCalled();
+  });
+
+  it('treats a command equivalent and a verified registration as distinct terminal outcomes', async () => {
+    const { task, run, jobs, readCommand, readEquivalent, owner } = fixture();
+    const patch = { payload: { ...task.payload, commandName: 'cache-report' } };
+    const { job } = await run(patch);
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledWith(expect.objectContaining({ commandName: 'cache-report' }));
+    const result = { ok: true };
+    jobs.set(job, { operation: 'orchestrate', state: 'finished', result });
+    expect(await run({ ...patch, execution_job: job })).toMatchObject({ terminal: true, lessonReceipt: { status: 'command-unverified' } });
+    result.lessonOutcome = { status: 'equivalent', operation: 'system-monitor status' };
+    expect(await run({ ...patch, execution_job: job })).toMatchObject({ success: true, lessonReceipt: result.lessonOutcome });
+    expect(readEquivalent).toHaveBeenCalledWith(task.payload.cwd, 'system-monitor status');
+    expect(readCommand).not.toHaveBeenCalled();
+    readEquivalent.mockResolvedValue(false);
+    expect(await run({ ...patch, execution_job: job })).toMatchObject({ terminal: true, lessonReceipt: { status: 'command-unverified' } });
+    result.lessonOutcome = { status: 'registered', name: 'cache-report', version: 1, helpExitCode: 0, testExitCode: 0 };
+    readCommand.mockResolvedValue({ name: 'cache-report', scope: 'project', version: 1 });
+    expect(await run({ ...patch, execution_job: job })).toMatchObject({ success: true, lessonReceipt: { status: 'registered', version: 1 } });
+    expect(readCommand).toHaveBeenCalledWith(task.payload.cwd, 'cache-report');
+  });
+
+  it('records a permanent owner refusal without trying a second submission', async () => {
+    const { owner, run } = fixture();
+    owner.submitLessonOrchestration.mockRejectedValue(Object.assign(new Error('Workspace is not a Git repository'), { status: 400 }));
+    expect(await run()).toMatchObject({
+      terminal: true, error: 'Workspace is not a Git repository', lessonReceipt: { status: 'submission-refused' },
+    });
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledOnce();
   });
 });

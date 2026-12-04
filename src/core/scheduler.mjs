@@ -7,7 +7,7 @@ import config from './config.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { logger } from './logger.mjs';
 import { isRetiredResearchTask, transitionTaskStatus, getTask } from './task-envelope.mjs';
-import { isAutomaticLessonTask, isLessonWorkBlocked, lessonFixHeld, readLessonControl } from './internal-sessions.mjs';
+import { isAutomaticLessonTask, isLessonsPaused, lessonFixHeld, readLessonControl } from './internal-sessions.mjs';
 
 /**
  * Total Recall Task Scheduler
@@ -360,15 +360,15 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
   const queue = new TaskQueue();
 
   // Load explicit tasks from disk
-  // Paused or held lesson reviews are never selected, so the loop cannot spin returning them to pending.
+  // Operator pauses block new automatic work. Existing jobs still need receipt reconciliation.
   const queueBrain = path.dirname(path.dirname(queueDir));
-  const lessonsPaused = isLessonWorkBlocked(queueBrain, now);
+  const lessonsPaused = isLessonsPaused(queueBrain);
   const fixHolds = readLessonControl(queueBrain).fixHoldPaths || [];
   const pending = loadPendingTasks(queueDir);
-  const activeFix = pending.find(task => task.executor === 'lesson-fix' && task.execution_job);
+  const activeFix = pending.some(task => task.executor === 'lesson-fix' && task.execution_job);
   const diskTasks = pending.filter(task => {
     if (isRetiredResearchTask(task) || Date.parse(task.retry_at) > now) return false;
-    if (activeFix && task.executor === 'lesson-fix') return task === activeFix;
+    if (activeFix && task.executor === 'lesson-fix') return Boolean(task.execution_job);
     return !(lessonsPaused && isAutomaticLessonTask(task)) && !lessonFixHeld(task, fixHolds);
   });
   for (const task of diskTasks) {

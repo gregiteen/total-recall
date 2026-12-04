@@ -97,7 +97,7 @@ async function readRuleSkills(routes, projectRoot) {
 export async function resolveContradiction(candidate, {
   vaultDir, globalVaultDir = vaultDir, projectRoot, background = false, supersedes = [],
   brains = [...new Set([vaultDir, globalVaultDir])].map(vaultDir => ({ vaultDir })),
-  reason, readSkills = readRuleSkills, skillText,
+  reason, readSkills = readRuleSkills, skillText, retryDeferred = false,
 } = {}) {
   if (candidate.status !== 'active' || !RULE_CATEGORIES.has(candidate.category)) return { action: 'active', archives: [] };
   let sources;
@@ -116,6 +116,7 @@ export async function resolveContradiction(candidate, {
     for (const source of skills) sources.set(source.slug, { ...source, skill: true });
     verdict = sources.size ? await judgeContradiction({ candidate, neighbours, skillText: skills }, { reason }) : { contradicts: [] };
   } catch (error) {
+    if (retryDeferred && error.code === 'REASONING_DEFERRED') throw error;
     return { action: 'draft', detail: `Rule review unavailable (${error.message})`, conflicts: [] };
   }
   const conflicts = verdict.contradicts.map(item => ({ ...sources.get(item.slug), ...item }));

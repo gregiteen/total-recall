@@ -4,14 +4,20 @@ import os from 'node:os';
 import path from 'node:path';
 import matter from './frontmatter.mjs';
 vi.mock('./runtime.mjs', () => ({ callLocalRuntime: vi.fn(), callIncludedPlanRuntime: vi.fn() }));
-vi.mock('./lesson-models.mjs', () => ({ resolveLessonRuntime: vi.fn(async config => config) }));
+vi.mock('./lesson-models.mjs', async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, resolveLessonRuntime: vi.fn(async config => actual.selectLessonRuntime(config, {
+    primary: { provider: 'openai', model: 'approved-fixture' },
+  })) };
+});
 vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []), invalidate: vi.fn() }));
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 import { callLocalRuntime, callIncludedPlanRuntime } from './runtime.mjs';
 import { runPostMortem, readSessionTranscript, formatLessonTranscript, REVIEW_TRANSCRIPT_BUDGET } from './post-mortem.mjs';
 import { lessonsHeldUntil } from './internal-sessions.mjs';
+import { finalizeLessonWindow } from './lessons.mjs';
 import { listTasks } from './task-envelope.mjs';
-import { dispatchTask, resolveExecutor } from './task-executors.mjs';
+import { dispatchTask } from './task-executors.mjs';
 import { logger } from './logger.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { parseClaudeCode, parseCodex, writeSession } from './session-watcher.mjs';
@@ -42,13 +48,13 @@ it('retains a scheduled snapshot when the five-field response is incomplete and 
   fs.copyFileSync(file, sessionPath);
   const task = { slug, executor: 'lesson-review', payload: { sessionPath } };
   const runtimeConfig = { agents: [{ name: 'codex', model: 'approved-fixture' }] };
-  const ctx = { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig };
+  const ctx = { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig, deferLessonWindowCleanup: true };
   callIncludedPlanRuntime.mockResolvedValue('{"patterns":[],"facts":[],"skill_gaps":[],"violations":[],"rules":[]}');
 
   const result = await dispatchTask(task, ctx);
   const [prompt, , reviewConfig] = callIncludedPlanRuntime.mock.calls[0];
   expect(prompt).toContain('Use tabs.');
-  expect(reviewConfig).toEqual({ agents: runtimeConfig.agents, lessonReview: true });
+  expect(reviewConfig).toMatchObject({ agents: runtimeConfig.agents, lessonReview: true });
   expect(runtimeConfig).not.toHaveProperty('lessonReview');
   expect(result).toMatchObject({ success: false, executor: 'lesson-review' });
   expect(result.error).toContain('unresolved, command_gaps');
@@ -58,6 +64,8 @@ it('retains a scheduled snapshot when the five-field response is incomplete and 
 
   callIncludedPlanRuntime.mockResolvedValue(JSON.stringify(emptyReview));
   expect(await dispatchTask(task, ctx)).toMatchObject({ success: true, executor: 'lesson-review' });
+  expect(fs.readdirSync(reviewDir)).toEqual([`${slug}.jsonl`]);
+  finalizeLessonWindow(dir, task);
   expect(fs.readdirSync(reviewDir)).toEqual([`${slug}.done`]);
 });
 it('rejects a non-array category before placing a standing rule', async () => {
@@ -129,8 +137,8 @@ it('reads a late turn range and sends it through the Metaharness runtime boundar
   const drafts = fs.readdirSync(opts.inboxDir).map(name => matter(fs.readFileSync(path.join(opts.inboxDir, name), 'utf8')));
   expect(drafts).toHaveLength(3); expect(drafts.every(draft => draft.data.x_review_hold)).toBe(true);
   const gaps = listTasks(path.join(dir, 'scheduler', 'queue'), { status: 'all' });
-  expect(gaps[0]).toMatchObject({ executor: 'skill-manager', category: 'skill-engineering', payload: { topic: 'indentation', evidence: 'session://s/turns/116-117' } });
-  expect(resolveExecutor(gaps[0]).id).toBe('skill-manager');
+  expect(gaps).toEqual([]);
+  expect(result.skillTasks).toEqual([]);
 });
 it('rejects hallucinated rule evidence and propagates runtime failures', async () => {
   const rememberRule = vi.fn();
@@ -205,7 +213,7 @@ it.each([
   }
 });
 it('queues evidenced command registration once and leaves held reviews untouched', async () => {
-  const cwd = path.join(dir, 'workspace');
+  const cwd = '/work/workspace';
   fs.writeFileSync(file, [
     { role: 'user', content: 'Refresh the report.', cwd },
     { role: 'assistant', content: 'Built the report from both project indexes.', cwd },
@@ -251,23 +259,23 @@ it('bounds a review window and keeps the human prompts and fixed tool outcomes',
   expect(bounded.length).toBeLessThanOrEqual(REVIEW_TRANSCRIPT_BUDGET);
   expect(bounded).toContain('Prompt 0 '); expect(bounded).toContain('Prompt 399 '); expect(bounded).toContain('middle of this review window omitted');
 });
-it('a held reasoning call is not a failure: the review stays queued and reviews are held', async () => {
+it('defers a queued review with branch evidence without setting a global hold', async () => {
   const held = Object.assign(new Error('Codex usage is at 85%, at or above the 80% reasoning threshold'), { code: 'REASONING_DEFERRED', retryAfterMs: 60_000 });
   callLocalRuntime.mockRejectedValue(held);
   callIncludedPlanRuntime.mockRejectedValue(held);
   const pm = await runPostMortem(file, opts);
   expect(pm).toMatchObject({ deferred: true, retryAfterMs: 60_000 });
-  const result = await dispatchTask({ slug: 'lesson-review-held', executor: 'lesson-review', category: 'lesson-review',
-    payload: { sessionPath: file, fromTurn: 116, toTurn: 117, sessionId: 's' } }, { brainDir: dir, vaultDir: opts.vaultDir });
-  expect(result).toMatchObject({ success: false, skippedLLM: true });
-  expect(lessonsHeldUntil(dir)).not.toBeNull();
-  // While held, a queued review is returned to pending without a model call.
-  callLocalRuntime.mockClear();
-  const again = await dispatchTask({ slug: 'lesson-review-held-2', executor: 'lesson-review', category: 'lesson-review',
-    payload: { sessionPath: file, fromTurn: 116, toTurn: 117, sessionId: 's' } }, { brainDir: dir, vaultDir: opts.vaultDir });
-  expect(again).toMatchObject({ skippedLLM: true, error: 'Lesson reviews are held by the usage threshold' });
-  expect(callLocalRuntime).not.toHaveBeenCalled();
-  expect(lessonsHeldUntil(dir, Date.now() + 120_000)).toBeNull();
+  const task = { slug: 'lesson-review-held', executor: 'lesson-review', category: 'lesson-review',
+    payload: { sessionPath: file, fromTurn: 116, toTurn: 117, sessionId: 's' } };
+  const ctx = { brainDir: dir, globalBrainDir: dir, vaultDir: opts.vaultDir,
+    runtimeConfig: { agents: [{ name: 'codex' }] } };
+  const result = await dispatchTask(task, ctx);
+  expect(result).toMatchObject({ success: false, retryAt: expect.any(String),
+    lessonReceipt: { status: 'deferred', attempts: [{ harness: 'codex', status: 'unavailable' }] } });
+  expect(lessonsHeldUntil(dir)).toBeNull();
+  const again = await dispatchTask({ ...task, slug: 'lesson-review-held-2' }, ctx);
+  expect(again).toMatchObject({ success: false, lessonReceipt: { attempts: [{ status: 'cooldown' }] } });
+  expect(callIncludedPlanRuntime).toHaveBeenCalledOnce();
 });
 it('fails a review executor when its transcript is missing', async () => {
   const result = await dispatchTask({ slug: 'lesson-review-test', executor: 'lesson-review', payload: { sessionPath: path.join(dir, 'missing.jsonl') } },

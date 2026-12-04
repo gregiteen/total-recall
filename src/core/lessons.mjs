@@ -120,6 +120,16 @@ export function tickLessons({ brainDir, sessionId, transcriptPath, event = 'Stop
 export const LESSON_SNAPSHOT_ORPHAN_MS = 7 * 86_400_000;
 const KEEP_FOR_STATUS = new Set(['pending', 'in-progress', 'in_progress', 'failed']);
 
+/** A completed queue transition must already contain the review's durable receipt. */
+export function finalizeLessonWindow(brainDir, task) {
+  if (!/^lesson-review-[a-z0-9-]+$/.test(task.slug || '')) return;
+  const dir = path.join(brainDir, 'lesson-reviews');
+  fs.mkdirSync(dir, { recursive: true });
+  atomicWrite(path.join(dir, `${task.slug}.done`), new Date().toISOString());
+  const snapshot = path.join(dir, `${task.slug}.jsonl`);
+  if (path.resolve(task.payload?.sessionPath || '.') === snapshot) fs.rmSync(snapshot, { force: true });
+}
+
 /**
  * Cache-prune guard for review windows. A window copies evidence from its transcript
  * for one queued review, and nothing deleted it afterwards: the folder held 9,752 of them

@@ -302,11 +302,14 @@ export function getTask(queueDir, slug) {
 }
 
 /** Compare the observed envelope and commit through the same VFS path for every status change. */
-export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt } = {}) {
-  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt });
+export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason,
+  executionJob, executionAttempt, lessonReceipt } = {}) {
+  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason,
+    executionJob, executionAttempt, lessonReceipt });
 }
 
-async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt } = {}) {
+async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason,
+  replaySource, executionJob, executionAttempt, lessonReceipt } = {}) {
   if (!fs.existsSync(queueDir)) return { success: false, error: `Task not found: ${task.slug}` };
   const filepath = task._filepath || path.join(queueDir, `${task.slug}.md`);
   const relative = path.relative(path.resolve(queueDir), path.resolve(filepath));
@@ -336,6 +339,7 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
     data.execution_attempt = executionAttempt;
     delete data.execution_job;
   }
+  if (lessonReceipt) data.lesson_receipt = lessonReceipt;
   if (status === 'cancelled') {
     data.cancelled_at = data.updated_at;
     data.cancellation_reason = cancellationReason?.trim() || 'Task cancellation requested';
@@ -343,8 +347,9 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
   if (status === 'completed') data.completed_at = data.updated_at;
   // The daemon records the error on the task object, then hands it here; reading only
   // the argument dropped both fields from a failed task's envelope.
-  const error = lastError || task.last_error;
+  const error = lastError || (status !== 'completed' && task.last_error);
   if (error) data.last_error = error;
+  else if (status === 'completed') delete data.last_error;
   if (task.retry_count !== undefined) data.retry_count = task.retry_count;
   if (replaySource) {
     data.replayed_at = data.updated_at;

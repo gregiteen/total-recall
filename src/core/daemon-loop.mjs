@@ -27,7 +27,9 @@ import { runCrons } from './crons.mjs';
 import { dispatchTask as registryDispatch } from './task-executors.mjs';
 import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
-import { nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { nextProjectLessonTask, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { expandProcessPath } from './path-expansion.mjs';
+import { finalizeLessonWindow } from './lessons.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -65,7 +67,7 @@ const CONCISE_TASK_INTERVAL = 4;
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
 export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const preferConcise = taskCount % CONCISE_TASK_INTERVAL === 0;
-  const review = () => nextProjectLessonReview(lessonScopes);
+  const review = () => nextProjectLessonTask(lessonScopes);
   const earlyReview = !preferConcise && taskCount % 2 === 0 ? review() : undefined;
   if (earlyReview) return earlyReview;
   const next = scheduler.next({ localOnly, ...(preferConcise && { preferConcise }) });
@@ -79,7 +81,7 @@ export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, 
   return next;
 }
 
-function executorContext(runtimeConfig, scope = BRAIN_DIR) {
+function executorContext(runtimeConfig, scope = BRAIN_DIR, projectRoot) {
   return {
     brainDir: scope,
     vaultDir: path.join(scope, 'memory-vault'),
@@ -90,14 +92,17 @@ function executorContext(runtimeConfig, scope = BRAIN_DIR) {
     conflictsDir: path.join(scope, 'memory-inbox', 'conflicts'),
     instructionsFile: INSTRUCTIONS_FILE,
     runtimeConfig,
+    projectRoot,
+    globalBrainDir: globalBrainDirFor(),
+    deferLessonWindowCleanup: true,
   };
 }
 
-async function dispatchTask(task, scope) {
+async function dispatchTask(task, scope, projectRoot) {
   try {
     const { loadRuntimeConfig } = await import('./runtime.mjs');
     const runtimeConfig = await loadRuntimeConfig();
-    return await registryDispatch(task, executorContext(runtimeConfig, scope));
+    return await registryDispatch(task, executorContext(runtimeConfig, scope, projectRoot));
   } catch (err) {
     logger.info({
       subsystem: 'daemon-loop',
@@ -336,6 +341,8 @@ process.on('unhandledRejection', (reason, promise) => {
 async function main() {
   // ─── PID Lock: prevent duplicate daemons ───
   acquirePidLock();
+  // launchd starts the daemon directly rather than through the interactive CLI.
+  expandProcessPath();
   schedulerProtocolActive = true;
   try {
     publishTaskSchedulerProtocol(QUEUE_DIR);
@@ -658,7 +665,7 @@ async function main() {
         catch (error) { logger.warn('daemon-loop', `Project lesson queues unavailable: ${error.message}`); }
       }
       const waitForReview = ms => waitForLessonQueueChange(ms, [QUEUE_DIR, ...lessonScopes.map(scope => scope.queueDir)]);
-      const { task, source, brainDir: taskBrain, queueDir: taskQueue = QUEUE_DIR } =
+      const { task, source, brainDir: taskBrain, projectRoot, queueDir: taskQueue = QUEUE_DIR } =
         await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, sleep: waitForReview });
       if (!task) {
         if (localOnly) taskCount++;
@@ -687,33 +694,36 @@ async function main() {
           continue;
         }
       }
-      const result = await dispatchTask(task, taskBrain);
+      const result = await dispatchTask(task, taskBrain, projectRoot);
 
       if ((source === 'explicit' || source === 'idle' || source === 'system') && task._filepath) {
         try {
+          const receipt = { expectedStatus: 'in-progress', executionJob: result.job, lessonReceipt: result.lessonReceipt };
           if (result.skippedLLM || result.retryAt) {
             await updateTaskStatus(task, result.job ? 'in-progress' : 'pending', taskQueue, result.error, {
-              expectedStatus: 'in-progress', retryAt: result.retryAt, executionJob: result.job, executionAttempt: result.executionAttempt,
+              ...receipt, retryAt: result.retryAt, executionAttempt: result.executionAttempt,
             });
             if (result.retryAt && result.error) logger.info('daemon-loop', `Task ${task.slug} deferred until ${result.retryAt}: ${result.error}`);
           } else if (result.cancelled) {
             await updateTaskStatus(task, 'cancelled', taskQueue, null, {
-              expectedStatus: 'in-progress', cancellationReason: result.error, executionJob: result.job,
+              ...receipt, cancellationReason: result.error,
             });
           } else if (result.success) {
-            await updateTaskStatus(task, 'completed', taskQueue, null, { expectedStatus: 'in-progress', executionJob: result.job });
+            const completion = await updateTaskStatus(task, 'completed', taskQueue, null, receipt);
+            if (completion.success && task.executor === 'lesson-review') finalizeLessonWindow(taskBrain || BRAIN_DIR, task);
             if (task.executor === 'rule-concise') logger.info('daemon-loop', `Task ${task.slug} completed: ${result.output}`);
           } else {
             task.retry_count = (task.retry_count || 0) + 1;
             task.last_error = result.error || 'Unknown error';
             if (result.terminal || task.retry_count >= 3) {
               logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} moved to DLQ after ${task.retry_count} attempt(s): ${task.last_error}` });
-              await updateTaskStatus(task, 'failed', taskQueue, result.error || 'Unknown error', { expectedStatus: 'in-progress', executionJob: result.job });
+              await updateTaskStatus(task, 'failed', taskQueue, result.error || 'Unknown error', receipt);
             } else {
               const backoffMs = Math.min(Math.pow(2, task.retry_count) * 1000, 60000);
               logger.info({ subsystem: 'daemon-loop', message: `Task ${task.slug} failed. Retry ${task.retry_count}/3 after ${backoffMs}ms backoff. Error: ${task.last_error}` });
-              await updateTaskStatus(task, 'pending', taskQueue, result.error || 'Unknown error', { expectedStatus: 'in-progress' });
-              await new Promise(r => setTimeout(r, backoffMs));
+              await updateTaskStatus(task, 'pending', taskQueue, result.error || 'Unknown error', {
+                ...receipt, retryAt: new Date(Date.now() + backoffMs).toISOString(),
+              });
             }
           }
         } catch (statusErr) {

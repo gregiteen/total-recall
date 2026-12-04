@@ -7,7 +7,7 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
-import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
+import { listTasks, getTask, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
@@ -35,7 +35,7 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> | receipt <task> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and starting automatic lesson work; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
     return;
   }
   if (['hold-fixes', 'resume-fixes'].includes(command)) {
@@ -47,6 +47,16 @@ export default async function lessons(args) {
   if (command === 'placement') {
     if (flags.length !== 1) throw new Error('Usage: total-recall lessons placement <id> [--global|--project]');
     console.log(JSON.stringify(readLessonPlacement(resolveBrainDir(layer), flags[0])));
+    return;
+  }
+  if (command === 'receipt') {
+    if (flags.length !== 1 || !/^(lesson-review-|lesson-fix-|skill-gap-)[a-z0-9-]+$/.test(flags[0])) {
+      throw new Error('Usage: total-recall lessons receipt <task> [--global|--project]');
+    }
+    const task = getTask(resolveQueueDir(resolveBrainDir(layer)), flags[0]);
+    if (!task || (!isAutomaticLessonTask(task) && task.executor !== 'lesson-fix')) throw new Error('Lesson task was not found');
+    const { slug, status, execution_job: job, retry_at: retryAt, last_error: error, lesson_receipt: receipt } = task;
+    console.log(JSON.stringify({ slug, status, job, retryAt, error, receipt: receipt ?? null }));
     return;
   }
   if (command === 'replay') {
@@ -69,7 +79,9 @@ export default async function lessons(args) {
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
     const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir), operatorQuestions: lessonOperatorQuestions(brainDir) } : {};
-    console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
+    const legacyHeldUntil = lessonsHeldUntil(brainDir);
+    console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: null,
+      ...(legacyHeldUntil && { legacyHeldUntil }),
       fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
     if (queue.failed.length) process.exitCode = 1;
     return;
