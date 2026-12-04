@@ -3,6 +3,8 @@
 - Remove built-in background Research from the CLI, API, MCP tools, daemon, dashboard, and browser extension. Existing memories remain in their vaults.
 - Bundle Auth 1.3.10, which drops the old credential-triggered Research integration and includes the device pairing API.
 - Generate the default route inventory in an isolated brain so local plugin settings cannot change the result.
+- A preflight acknowledgement waits up to ten minutes for its own `context` and `rules verify`. The 60 second limit failed acknowledgements on a busy machine, and the agent was left with no tools. A timeout now says so and asks for a rerun.
+- Move the indirect `mongoose` dependency to 9.13.2 for GHSA-xfcm-rmv3-crmq and GHSA-25v4-hrwm-qj9f.
 
 - Verify exact published versions even after npm's latest tag advances. A failed JSON propagation report also returns a nonzero exit status.
 - Select approved models for lesson follow-up, fail over before a write job starts, and let Metaharness set the deadline for detached fixes.
