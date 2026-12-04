@@ -469,8 +469,17 @@ function readManifestFrom(dir) {
   return manifest;
 }
 
+/**
+ * True when any entry occupies `target`, including a dangling symlink. `existsSync`
+ * follows links, so a link whose checkout was moved reads as absent and an install
+ * then fails with EEXIST when it creates the link.
+ */
+function entryExists(target) {
+  return fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+}
+
 function assertNotInstalled(id, pluginsDir) {
-  if (fs.existsSync(path.join(pluginsDir, id))) {
+  if (entryExists(path.join(pluginsDir, id))) {
     throw new Error(`Plugin '${id}' is already installed at ${path.join(pluginsDir, id)}. Remove it first.`);
   }
 }
@@ -675,7 +684,7 @@ export async function installPlugin(source, options = {}) {
   let previousDirectory=null;
   const prepareDestination=id=>{
     const target=path.join(pluginsDir,id);
-    if(!options.replace || !fs.existsSync(target))return assertNotInstalled(id,pluginsDir);
+    if(!options.replace || !entryExists(target))return assertNotInstalled(id,pluginsDir);
     const archive=path.join(replacementArchiveDir(pluginsDir),`${id}-${crypto.randomUUID()}`);
     fs.mkdirSync(path.dirname(archive),{recursive:true});
     fs.renameSync(target,archive);previousDirectory={target,archive};
@@ -778,7 +787,7 @@ export async function installPlugin(source, options = {}) {
   };
   }catch(error){
     if(previousDirectory){
-      if(fs.existsSync(previousDirectory.target))fs.rmSync(previousDirectory.target,{recursive:true,force:true});
+      if(entryExists(previousDirectory.target))fs.rmSync(previousDirectory.target,{recursive:true,force:true});
       fs.renameSync(previousDirectory.archive,previousDirectory.target);
     }
     throw error;

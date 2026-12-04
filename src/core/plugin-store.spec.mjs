@@ -346,6 +346,33 @@ describe('plugin-store', () => {
     expect(fs.readFileSync(path.join(target, 'node_modules', 'dep', 'big.bin'), 'utf8')).toHaveLength(800);
   });
 
+  // A checkout moved after `--link` leaves a dangling link in the shared folder. Replacing
+  // it must archive the dangling link and link the new checkout, not fail with EEXIST.
+  it('replaces a dangling shared-folder link when its checkout was moved', async () => {
+    const oldCheckout = path.join(tmp, 'old-checkout');
+    const newCheckout = path.join(tmp, 'new-checkout');
+    for (const dir of [oldCheckout, newCheckout]) {
+      fs.mkdirSync(dir, { recursive: true });
+      writeFixturePlugin(dir, { id: 'dangling-link', name: 'Dangling link', version: '1.0.0', description: 'Fixture' }, { fs, path });
+    }
+    await installPlugin(oldCheckout, { projectRoot: projA, link: true });
+    fs.rmSync(oldCheckout, { recursive: true, force: true });
+    const linkPath = path.join(globalPluginsDir(), 'dangling-link');
+    expect(fs.existsSync(linkPath)).toBe(false);
+    expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+
+    // Without --replace the dangling entry is still an installed plugin, reported as such.
+    await expect(installPlugin(newCheckout, { projectRoot: projA, link: true })).rejects.toThrow(/already installed/);
+
+    const result = await installPlugin(newCheckout, { projectRoot: projA, link: true, replace: true });
+    expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(linkPath)).toBe(newCheckout);
+    expect(result.source).toMatchObject({ kind: 'link', ref: newCheckout });
+    expect(fs.lstatSync(result.previousDirectory).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(result.previousDirectory)).toBe(oldCheckout);
+    expect(fs.existsSync(path.join(linkPath, 'plugin.json'))).toBe(true);
+  });
+
   // The default refresh copies bundled files outside the store, so the record
   // kept an older source and hash and `plugin info` called the plugin changed.
   it('records a default the bundled package wrote as bundled', async () => {
