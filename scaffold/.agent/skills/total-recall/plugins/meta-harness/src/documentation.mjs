@@ -97,6 +97,13 @@ function links(text,base,prefix) {
   return [...new Set(values.map(value=>{try{const url=new URL(value);url.hash='';url.search='';url.pathname=url.pathname.replace(/\/{2,}/g,'/').replace(/\/$/,'') || '/';return url.href;}catch{return '';}}))]
     .filter(url=>url.startsWith(prefix) && !/%3[CE]|[<>"'`\s]/i.test(url) && !/\.(png|jpg|jpeg|svg|gif|css|js|woff2?|ico|pdf|json|ya?ml|xml|zip|gz|tgz|lock)$/i.test(url));
 }
+const isMarkdownPage=url=>/\.mdx?$/i.test(new URL(url).pathname);
+/** A Markdown page links to the HTML address; the vendor serves the same page as Markdown at `<address>.md`, the form its catalog lists. */
+function markdownExport(url) {
+  const target=new URL(url);
+  if(!/\.[a-z0-9]+$/i.test(target.pathname.split('/').pop()))target.pathname+='.md';
+  return target.href;
+}
 async function gitDocumentationPaths(source) {
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'meta-harness-doc-tree-'));
   const options = {
@@ -167,9 +174,12 @@ export async function refreshDocumentation({ directory = documentationDirectory(
           const sha256=hash(text),file=`${hash(url)}-${sha256}.txt`;
           atomic(path.join(directory,source.id,file),text);
           pages.push({url,file,sha256,bytes:Buffer.byteLength(text)});
-          // A published llms index is the authoritative documentation catalog.
-          // HTML navigation also contains unrelated and obsolete marketing links.
-          if(source.prefix && (!source.catalog || url.endsWith('llms.txt')))for(const link of links(text,url,source.prefix))enqueue(link,!url.endsWith('llms.txt'));
+          // A published llms index is the authoritative documentation catalog, but a vendor's catalog can omit
+          // a page its own documents link to (Codex auth/ci-cd-auth, 2026-12-04). So a catalog source also
+          // follows links inside its Markdown pages. HTML navigation still adds nothing: it carries unrelated
+          // and obsolete marketing links.
+          const catalogIndex=url.endsWith('llms.txt'), markdown=isMarkdownPage(url);
+          if(source.prefix && (!source.catalog || catalogIndex || markdown))for(const link of links(text,url,source.prefix))enqueue(source.catalog && markdown ? markdownExport(link) : link,!catalogIndex);
         }
       }
       const checkedAt=now().toISOString();

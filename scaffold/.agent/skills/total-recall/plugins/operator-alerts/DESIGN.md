@@ -63,7 +63,7 @@ Use an editorial serif for the watch title, a readable system sans for receipts 
 
 ## Layout
 
-Place the receipt timeline before route controls in reading order. On wide surfaces give the timeline more width. At compact widths keep the timeline and route check in a single column.
+Place the receipt timeline before route controls in reading order. On wide surfaces give the timeline more width. At compact widths detected from the Home container, stack the panels and provide a shortcut to the route check.
 
 ## Elevation & Depth
 
@@ -75,8 +75,8 @@ Use small corner radii on controls, a visible keyboard focus ring and at least 4
 
 ## Components
 
-A dispatch note addresses one decision or workflow. A dispatch marker names the evidence type, such as routing, local dry run or recorded receipt. The Home shows the newest recorded receipt first.
+A dispatch note addresses one decision or workflow. A dispatch marker names the evidence type, such as routing, local dry run or recorded receipt. The Home shows the newest delivery receipt first. The attention filter collects failed, pending and unknown outcomes awaiting review. Acknowledgement marks review while retaining the original delivery state.
 
 ## Do's and Don'ts
 
-Label accepted receipts as accepted submissions. Show unknown outcomes and missing rows directly. Keep addresses, provider receipts and event identifiers in the operator terminal. Run the dry check after an explicit action.
+Label accepted receipts as accepted submissions. Show unknown outcomes and missing rows directly. Keep addresses, provider receipts and event identifiers in the operator terminal. Run the dry check after an explicit action and show its timestamp. Keep the last successful receipt view visible when a refresh fails.

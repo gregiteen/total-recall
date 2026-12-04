@@ -65,6 +65,9 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
         (key !== 'maxBudgetUsd' && !Number.isInteger(value)))) throw new Error(`Invalid ${key}.`);
   }
   const id = typeof harness === 'string' ? harness : harness?.id;
+  // Built-in Antigravity uses --print with one prompt per process. Its final
+  // JSON must still be read when that invocation uses the last allowed turn.
+  const agyPrint = id === 'agy' && !harness?.custom;
   const inputMode = harness?.input || (STDIN.has(id) ? 'stdin' : id === 'muse' ? 'file' : 'argument');
   const baseArgs = [...(args.length ? args : COMMANDS[id] || [])];
   const knownResume = Boolean(SELECTOR[id] || ['aider', 'goose'].includes(id));
@@ -127,12 +130,12 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       if (process.platform !== 'win32') signal(run, 'SIGKILL');
     }
   };
-  const checkLimits = () => {
+  const checkLimits = ({ launching = false } = {}) => {
     const usage = resultUsage();
     const turns = totalTurns + (active?.turns || 0);
     const cap = options.maxTokens != null && (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) >= options.maxTokens ? 'token'
       : options.maxBudgetUsd != null && (usage.costUsd ?? 0) >= options.maxBudgetUsd ? 'budget'
-      : options.maxTurns != null && turns >= options.maxTurns ? 'turn' : null;
+      : (!agyPrint || launching) && options.maxTurns != null && turns >= options.maxTurns ? 'turn' : null;
     if (cap && !limitError) {
       limitError = `Metaharness ${cap} limit reached.`;
       void stop('limit').then(() => finish({ ok: false, error: limitError, failureKind: 'limit' }));
@@ -158,9 +161,9 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     const text = type === 'text' ? value.text : type === 'message_update' ? value.assistantMessageEvent?.delta
       : type === 'message_end' && message?.role === 'assistant' ? textOf(message.content) : null;
     if (text) emit({ kind: 'message', text });
-    if (type === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
+    if (!agyPrint && type === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
     if (dshPhase === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
-    if (typeof value.num_turns === 'number') run.turns = Math.max(run.turns, value.num_turns);
+    if (!agyPrint && typeof value.num_turns === 'number') run.turns = Math.max(run.turns, value.num_turns);
     const error = errorText(value.error) || (value.is_error ? value.result : null);
     if (error || type === 'error') { run.error = String(error || value.message || 'Agent failed'); emit({ kind: 'error', text: run.error }); }
     if (value.structured_output !== undefined) run.structured = value.structured_output;
@@ -208,7 +211,7 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
   };
   const launch = async (text, { resume = false, fork = false } = {}) => {
     checkOpen();
-    if (checkLimits()) return;
+    if (checkLimits({ launching: true })) return;
     directory ||= fs.mkdtempSync(path.join(os.tmpdir(), 'metaharness-resume-'));
     let argv = [...baseArgs], extra = [];
     if (resume) {

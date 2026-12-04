@@ -31,7 +31,6 @@ export function briefPaths(prompt) {
 export function briefCommits(cwd, prompt) {
   const commits = new Map();
   for (const [token] of String(prompt).matchAll(COMMIT_TOKEN)) {
-    if (!/[a-f]/.test(token) && token.length < 40) continue;
     if (commits.has(token)) continue;
     const resolved = git(cwd, ['rev-parse', '--verify', '--quiet', `${token}^{commit}`]);
     if (resolved.status === 0 && resolved.stdout.trim()) commits.set(token, resolved.stdout.trim());

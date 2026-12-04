@@ -5,6 +5,7 @@ import { runWorker, runProcess, getActiveAdapters, notReady, agentEnvironment } 
 import { dispatchWithReceipt } from './dispatch.mjs';
 import { commandPermissions, destinationDispatchRequest } from './dispatch-request.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
+import { observeRemoteJob, remoteExchangeReply, remoteJobKey, REMOTE_EXCHANGE_MS } from './remote-job.mjs';
 
 export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs';
 
@@ -16,8 +17,16 @@ export function hostPackageRoot() {
   return root;
 }
 
-export async function hostModule(name) {
-  return import(pathToFileURL(path.join(hostPackageRoot(), 'src/core', `${name}.mjs`)).href);
+export async function hostModule(name, { liveMesh = true } = {}) {
+  const url = module => pathToFileURL(path.join(hostPackageRoot(), 'src/core', `${module}.mjs`)).href;
+  if (name !== 'mesh') return import(url(name));
+
+  const { loadPluginModule } = await import(url('plugin-runtime'));
+  const mesh = await loadPluginModule('mesh', 'mesh');
+  if (!liveMesh) return mesh;
+  if (typeof mesh.ensureMeshStatus !== 'function') throw new Error('The Mesh plugin cannot refresh live node status');
+  if (!await mesh.ensureMeshStatus()) throw new Error('Live Mesh node status is unavailable');
+  return mesh;
 }
 
 export async function listTargets() {
@@ -40,7 +49,7 @@ export async function listTargets() {
 export function workerProgram(request) {
   // Materialize a portable module graph. The stdin launcher imports only Node
   // built-ins. Relative imports resolve inside this owned bundle on the node.
-  const names = ['worker.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'ssss-store.mjs',
+  const names = ['worker.mjs', 'failure-classification.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'workspace-ownership.mjs', 'ssss-store.mjs', 'test-alerts.mjs',
     ...(request.operation === 'evaluation' ? ['evaluation-cases.mjs'] : []),
     ...fs.readdirSync(new URL('./session/', import.meta.url)).filter(name => name.endsWith('.mjs')).map(name => `session/${name}`)];
   const files = Object.fromEntries(names.map(name => [name, fs.readFileSync(new URL(name, import.meta.url), 'utf8')]));
@@ -63,16 +72,6 @@ finally { fs.rmSync(directory, { recursive: true, force: true }); }
 
 }
 
-function destinationDispatchResult(result, node, request) {
-  let payload;
-  try { payload = JSON.parse(result.output); } catch { /* No structured result from the installed owner. */ }
-  if (!payload || typeof payload.ok !== 'boolean' || (payload.ok && !result.ok)) {
-    throw notReady(`Installed Metaharness on ${node} returned no valid dispatch outcome (exit ${result.exitCode ?? 'unknown'})`);
-  }
-  return { ...payload, execution: { node, workspace: request.cwd, remote: true,
-    ...(typeof payload.receiptId === 'string' ? { receiptOwner: 'destination' } : {}) } };
-}
-
 export async function executeOnNode(node, request, { worker = runWorker, processRunner = runProcess, mesh, access } = {}) {
   if (!node || node === 'local') return worker(request);
   mesh ||= await hostModule('mesh');
@@ -87,24 +86,29 @@ export async function executeOnNode(node, request, { worker = runWorker, process
     return JSON.parse(result.stdout);
   }
   if (target.self && request.operation !== 'dispatch') return worker(request);
-  // Route simple dispatch through the installed owner, just like a routed, coordinated or managed job.
-  const dispatch = request.operation === 'dispatch';
-  let transport = request;
-  if (dispatch) {
-    const input = JSON.stringify(destinationDispatchRequest(request));
+  if (request.operation === 'dispatch') {
+    const destination = target.hostname || node;
+    const workspace = request.cwd;
+    const operation = 'dispatch';
+    const key = remoteJobKey({ node: destination, workspace, operation, owner: request.jobId,
+      identity: [request.agent, request.model, request.prompt] });
+    const input = JSON.stringify(destinationDispatchRequest(request, key));
     if (Buffer.byteLength(input) > 65536) throw new Error('Remote dispatch request is too large');
-    // The transport outlives the attempt it carries by a minute, so the destination reports its own timeout (A-101).
-    transport = { operation: 'direct', cwd: request.cwd, argv: ['total-recall', 'meta-harness', 'dispatch', '--stdin', '--json'], input,
-      timeoutMs: Number.isInteger(request.timeoutMs) && request.timeoutMs > 0 ? request.timeoutMs + 60_000 : 600000 };
+    const exchange = async (argv, input) => remoteExchangeReply(await executeOnNode(node, {
+      operation: 'direct', cwd: workspace, argv, input, timeoutMs: REMOTE_EXCHANGE_MS,
+      ...(input === undefined ? {} : { requireRemoteJobReceipt: true }),
+    }, { worker, processRunner, mesh, access }));
+    const result = await observeRemoteJob({ node: destination, workspace, operation, key,
+      launch: () => exchange(['total-recall', 'meta-harness', 'dispatch', '--stdin', '--background', '--json'], input),
+      read: job => exchange(['total-recall', 'meta-harness', 'watch', job, '--tail', '1', '--result', '--json']),
+    });
+    return { ...result, execution: { ...result.execution, remote: !target.self,
+      ...(typeof result.receiptId === 'string' ? { receiptOwner: 'destination' } : {}) } };
   }
-  const managed = dispatch || (transport.argv?.[1] === 'meta-harness' &&
-    ['route', 'coordinate', 'review', 'process', 'run-command', 'usage-retry'].includes(transport.argv[2]));
+  let transport = request;
+  const managed = transport.argv?.[1] === 'meta-harness' &&
+    ['dispatch', 'route', 'coordinate', 'review', 'process', 'run-command', 'usage-retry'].includes(transport.argv[2]);
   if (managed && (await readIncludedPolicy()).enabled) transport = { ...transport, requireIncluded: true };
-  if (target.self) {
-    const result = destinationDispatchResult(await worker(transport), 'local', request);
-    result.execution.remote = false;
-    return result;
-  }
   if (target.online === false) throw new Error('Selected mesh node is offline');
   access ||= await hostModule('mesh-access');
   const resolved = access.resolveNodeAccess(target);
@@ -114,7 +118,7 @@ export async function executeOnNode(node, request, { worker = runWorker, process
   if (result.reason || result.exitCode !== 0) throw notReady(`Worker on ${node} failed: ${String(result.stderr || result.reason || 'verify node access, workspace and agent installation').trim().slice(0, 400)}`);
   let payload;
   try { payload = JSON.parse(result.stdout); } catch { throw new Error('Selected mesh worker returned invalid data'); }
-  return dispatch ? destinationDispatchResult(payload, target.hostname || node, request) : payload;
+  return payload;
 }
 
 export async function inspectNode(node = 'local', dependencies) {

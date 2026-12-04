@@ -7,6 +7,7 @@ import { FileLeaseStore } from '@gregiteen/ssss-cli/leases';
 import { readReceipts, activeQuotaWalls } from './learner.mjs';
 import { readSessionUsageAnalytics } from './telemetry.mjs';
 import { configDir } from './paths.mjs';
+import { recordTestAlert } from './test-alerts.mjs';
 
 const SEVERITY = { info: 'info', warning: 'high', high: 'high', critical: 'critical' };
 const RECOVERY_WINDOW_MS = 15 * 60_000;
@@ -106,6 +107,8 @@ export const DEFAULT_BREAKER_LIMITS = Object.freeze({
 });
 
 export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false, failure = false } = {}) {
+  const recorded = recordTestAlert({ title, message, severity, eventId, dryRun, failure });
+  if (recorded) return recorded;
   const args = ['alerts', 'send', '--title', title, '--message', message, '--severity', SEVERITY[severity] || 'info', '--source', 'meta-harness', '--json'];
   if (eventId) args.push('--event-id', eventId);
   if (dryRun) args.push('--dry-run');

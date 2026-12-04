@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "operator-alerts",
   "name": "Operator Alerts",
-  "version": "1.1.6",
+  "version": "1.1.11",
   "description": "Operator alert dispatcher across desktop notifications, SMS, and webhook endpoints with quiet hours.",
   "author": "Total Recall",
   "license": "MIT",
@@ -42,6 +42,12 @@
             "flag": "--decision-question",
             "label": "Required operator decision",
             "type": "string"
+          },
+          {
+            "name": "incidentUrl",
+            "flag": "--incident-url",
+            "label": "HTTPS incident destination",
+            "type": "string"
           }
         ],
         "sensitive_output": true
@@ -71,11 +77,23 @@
         "output": "json"
       },
       {
+        "name": "responder-reconcile",
+        "description": "Verify alert response outcomes and recover failed or missed dispatches",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "eventId", "flag": "--event-id", "type": "string", "label": "Existing alert event ID" },
+          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Read current outcomes without changing response state" }
+        ]
+      },
+      {
         "name": "status",
         "description": "Read configured routes and redacted receipts with an optional local dry run",
         "effect": "read",
         "output": "json",
         "args": [
+          { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Filter receipts by owning plugin" },
+          { "name": "watch", "flag": "--watch", "type": "boolean", "label": "Show delivery receipts and acknowledgement state" },
           {
             "name": "check",
             "flag": "--check",
@@ -86,6 +104,78 @@
         ]
       },
       {
+        "name": "acknowledge",
+        "description": "Record operator review of a delivery receipt",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "receipt", "flag": "--receipt", "type": "string", "label": "Receipt reference", "required": true }
+        ]
+      },
+      {
+        "name": "incidents",
+        "description": "Read a paged incident review inbox",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "state", "flag": "--state", "type": "choice", "options": ["unreviewed", "archived"], "label": "Incident review state" },
+          { "name": "cursor", "flag": "--cursor", "type": "string", "label": "Opaque incident page cursor" },
+          { "name": "limit", "flag": "--limit", "type": "number", "label": "Page size" }
+        ]
+      },
+      {
+        "name": "incident",
+        "description": "Read exact safe details for an incident by opaque ID",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "id", "flag": "--id", "type": "string", "label": "Opaque incident ID", "required": true }
+        ]
+      },
+      {
+        "name": "review-incident",
+        "description": "Mark an incident reviewed",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "id", "flag": "--id", "type": "string", "label": "Opaque incident ID", "required": true }
+        ]
+      },
+      {
+        "name": "push-key",
+        "description": "Read the Web Push public key for a paired device",
+        "effect": "read",
+        "terminal_only": true,
+        "output": "json",
+        "args": [
+          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
+          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true }
+        ]
+      },
+      {
+        "name": "push-subscribe",
+        "description": "Register the paired device subscription from standard input",
+        "effect": "write",
+        "terminal_only": true,
+        "output": "json",
+        "args": [
+          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
+          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true }
+        ]
+      },
+      {
+        "name": "push-unsubscribe",
+        "description": "Remove a Web Push subscription owned by the paired device",
+        "effect": "destructive",
+        "terminal_only": true,
+        "output": "json",
+        "args": [
+          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
+          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true },
+          { "name": "id", "flag": "--id", "type": "string", "label": "Subscription ID", "required": true }
+        ]
+      },
+      {
         "name": "telegram-replies",
         "description": "Collect authenticated replies to Telegram decision alerts and route one to its owner",
         "effect": "write",
@@ -93,6 +183,17 @@
       }
     ]
   },
+  "runtime": {
+    "modules": {
+      "notifications": "./notify-core.mjs"
+    },
+    "routers": ["push-router.mjs"]
+  },
+  "secrets": [
+    { "key": "OPERATOR_ALERTS_PUSH_PUBLIC_KEY", "description": "Web Push public key", "required": false },
+    { "key": "OPERATOR_ALERTS_PUSH_PRIVATE_KEY", "description": "Web Push signing key", "required": false },
+    { "key": "OPERATOR_ALERTS_PUSH_CONTACT", "description": "Web Push contact URI", "required": false }
+  ],
   "tasks": [
     {
       "intent": "Route authenticated replies to operator decisions",
@@ -100,6 +201,13 @@
       "command": "telegram-replies --json",
       "placement": "selected-node",
       "timeout_ms": 30000
+    },
+    {
+      "intent": "Verify operator alert responses and recover failed dispatches",
+      "schedule": "* * * * *",
+      "command": "responder-reconcile --json",
+      "placement": "per-node",
+      "timeout_ms": 60000
     }
   ],
   "ui": {
@@ -112,6 +220,27 @@
         "tag": "tr-operator-alerts-home",
         "module": "ui/home.js",
         "description": "Dispatch Watch"
+      },
+      {
+        "id": "push-key",
+        "kind": "panel",
+        "tag": "tr-operator-alerts-push-key",
+        "module": "ui/push.js",
+        "description": "Read the Web Push public key"
+      },
+      {
+        "id": "push-subscribe",
+        "kind": "panel",
+        "tag": "tr-operator-alerts-push-subscribe",
+        "module": "ui/push.js",
+        "description": "Enable notifications on this device"
+      },
+      {
+        "id": "push-unsubscribe",
+        "kind": "panel",
+        "tag": "tr-operator-alerts-push-unsubscribe",
+        "module": "ui/push.js",
+        "description": "Disable notifications on this device"
       }
     ]
   },
@@ -156,7 +285,11 @@
   "reuse": {
     "commands": [
       "total-recall ssss status",
-      "total-recall auth session"
+      "total-recall auth session",
+      "total-recall auth secret",
+      "total-recall meta-harness route",
+      "total-recall meta-harness dispatch",
+      "total-recall meta-harness watch"
     ],
     "owned": "Operator alert rules, delivery history, and multi-channel incident notification dispatch."
   },

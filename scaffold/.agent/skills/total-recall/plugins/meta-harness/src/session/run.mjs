@@ -16,6 +16,34 @@ const budgets = new Map();
 /** Opens every Total Recall reasoning brief, so persisted transcripts are never reviewed again. Core matches it. */
 export const INTERNAL_JOB_MARKER = '[total-recall:internal-job]';
 
+// Allow setup and owner discovery on unattended Lesson jobs. Other commands
+// still use the job's operator approval policy and the Total Recall hook.
+export function lessonWorkerTools(agent) {
+  if (agent !== 'claude') return {};
+  return { allowedTools: [
+    'Bash(total-recall tr-preflight --ack *)',
+    'Bash(total-recall tr-preflight --check)',
+    'Bash(total-recall tr-preflight --check *)',
+    'Bash(total-recall context --skill *)',
+    'Bash(total-recall --help)',
+    'Bash(total-recall help *)',
+    'Bash(total-recall recall *)',
+    'Bash(total-recall plugin library)',
+    'Bash(total-recall plugin library *)',
+    'Bash(total-recall composable-cli --help)',
+    'Bash(total-recall composable-cli library)',
+    'Bash(total-recall composable-cli library *)',
+    'Bash(total-recall composable-cli list)',
+    'Bash(total-recall composable-cli list *)',
+    'Bash(total-recall composable-cli show *)',
+    'Bash(total-recall project-manager --help)',
+    'Bash(total-recall project-manager status)',
+    'Bash(total-recall project-manager status *)',
+    'Bash(total-recall code-quality report *)',
+    'Bash(total-recall lesson-receipt-verify --help)',
+  ] };
+}
+
 export function sessionOptions(request) {
   const result = {};
   if (request.sessionId) result.resumeSession = true;
@@ -52,6 +80,7 @@ export function goalCheckPrompt(goal, request = {}) {
 export async function runSession({ request, adapter, binary, args, env, prompt, progress, register = () => () => {},
   driverFactory, controlToolsFactory = createMcpTools, onFrame = () => {}, runAs } = {}) {
   const options = sessionOptions(request);
+  if (request.exactModel) options.exactModel = request.exactModel;
   options.captureExecution = adapter.id === 'openclaw';
   options.trackTurns = true;
   // Internal reasoning is one bounded, unsaved generation: no native goal and no goal-check turn.
@@ -75,7 +104,8 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
     const start = args.indexOf('exec');
     const prefix = start < 0 ? [] : args.slice(0, start);
     const model = args.lastIndexOf('--model');
-    args = [...prefix, ...(model >= 0 ? ['-c', `model=${JSON.stringify(args[model + 1])}`] : []), ...config.codex];
+    args = [...prefix, ...(model >= 0 ? ['-c', `model=${JSON.stringify(args[model + 1])}`] : []),
+      ...(options.reviewTarget && options.exactModel ? ['-c', `review_model=${JSON.stringify(options.exactModel)}`] : []), ...config.codex];
   }
   let driver, tools, watcher, deferredWatcher, replyWaiter = null, timer, stopResult, stopTask, turns = 0;
   const deferredReplies = new Map();
@@ -160,7 +190,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
       ...(options.maxBudgetUsd !== undefined && usage.costUsd !== null ? { maxBudgetUsd: Math.max(0, options.maxBudgetUsd - totals().costUsd) } : {}) }));
   };
   try {
-    timer = setTimeout(() => stop('process', 'Session timeout.'), request.timeoutMs || 900000);
+    if (request.timeoutMs > 0) timer = setTimeout(() => stop('process', 'Session timeout.'), request.timeoutMs);
     if (options.maxTurns !== undefined && used.turns >= options.maxTurns || options.maxTokens !== undefined && used.inputTokens + used.outputTokens >= options.maxTokens || options.maxBudgetUsd !== undefined && used.costUsd >= options.maxBudgetUsd) {
       return { ok: false, failureKind: 'limit', error: 'Job limit reached before launch.', usage, turns };
     }

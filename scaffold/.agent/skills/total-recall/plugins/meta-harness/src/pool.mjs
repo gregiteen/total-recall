@@ -1,7 +1,7 @@
 /** The harnesses that can actually take work right now, and why the others cannot. */
 import { ADAPTER_CATALOG } from '../capability/index.mjs';
 import { inspectAgents, getActiveAdapters } from './worker.mjs';
-import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts } from './learner.mjs';
+import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, quotaWallCanRecheck } from './learner.mjs';
 import { measuredWalls } from './telemetry.mjs';
 import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy } from './included-usage.mjs';
 import os from 'node:os';
@@ -25,13 +25,13 @@ export function exclusionReason(agent, wall, credentialBlock, { allowUnknownAuth
 }
 
 /** An explicit list is the caller's decision and is not filtered. */
-export async function resolvePool({ availableHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy, model, codexRefusal = codexModelRefusal } = {}) {
+export async function resolvePool({ availableHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy, model, codexRefusal = codexModelRefusal, decision = false, cwd } = {}) {
   policy ??= await readIncludedPolicy();
-  if (!policy.enabled && Array.isArray(availableHarnesses) && availableHarnesses.length) return { ready: availableHarnesses.map(id => describe(id)), excluded: [], walls: {} };
+  if (!decision && !policy.enabled && Array.isArray(availableHarnesses) && availableHarnesses.length) return { ready: availableHarnesses.map(id => describe(id)), excluded: [], walls: {} };
   // A token bound from Total Recall Auth stands in for any per-machine login, so no native login is probed.
   const claudeToken = policy.enabled && claudeTokenCurrent(policy);
   const claudePlan = policy.enabled && !claudeToken ? policy.claudePlan?.organization : undefined;
-  const [{ agents = [] }, entries] = await Promise.all([inspect({ env: process.env, claudePlan }), receipts()]);
+  const [{ agents = [] }, entries] = await Promise.all([inspect({ env: process.env, cwd, claudePlan }), receipts()]);
   const billingEntries = policy.enabled ? includedBillingReceipts(entries) : entries;
   const walls = { ...activeQuotaWalls(billingEntries), ...(!policy.enabled ? measuredWalls() : {}) };
   const blocks = activeCredentialBlocks(billingEntries);
@@ -42,16 +42,20 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
       : policy.enabled && installed.id === 'agy' && policy.agy ? { ...installed, authenticated: true } : installed;
     const unbound = policy.enabled && agent.id === 'agy' && !policy.agy;
     const policyBlocked = policy.enabled && (unbound || !INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
-    const reason = unbound ? 'not bound to a Google plan; the operator runs: total-recall meta-harness included-bind-agy'
-      : policyBlocked ? 'outside the included usage route' : exclusionReason(agent, walls[agent.id], blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth })
+    const wall = walls[agent.id];
+    const blockedByQuota = wall && !(policy.enabled && quotaWallCanRecheck(wall));
+    const reason = decision && !agent.installed ? 'not installed'
+      : decision && Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id) ? 'outside the requested harness scope'
+      : unbound ? 'not bound to a Google plan; the operator runs: total-recall meta-harness included-bind-agy'
+      : policyBlocked ? 'outside the included usage route' : exclusionReason(agent, blockedByQuota ? wall : null, blocks[agent.id], { allowUnknownAuth: !policy.enabled && allowUnknownAuth })
       // Without a requested model Codex runs its configured default, which the account may not have.
-      || (agent.id === 'codex' && model === undefined ? codexRefusal() : null);
+      || (!decision && agent.id === 'codex' && model === undefined ? codexRefusal() : null);
     if (!reason) ready.push(describe(agent.id, { authVerified: agent.authenticated === true }));
-    else if (agent.installed) excluded.push({ harness: agent.id, reason,
-      ...(policy.enabled && !policyBlocked && agent.authenticated === true && agent.versionVerified && !agent.blockedBy && walls[agent.id]
-        ? { failureKind: 'quota', resetsAt: walls[agent.id].resetReported ? walls[agent.id].until : null } : {}) });
+    else if (decision || agent.installed) excluded.push({ harness: agent.id, reason,
+      ...(policy.enabled && !policyBlocked && agent.authenticated === true && agent.versionVerified && !agent.blockedBy && blockedByQuota
+        ? { failureKind: 'quota', resetsAt: wall.resetReported ? wall.until : null } : {}) });
   }
-  return { ready, excluded, walls };
+  return { ready, excluded, walls, ...(decision ? { agents, entries } : {}) };
 }
 
 export function isLocalExecutionNode(node = 'local') {

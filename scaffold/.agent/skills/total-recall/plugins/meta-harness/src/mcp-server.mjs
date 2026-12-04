@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brainDir } from './paths.mjs';
 import { appendEvent, jobPaths, tailInbox } from './control.mjs';
+import { recordTestAlert } from './test-alerts.mjs';
 
 const execute = promisify(execFile);
 export const QUESTION_TIMEOUT_MS = 10 * 60_000;
@@ -36,12 +37,24 @@ export function mcpConfigFor(job, options = {}) {
     '--question-timeout-ms', String(options.questionTimeoutMs ?? options.timeoutMs ?? QUESTION_TIMEOUT_MS)];
   const env = { TR_METAHARNESS_JOB: id, TR_SECRETS_BRAIN: brainDir() };
   if (process.env.TOTAL_RECALL_BIN) env.TOTAL_RECALL_BIN = process.env.TOTAL_RECALL_BIN;
+  if (process.env.TR_META_HARNESS_ALERT_TEST_SINK) env.TR_META_HARNESS_ALERT_TEST_SINK = process.env.TR_META_HARNESS_ALERT_TEST_SINK;
+  if (process.env.TR_META_HARNESS_TEST_MODE) env.TR_META_HARNESS_TEST_MODE = process.env.TR_META_HARNESS_TEST_MODE;
   const claude = { mcpServers: { metaharness: { command, args, env } } };
   const tomlEnv = `{ ${Object.entries(env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ')} }`;
   const codex = ['-c', `mcp_servers.metaharness.command=${JSON.stringify(command)}`,
     '-c', `mcp_servers.metaharness.args=${JSON.stringify(args)}`, '-c', `mcp_servers.metaharness.env=${tomlEnv}`,
     '-c', `mcp_servers.metaharness.tool_timeout_sec=${Math.ceil(Number(args.at(-1)) / 1000) + 60}`];
   return { claude, codex, claudeArgs: ['--mcp-config', JSON.stringify(claude), '--permission-prompt-tool', 'mcp__metaharness__approve'], codexArgs: codex };
+}
+
+export function deliverMcpAlert(event, { job = process.env.TR_METAHARNESS_JOB, alertFn, signal, run = execute } = {}) {
+  if (alertFn) return Promise.resolve().then(() => alertFn(event));
+  const alert = { title: `Metaharness: ${event.kind}`, message: `Job ${job}: ${event.text}`, severity: 'info' };
+  const recorded = recordTestAlert(alert);
+  if (recorded) return Promise.resolve(recorded);
+  return run(process.env.TOTAL_RECALL_BIN || 'total-recall',
+    ['alerts', 'send', '--title', alert.title, '--message', alert.message, '--severity', 'info', '--source', 'meta-harness'],
+    { timeout: 15_000, maxBuffer: 65536, signal });
 }
 
 /** The decision owner returns a typed choice. Missing or failed decisions deny the call. */
@@ -71,9 +84,7 @@ export function createMcpTools({ job = process.env.TR_METAHARNESS_JOB, approvalP
   const lifetime = new AbortController();
   const children = new Set();
   const notify = event => {
-    const task = alertFn ? Promise.resolve().then(() => alertFn(event)) : execute(process.env.TOTAL_RECALL_BIN || 'total-recall',
-      ['alerts', 'send', '--title', `Metaharness: ${event.kind}`, '--message', `Job ${job}: ${event.text}`, '--severity', 'info', '--source', 'meta-harness'],
-      { timeout: 15_000, maxBuffer: 65536, signal: lifetime.signal });
+    const task = deliverMcpAlert(event, { job, alertFn, signal: lifetime.signal });
     children.add(task);
     task.catch(() => {}).finally(() => children.delete(task));
   };

@@ -1,0 +1,656 @@
+{
+  "version": 1,
+  "core_spec_version": "0.9",
+  "extensions": {
+    "mesh": "1.1.0"
+  },
+  "primitives": [
+    {
+      "family": "mesh",
+      "append_only": false,
+      "portability": "tenant_private",
+      "filename_convention": "system/mesh-nodes/<slug>.md, where <slug> is the kebab-case form of the node's hostname.",
+      "required_fields": [
+        "type",
+        "title",
+        "description",
+        "timestamp",
+        "hostname"
+      ],
+      "optional_fields": [
+        "ip",
+        "lan_ip",
+        "brain_port",
+        "status",
+        "last_heartbeat",
+        "os",
+        "role",
+        "labels",
+        "capabilities",
+        "notes",
+        "transports",
+        "interfaces",
+        "io",
+        "access"
+      ],
+      "patterns": {
+        "hostname": "\\S"
+      },
+      "notes": "Qualified type mesh:mesh_node. Stored documents carry the name mesh_node, which resolves to it. Every value is an observation or an operator entry; no machine name is a constant.",
+      "type": "mesh_node",
+      "qualified_type": "mesh:mesh_node",
+      "registry": "mesh"
+    },
+    {
+      "family": "capability",
+      "canonical_filename": null,
+      "filename_convention": "kebab-case slug matching the `slug` field",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name",
+        "mime_type",
+        "encoding"
+      ],
+      "optional_fields": [
+        "slug",
+        "hash",
+        "size_bytes",
+        "description",
+        "storage_uri",
+        "resource_ref",
+        "x_portability"
+      ],
+      "required_when": {
+        "encoding==none": [
+          "storage_uri",
+          "x_portability"
+        ]
+      },
+      "enums": {
+        "encoding": [
+          "base64",
+          "utf-8",
+          "none"
+        ],
+        "x_portability": [
+          "resource_bound",
+          "tenant_private"
+        ]
+      },
+      "references": {
+        "resource_ref": {
+          "allowed_types": [
+            "resource"
+          ]
+        }
+      },
+      "resource": {
+        "kind": "storage",
+        "binds": [
+          "storage_uri"
+        ],
+        "provision_relation": "stores_asset"
+      },
+      "notes": "A text-encoded asset payload: source code, vector graphics, or base64-encoded binary content. With `encoding: none` the body is empty and the asset is a pointer to a large file: `storage_uri` locates the object, `resource_ref` optionally names the `resource` document (bucket, store) that holds it, and `hash`/`size_bytes` pin its content. A pointer MUST be marked `x_portability: resource_bound` (or `tenant_private`), so template/sale exports replace `storage_uri` with `REQUIREMENT` instead of shipping the seller's storage location.",
+      "spec_ref": "§5.4 asset",
+      "type": "asset",
+      "qualified_type": "ssss:asset",
+      "registry": "core"
+    },
+    {
+      "family": "actor",
+      "canonical_filename": "ASSISTANT.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name"
+      ],
+      "optional_fields": [
+        "owns"
+      ],
+      "spec_ref": "§5.4 assistant",
+      "type": "assistant",
+      "qualified_type": "ssss:assistant",
+      "registry": "core"
+    },
+    {
+      "family": "meta",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "conflict_id",
+        "status",
+        "new_slug",
+        "existing_slug",
+        "detected_at"
+      ],
+      "enums": {
+        "status": [
+          "pending",
+          "resolved"
+        ]
+      },
+      "deprecated": true,
+      "deprecation_notice": "Inert meta primitive. Memory collision handling is managed by host memory kernels.",
+      "spec_ref": "§5.4 conflict",
+      "type": "conflict",
+      "qualified_type": "ssss:conflict",
+      "registry": "core"
+    },
+    {
+      "family": "transcript",
+      "canonical_filename": "CONVERSATION.md",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "thread_id"
+      ],
+      "aliases": [
+        "thread"
+      ],
+      "notes": "An append-only multi-turn chat transcript. Legacy alias of thread.",
+      "spec_ref": "§5.4 conversation",
+      "type": "conversation",
+      "qualified_type": "ssss:conversation",
+      "registry": "core"
+    },
+    {
+      "family": "knowledge",
+      "canonical_filename": null,
+      "filename_convention": "kebab-case slug matching the `slug` field",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "slug",
+        "category",
+        "title",
+        "status",
+        "schema_version"
+      ],
+      "required_when": {
+        "schema_version==2": [
+          "confidence",
+          "importance",
+          "modality",
+          "subject",
+          "predicate",
+          "object",
+          "sentiment_polarity"
+        ]
+      },
+      "enums": {
+        "category": [
+          "invariants",
+          "patterns",
+          "anti-patterns",
+          "preferences",
+          "decisions",
+          "concepts",
+          "facts",
+          "lore"
+        ],
+        "modality": [
+          "must",
+          "must_not",
+          "should",
+          "should_not",
+          "descriptive",
+          "preference"
+        ],
+        "sentiment_polarity": [
+          "directive_must",
+          "directive_must_not",
+          "descriptive",
+          "preference"
+        ],
+        "priority": [
+          "absolute",
+          "high",
+          "normal",
+          "low"
+        ]
+      },
+      "spec_ref": "§5.4 memory",
+      "type": "memory",
+      "qualified_type": "ssss:memory",
+      "registry": "core"
+    },
+    {
+      "family": "meta",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "migration_id",
+        "from_version",
+        "to_version",
+        "status",
+        "description"
+      ],
+      "spec_ref": "§5.4 migration",
+      "type": "migration",
+      "qualified_type": "ssss:migration",
+      "registry": "core"
+    },
+    {
+      "family": "catalog",
+      "canonical_filename": "MODEL.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "model_id",
+        "provider"
+      ],
+      "deprecated": true,
+      "deprecation_notice": "Inert catalog primitive. Modern hosts configure models through provider runtime settings.",
+      "spec_ref": "§5.4 model",
+      "type": "model",
+      "qualified_type": "ssss:model",
+      "registry": "core"
+    },
+    {
+      "family": "capability",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "slug",
+        "name",
+        "sandbox_entry"
+      ],
+      "deprecated": true,
+      "deprecation_notice": "Inert sandbox primitive with iframe assumptions. Superseded by asset and modern UI primitives.",
+      "spec_ref": "§5.4 page",
+      "type": "page",
+      "qualified_type": "ssss:page",
+      "registry": "core"
+    },
+    {
+      "family": "meta",
+      "canonical_path": "primitives/<namespace>/<id>.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "primitive_id",
+        "namespace",
+        "version",
+        "name",
+        "mutation",
+        "portability",
+        "scopes",
+        "fields"
+      ],
+      "optional_fields": [
+        "language",
+        "aliases",
+        "path_template",
+        "capabilities",
+        "events",
+        "projections",
+        "ui",
+        "migrations",
+        "requires"
+      ],
+      "immutable_fields": [
+        "primitive_id",
+        "namespace"
+      ],
+      "enums": {
+        "mutation": [
+          "replace",
+          "append"
+        ],
+        "portability": [
+          "structural",
+          "tenant_private",
+          "resource_bound"
+        ],
+        "scopes": [
+          "system",
+          "account",
+          "workspace",
+          "user"
+        ]
+      },
+      "patterns": {
+        "primitive_id": "^[a-z][a-z0-9_-]{0,63}:[a-z][a-z0-9_-]{0,127}$",
+        "namespace": "^[a-z][a-z0-9_-]{0,63}$",
+        "language": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"
+      },
+      "notes": "A governed, versioned definition for a repository, extension, workspace, or user primitive. Natural-language labels may use any language; stable field, enum, capability, and action identifiers are never translated.",
+      "spec_ref": "§5.4 primitive",
+      "type": "primitive",
+      "qualified_type": "ssss:primitive",
+      "registry": "core"
+    },
+    {
+      "family": "meta",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "release_id",
+        "version",
+        "schema_version",
+        "summary",
+        "released_at"
+      ],
+      "deprecated": true,
+      "deprecation_notice": "Inert meta primitive. Release tracking is managed by bundle and package manifests.",
+      "spec_ref": "§5.4 release",
+      "type": "release",
+      "qualified_type": "ssss:release",
+      "registry": "core"
+    },
+    {
+      "family": "capability",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "resource_bound",
+      "required_fields": [
+        "type",
+        "name",
+        "kind",
+        "status"
+      ],
+      "optional_fields": [
+        "slug",
+        "description",
+        "binds",
+        "provisioning"
+      ],
+      "enums": {
+        "status": [
+          "bound",
+          "unbound",
+          "pending",
+          "error"
+        ]
+      },
+      "resource": {
+        "binds": [
+          "binds"
+        ]
+      },
+      "notes": "An external infrastructure, cloud asset, domain, database, or API dependency bound to the workspace.",
+      "spec_ref": "§5.4 resource",
+      "type": "resource",
+      "qualified_type": "ssss:resource",
+      "registry": "core"
+    },
+    {
+      "family": "governance",
+      "canonical_filename": "ROLE.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name",
+        "permissions"
+      ],
+      "optional_fields": [
+        "description"
+      ],
+      "aliases": [
+        "security_role"
+      ],
+      "notes": "A named set of capabilities used for role-based access control (RBAC). Canonical form of security_role.",
+      "spec_ref": "§5.4 role",
+      "type": "role",
+      "qualified_type": "ssss:role",
+      "registry": "core"
+    },
+    {
+      "family": "governance",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name"
+      ],
+      "optional_fields": [
+        "description",
+        "scope"
+      ],
+      "spec_ref": "§5.4 rule",
+      "type": "rule",
+      "qualified_type": "ssss:rule",
+      "registry": "core"
+    },
+    {
+      "family": "transcript",
+      "canonical_filename": "RUN.md",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "run_id",
+        "workflow_id"
+      ],
+      "optional_fields": [
+        "task_id",
+        "task_path",
+        "workspace_id",
+        "status",
+        "step_count",
+        "started_at",
+        "ended_at",
+        "claimed_by",
+        "provenance"
+      ],
+      "enums": {
+        "status": [
+          "queued",
+          "claimed",
+          "running",
+          "waiting_for_human",
+          "succeeded",
+          "failed",
+          "canceled",
+          "retrying",
+          "dead_letter"
+        ]
+      },
+      "spec_ref": "§5.4 run",
+      "type": "run",
+      "qualified_type": "ssss:run",
+      "registry": "core"
+    },
+    {
+      "family": "governance",
+      "canonical_filename": "ROLE.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name",
+        "permissions"
+      ],
+      "optional_fields": [
+        "description"
+      ],
+      "aliases": [
+        "role"
+      ],
+      "notes": "A named set of capabilities used for role-based access control (RBAC). Legacy alias of role.",
+      "spec_ref": "§5.4 security_role",
+      "type": "security_role",
+      "qualified_type": "ssss:security_role",
+      "registry": "core"
+    },
+    {
+      "family": "capability",
+      "canonical_filename": "SKILL.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name",
+        "description"
+      ],
+      "notes": "Compatible with the open Agent Skills standard (name + description). The `type: skill` discriminator is REQUIRED for SSSS-managed manifests.",
+      "spec_ref": "§5.4 skill",
+      "type": "skill",
+      "qualified_type": "ssss:skill",
+      "registry": "core"
+    },
+    {
+      "family": "work",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "priority",
+        "category",
+        "status"
+      ],
+      "optional_fields": [
+        "workflow_id",
+        "workflow_path",
+        "trigger_id",
+        "trigger_type",
+        "trigger_event_id",
+        "scheduled_for",
+        "dedupe_key",
+        "claim_id",
+        "claimed_by",
+        "claimed_at",
+        "attempts",
+        "next_attempt_at"
+      ],
+      "enums": {
+        "status": [
+          "pending",
+          "in_progress",
+          "done",
+          "failed"
+        ]
+      },
+      "spec_ref": "§5.4 task",
+      "type": "task",
+      "qualified_type": "ssss:task",
+      "registry": "core"
+    },
+    {
+      "family": "transcript",
+      "canonical_filename": "CONVERSATION.md",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "thread_id"
+      ],
+      "optional_fields": [
+        "workspace_id",
+        "user_id",
+        "status",
+        "turn_count",
+        "created_at"
+      ],
+      "aliases": [
+        "conversation"
+      ],
+      "notes": "An append-only multi-turn chat transcript. Canonical form of conversation.",
+      "spec_ref": "§5.4 thread",
+      "type": "thread",
+      "qualified_type": "ssss:thread",
+      "registry": "core"
+    },
+    {
+      "family": "work",
+      "canonical_filename": null,
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name",
+        "source",
+        "status"
+      ],
+      "optional_fields": [
+        "slug",
+        "description",
+        "cron",
+        "interval",
+        "timezone",
+        "target_workflow",
+        "target_params",
+        "concurrency",
+        "misfire_policy",
+        "event_subject",
+        "event_match"
+      ],
+      "enums": {
+        "source": [
+          "cron",
+          "interval",
+          "webhook",
+          "event",
+          "file_change",
+          "condition",
+          "manual"
+        ],
+        "status": [
+          "active",
+          "paused",
+          "disabled"
+        ],
+        "concurrency": [
+          "allow_parallel",
+          "skip_if_running",
+          "enqueue",
+          "replace"
+        ],
+        "misfire_policy": [
+          "skip",
+          "run_once",
+          "catch_up"
+        ]
+      },
+      "notes": "A standalone schedule or event-driven trigger that fires a task from a workflow template.",
+      "spec_ref": "§5.4 trigger",
+      "type": "trigger",
+      "qualified_type": "ssss:trigger",
+      "registry": "core"
+    },
+    {
+      "family": "work",
+      "canonical_filename": "WORKFLOW.md",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "name"
+      ],
+      "optional_fields": [
+        "workflow_id",
+        "slug",
+        "description",
+        "triggers",
+        "isActive",
+        "priority",
+        "misfire_policy",
+        "concurrency"
+      ],
+      "spec_ref": "§5.4 workflow",
+      "type": "workflow",
+      "qualified_type": "ssss:workflow",
+      "registry": "core"
+    }
+  ],
+  "integrity": "sha256:16eac8e0d04e1cb3edbbd479d0e90cffa20cc690ea0ef3e382c1695ec47ff1c8"
+}

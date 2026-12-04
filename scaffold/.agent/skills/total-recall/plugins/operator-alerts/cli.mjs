@@ -1,17 +1,29 @@
-import { sendNotification, loadConfig, readNotificationLedger, setNotificationChannel, notificationStatus, pollTelegramReplies } from './notify-core.mjs';
+import { sendNotification, loadConfig, readNotificationLedger, setNotificationChannel, notificationStatus, acknowledgeReceipt,
+  listIncidents, getIncident, reviewIncident, pollTelegramReplies } from './notify-core.mjs';
 import { readResponderConfig, writeResponderConfig, readResponderLog, RESPONDER_SOURCE } from './responder.mjs';
+import { runPushCommand } from './push-cli.mjs';
 
 const USAGE = `usage:
-  total-recall alerts send --title T --message M [--channels os,email,sms,webhook,github] [--event-id ID]
+  total-recall alerts send --title T --message M [--channels os,email,sms,webhook,github,webpush] [--event-id ID]
+                                  [--incident-url HTTPS_URL]
                                   [--decision-question QUESTION]
                                   [--severity info|high|critical] [--source S] [--failure] [--quiet-hours 22-7] [--config file] [--dry-run] [--no-respond] [--json]
   total-recall alerts responder [status|enable|disable|log [--limit N]]   agent started for each delivered alert
   total-recall alerts responder set <JSON>      workspace, max_per_hour, cooldown_hours, skip_sources, max_turns, max_budget_usd, allow_verified_deploys
+  total-recall alerts responder-reconcile [--event-id ID] [--dry-run] [--json]  verify response outcomes and recover missed alerts
   total-recall alerts test [--channels ...]     dry-run every configured channel
   total-recall alerts config                    show the merged config (secret names only)
   total-recall alerts config set <channel> <JSON>    persist channel settings through SSSS
   total-recall alerts log [--limit N] [--json]  recent submissions from the ledger
-  total-recall alerts status [--check] [--json]  redacted route and ledger summary; optional local dry run`;
+  total-recall alerts status [--plugin ID] [--watch] [--check] [--json]  redacted route and ledger summary; optional local dry run
+  total-recall alerts acknowledge --receipt ID [--json]  mark a recorded delivery receipt reviewed
+  total-recall alerts incidents --state unreviewed|archived [--cursor CURSOR] [--limit N] [--json]
+  total-recall alerts incident --id OPAQUE_ID [--json]  read exact safe details for one incident
+  total-recall alerts review-incident --id OPAQUE_ID [--json]  mark an incident reviewed
+  total-recall alerts telegram-replies [--json]  route authenticated decision replies
+  total-recall alerts push-key --server ORIGIN --credential AUTH_NAME [--json]
+  total-recall alerts push-subscribe --server ORIGIN --credential AUTH_NAME [--json]  read subscription JSON from stdin
+  total-recall alerts push-unsubscribe --server ORIGIN --credential AUTH_NAME --id ID [--json]`;
 
 function flags(args) {
   const a = { _: [] };
@@ -20,6 +32,7 @@ function flags(args) {
     if (t === '--dry-run') a.dry = true;
     else if (t === '--json') a.json = true;
     else if (t === '--check') a.check = true;
+    else if (t === '--watch') a.watch = true;
     else if (t === '--no-respond') a.noRespond = true;
     else if (t === '--respond') a.respond = true;
     else if (t === '--failure') a.failure = true;
@@ -37,14 +50,60 @@ async function execute(argv = []) {
     console.log(USAGE);
     return;
   }
+  if (['push-key', 'push-subscribe', 'push-unsubscribe'].includes(sub)) {
+    console.log(JSON.stringify(await runPushCommand(sub, args.slice(1))));
+    return;
+  }
   if (sub === 'status') {
-    if (args.slice(1).some(arg => arg !== '--check' && arg !== '--json')) throw new Error('Unexpected status arguments');
-    console.log(JSON.stringify(await notificationStatus(loadConfig(), { check: a.check })));
+    const options = args.slice(1);
+    if (options.some((arg, i) => !['--check', '--watch', '--json', '--plugin'].includes(arg) && options[i - 1] !== '--plugin')
+        || (options.includes('--plugin') && !a.plugin)) throw new Error('Unexpected status arguments');
+    console.log(JSON.stringify(await notificationStatus(loadConfig(), { check: a.check, plugin: a.plugin, watch: a.watch })));
+    return;
+  }
+  if (sub === 'acknowledge') {
+    const options = args.slice(1).filter(arg => arg !== '--json');
+    if (options.length !== 2 || options[0] !== '--receipt') throw new Error('A receipt reference is required.');
+    console.log(JSON.stringify({ ok: true, ...acknowledgeReceipt(options[1]) }));
+    return;
+  }
+  if (sub === 'incidents') {
+    const options = args.slice(1).filter(arg => arg !== '--json');
+    if (options.some((arg, i) => !['--state', '--cursor', '--limit'].includes(arg) && !['--state', '--cursor', '--limit'].includes(options[i - 1]))) {
+      throw new Error('Unexpected incident list arguments');
+    }
+    const state = a.state || 'unreviewed';
+    const limit = Number(a.limit ?? 20);
+    console.log(JSON.stringify(listIncidents({ state, cursor: a.cursor ?? null, limit })));
+    return;
+  }
+  if (sub === 'incident') {
+    const options = args.slice(1).filter(arg => arg !== '--json');
+    if (options.length !== 2 || options[0] !== '--id') throw new Error('An opaque incident ID is required.');
+    console.log(JSON.stringify(getIncident(options[1])));
+    return;
+  }
+  if (sub === 'review-incident') {
+    const options = args.slice(1).filter(arg => arg !== '--json');
+    if (options.length !== 2 || options[0] !== '--id') throw new Error('An opaque incident ID is required.');
+    console.log(JSON.stringify(await reviewIncident(options[1])));
     return;
   }
   if (sub === 'telegram-replies') {
     if (args.slice(1).some(arg => arg !== '--json')) throw new Error('Unexpected Telegram reply arguments');
     const result = await pollTelegramReplies();
+    console.log(JSON.stringify(result));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  if (sub === 'responder-reconcile') {
+    const options = args.slice(1);
+    if (options.some((arg, i) => !['--event-id', '--dry-run', '--json'].includes(arg) && options[i - 1] !== '--event-id')
+      || (options.includes('--event-id') && (typeof a['event-id'] !== 'string' || !/^[\w:.-]{1,256}$/.test(a['event-id'])))) {
+      throw new Error('Use responder-reconcile [--event-id ID] [--dry-run] [--json]');
+    }
+    const { reconcileResponses } = await import('./responder-reconcile.mjs');
+    const result = await reconcileResponses({ eventId: a['event-id'], dry: a.dry });
     console.log(JSON.stringify(result));
     if (!result.ok) process.exitCode = 1;
     return;
@@ -84,7 +143,7 @@ async function execute(argv = []) {
     const channels = (a.channels || (configured.length ? configured.join(',') : 'os')).split(',').map(s => s.trim()).filter(Boolean);
     const results = await sendNotification({
       title: a.title || 'Notification test', message: a.message || 'Dry run of every configured channel.',
-      channels, eventId: a['event-id'], severity: a.severity, source: a.source,
+      channels, eventId: a['event-id'], incidentUrl: a['incident-url'] ?? null, severity: a.severity, source: a.source,
       decision: a['decision-question'] ?? null,
       dry: test || a.dry, quietHours: a['quiet-hours'], config,
       respond: !test && !a.noRespond && (a.respond === true || a.failure === true || a.source === 'automations'),
@@ -103,7 +162,10 @@ async function execute(argv = []) {
 export async function run(argv = []) {
   try { await execute(argv); }
   catch (error) {
-    const message = argv[3] === 'status' ? 'Could not read alert status.' : error.message;
+    const messages = { status: 'Could not read alert status.', acknowledge: 'Could not acknowledge the alert receipt.',
+      incidents: 'Could not read incident inbox.', incident: 'Could not read incident details.',
+      'review-incident': 'Could not mark the incident reviewed.' };
+    const message = Object.hasOwn(messages, argv[3]) ? messages[argv[3]] : error.message;
     if (argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: message }));
     else console.error(message);
     process.exitCode = 1;

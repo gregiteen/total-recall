@@ -13,6 +13,6 @@ data: ["status:/configuredChannels", "status:/channelChecks", "status:/channelCh
 <section data-design-component="dispatch-note" aria-label="Notification route readiness">
   <p data-design-component="dispatch-marker">Local dry run</p>
   <h2>Check alert routes</h2>
-  <p>Choose Run dry check in Dispatch Watch to review the authored settings for each configured route. The check sends no notification.</p>
-  <p>Review failed routes before dispatch. Verify recipient delivery separately.</p>
+  <p>Choose Run dry check in Dispatch Watch to validate local settings for each configured route. Use the check time and per-route results to decide what needs attention.</p>
+  <p>The check sends no notification. Verify recipient delivery separately.</p>
 </section>

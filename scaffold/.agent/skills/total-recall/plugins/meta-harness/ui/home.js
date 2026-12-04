@@ -275,6 +275,12 @@ template.innerHTML = `
       <div class="list" id="sessions-list">
         <div class="subtle">Checking active tasks…</div>
       </div>
+      <details id="recent-wrap" open>
+        <summary class="label" style="cursor:pointer;user-select:none">Recent Tasks (<span id="recent-count">0</span>)</summary>
+        <div class="list" id="recent-list" style="margin-top:6px">
+          <div class="subtle">Loading recent tasks…</div>
+        </div>
+      </details>
     </div>
 
     <div class="kpis" aria-label="Metaharness summary">
@@ -592,34 +598,79 @@ class MetaharnessHome extends HTMLElement {
     const list = this.#field('sessions-list');
     if (!sessions.length) {
       list.replaceChildren(el('div', { class: 'subtle', text: 'No active tasks running right now.' }));
+    } else {
+      list.replaceChildren(...sessions.map(s => {
+        const id = s.job || s.jobId || s.id || s.sessionId || 'unknown';
+        const cancelBtn = el('button', { type: 'button', class: 'sm', text: 'Cancel' });
+        cancelBtn.addEventListener('click', async () => {
+          cancelBtn.disabled = true;
+          cancelBtn.textContent = 'Cancelling…';
+          try {
+            await this.host.run('cancel', [String(id)]);
+            await this.#loadSessions();
+          } catch {
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = 'Cancel';
+          }
+        });
+
+        const headline = s.title || s.task || `${s.agent || s.harness || 'harness'} · ${String(id)}`;
+        const started = s.startedAt ? `Started ${new Date(s.startedAt).toLocaleTimeString()}` : '';
+        const metaParts = [s.agent || s.harness || 'starting', s.repo, s.status || 'running', started].filter(Boolean);
+
+        return el('div', { class: 'item' },
+          el('div', { class: 'row' },
+            el('strong', { text: headline }),
+            cancelBtn,
+          ),
+          el('div', { class: 'subtle mono', text: metaParts.join(' · ') }),
+        );
+      }));
+    }
+
+    this.#renderRecent(Array.isArray(data?.recent) ? data.recent : []);
+  }
+
+  #renderRecent(recent) {
+    const countEl = this.#field('recent-count');
+    if (countEl) countEl.textContent = String(recent.length);
+    const list = this.#field('recent-list');
+    if (!list) return;
+    if (!recent.length) {
+      list.replaceChildren(el('div', { class: 'subtle', text: 'No recent finished tasks.' }));
       return;
     }
 
-    list.replaceChildren(...sessions.map(s => {
-      const id = s.job || s.jobId || s.id || s.sessionId || 'unknown';
-      const cancelBtn = el('button', { type: 'button', class: 'sm', text: 'Cancel' });
-      cancelBtn.addEventListener('click', async () => {
-        cancelBtn.disabled = true;
-        cancelBtn.textContent = 'Cancelling…';
-        try {
-          await this.host.run('cancel', [String(id)]);
-          await this.#loadSessions();
-        } catch {
-          cancelBtn.disabled = false;
-          cancelBtn.textContent = 'Cancel';
-        }
-      });
+    list.replaceChildren(...recent.slice(0, 6).map(r => {
+      const tone = r.status === 'completed' ? 'ok' : r.status === 'cancelled' ? 'warn' : 'err';
+      const label = r.status === 'completed' ? 'Done' : r.status === 'cancelled' ? 'Cancelled' : 'Failed';
+      const finished = r.finishedAt ? new Date(r.finishedAt).toLocaleTimeString() : '';
+      const metaParts = [r.harness, r.repo, finished].filter(Boolean);
 
-      const headline = s.title || s.task || `${s.agent || s.harness || 'harness'} · ${String(id)}`;
-      const started = s.startedAt ? `Started ${new Date(s.startedAt).toLocaleTimeString()}` : '';
-      const metaParts = [s.agent || s.harness || 'starting', s.repo, s.status || 'running', started].filter(Boolean);
+      let actionNode = el('span', { class: `pill ${tone}`, text: label });
+      if (r.canResume && r.job) {
+        const resumeBtn = el('button', { type: 'button', class: 'sm', text: 'Resume' });
+        resumeBtn.addEventListener('click', async () => {
+          resumeBtn.disabled = true;
+          resumeBtn.textContent = 'Resuming…';
+          try {
+            await this.host.run('resume', [String(r.job), 'Continue from saved session and finish the task.', '--background']);
+            await this.#loadSessions();
+          } catch {
+            resumeBtn.disabled = false;
+            resumeBtn.textContent = 'Resume';
+          }
+        });
+        actionNode = el('div', { style: 'display:flex;align-items:center;gap:6px' }, actionNode, resumeBtn);
+      }
 
       return el('div', { class: 'item' },
         el('div', { class: 'row' },
-          el('strong', { text: headline }),
-          cancelBtn,
+          el('strong', { text: r.title || r.job }),
+          actionNode,
         ),
         el('div', { class: 'subtle mono', text: metaParts.join(' · ') }),
+        r.error ? el('div', { class: 'subtle', 'data-error': true, text: r.error }) : null,
       );
     }));
   }

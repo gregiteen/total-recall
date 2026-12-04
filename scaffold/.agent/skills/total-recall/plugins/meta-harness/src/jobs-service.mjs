@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchBackgroundDispatch } from './background-dispatch.mjs';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { launchBackgroundDispatch, launchDetachedJob } from './background-dispatch.mjs';
 import { appendCommand, jobPaths, waitingRequests } from './control.mjs';
 import { allowsIncludedDispatch } from './dispatch.mjs';
 import { validateDispatchRequest } from './dispatch-request.mjs';
@@ -10,6 +12,9 @@ import { hostModule } from './executor.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { cancelJob, exactJob, jobPage } from './jobs.mjs';
 import { readProgressStatus } from './worker.mjs';
+import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, orchestrationJob, orchestrationResult } from './usage-queue.mjs';
+import { isGitRepo } from './worktree.mjs';
+import { heldForCapacity } from './capacity.mjs';
 
 export function jobError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -58,8 +63,23 @@ async function resolveSelection(brain, cwd) {
   return { cwd: workspace(project.path) };
 }
 
+function recoveryReason(recovery) {
+  if (recovery?.failureKind !== 'host-capacity') return null;
+  const reasons = recovery.capacity?.reasons ?? [];
+  const descriptions = [];
+  if (reasons.includes('load-per-core-limit')) descriptions.push('The selected node is under heavy load.');
+  if (reasons.includes('managed-job-limit')) descriptions.push('The selected node is already running its maximum number of jobs.');
+  if (reasons.some(reason => reason.endsWith('-unavailable'))) descriptions.push('The selected node’s capacity could not be measured.');
+  return descriptions.length ? descriptions.join(' ') : 'The selected node has reached its capacity limit.';
+}
+
 export async function createDispatchJob(body, { launch = launchBackgroundDispatch, resolve = resolveSelection, usagePolicy = readIncludedPolicy } = {}) {
-  const { prompt, brain, agent = 'codex', model, cwd } = jobBody(body, ['prompt', 'brain', 'agent', 'model', 'cwd']);
+  // A held dispatch offloaded from a saturated origin keeps its structured result contract and model role.
+  const { prompt, brain, agent = 'codex', model, cwd, resultSchema, role, offloaded } =
+    jobBody(body, ['prompt', 'brain', 'agent', 'model', 'cwd', 'resultSchema', 'role', 'offloaded']);
+  if (resultSchema !== undefined && (!resultSchema || typeof resultSchema !== 'object' || Array.isArray(resultSchema))) {
+    throw jobError(400, 'Invalid result schema.');
+  }
   jobText(prompt, 'prompt');
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(jobText(agent, 'agent', 64))) throw jobError(400, 'Invalid agent.');
   if (model !== undefined) jobText(model, 'model', 256);
@@ -69,17 +89,78 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
     throw jobError(403, 'This job requires included usage on its execution node.');
   }
   const selection = await resolve(brain, cwd);
-  const request = validateDispatchRequest({
-    prompt, agent, ...(model === undefined ? {} : { model }), cwd: cwd === undefined ? selection.cwd : workspace(cwd),
-    approvalPolicy: 'operator',
-  }, { background: true });
-  const { job } = await launch(request, { selection });
-  return { job_id: job };
+  let request;
+  try {
+    request = validateDispatchRequest({
+      prompt, agent, ...(model === undefined ? {} : { model }), cwd: cwd === undefined ? selection.cwd : workspace(cwd),
+      approvalPolicy: 'operator', ...(resultSchema ? { resultSchema } : {}), ...(role === undefined ? {} : { role }),
+      ...(offloaded === undefined ? {} : { offloaded }),
+    }, { background: true });
+  } catch (error) {
+    // An invalid request is a refusal the caller can act on, never a server failure.
+    throw error.status ? error : jobError(400, error.message);
+  }
+  const launchResult = await launch(request, { selection });
+  if (!launchResult.held) return { job_id: launchResult.job };
+  const recovery = heldForCapacity(launchResult.job, launchResult.capacity);
+  return { job_id: launchResult.job, state: 'queued', recovery, hold_reason: recoveryReason(recovery) };
 }
 
-function loadJob(id, job = exactJob(id)) {
+/** In-process owner operation for durable, scoped Lesson Review follow-ups. */
+export async function submitLessonOrchestration(body, {
+  launch = launchDetachedJob, lookup = orchestrationJob,
+} = {}) {
+  const { key, cwd, goal, commandName, includedPlanOnly, autoLand, permissions, approvalPolicy } =
+    jobBody(body, ['key', 'cwd', 'goal', 'commandName', 'includedPlanOnly', 'autoLand', 'permissions', 'approvalPolicy']);
+  if (!/^[a-f0-9]{32}$/.test(jobText(key, 'job key', 32))) throw jobError(400, 'Invalid job key.');
+  jobText(goal, 'goal');
+  if (commandName !== undefined && !/^[a-z][a-z0-9-]{0,63}$/.test(jobText(commandName, 'command name', 64))) {
+    throw jobError(400, 'Invalid command name.');
+  }
+  jobBody(permissions, ['read', 'write']);
+  if (includedPlanOnly !== true || autoLand !== false || permissions.read !== true ||
+      permissions.write !== true || approvalPolicy !== 'operator') {
+    throw jobError(403, 'Lesson jobs require included usage, operator approvals and review without publication.');
+  }
+  const workdir = workspace(jobText(cwd, 'workspace', 4096));
+  if (!isGitRepo(workdir)) throw jobError(400, 'The lesson workspace is not a Git repository.');
+  const job = `request-${key}`;
+  const fingerprint = createHash('sha256').update(JSON.stringify([workdir, goal, commandName])).digest('hex');
+  const prior = await lookup(job);
+  if (prior) {
+    if (prior.lesson?.fingerprint !== fingerprint || prior.workspace !== workdir) throw jobError(409, 'The job key belongs to another request.');
+    return { ok: true, job, reused: true };
+  }
+  const worker = fileURLToPath(new URL('./lesson-orchestration-worker.mjs', import.meta.url));
+  return launch(id => [worker, id], { key, input: JSON.stringify({ cwd: workdir, goal, lesson: { commandName, fingerprint } }) });
+}
+
+async function loadJob(id, job = exactJob(id)) {
+  const possibleLesson = /^request-[a-f0-9]{32}$/.test(id);
+  const orchestration = job?.record.operation === 'orchestrate' || (!job && possibleLesson)
+    ? await orchestrationJob(id) : null;
+  if (!job && orchestration?.lesson) {
+    job = { id, record: { operation: 'orchestrate', startedAt: orchestration.queuedAt } };
+  }
   if (!job) throw jobError(404, 'Job not found.');
   const status = readProgressStatus(jobPaths(id).events);
+  const hostJob = job.result?.held || orchestration?.hostCapacity ? await hostAdmissionJob(id) : null;
+  if (hostJob) {
+    const recovery = hostAdmissionResult(hostJob);
+    const state = { waiting: 'queued', completed: 'finished' }[hostJob.status] || hostJob.status;
+    const attempt = hostJob.attemptJobId && readProgressStatus(jobPaths(hostJob.attemptJobId).events);
+    const attemptResult = hostJob.attemptJobId && exactJob(hostJob.attemptJobId)?.result;
+    const result = ['finished', 'cancelled', 'failed'].includes(state)
+      ? { ...(attemptResult || {}), ...recovery } : null;
+    return { job, status: attempt || status, state: state === 'running' && attempt?.state === 'stalled' ? 'stalled' : state,
+      result, recovery, attemptId: hostJob.attemptJobId };
+  }
+  if (orchestration) {
+    const state = orchestration.lesson && orchestration.needsReview ? 'failed'
+      : { waiting: 'queued', completed: 'finished' }[orchestration.status] || orchestration.status;
+    const result = ['finished', 'cancelled', 'failed'].includes(state) ? orchestrationResult(orchestration) : null;
+    return { job, status, state, result, orchestration };
+  }
   const result = job.result || (status?.result?.failureKind === 'lost' ? status.result : null);
   const state = result ? (result.cancelled ? 'cancelled' : result.ok ? 'finished' : 'failed')
     : status?.state === 'stalled' ? 'stalled' : 'running';
@@ -92,6 +173,11 @@ function summary({ job, status, state }) {
     last_event_at: status?.last_event_at ?? null,
     agent: status?.harness === job.record.operation ? null : status?.harness ?? null,
   };
+}
+
+function jobSnapshot(snapshot) {
+  const { job, state, recovery } = snapshot;
+  return { job_id: job.id, state, hold_reason: state === 'queued' ? recoveryReason(recovery) : null };
 }
 
 const EVENT_BATCH_BYTES = 256 * 1024;
@@ -130,7 +216,8 @@ function readJournal(file, cursor) {
   } finally { fs.closeSync(fd); }
 }
 
-function eventBatch({ job, status, result, state }, cursor) {
+function eventBatch(snapshot, cursor) {
+  const { job, status, result, state } = snapshot;
   const { events, end, size = 0 } = readJournal(jobPaths(job.id).events, cursor);
   if (cursor > size + (result ? 2 : 0)) throw jobError(400, 'Invalid job event cursor.');
   const timestamp = status?.last_event_at || job.record.startedAt;
@@ -142,6 +229,8 @@ function eventBatch({ job, status, result, state }, cursor) {
       case 'start':
       case 'resume': return frame('status', seq, { ...entry, state: 'running' }, entry.t);
       case 'stall': return frame('status', seq, { ...entry, state: 'stalled' }, entry.t);
+      case 'hold':
+      case 'queued': return frame('status', seq, { ...entry, state: 'queued' }, entry.t);
       case 'question':
       case 'approval': return frame(entry.kind, seq, { ...entry, request_id: entry.requestId }, entry.t);
       default: return frame('event', seq, entry, entry.t);
@@ -151,32 +240,44 @@ function eventBatch({ job, status, result, state }, cursor) {
     if (cursor < size + 1) frames.push(frame('status', size + 1, { state }));
     if (cursor < size + 2) frames.push(frame('result', size + 2, { result }));
   }
-  return { frames, more: !end, done: end && Boolean(result) };
+  return { frames, more: !end, done: end && Boolean(result), snapshot: jobSnapshot(snapshot) };
 }
 
 /** This exact owner operation runs locally and on a selected Mesh peer. */
 export async function runJobAction(action, args) {
   if (action === 'create') return createDispatchJob(args);
+  if (action === 'workspace') {
+    // Read-only work from a workspace with no registered project runs in the destination's global brain workspace.
+    if (args?.brain === 'global' && Object.keys(args).length === 1) return resolveSelection('global');
+    const { projectId } = jobBody(args, ['projectId']);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobText(projectId, 'project ID', 36))) {
+      throw jobError(400, 'An exact registered project ID is required.');
+    }
+    return resolveSelection(`project:${projectId}`);
+  }
   if (action === 'list') {
     const ids = jobPage({ limit: args.limit + 1, offset: args.offset });
-    const jobs = ids.slice(0, args.limit).flatMap(id => {
+    const jobs = (await Promise.all(ids.slice(0, args.limit).map(async id => {
       // Reservations have no receipt until their worker starts.
       const job = exactJob(id);
-      return job ? [summary(loadJob(id, job))] : [];
-    });
+      return job ? summary(await loadJob(id, job)) : null;
+    }))).filter(Boolean);
     return { jobs, next_offset: ids.length > args.limit ? args.offset + args.limit : null };
   }
-  const snapshot = loadJob(args.id);
+  const snapshot = await loadJob(args.id);
   switch (action) {
     case 'get':
-      return { ...summary(snapshot), result: snapshot.result, waiting: snapshot.result ? [] : waitingRequests(args.id) };
+      return { ...summary(snapshot), ...jobSnapshot(snapshot), result: snapshot.result, waiting: snapshot.result ? [] : waitingRequests(snapshot.attemptId || args.id),
+        ...(snapshot.state === 'queued' ? { recovery: snapshot.recovery || orchestrationResult(snapshot.orchestration) } : {}) };
     case 'events': {
       // A short destination-side wait avoids opening an SSH session on every idle tick.
       const deadline = Date.now() + (args.waitMs === 8000 ? args.waitMs : 0);
       let batch = eventBatch(snapshot, args.cursor);
-      while (!batch.frames.length && !batch.done && !batch.more && Date.now() < deadline) {
+      while (!batch.frames.length && !batch.done && !batch.more &&
+          batch.snapshot.state === args.knownState && batch.snapshot.hold_reason === args.knownHoldReason &&
+          Date.now() < deadline) {
         await delay(250);
-        batch = eventBatch(loadJob(args.id), args.cursor);
+        batch = eventBatch(await loadJob(args.id), args.cursor);
       }
       return batch;
     }
@@ -186,10 +287,12 @@ export async function runJobAction(action, args) {
       if (snapshot.result) throw jobError(409, 'The job has finished.');
       try {
         if (action === 'cancel') {
-          await cancelJob(args.id, { exact: true });
+          if (snapshot.state === 'queued') await cancelIncludedJob(args.id);
+          else await cancelJob(snapshot.attemptId || args.id, { exact: true });
           return { ok: true, state: 'cancelled' };
         }
-        const { command } = await appendCommand(args.id, { ...args.command, type: action }, { local: true, exact: true });
+        const { command } = await appendCommand(snapshot.attemptId || args.id,
+          { ...args.command, type: action }, { local: true, exact: true });
         return { ok: true, command_id: command.id };
       } catch (error) {
         if (error.code) throw error;

@@ -14,21 +14,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { classifyTaskComplexity, selectOptimalHarness, computeEmpiricalScorecard } from '../capability/index.mjs';
+import { ADAPTER_CATALOG, classifyTaskComplexity, computeEmpiricalScorecard } from '../capability/index.mjs';
 import { inspectAgents } from './worker.mjs';
 import { inspectNode } from './executor.mjs';
-import { getModelCatalog, joinHarnessModels } from './model-catalog.mjs';
-import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, recordRunReceipt } from './learner.mjs';
+import { agyModelEvidence, ensureAgyCatalog, getModelCatalog, joinHarnessModels } from './model-catalog.mjs';
+import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, quotaWallCanRecheck, recordRunReceipt } from './learner.mjs';
 import { resolvePool, exclusionReason, isLocalExecutionNode } from './pool.mjs';
 import { readCodexRateLimits, measuredWalls, codexWindowsByLength } from './telemetry.mjs';
-import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy, readCodexAllowance } from './included-usage.mjs';
+import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy, includedAdmission } from './included-usage.mjs';
 import { derivedDir } from './paths.mjs';
-import { createModelValidator, filterPoolByModel } from './model-selection.mjs';
+import { createModelValidator } from './model-selection.mjs';
+import { codexAccountInventory, codexDefaultModel } from './codex-models.mjs';
+import { getActiveAdapters, modelRefusal, readClaudeAccountModels } from './worker.mjs';
+import { forwardRemoteOperation } from './remote-operation.mjs';
+import { modelEvidence, observedPerformance, requestRoutingSelection } from './routing-decision.mjs';
+import { isFable, isHaiku, isRepairRole, isReviewRole, roleModelRefusal } from './model-policy.mjs';
 
 /**
  * Helper to safely query host Total Recall CLI without assumptions
  */
-function runHostCli(args = [], { captureFailure = false } = {}) {
+function runHostCli(args = []) {
   try {
     const totalRecallBin = process.env.TOTAL_RECALL_BIN || 'total-recall';
     const output = execFileSync(totalRecallBin, args, {
@@ -37,10 +42,7 @@ function runHostCli(args = [], { captureFailure = false } = {}) {
       encoding: 'utf8'
     });
     return output.trim();
-  } catch (error) {
-    // A failing owner often explains itself as JSON on stdout. Callers that need the reason read it here.
-    return captureFailure ? String(error.stdout || '').trim() || null : null;
-  }
+  } catch { return null; }
 }
 
 const gigabytes = bytes => (typeof bytes === 'number' ? +(bytes / 1024 ** 3).toFixed(2) : null);
@@ -60,25 +62,6 @@ function fleetTelemetry(run = runHostCli) {
 const METERED_HARNESSES = new Set(['dsh', 'hermes', 'openclaw', 'pi', 'aider', 'goose', 'openhands', 'cline']);
 const METERED_TTL_MS = 5 * 60 * 1000;
 const meteredCacheFile = () => path.join(derivedDir(), 'metered-quota.json');
-
-const FLEET_TTL_MS = 60 * 1000;
-const fleetCacheFile = () => path.join(derivedDir(), 'fleet-telemetry.json');
-
-/** Asking every machine takes seconds, so placement reuses an answer under a minute old. A failed read is not kept. */
-function cachedFleet() {
-  try {
-    const cached = JSON.parse(fs.readFileSync(fleetCacheFile(), 'utf8'));
-    if (Date.now() - cached.at < FLEET_TTL_MS) return cached.fleet;
-  } catch { /* no usable cache: read it */ }
-  const fleet = fleetTelemetry();
-  if (fleet.ok) {
-    try {
-      fs.mkdirSync(path.dirname(fleetCacheFile()), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(fleetCacheFile(), JSON.stringify({ at: Date.now(), fleet }), { mode: 0o600 });
-    } catch { /* a cache that cannot be written only costs the next read */ }
-  }
-  return fleet;
-}
 
 /** The balance changes slowly and costs two secret reads and two requests. The file holds figures, never a key. */
 async function cachedMeteredQuota(options) {
@@ -108,6 +91,7 @@ async function readMeteredQuota(options) {
       meteredQuota = {
         billingModel: 'metered', creditRemainingUSD: typeof data.limit_remaining === 'number' ? +data.limit_remaining.toFixed(4) : null,
         usageUSD: usage, usageDailyUSD: data.usage_daily ?? null, usageWeeklyUSD: data.usage_weekly ?? null,
+        limitUSD: data.limit ?? null, limitReset: data.limit_reset ?? null,
         usagePercent: data.limit && usage !== null ? Math.min(100, Math.round((usage / data.limit) * 100)) : null,
         quotaNote: data.limit ? `Limit $${data.limit}` : 'No spending limit on this key', quotaSource: 'openrouter', status: 'ready',
       };
@@ -179,25 +163,27 @@ export async function inspectQuotas(options = {}) {
     const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan ?
       { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
     const wall = walls[agent.id];
+    const canRecheck = policy.enabled && quotaWallCanRecheck(wall);
     const block = blocks[agent.id];
     const policyBlocked = policy.enabled && !INCLUDED_AGENTS.includes(agent.id);
     const explicitOpenRouter = !remote && Boolean(policy.openRouter?.[agent.id]);
-    const reason = policyBlocked ? (explicitOpenRouter ? 'available through explicit OpenRouter dispatch' : 'outside the included usage route') : exclusionReason(agent, wall, block);
+    const reason = policyBlocked ? (explicitOpenRouter ? 'available through explicit OpenRouter dispatch' : 'outside the included usage route') : exclusionReason(agent, canRecheck ? null : wall, block);
     let status = 'ready';
     if (!agent.installed) status = 'not_installed';
     else if (policyBlocked) status = 'blocked';
     else if (agent.authenticated === false || block) status = 'needs_auth';
     else if (agent.blockedBy) status = 'blocked';
-    else if (wall) status = 'exhausted';
+    else if (wall) status = canRecheck ? 'unverified' : 'exhausted';
     else if (agent.authenticated === 'unknown') status = 'unverified';
     const quota = {
       installed: Boolean(agent.installed), version: agent.version || null,
       billingModel: policy.enabled && !remote && !claudePlan && !claudeToken && agent.id === 'claude' ? 'included-api-credits' :
         agent.id === 'ollama' ? 'local' : metered.has(agent.id) ? 'metered' : 'subscription',
       rolling5hUsedPercent: null, weeklyUsedPercent: null, usagePercent: null,
-      quotaSource: 'none', quotaNote: reason || 'No usage figure is available from this harness', status,
+      quotaSource: 'none', quotaNote: reason || (canRecheck ? 'The last quota refusal is old enough for an admission recheck' : 'No usage figure is available from this harness'), status,
       ...(explicitOpenRouter ? { explicitOpenRouter: true } : {}),
       ...(wall ? { resetsAt: wall.until, wallMessage: wall.message } : {}),
+      ...(options.operatorResets?.[agent.id] ? { operatorResets: options.operatorResets[agent.id] } : {}),
     };
     if (agent.id === 'codex' && codexLimits) {
       const { fiveHour, weekly } = codexWindowsByLength(codexLimits);
@@ -206,6 +192,10 @@ export async function inspectQuotas(options = {}) {
       if (codexLimits.primary || codexLimits.secondary) quota.usagePercent = Math.max(quota.rolling5hUsedPercent ?? 0, quota.weeklyUsedPercent ?? 0);
       quota.quotaSource = 'codex-session-log';
       quota.observedAt = codexLimits.observedAt;
+      quota.windows = [codexLimits.primary, codexLimits.secondary].filter(Boolean).map(window => ({
+        usedPercent: window.used_percent, windowMinutes: window.window_minutes ?? null,
+        resetsAt: Number.isFinite(window.resets_at) ? new Date(window.resets_at * 1000).toISOString() : null,
+      }));
       if (!reason) quota.quotaNote = `Measured in the Codex session log at ${codexLimits.observedAt}`;
     }
     quotas[agent.id] = quota;
@@ -229,22 +219,9 @@ export async function getBenchmarks(options = {}) {
   return {
     ok: true, updatedAt: catalog.updatedAt, synced: Boolean(catalog.updatedAt),
     note: catalog.updatedAt ? undefined : 'Run `total-recall meta-harness maintenance --models` to fetch real figures.',
-    sources: catalog.sources, models: joinHarnessModels(catalog), leaderboards: catalog.leaderboards,
+    sources: catalog.sources, harnessSources: catalog.harnessSources, models: joinHarnessModels(catalog), leaderboards: catalog.leaderboards,
     local: computeEmpiricalScorecard(receipts),
   };
-}
-
-/** Ask the decision plugin to classify. Its failure is reported; the caller sees which classifier answered. */
-export function classifyWithDecision(task, run = args => runHostCli(args, { captureFailure: true })) {
-  const questions = { complexity: { type: 'choice', instructions: 'How demanding is this software engineering task for a coding agent?', criteria: { local: 'A small mechanical change a local model can make.', budget: 'Routine engineering with a clear path.', frontier: 'Architecture, security, or work across many files.' } } };
-  const output = run(['decision', 'run', '--state', JSON.stringify({ task: task.slice(0, 2000) }), '--questions', JSON.stringify(questions), '--json']);
-  if (!output) throw new Error('The decision plugin did not answer');
-  const parsed = JSON.parse(output);
-  if (parsed.ok === false) throw new Error(parsed.error || 'The decision plugin reported a failure');
-  const answer = parsed.answers?.complexity ?? parsed.decision?.answers?.complexity ?? parsed.result?.complexity;
-  const tier = typeof answer === 'string' ? answer : answer?.choice;
-  if (!['local', 'budget', 'frontier'].includes(tier)) throw new Error('The decision plugin returned no usable tier');
-  return { tier, confidence: answer?.confidence ?? null };
 }
 
 /** Local-tier work goes to the online machine with the most free memory that reported telemetry. */
@@ -255,80 +232,278 @@ export function placeLocalWork(fleet = {}) {
   return { node: best.hostname, freeMemGB: best.freeMemGB };
 }
 
-export async function routeTask(taskDescription, options = {}) {
-  const policy = await readIncludedPolicy();
-  let complexity = classifyTaskComplexity(taskDescription, options);
-  let classifier = { source: 'heuristic' };
-  if (options.jev && !policy.enabled) {
-    try {
-      const decided = classifyWithDecision(taskDescription, options.decisionRun);
-      complexity = { ...complexity, tier: decided.tier, isFrontierRecommended: decided.tier === 'frontier', isLocalRecommended: decided.tier === 'local' };
-      classifier = { source: 'decision', confidence: decided.confidence };
-    } catch (error) {
-      classifier = { source: 'heuristic', decisionError: String(error.message).slice(0, 300) };
-    }
+function discoveredModels(agent, catalog, native, agy) {
+  const rows = catalog.harnessModels?.[agent.id] || [];
+  const live = agent.id === 'ollama' ? agent.chatModels ?? []
+    : ['codex', 'claude'].includes(agent.id) ? native?.ids ?? [] : agent.id === 'agy' ? agy.models.map(row => row.id) : null;
+  if (live) {
+    const source = agent.id === 'ollama' ? 'ollama list' : agent.id === 'agy' ? agy.source?.source : native?.source;
+    return [
+      ...live.map(id => ({ ...rows.find(row => row.id === id), id, source })),
+      ...rows.filter(row => !live.includes(row.id)).map(row => ({ ...row, source: 'cached harness model list' })),
+    ];
   }
-  // Plan-only routing on a selected node chooses from that node's harnesses, not this machine's.
-  const remote = options.node && !isLocalExecutionNode(options.node);
-  const inspected = remote ? (options.inspectNodeFn || inspectNode)(options.node) : null;
-  const scoped = remote ? { ...options, inspectNodeFn: () => inspected, inspect: () => inspected } : options;
-  // One inspection serves the pool and the quota report. Read only what this decision uses:
-  // fleet telemetry places local work, and the balance matters only to a metered harness.
-  const shared = scoped.inspect ? null : inspectAgents({ env: process.env });
-  const lean = shared ? { ...scoped, inspect: () => shared } : scoped;
-  const [resolved, receipts] = await Promise.all([resolvePool({ ...lean, policy }), readReceipts()]);
-  // A requested model narrows the pool to the harnesses that can run it, and says why the others cannot.
-  const { pool, selection: modelSelection } = options.model === undefined ? { pool: resolved, selection: null }
-    : filterPoolByModel(resolved, options.model, options.modelValidator || createModelValidator({ local: !remote }));
-  const quotaReport = await inspectQuotas({
-    ...lean,
-    policy,
-    meteredTtlMs: METERED_TTL_MS,
-    skipMetered: policy.enabled || (lean.openRouterKey === undefined && !pool.ready.some(h => METERED_HARNESSES.has(h.id))),
-    ...(remote || lean.fleet ? {} : { fleet: complexity.tier === 'local' ? cachedFleet : () => ({ ok: false, error: 'Not read: this route places no local work', nodes: [] }) }),
-  });
-  const quotas = quotaReport.quotas;
-  // No ready harness means none can take the task. The ranking reads an empty list as the whole
-  // catalog, so a node whose only ready harness was walled for quota chose an OpenRouter harness
-  // outside the included policy, with no credit behind it.
-  const rank = ready => (ready.length
-    ? selectOptimalHarness(taskDescription, ready.map(h => h.id), quotas, { ...options, tierOverride: complexity.tier, empiricalScorecard: computeEmpiricalScorecard(receipts) })
-    : { selected: null, candidates: [] });
-  let excluded = pool.excluded;
-  let routing = rank(pool.ready);
-  // Quota walls come from launches this machine saw refused. With none recorded here, a route kept
-  // choosing a Codex that was out of quota, and the selected-harness write gate then blocked every
-  // other harness. Before choosing Codex, ask it for its allowance (no turn), and record a quota
-  // answer as the wall a refused launch records (A-124), so later routes skip it without asking.
-  if (policy.enabled && !remote && routing.selected === 'codex') {
-    const allowance = await (options.codexAllowance || readCodexAllowance)(options.cwd || process.cwd());
-    if (allowance?.ok === false && allowance.failureKind === 'quota') {
-      const resetsAt = allowance.resetsAt || null;
-      try {
-        await (options.recordReceipt || recordRunReceipt)({ harness: 'codex', role: 'Route', task: String(taskDescription).slice(0, 200),
-          success: false, failureKind: 'quota', billingMode: 'included', error: allowance.error, resetsAt });
-      } catch { /* the route still skips Codex; only the next route asks again */ }
-      excluded = [...excluded, { harness: 'codex', reason: resetsAt ? `out of quota until ${resetsAt}` : 'out of quota', failureKind: 'quota', resetsAt }];
-      quotas.codex = { ...quotas.codex, status: 'exhausted', wallMessage: allowance.error, ...(resetsAt ? { resetsAt } : {}) };
-      routing = rank(pool.ready.filter(h => h.id !== 'codex'));
-    }
-  }
-  const selectedQuota = quotas[routing.selected] || {};
-  const warnings = [];
-  if (policy.enabled && options.jev) warnings.push('Included usage policy uses the local task classifier.');
-  if (typeof selectedQuota.usagePercent === 'number' && selectedQuota.usagePercent > 85) warnings.push(`${routing.selected} is at ${selectedQuota.usagePercent}% measured usage.`);
-  if (selectedQuota.status === 'unverified') warnings.push(`${routing.selected} has no login probe; only a completed run proves it works.`);
-  if (selectedQuota.billingModel === 'metered') warnings.push(`${routing.selected} bills per token.`);
-  if (!routing.selected) warnings.push(modelSelection ? `No harness that can run ${options.model} can take this task right now.` : 'No harness can take this task right now.');
-  const selectedModel = modelSelection?.checks.find(check => check.harness === routing.selected);
-  if (selectedModel?.source === 'unverified') warnings.push(selectedModel.note);
+  return rows.map(row => ({ ...row, source: 'cached harness model list' }));
+}
+
+function usageEvidence(quota, admission, wall) {
   return {
-    ok: Boolean(routing.selected), task: taskDescription, classifier, complexity,
-    selected: routing.selected, tier: complexity.tier, model: options.model ?? null, ...(modelSelection ? { modelSelection } : {}), candidates: routing.candidates, excluded,
-    ...(policy.enabled && !routing.selected ? { deferred: excluded.find(row => row.failureKind === 'quota') || null } : {}),
-    placement: complexity.tier === 'local' ? placeLocalWork(quotaReport.fleet) : null,
-    scoring: 'Adapter quality and cost scores are configured priors, adjusted by pass rates measured on this machine.',
-    quotaSnapshot: { selectedHarnessStatus: selectedQuota.status || null, selectedHarnessUsage: selectedQuota.usagePercent ?? null, freeMemGB: quotas.system.freeMemGB ?? null },
-    warnings,
+    status: admission?.failureKind === 'quota' ? 'exhausted' : quota?.status ?? null,
+    source: admission?.windows ? 'Codex account allowance' : quota?.quotaSource ?? null,
+    observedAt: admission?.observedAt ?? quota?.observedAt ?? wall?.observedAt ?? null,
+    usedPercent: admission?.usagePercent ?? quota?.usagePercent ?? null,
+    rolling5hUsedPercent: quota?.rolling5hUsedPercent ?? null, weeklyUsedPercent: quota?.weeklyUsedPercent ?? null,
+    windows: admission?.windows ?? quota?.windows ?? null,
+    resetsAt: admission?.resetsAt ?? quota?.resetsAt ?? (wall?.resetReported ? wall.until : null),
+    creditRemainingUSD: quota?.creditRemainingUSD ?? null, usageUSD: quota?.usageUSD ?? null,
+    usageDailyUSD: quota?.usageDailyUSD ?? null, usageWeeklyUSD: quota?.usageWeeklyUSD ?? null,
+    limitUSD: quota?.limitUSD ?? null, limitReset: quota?.limitReset ?? null,
+    note: quota?.quotaNote ?? null,
+  };
+}
+
+export async function routeTask(taskDescription, options = {}) {
+  const forwarded = await forwardRemoteOperation('route', taskDescription, options);
+  if (forwarded) return forwarded;
+  const complexity = classifyTaskComplexity(taskDescription, options);
+  const base = { task: taskDescription, classifier: { source: 'heuristic' }, complexity, tier: complexity.tier, placement: null };
+  const modelError = roleModelRefusal(options.agent, options.model, options.role);
+  if (modelError) return { ...base, ok: false, selected: null, model: null, failureKind: 'model', error: modelError, candidates: [], excluded: [] };
+  if (options.agent !== undefined) {
+    if (!getActiveAdapters().some(adapter => adapter.id === options.agent)) throw new Error(`Unknown harness ${options.agent}`);
+    return { ...base, ok: true, selected: options.agent, model: options.model ?? null, reason: 'Chosen by the operator', excluded: [], candidates: [] };
+  }
+
+  const policy = options.policy ?? await readIncludedPolicy();
+  // Each observation is read once, and the same destination inventory backs admission and Decision.
+  const pool = await resolvePool({ ...options, policy, decision: true });
+  const catalog = options.modelCatalog ? await options.modelCatalog()
+    : pool.ready.some(agent => agent.id === 'agy') && !options.excludeHarnesses?.includes('agy')
+      ? await (options.ensureAgyCatalog || ensureAgyCatalog)() : getModelCatalog();
+  const agy = agyModelEvidence(catalog, options.catalogNow?.());
+  const agyIds = new Set(agy.models.map(row => row.id));
+  const exclusions = new Map(pool.excluded.map(row => [row.harness, row]));
+  const ready = new Set(pool.ready.map(row => row.id));
+  const familyOf = id => pool.ready.find(row => row.id === id)?.family || ADAPTER_CATALOG[id]?.family || null;
+  const quotaReport = await inspectQuotas({
+    ...options, node: 'local', policy,
+    inspect: async () => ({ agents: pool.agents }),
+    receipts: async () => pool.entries,
+    fleet: options.fleet || (() => ({ ok: false, nodes: [] })),
+    meteredTtlMs: METERED_TTL_MS,
+    skipMetered: policy.enabled || !pool.ready.some(h => METERED_HARNESSES.has(h.id)),
+  });
+  const validator = options.modelValidator || createModelValidator({ catalog: () => catalog, exact: true });
+  const harnesses = await Promise.all(pool.agents.map(async agent => {
+    const harness = agent.id;
+    const quota = quotaReport.quotas[harness];
+    const metered = METERED_HARNESSES.has(harness) ? quotaReport.quotas.metered : null;
+    let excluded = exclusions.get(harness);
+    let admission;
+    const reject = (reason, failureKind, resetsAt = null) => {
+      excluded = { harness, reason, failureKind, resetsAt };
+    };
+    if (ready.has(harness)) {
+      if (options.excludeHarnesses?.includes(harness)) reject('already attempted or excluded by stage scope', 'scope');
+      else if ((options.includedPlanOnly || options.includedUsageOnly) && (!policy.enabled || policy.openRouter?.[harness])) {
+        reject('requires verified included usage', 'billing-policy');
+      } else if (policy.enabled && policy.openRouter?.[harness]) {
+        reject('metered binding requires an explicit harness override', 'billing-policy');
+      } else if (metered?.status === 'exhausted') reject('metered account balance is exhausted', 'quota');
+      else if (policy.enabled) {
+        admission = await (options.admit || includedAdmission)(harness, options.cwd || process.cwd(),
+          options.includedPlanOnly ? { ...policy, claude: undefined } : policy,
+          { codex: options.codexAllowance, receipts: async () => pool.entries });
+        if (!admission.ok) {
+          reject(admission.error || 'included usage admission failed', admission.failureKind, admission.resetsAt);
+          if (admission.failureKind === 'quota' && !admission.fromWall) {
+            try {
+              await (options.recordReceipt || recordRunReceipt)({ harness, role: 'Route', task: String(taskDescription).slice(0, 200),
+                success: false, failureKind: 'quota', billingMode: 'included', error: admission.error, resetsAt: admission.resetsAt });
+            } catch { /* the failed admission still excludes the harness */ }
+          }
+        }
+      }
+      if (!excluded && harness === 'codex' && options.maxUsagePercent) {
+        const usage = usageEvidence(quota, admission, pool.walls[harness]);
+        if (usage.usedPercent >= options.maxUsagePercent) {
+          reject(`Codex usage is ${usage.usedPercent}%, at or above the ${options.maxUsagePercent}% reasoning threshold`,
+            'quota', usage.windows?.map(window => window.resetsAt).filter(Boolean).sort().at(-1));
+        }
+      }
+    }
+    // The account admission probe can refresh the native model cache.
+    let native;
+    if (harness === 'codex' && agent.installed) {
+      native = options.codexModels
+        ? { ids: options.codexModels() ?? [], source: 'Codex account model list' } : codexAccountInventory();
+    } else if (harness === 'claude' && !excluded) {
+      native = await (options.claudeModels || readClaudeAccountModels)({ cwd: options.cwd, admission, settingSources: options.settingSources });
+    }
+    const observedModels = [...new Set(pool.entries.filter(row => row.harness === harness && row.model).map(row => row.model))];
+    const previouslySuccessful = new Set(pool.entries.filter(row => row.harness === harness && row.success && row.model).map(row => row.model));
+    const models = new Map(discoveredModels(agent, catalog, native, agy).map(row => [row.id, row]));
+    const { ids: nativeIds, ...nativeSource } = native || {};
+    const inventory = harness === 'agy' ? agy.source
+      : native ? { ...nativeSource, count: nativeIds.length } : catalog.harnessSources?.[harness] ?? null;
+    // A requested or previously observed ID is a lead, not proof that the harness can run it today.
+    const approved = options.approvedPairs?.filter(pair => pair.harness === harness).map(pair => pair.model);
+    const requested = approved ?? (options.model !== undefined ? [options.model] : []);
+    const eligibleModels = [], ineligibleModels = [];
+    for (const id of new Set([...models.keys(), ...observedModels, ...requested])) {
+      const row = models.get(id);
+      let support = row?.source ?? null;
+      let reason = excluded?.reason || modelRefusal(harness, id);
+      reason ||= roleModelRefusal(harness, id, options.role);
+      if (!reason && approved && !approved.includes(id)) reason = 'outside the approved model scope';
+      if (!reason && ['codex', 'claude'].includes(harness) && !nativeIds?.includes(id)) {
+        reason = nativeIds?.length ? 'exact model is absent from the current account list'
+          : nativeSource.error || 'current account inventory is unavailable';
+      }
+      if (!reason && harness === 'agy' && !agyIds.has(id)) {
+        reason = agy.models.length ? 'exact model is absent from the verified Antigravity account list'
+          : agy.source?.error || 'verified Antigravity account inventory is unavailable';
+      }
+      if (!reason && harness === 'ollama' && !agent.chatModels?.includes(id)) {
+        reason = 'exact model is absent from the current Ollama model list';
+      }
+      if (!reason && !row) {
+        if (requested.includes(id) || previouslySuccessful.has(id)) {
+          const check = validator(harness, id);
+          if (check.ok && check.source !== 'unverified') support = 'validated by model owner';
+          else reason = check.reason || check.note || 'exact model support is unverified';
+        } else reason = 'exact model support is unverified';
+      }
+      if (!reason && options.pairExclusion) reason = options.pairExclusion({ harness, model: id }, agent);
+      const evidence = { id, name: row?.name ?? null, support, ...modelEvidence(row || { id }, catalog),
+        performance: observedPerformance(pool.entries, harness, id) };
+      if (reason) ineligibleModels.push({ ...evidence, reason });
+      else eligibleModels.push(evidence);
+    }
+    if (!excluded && !eligibleModels.length) reject(harness === 'agy' && !agy.models.length
+      ? agy.source?.error || 'verified Antigravity account inventory is unavailable'
+      : ['codex', 'claude'].includes(harness) && !nativeIds?.length ? nativeSource.error || 'current account inventory is unavailable'
+        : 'no exact model is verified within the requested scope', 'model');
+    return {
+      harness, family: familyOf(harness), name: agent.name || harness, installed: Boolean(agent.installed), version: agent.version ?? null,
+      authenticated: admission?.ok ? true : agent.authenticated ?? null,
+      docs: agent.docs ?? null, inventory, exclusion: excluded ?? null, eligibleModels, ineligibleModels,
+      performance: observedPerformance(pool.entries, harness),
+      usage: usageEvidence(metered ? { ...quota, ...metered } : quota, admission, pool.walls[harness]),
+      billing: { mode: quota?.billingModel ?? null, plan: admission?.plan ?? admission?.agy?.plan ??
+        (harness === 'claude' && (admission?.claudePlan || admission?.key) ? 'Claude Max' : null) },
+    };
+  }));
+  // A harness held only by a quota wall reviews after its reset, so the other family can do the work now.
+  const verifierCandidates = harnesses.filter(row =>
+    (row.eligibleModels.length || (row.exclusion?.failureKind === 'quota' && row.ineligibleModels.length)) &&
+    (!options.verifierHarness || row.harness === options.verifierHarness));
+  const independentFrom = options.independentFrom;
+  for (const row of harnesses) {
+    if (row.exclusion) continue;
+    let reason;
+    if (options.requiredHarness && row.harness !== options.requiredHarness) reason = 'outside the operator’s stage selection';
+    else if (independentFrom && (row.harness === independentFrom || row.family === familyOf(independentFrom))) {
+      reason = 'shares the author’s harness or model family';
+    } else if (options.requireIndependentVerifier && !verifierCandidates.some(peer => peer.family && row.family &&
+      peer.harness !== row.harness && peer.family !== row.family)) {
+      reason = 'no admitted independent verifier has an exact model';
+    }
+    if (!reason && options.model !== undefined) {
+      row.ineligibleModels.push(...row.eligibleModels.filter(model => model.id !== options.model)
+        .map(model => ({ ...model, reason: 'outside the requested model scope' })));
+      row.eligibleModels = row.eligibleModels.filter(model => model.id === options.model);
+      if (!row.eligibleModels.length) reason = 'the requested exact model is unavailable';
+    }
+    if (reason) {
+      row.exclusion = { harness: row.harness, reason, failureKind: 'scope' };
+      row.ineligibleModels.push(...row.eligibleModels.map(model => ({ ...model, reason })));
+      row.eligibleModels = [];
+    }
+  }
+  // Decision can choose any offered pair, so ordering alone cannot enforce model preference.
+  const excludeModels = (row, exclude, reason) => {
+    const kept = [];
+    for (const model of row.eligibleModels) {
+      if (exclude(model.id)) row.ineligibleModels.push({ ...model, reason });
+      else kept.push(model);
+    }
+    row.eligibleModels = kept;
+    if (!kept.length && !row.exclusion) {
+      row.exclusion = { harness: row.harness, reason, failureKind: 'model' };
+    }
+  };
+  // Repair (System Monitor) models are refused per candidate above, by roleModelRefusal.
+  if (options.model === undefined && !isRepairRole(options.role)) {
+    if (isReviewRole(options.role)) {
+      const claude = harnesses.find(row => row.harness === 'claude');
+      if (claude?.eligibleModels.some(model => isHaiku(model.id))) {
+        excludeModels(claude, id => !isHaiku(id), 'Haiku is eligible and preferred for Claude review.');
+      }
+    } else {
+      const alternatives = harnesses.some(row => row.eligibleModels.some(model => !isFable(model.id)));
+      const previous = options.stageContext?.previousAttempt ?? options.stageContext?.priorAttempt;
+      const fallback = previous?.model && !isFable(previous.model);
+      if (alternatives || !fallback) {
+        for (const row of harnesses) {
+          if (row.eligibleModels.some(model => isFable(model.id))) {
+            excludeModels(row, isFable, 'Fable is available only as a fallback after a different model is tried.');
+          }
+        }
+      }
+    }
+  }
+  const inputBytes = Buffer.byteLength(taskDescription, 'utf8');
+  const state = {
+    task: options.reviewContext || { brief: taskDescription, goal: options.goal ?? null,
+      size: { inputBytes, approximateTokens: Math.ceil(inputBytes / 4), estimateBasis: 'UTF-8 bytes divided by four' } },
+    stage: { role: options.role || 'Routed', priority: options.priority ?? null, difficulty: complexity,
+      context: options.stageContext ?? null },
+    constraints: { node: 'local', model: options.model ?? null, includedPolicy: policy.enabled,
+      includedPlanOnly: options.includedPlanOnly === true, includedUsageOnly: options.includedUsageOnly === true,
+      allowUnknownAuth: options.allowUnknownAuth === true,
+      permissions: options.permissions ?? null, maxTurns: options.maxTurns ?? null,
+      maxBudgetUsd: options.maxBudgetUsd ?? null, maxTokens: options.maxTokens ?? null, timeoutMs: options.timeoutMs ?? null,
+      maxUsagePercent: options.maxUsagePercent ?? null, requiredHarness: options.requiredHarness ?? null,
+      independentFrom: options.independentFrom ?? null, requireIndependentVerifier: options.requireIndependentVerifier === true,
+      verifierHarness: options.verifierHarness ?? null },
+    catalogUpdatedAt: catalog.updatedAt ?? null,
+    catalogSources: catalog.sources ?? {},
+    harnesses,
+  };
+  const quotaFallback = options.stageContext?.previousAttempt?.failureKind === 'quota';
+  let policySelection;
+  if (String(options.role).toLowerCase() === 'lesson review' && options.approvedPairs) {
+    const first = options.approvedPairs.find(pair => harnesses.some(row =>
+      row.harness === pair.harness && row.eligibleModels.some(model => model.id === pair.model)));
+    if (first) policySelection = { ...first, reason: 'Selected the first currently admitted pair in the Lesson Review profile.' };
+  } else if (quotaFallback && policy.enabled) {
+    const codexModels = harnesses.find(row => row.harness === 'codex')?.eligibleModels ?? [];
+    const eligible = id => codexModels.some(model => model.id === id);
+    const light = codexModels.find(model => /^gpt-[\d.]+-luna$/.test(model.id))?.id;
+    const preferred = light || codexDefaultModel();
+    if (eligible(preferred)) policySelection = { harness: 'codex', model: preferred,
+      reason: 'Selected a verified included Codex model after a quota refusal.' };
+  }
+  const selection = await requestRoutingSelection(state, { ...options, policySelection });
+  const excluded = harnesses.flatMap(row => row.exclusion ? [row.exclusion] : []);
+  const selectedHarness = harnesses.find(row => row.harness === selection.harness);
+  const usage = selectedHarness?.usage;
+  const candidates = harnesses.flatMap(row => row.eligibleModels.map(({ id }) => ({ harness: row.harness, model: id })));
+  const candidateEvidence = harnesses.filter(row => row.eligibleModels.length).map(row => ({
+    harness: row.harness, inventory: row.inventory,
+    models: row.eligibleModels.map(({ id, support }) => ({ id, support })),
+  }));
+  const warnings = [];
+  if (usage?.usedPercent > 85) warnings.push(`${selection.harness} is at ${usage.usedPercent}% measured usage.`);
+  if (METERED_HARNESSES.has(selection.harness)) warnings.push(`${selection.harness} bills per token.`);
+  return {
+    ...base, ...selection, selected: selection.harness ?? null, model: selection.model ?? null,
+    selectedFamily: selectedHarness?.family ?? null, selectedName: selectedHarness?.name ?? null, candidates, excluded, warnings,
+    decisionReceipt: selection.stateHash ? { id: selection.decisionId ?? null, model: selection.decisionModel ?? null,
+      stateHash: selection.stateHash, candidates: candidateEvidence, catalogSources: state.catalogSources } : null,
+    ...(selection.ok && policy.enabled ? { requiresIncludedUsage: true } : {}),
+    ...(!selection.ok && !candidates.length && policy.enabled ? { deferred: excluded.find(row => row.failureKind === 'quota') || null } : {}),
+    quotaSnapshot: { selectedHarnessStatus: usage?.status ?? null, selectedHarnessUsage: usage?.usedPercent ?? null, freeMemGB: quotaReport.quotas.system.freeMemGB ?? null },
   };
 }

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { retryStoreBusy, retryStoreBusyAsync } from './store-busy.mjs';
 
 function resolveStateStoreSource() {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -17,4 +18,11 @@ function resolveStateStoreSource() {
 }
 const source = resolveStateStoreSource();
 if (!source) throw new Error('Cannot bind the native Total Recall storage contract: no total-recall-brain host found. Run inside a Total Recall host or set TR_PACKAGE_ROOT.');
-export const { PluginStateStore } = await import(pathToFileURL(source).href);
+const { PluginStateStore: HostStateStore } = await import(pathToFileURL(source).href);
+
+/** The host store, with one addition: a busy guard is waited out, so a loaded machine does not lose a record. */
+export class PluginStateStore extends HostStateStore {
+  write(value, options) { return retryStoreBusy(() => super.write(value, options)); }
+  append(value, options) { return retryStoreBusy(() => super.append(value, options)); }
+  appendAsync(value) { return retryStoreBusyAsync(() => super.appendAsync(value)); }
+}

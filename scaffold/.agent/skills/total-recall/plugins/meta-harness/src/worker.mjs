@@ -5,6 +5,9 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { recordTestAlert } from './test-alerts.mjs';
+import { classifyFailure, parseResetTime } from './failure-classification.mjs';
+export { classifyFailure, parseResetTime } from './failure-classification.mjs';
 
 /** These adapters can be told not to write. Any other runs read-only work only inside a disposable checkout. */
 export const READ_ONLY_ADAPTERS = ['codex', 'claude', 'agy', 'muse', 'pi'];
@@ -71,6 +74,40 @@ export async function readClaudeMaxOrganization(cwd, { probe = runProcess, env =
   const binary = findBinary('claude', env);
   if (!binary) return null;
   return claudeMaxOrganization(await readClaudeAuth(binary, { cwd, probe, env: agentEnvironment(env), args: CLAUDE_PLAN_ARGS }));
+}
+
+/** SDK initialization lists the active account's resolved models without submitting a turn. */
+export async function readClaudeAccountModels({ cwd = process.cwd(), admission, settingSources, probe = runProcess, env = process.env } = {}) {
+  const source = 'Claude Code account model list (SDK initialization)';
+  const url = 'https://code.claude.com/docs/en/agent-sdk/typescript#modelinfo';
+  const attemptedAt = new Date().toISOString();
+  const failed = error => ({ ids: [], source, url, attemptedAt, ok: false, error });
+  const binary = findBinary('claude', env);
+  if (!binary) return failed('Claude Code executable is unavailable');
+  const token = admission?.claudeToken;
+  const settings = token ? JSON.parse(CLAUDE_TOKEN_ARGS[1])
+    : admission?.claudePlan ? JSON.parse(CLAUDE_PLAN_ARGS[1]) : {};
+  const credentialEnv = token ? claudeTokenEnv(token) : admission?.key ? claudeIncludedEnv(admission.key) : {};
+  const requestId = randomUUID();
+  const input = JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'initialize' } }) + '\n';
+  const args = ['--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--settings', JSON.stringify({ ...settings, disableAllHooks: true }),
+    ...claudeSettingArgs(settingSources)];
+  let result;
+  try { result = await probe(binary, args, { cwd, env: { ...harnessEnvironment(env), ...credentialEnv }, input, timeoutMs: 15_000 }); }
+  catch { return failed('Claude Code account model probe failed'); }
+  if (result.reason || result.exitCode !== 0) return failed(`Claude Code account model probe: ${result.reason || `exit ${result.exitCode}`}`);
+  for (const line of result.stdout.split('\n')) {
+    let response;
+    try { ({ response } = JSON.parse(line)); } catch { continue; }
+    if (response?.request_id !== requestId || response.subtype !== 'success' || !Array.isArray(response.response?.models)) continue;
+    const ids = [...new Set(response.response.models
+      .filter(row => row && !(admission && /requires? (?:extra usage|usage credits)/i.test(String(row.description))))
+      .map(row => row.resolvedModel).filter(id => typeof id === 'string' && id && !modelRefusal('claude', id)))];
+    if (ids.length) return { ids, count: ids.length, source, url, attemptedAt, fetchedAt: new Date().toISOString(),
+      clientVersion: response.response.claude_code_version ?? null, ok: true };
+  }
+  return failed('Claude Code did not verify exact account model IDs');
 }
 
 /** The harness or node could not start the work. This says nothing about the quality of the harness. */
@@ -225,16 +262,56 @@ export function agentEnvironment(source = process.env) {
   return Object.fromEntries(allowed.filter(key => typeof source[key] === 'string').map(key => [key, source[key]]));
 }
 
-export function findBinary(name, env = process.env) {
+function harnessPath(env) {
   const home = env.HOME || env.USERPROFILE || os.homedir();
   const installed = [path.dirname(process.execPath), path.join(home, '.local/bin'), path.join(home, '.npm-global/bin'), path.join(home, 'bin')];
   const versions = path.join(home, '.nvm/versions/node');
   try { for (const version of fs.readdirSync(versions).sort().reverse()) installed.push(path.join(versions, version, 'bin')); } catch {}
-  for (const dir of [...new Set([...(env.PATH || '').split(path.delimiter), ...installed].filter(Boolean))]) {
-    const file = path.join(dir, name);
+  // launchd starts the daemon without the login shell's Homebrew and app CLI directories.
+  if (process.platform === 'darwin') installed.push('/opt/homebrew/bin', '/usr/local/bin');
+  return [...new Set([...(env.PATH || '').split(path.delimiter), ...installed].filter(Boolean))];
+}
+
+export function harnessEnvironment(env = process.env) {
+  return { ...agentEnvironment(env), PATH: harnessPath(env).join(path.delimiter) };
+}
+
+export function findBinary(name, env = process.env) {
+  const candidates = path.isAbsolute(name) ? [name] : harnessPath(env).map(dir => path.resolve(dir, name));
+  for (const file of candidates) {
     try { if (fs.statSync(file).isFile()) { fs.accessSync(file, fs.constants.X_OK); return file; } } catch {}
   }
   return null;
+}
+
+export const HARNESS_VERSION_TIMEOUT_MS = 15_000;
+
+/** Read the executable's version without launching a session or triggering the Muse launcher update. */
+export async function probeInstalledVersion(id, binary, {
+  run = runProcess, env = process.env, timeoutMs = HARNESS_VERSION_TIMEOUT_MS, now = Date.now,
+} = {}) {
+  const versionEnv = harnessEnvironment(env);
+  if (id === 'muse') versionEnv.MUSE_NO_AUTO_UPDATE = '1';
+  if (id === 'openhands') versionEnv.OPENHANDS_SUPPRESS_BANNER = '1';
+  const cwd = versionEnv.HOME || versionEnv.USERPROFILE || os.homedir();
+  const read = async (limit) => {
+    const result = await run(binary, ['--version'], { cwd, env: versionEnv, timeoutMs: limit });
+    const lines = String(result.stdout || '').trim().split(/\r?\n/).concat(String(result.stderr || '').trim().split(/\r?\n/));
+    const pattern = id === 'openhands' ? /^OpenHands CLI\s+(\d+\.\d+(?:\.\d+)?)\b/i : /\bv?(\d+\.\d+(?:\.\d+)?)\b/i;
+    const line = lines.map(text => text.trim()).find(text => pattern.test(text));
+    const failure = result.reason || result.signal || (result.exitCode !== 0
+      ? (result.exitCode == null ? 'process did not start' : `exit ${result.exitCode}`)
+      : (!line ? 'no version in output' : null));
+    return { line: failure ? null : line, version: failure ? null : line.match(pattern)[1], failure };
+  };
+  if (id !== 'agy' || timeoutMs <= 6_000) return read(timeoutMs);
+  const deadline = now() + timeoutMs;
+  const first = await read(6_000);
+  const remaining = deadline - now();
+  if (remaining < 1 || !['timeout', 'no version in output'].includes(first.failure)) return first;
+  const retry = await read(remaining);
+  if (retry.failure) retry.failure = `${first.failure}; retry: ${retry.failure}`;
+  return retry;
 }
 
 /** Process groups this process started and has not finished, so termination can stop them. */
@@ -424,44 +501,6 @@ export function runProcess(binary, args, { cwd, input = '', timeoutMs = 300000, 
 }
 
 const frameReason = frame => frame.finished_reason || frame.status || frame.type || null;
-/** Turn "Resets in 119h40m44s" or "try again at 6:24 PM" into an instant. Returns null when no time is stated. */
-export function parseResetTime(text, now = new Date()) {
-  const span = String(text).match(/resets? in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?/i);
-  if (span && (span[1] || span[2] || span[3])) return new Date(now.getTime() + ((+span[1] || 0) * 3600 + (+span[2] || 0) * 60 + (+span[3] || 0)) * 1000).toISOString();
-  const dated = String(text).match(/(?:try again at|resets)\s+([A-Z][a-z]{2,8})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
-  if (dated) {
-    const at = new Date(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}:${dated[5] || '00'} ${dated[6]}`);
-    if (!Number.isNaN(at.getTime())) return at.toISOString();
-  }
-  const clock = String(text).match(/(?:try again at|resets)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([\w/+.-]+)\))?/i);
-  if (clock) {
-    const hour = (+clock[1] % 12) + (/pm/i.test(clock[3]) ? 12 : 0);
-    const minute = +clock[2] || 0;
-    if (+clock[1] < 1 || +clock[1] > 12 || minute > 59) return null;
-    if (clock[4]) {
-      let time;
-      try { time = new Intl.DateTimeFormat('en-GB', { timeZone: clock[4], hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
-      catch { return null; }
-      const target = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-      const first = (Math.floor(now.getTime() / 60000) + 1) * 60000;
-      for (let candidate = first; candidate < first + 48 * 3600_000; candidate += 60000) {
-        if (time.format(candidate) === target) return new Date(candidate).toISOString();
-      }
-      return null;
-    }
-    const at = new Date(now); at.setSeconds(0, 0);
-    at.setHours(hour, minute);
-    if (at <= now) at.setDate(at.getDate() + 1);
-    return at.toISOString();
-  }
-  return null;
-}
-export function classifyFailure(message, now) {
-  const text = String(message || '');
-  if (/resource_exhausted|quota|usage limit|rate.?limit|too many requests|\b429\b|out of (?:credits|extra usage|usage credits)|hit your (?:\d+[- ](?:hour|day|week) )?limit|insufficient credits|credit balance (?:is )?too low|credit_balance_exhausted|session limit|requires more credits|can only afford|\b402\b/i.test(text)) return { failureKind: 'quota', resetsAt: parseResetTime(text, now) };
-  if (/not logged in|not authenticated|unauthenticated|please (log|sign) in|failed to authenticate|\b(?:login|oauth (?:session|token)) (?:has )?expired\b|\b401\b|invalid api key|missing_credential|no api key/i.test(text)) return { failureKind: 'auth' };
-  return { failureKind: 'agent' };
-}
 function frameError(frame) {
   const value = frame.error ?? (frame.is_error ? frame.result : undefined) ?? (frame.type === 'error' ? frame.message : undefined);
   return typeof value === 'string' ? value : value?.message || null;
@@ -574,7 +613,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   // Rules come from the operator's project, even when the agent itself works in a temporary worktree.
   const cwd = request.contextCwd || request.cwd;
   const invoke = async (args, at = cwd) => {
-    const result = await probe(binary, args, { cwd: at, timeoutMs: 120000, maxBytes: args[0] === 'context' || args[0] === 'preflight' ? Infinity : 4 * 1024 * 1024, env: agentEnvironment(env) });
+    const result = await probe(binary, args, { cwd: at, timeoutMs: 120000, maxBytes: args[0] === 'context' || args[0] === 'preflight' ? Infinity : 4 * 1024 * 1024, env: harnessEnvironment(env) });
     if (result.reason || result.exitCode !== 0) {
       // Structured log lines share stderr and would push the reason out of view.
       let detail = result.reason || String(result.stderr || '').split('\n').filter(line => !line.startsWith('{"timestamp"')).join('\n').trim();
@@ -632,7 +671,8 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const projectWorkflow = request.internalReasoning === true ? '' : '\nFor project work, load the project-management skill and work from the owning project\'s audit, requirements, architecture, development plan and tracker. Record changes and verification in its tracker.';
   const documentation = docs.remote ? `Official documentation is served by ${docs.sourceNode}. Read it through total-recall meta-harness docs-search and docs-read.`
     : `Official documentation is cached at ${docs.directory}; read applicable references before changing an integration.`;
-  const prompt = `Requester: the operator of this Total Recall workspace.\nThe Total Recall preflight is already acknowledged for this checkout, so do not run it again; a sandboxed session cannot write its receipt.\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. ${documentation}${projectWorkflow}\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
+  const preflight = 'Metaharness acknowledged Total Recall preflight for this checkout before launch. If the hook asks you to refresh it, run the indicated preflight command and read the complete result before retrying the tool.';
+  const prompt = `Requester: the operator of this Total Recall workspace.\n${preflight}\nUse Total Recall and its owning plugin CLI for this task. Context was assembled automatically for this task on this node. ${documentation}${projectWorkflow}\n\nTask context:\n${operatingContext}\n\nCommands:\n${references}`;
   const requestedTask = `\n\nRequested task:\n${request.prompt}`;
   if (!hasEvidence) return prompt + requestedTask;
 
@@ -648,9 +688,12 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
     const binary = findBinary(adapter.binary, env);
     const item = { id: adapter.id, name: adapter.name, installed: Boolean(binary), authenticated: binary ? 'unknown' : false, executionVerified: false, docs: adapter.docs };
     if (binary) {
-      const version = await probe(binary, ['--version'], { timeoutMs: 8000 });
-      item.version = version.exitCode === 0 ? (version.stdout || version.stderr).match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0] || null : null;
+      const observed = await probeInstalledVersion(adapter.id, binary, {
+        run: probe, env, timeoutMs: ['agy', 'openhands'].includes(adapter.id) ? HARNESS_VERSION_TIMEOUT_MS : 8_000,
+      });
+      item.version = observed.version;
       item.versionVerified = Boolean(item.version);
+      if (observed.failure) item.versionFailure = observed.failure;
       if (adapter.id === 'codex') {
         const auth = await probe(binary, ['login', 'status'], { timeoutMs: 15000 });
         item.authenticated = auth.exitCode === 0 && /Logged in using ChatGPT/i.test(auth.stdout + auth.stderr);
@@ -686,11 +729,18 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
   return { agents, evidence: 'Version and login probes only; actual execution requires a completed run' };
 }
 
-export async function dispatchAgent(request, { probe = runProcess, env = process.env, bootstrap = totalRecallBootstrap, sessionRunner, agentUser = {} } = {}) {
+export async function dispatchAgent(request, options) {
   const adapter = getActiveAdapters().find(item => item.id === request.agent);
   if (!adapter || !path.isAbsolute(request.cwd || '') || typeof request.prompt !== 'string' || !request.prompt.trim()) throw new Error('Explicit supported agent, absolute workspace and prompt required');
   if (Buffer.byteLength(request.prompt) > 65536) throw notReady(`The prompt is ${Buffer.byteLength(request.prompt)} bytes and the limit is 65536, so it was not sent`);
   if (!fs.statSync(request.cwd).isDirectory()) throw new Error('Selected workspace is not a directory');
+  const { claimWorkspaces } = await import('./workspace-ownership.mjs');
+  const release = claimWorkspaces([request.cwd]);
+  try { return await dispatchAgentInWorkspace(request, adapter, options); }
+  finally { release(); }
+}
+
+async function dispatchAgentInWorkspace(request, adapter, { probe = runProcess, env = process.env, bootstrap = totalRecallBootstrap, sessionRunner, agentUser = {} } = {}) {
   const binary = findBinary(adapter.binary, env);
   if (!binary) throw notReady(`${adapter.name} is not installed on the selected node`);
   // Claude refuses full permissions as root, so a root Linux host runs it as the configured non-root user.
@@ -715,7 +765,7 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   if (billing && adapter.id === 'claude' && !claudePlan && !claudeKey && !claudeToken) throw notReady('Claude has no verified token in Total Recall Auth, Max login or included usage key.');
   const inspected = await inspectAgents({ probe, env, ids: [adapter.id], cwd: request.cwd, claudeKey, claudePlan, claudeToken, settingSources: request.settingSources });
   const state = inspected.agents.find(item => item.id === adapter.id);
-  if (!state.versionVerified) throw notReady(`${adapter.name} did not report a version`);
+  if (!state.versionVerified) throw notReady(`${adapter.name} did not report a version${state.versionFailure ? ` (${state.versionFailure})` : ''}`);
   if (state.authenticated === false) {
     return { agent: adapter.id, ok: false, failureKind: 'auth',
       error: claudeToken ? 'Claude did not accept the CLAUDE_CODE_OAUTH_TOKEN in Total Recall Auth; create a new one with claude setup-token and store it there.' :
@@ -862,7 +912,7 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
   fs.writeFileSync(progressFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
   if (ownerProgress) fs.writeFileSync(ownerFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
   let parsed;
-  const launchEnv = { ...agentEnvironment(env), ...credentials, ...modelEnv, TR_META_HARNESS_RUN: '1' };
+  const launchEnv = { ...harnessEnvironment(env), ...credentials, ...modelEnv, TR_META_HARNESS_RUN: '1' };
   // A plan run must have no key or project to fall back on.
   if (agyPlan) for (const name of AGY_PAID_ENV) delete launchEnv[name];
   if (account) {
@@ -890,6 +940,9 @@ export async function dispatchAgent(request, { probe = runProcess, env = process
       ...(account ? { runAs: { uid: account.uid, gid: account.gid } } : {}), prompt, progress: liveProgress, onFrame: captureFrame,
       register: stop => { const id = Symbol('session'); ACTIVE_GROUPS.set(id, stop); return () => ACTIVE_GROUPS.delete(id); } });
     if (cancellationResult()) parsed = { ...parsed, ...cancellationResult() };
+    if (parsed.failureKind === 'quota' && !parsed.resetsAt) {
+      parsed.resetsAt = parseResetTime(parsed.error || '');
+    }
     if (frames.length) Object.assign(parsed, toolEvidence(nativeToolResults(adapter.id, frames)));
     if (openClawSession && parsed.execution) {
       const evidence = await readOpenClawResult(parsed.execution, { binary, cwd: request.cwd, env: agentEnvironment(env), probe, sessionId: openClawSession });
@@ -919,6 +972,13 @@ export async function runWorker(request) {
     if (!path.isAbsolute(cwd)) throw new Error('Explicit workspace required');
     const binary = findBinary('total-recall');
     if (!binary) throw new Error('Total Recall CLI is not installed on the selected node');
+    if (request.requireRemoteJobReceipt === true) {
+      const help = await runProcess(binary, ['meta-harness', 'watch', '--help'], { cwd, timeoutMs: 10000 });
+      if (help.exitCode !== 0 || !/^\s+watch\b[^\n]*\[--result\]/m.test(help.stdout)) {
+        const error = 'The destination did not prove support for durable remote job receipts.';
+        return { ok: false, error, output: JSON.stringify({ ok: false, failureKind: 'not-ready', launchPrevented: true, error }), exitCode: 1 };
+      }
+    }
     if (request.requireIncluded === true) {
       const policy = await runProcess(binary, ['meta-harness', 'included-status', '--json'], { cwd, timeoutMs: 10000, maxBytes: 32768 });
       let status;
@@ -1040,7 +1100,8 @@ export function createProgress({ file, harness, watchdog = true, stallMs = STALL
     status.events += 1; status.last_event_at = at;
   };
   // startFields marks a start that is not an agent launch (the job record, or a launch mirrored into its owner job's log).
-  write('start', `${harness} started`, startFields);
+  if (startFields.record === 'hold') write('hold', 'Job held for host capacity', startFields);
+  else write('start', `${harness} started`, startFields);
   saveStatus();
   let stalled = false;
   const check = () => {
@@ -1093,7 +1154,9 @@ export function createProgress({ file, harness, watchdog = true, stallMs = STALL
       status.step_started_at = null;
       status.result = { ok: result.ok === true, ...(result.cancelled ? { cancelled: true } : {}),
         ...(result.queued ? { queued: true, queueId: result.queueId } : {}), error: result.error || null, failureKind: result.failureKind || null };
-      write(result.cancelled ? 'cancel' : result.ok ? 'finish' : 'fail', result.cancelled ? 'Cancelled' : result.ok ? 'Finished' : `Failed: ${clip(result.error || 'unknown')}`);
+      if (result.queued) write('queued', clip(result.message || result.error || 'Job queued'));
+      else write(result.cancelled ? 'cancel' : result.ok ? 'finish' : 'fail',
+        result.cancelled ? 'Cancelled' : result.ok ? 'Finished' : `Failed: ${clip(result.error || 'unknown')}`);
       saveStatus();
     },
   };
@@ -1127,6 +1190,7 @@ export function readProgress(file, tail = 20) {
 
 /** Raise an operator alert without importing alerts.mjs, so remote workers can send it too. */
 function sendStallAlert(title, message) {
+  if (recordTestAlert({ title, message, severity: 'warning' })) return;
   try {
     execFileSync(process.env.TOTAL_RECALL_BIN || 'total-recall', ['alerts', 'send', '--title', title, '--message', message, '--severity', 'warning', '--source', 'meta-harness'], { stdio: 'pipe', timeout: 15000 });
   } catch { /* an unavailable alert channel never stops the run */ }

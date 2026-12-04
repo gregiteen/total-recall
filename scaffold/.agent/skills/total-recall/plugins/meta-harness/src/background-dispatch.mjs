@@ -8,11 +8,12 @@ import { exactJob, newJobId } from './jobs.mjs';
 import { validateDispatchRequest } from './dispatch-request.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
 import { briefPathRefusal } from './brief-paths.mjs';
+import { isLocalExecutionNode } from './pool.mjs';
 
 /** Reserve the familiar job log and wait only for the detached owner's PID receipt. */
 export async function launchDetachedJob(args, { input = null, key } = {}) {
   if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key))) {
-    throw new Error('Invalid dispatch backgroundKey');
+    throw new Error('Invalid background job key');
   }
   const directory = path.join(configDir(), 'jobs');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -33,15 +34,18 @@ export async function launchDetachedJob(args, { input = null, key } = {}) {
       child.stdin.end(input);
     }
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    const deadline = Date.now() + 10_000;
-    while (exactJob(id)?.record.pid !== child.pid) {
-      if (child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) {
-        child.kill('SIGTERM');
+    for (;;) {
+      const owned = exactJob(id);
+      if (owned?.record.pid === child.pid) {
+        child.unref();
+        if (owned.result?.held) return { ...owned.result, log };
+        break;
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error(`The background job did not record its PID. Log: ${log}`);
       }
       await delay(20);
     }
-    child.unref();
     return { ok: true, background: true, job: id, pid: child.pid, log,
       follow: `The final JSON result is written to ${log}; a pipeline also records a thread.` };
   } finally { fs.closeSync(output); }
@@ -61,14 +65,33 @@ export function dispatchRequest(body, controls, model, { background } = {}) {
   return validateDispatchRequest({ ...body, ...controls, ...(model === undefined ? {} : { model }) }, { background });
 }
 
-export function runDispatch(request, { jobId, selection } = {}) {
-  const node = request.node || 'local';
+/**
+ * Offer a held read-only dispatch to the least-loaded mesh node whose live capacity admits it.
+ * The destination job keeps the request's role and result contract, and its events and terminal
+ * result are mirrored under `jobId`. A `fallbackSafe` result means nothing started, so the caller holds.
+ */
+export async function offloadHeldDispatch(request, jobId, { place } = {}) {
+  if (request.permissions?.write === true) return { ok: false, fallbackSafe: true, error: 'Writing dispatches run only on their owning checkout.' };
+  const placeFleetJob = place || (await import('./fleet-placement.mjs')).placeFleetJob;
+  try {
+    return await placeFleetJob(request.prompt, { node: 'auto', discover: true }, {
+      jobId, cwd: request.cwd, request: { resultSchema: request.resultSchema, role: request.role, offloaded: true },
+    });
+  } catch (error) {
+    // Placement failed before any destination accepted the job: keep today's local hold.
+    return { ok: false, failureKind: 'not-ready', launchPrevented: true, fallbackSafe: true, error: error.message };
+  }
+}
+
+export function runDispatch(request, { jobId, selection, retryId } = {}) {
+  const node = isLocalExecutionNode(request.node) ? 'local' : request.node;
   if (node === 'local') {
     // A read-only brief that names a missing file is refused before any agent starts.
     const refusal = briefPathRefusal(request);
     if (refusal) return Promise.resolve(refusal);
-    const { allowMissingPaths: _checked, ...launch } = request;
-    request = launch;
+    // Priority orders the capacity queue only; the agent never sees it.
+    const { allowMissingPaths: _checked, priority: _queued, offloaded: _placed, ...launch } = request;
+    request = { ...launch, node };
   }
   const progressFile = node === 'local'
     ? path.join(configDir(), 'jobs', `${jobId || `dispatch-${Date.now().toString(36)}-${request.agent}`}.events.jsonl`)
@@ -76,7 +99,9 @@ export function runDispatch(request, { jobId, selection } = {}) {
   const edits = request.permissions?.write === true ? 'reviewed and pushed to the default branch on success'
     : 'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to preserve them';
   if (progressFile) console.error(JSON.stringify({ progress: progressFile, agent: request.agent, edits }));
-  return dispatchWithReceipt({ ...request, ...(progressFile ? { jobId, progressFile } : {}),
+  // A request's role (repair for System Monitor alerts) sets its model policy; the agent never sees it.
+  const { role, ...launch } = request;
+  return dispatchWithReceipt({ ...launch, ...(progressFile ? { jobId, progressFile } : {}),
     ...(selection ? { contextCwd: selection.cwd, contextLayer: selection.layer } : {}) },
-  { node, role: 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection) });
+  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), retryId });
 }

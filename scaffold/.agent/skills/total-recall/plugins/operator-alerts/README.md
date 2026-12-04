@@ -32,6 +32,22 @@ Use `total-recall alerts`. `alerts test` is a dry run. Provider acceptance and r
 
 Config, reservations, ledger and history use the native state bridge. Provider delivery verification and recovery from an ambiguous submission remain open.
 
+## Web Push for paired devices
+
+Configure the channel with `total-recall alerts config set webpush '<JSON>'`. Set `endpoint_origins` to the exact HTTPS origins issued by your supported browsers' push services. Set `navigate` to the HTTPS address that a notification should open. Store the matching P-256 VAPID public and private keys and contact URI with `total-recall auth secret set NAME --stdin`, using `OPERATOR_ALERTS_PUSH_PUBLIC_KEY`, `OPERATOR_ALERTS_PUSH_PRIVATE_KEY`, and `OPERATOR_ALERTS_PUSH_CONTACT`. The host loads the key pair at startup. After a key rotation, devices must enroll with the new public key.
+
+Use the notification page blocks from the paired browser, or use the CLI with an Auth reference to a paired device credential and the server origin.
+
+```sh
+total-recall alerts push-key --server "$TR_ALERTS_ORIGIN" --credential MY_DEVICE_CREDENTIAL --json
+total-recall alerts push-subscribe --server "$TR_ALERTS_ORIGIN" --credential MY_DEVICE_CREDENTIAL --json < subscription.json
+total-recall alerts push-unsubscribe --server "$TR_ALERTS_ORIGIN" --credential MY_DEVICE_CREDENTIAL --id "$SUBSCRIPTION_ID" --json
+```
+
+Send the browser's PushSubscription JSON directly to `POST /api/operator-alerts/push/subscriptions`. The response provides its `id` and verified `device_id`. Fetch `public_key` from `GET /api/operator-alerts/push/key` before enrolling. Use `DELETE /api/operator-alerts/push/subscriptions/:id` to remove enrollment. Each request needs a paired device credential with `plugins:run`.
+
+Select `webpush` in `alerts send --channels` to dispatch. A delivery receipt reports how many push requests the service accepted, failed, or caused to be removed. Client display requires a compatible browsing context. Browsers using traditional Web Push also need the host service worker to display incoming notifications.
+
 ## Dispatch Watch
 
 Open the plugin Home to see configured route names and the recent receipt timeline. The optional dry check runs the existing local channel checks and shows their states. `total-recall alerts status --json` provides the same redacted read model. `--check` adds dry-run results. The full settings, receipts and live send remain available through the operator CLI.
@@ -68,19 +84,19 @@ Raw commands this plugin owns: `terminal-notifier` and `notify-send`.
 
 ## Alert responder
 
-When the responder is on, each delivered alert starts an agent through Metaharness to find the cause and fix it. The alert is delivered first; the agent start runs in a detached process and cannot delay or fail the send.
+When the responder is on, an actionable failure enters the response queue. Metaharness investigates the cause and records whether the repair was verified or needs operator action. Delivery and response have separate receipts.
 
 ```sh
 total-recall alerts responder enable        # off until you turn it on, per machine
 total-recall alerts responder               # settings and the last five decisions
 total-recall alerts responder log --limit 20
+total-recall alerts responder-reconcile --event-id ID --dry-run --json
+total-recall alerts responder-reconcile --event-id ID --json
 total-recall alerts responder set '{"workspace":"/path/to/workspace","max_per_hour":4,"cooldown_hours":6}'
 total-recall alerts send --title T --message M --no-respond   # deliver only
 ```
 
-- One agent per condition: alerts are grouped by source and title with numbers removed, and a condition starts at most one agent per `cooldown_hours` (default 6).
-- At most `max_per_hour` agent starts (default 4).
-- Alerts from sources in `skip_sources` (default `meta-harness`, which reports that agents cannot or must not run) and the responder's own alerts never start an agent.
-- The agent is told to treat the alert text as data, to fix only what is local and reversible, and to stop and report anything that needs a push, release, deploy, deletion, spend or credential change. It finishes with one "Alert handled" alert.
-- If no agent could be started, you get one "No agent started for" alert for that condition.
-- `--dry-run` prints what the responder would do on stderr and starts nothing.
+- A condition keeps one tracked response job. The cooldown applies after a verified resolution or an explicit block.
+- The Automations task checks terminal job receipts and recovers failed starts and expired dispatch leases. Capacity holds and active jobs keep their existing job IDs. Retries count toward the hourly admission limit. After three attempts, the responder records a block and sends one escalation.
+- Metaharness failures enter the queue. Capacity protection signals, configured `skip_sources`, and the responder's own alerts stay outside the response loop.
+- Exact-event recovery uses retained incident evidence and preserves the original event ID. `--dry-run` reads the current outcome without starting a job or changing response state.
