@@ -161,7 +161,7 @@ WINDSURF.md
 .deploy-state.json
 
 # Internal project records live in a private repository, cloned here
-docs/projects/
+docs/projects
 
 # Plugin state written by commands run in this checkout (SSSS VFS). Private, never published.
 /.ssss/

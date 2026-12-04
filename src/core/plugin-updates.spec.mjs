@@ -5,9 +5,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installPlugin } from './plugin-distribution.mjs';
-import { readPluginRecord, reconcileBundledDefaultRecords } from './plugin-store.mjs';
+import { readPluginRecord, reconcileBundledDefaultRecords, reconcilePluginRecords, replacementArchiveDir } from './plugin-store.mjs';
 import { discoverPlugins, globalPluginsDir } from './plugin-loader.mjs';
 import { updateInstalledPlugins } from './plugin-updates.mjs';
+import { ensureRequiredPlugins } from './required-plugins.mjs';
+import { hashPluginDir } from './plugin-bundle.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
@@ -32,10 +34,11 @@ describe('automatic plugin updates', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  function gitPlugin(id, version) {
+  function gitPlugin(id, version, { packageJson = false } = {}) {
     const work = path.join(tmp, `${id}-work`);
     fs.mkdirSync(work);
     writeFixturePlugin(work, { id, name: id, version, description: 'Fixture' }, { fs, path });
+    if (packageJson) fs.writeFileSync(path.join(work, 'package.json'), JSON.stringify({ name: id, version, private: true }));
     git(work, 'init', '-q');
     git(work, 'add', '-A');
     git(work, 'commit', '-q', '-m', version);
@@ -103,10 +106,6 @@ describe('automatic plugin updates', () => {
     })]);
     expect(record('git').source.commit).toBe(original);
 
-    const unattended = await updateInstalledPlugins({ roots: [proj], automatic: true });
-    expect(unattended.updated).toBe(0);
-    expect(unattended.results[0]).toMatchObject({ id: 'git', status: 'held' });
-
     const applied = update();
     expect(applied).toMatchObject({
       updated: 1, failed: 0,
@@ -117,6 +116,69 @@ describe('automatic plugin updates', () => {
     expect(update('--check').results[0]).toMatchObject({ id: 'git', status: 'current', commit: head });
   });
 
+  it('automatically updates a behind Git default and archives its previous tree', async () => {
+    const { remote, work } = gitPlugin('git', '2.3.5');
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const head = release(work, 'git', '2.3.6');
+
+    const report = await updateInstalledPlugins({ roots: [proj], automatic: true });
+
+    expect(report).toMatchObject({
+      updated: 1, failed: 0,
+      results: [{ id: 'git', status: 'updated', from: installed.source.commit, to: head, version: '2.3.6' }],
+    });
+    expect(hashPluginDir(report.results[0].previous_directory).sha256).toBe(installed.sha256);
+    expect(record('git').source).toEqual({ kind: 'git', ref: remote, commit: head });
+  });
+
+  it('reports a current Git default without replacing it or creating an archive', async () => {
+    const { remote } = gitPlugin('git', '2.3.5');
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const originalInode = fs.statSync(installed.plugin.dir).ino;
+
+    const report = await updateInstalledPlugins({ roots: [proj], automatic: true });
+    expect(report).toMatchObject({
+      updated: 0, failed: 0,
+      results: [{ id: 'git', status: 'current', commit: installed.source.commit }],
+    });
+    const explicit = await installPlugin(remote, { projectRoot: proj, replace: true, recompile: false });
+    expect(explicit).toMatchObject({ unchanged: true, previousDirectory: null });
+    expect(fs.statSync(installed.plugin.dir).ino).toBe(originalInode);
+    expect(fs.existsSync(replacementArchiveDir(globalPluginsDir()))).toBe(false);
+  });
+
+  it('keeps the live Git default if Security rejects the automatic candidate', async () => {
+    const { remote, work } = gitPlugin('git', '2.3.5');
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    fs.writeFileSync(path.join(work, 'scanner-fixture.mjs'), 'const value = eval("1");\n');
+    git(work, 'add', 'scanner-fixture.mjs');
+    release(work, 'git', '2.3.6');
+
+    const report = await updateInstalledPlugins({ roots: [proj], automatic: true });
+    expect(report).toMatchObject({
+      updated: 0, failed: 1,
+      results: [{ id: 'git', status: 'failed', error: expect.stringContaining('Security blocked') }],
+    });
+    expect(record('git').source).toEqual(installed.source);
+    expect(hashPluginDir(installed.plugin.dir).sha256).toBe(installed.sha256);
+  });
+
+  it('refuses to update a behind Git install with local changes', async () => {
+    const { remote, work } = gitPlugin('git', '2.3.5');
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const edited = path.join(installed.plugin.dir, 'operator-edit.txt');
+    fs.writeFileSync(edited, 'keep');
+    release(work, 'git', '2.3.6');
+
+    const report = await updateInstalledPlugins({ roots: [proj], automatic: true });
+    expect(report).toMatchObject({
+      updated: 0, failed: 1,
+      results: [{ id: 'git', status: 'failed', error: expect.stringContaining('local changes') }],
+    });
+    expect(fs.readFileSync(edited, 'utf8')).toBe('keep');
+    expect(record('git').source).toEqual(installed.source);
+  });
+
   it('leaves a package-sourced default on the package update path', async () => {
     await installPlugin('git', { projectRoot: proj, recompile: false });
     const report = await updateInstalledPlugins({ roots: [proj] });
@@ -124,7 +186,7 @@ describe('automatic plugin updates', () => {
     expect(report.results[0]).toMatchObject({ id: 'git', source: 'bundled', status: 'package' });
   });
 
-  it('retains the git source until the installed files are replaced by the package', async () => {
+  it('preserves the original Git record in both reconciliation paths', async () => {
     const { remote } = gitPlugin('git', '2.3.5');
     const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
     const bundle = path.join(tmp, 'bundle');
@@ -139,8 +201,19 @@ describe('automatic plugin updates', () => {
     const next = { id: 'git', name: 'git', version: '2.3.6', description: 'Fixture' };
     writeFixturePlugin(bundledCopy, next, { fs, path });
     writeFixturePlugin(installed.plugin.dir, next, { fs, path });
-    expect(await reconcileBundledDefaultRecords(options)).toEqual(['git']);
-    expect(record('git')).toMatchObject({ version: '2.3.6', source: { kind: 'bundled', ref: 'git' } });
+    const bundled = () => [{ id: 'git', dir: bundledCopy, valid: true }];
+    expect(await reconcilePluginRecords({ bundled })).toEqual([]);
+    expect(await reconcileBundledDefaultRecords(options)).toEqual([]);
+    expect(record('git')).toMatchObject({ version: '2.3.5', sha256: installed.sha256, source: installed.source });
+  });
+
+  it('keeps the Git-owned default during bundled provisioning', async () => {
+    const { remote } = gitPlugin('git', '0.1.0', { packageJson: true });
+    const installed = await installPlugin(remote, { projectRoot: proj, recompile: false });
+    const report = ensureRequiredPlugins(path.dirname(globalPluginsDir()));
+    expect(report.refreshed).not.toContain('git');
+    expect(record('git').source).toEqual(installed.source);
+    expect(hashPluginDir(installed.plugin.dir).sha256).toBe(installed.sha256);
   });
 
   it('upgrades a git install recorded before commits were tracked', async () => {

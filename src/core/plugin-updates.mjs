@@ -89,7 +89,7 @@ export function defaultPackageState(plugin, bundled = listBundledPlugins) {
  * Decide whether one installed plugin is behind its source.
  * Returns { status, install? } where install is the source to reinstall from.
  */
-export async function checkPlugin(plugin, { automatic = false, gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins, linkedCheckout = inspectLinkedCheckout } = {}) {
+export async function checkPlugin(plugin, { gitHead = remoteGitHead, peerHash = peerSha, bundled = listBundledPlugins, linkedCheckout = inspectLinkedCheckout } = {}) {
   const { id, source } = plugin;
   // The filesystem decides, not the record: a linked plugin is its owner's checkout (often
   // recorded long ago as a copy). It is never replaced; a clean checkout that is only behind its
@@ -99,10 +99,8 @@ export async function checkPlugin(plugin, { automatic = false, gitHead = remoteG
     const state = await linkedCheckout(plugin.dir);
     return state.behind ? { status: 'linked-behind', ref, behind: state.behind, from: state.from, to: state.to } : { status: 'linked', ref, reason: state.reason };
   }
-  if (DEFAULT_PLUGIN_IDS.includes(id)) {
-    // Bundled defaults report package drift. Explicit Git installs keep their source.
-    if (source?.kind !== 'git') return { status: 'package', ...defaultPackageState(plugin, bundled) };
-    if (automatic) return { status: 'held', ref: source.ref, reason: 'Git-sourced defaults require an explicit plugin update' };
+  if (DEFAULT_PLUGIN_IDS.includes(id) && source?.kind !== 'git') {
+    return { status: 'package', ...defaultPackageState(plugin, bundled) };
   }
   // A copy that records itself (or nothing) as its source has no upstream to follow.
   if (!source?.ref || (source.kind === 'local' && path.resolve(source.ref) === path.resolve(plugin.dir))) {
@@ -118,6 +116,7 @@ export async function checkPlugin(plugin, { automatic = false, gitHead = remoteG
       return hashPluginDir(shipped.dir).sha256 === plugin.installed_sha256 ? { status: 'current' } : { status: 'behind', install: id };
     }
     case 'git': {
+      if (source.pinned) return { status: 'pinned', ref: source.ref, commit: source.commit };
       const head = await gitHead(source.ref);
       return head === source.commit ? { status: 'current', commit: head } : { status: 'behind', install: source.ref, from: source.commit || null, to: head };
     }
@@ -157,7 +156,7 @@ export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun =
         const plugin = describe(found);
         row.version = plugin.version;
         row.source = plugin.source?.kind || null;
-        const verdict = await check(plugin, { automatic });
+        const verdict = await check(plugin);
         Object.assign(row, verdict);
         delete row.install;
         if (verdict.status === 'linked-behind' && !dryRun) {
@@ -168,10 +167,27 @@ export async function updateInstalledPlugins({ roots = [process.cwd()], dryRun =
           continue;
         }
         if (verdict.status !== 'behind' || dryRun) continue;
-        const result = await install(verdict.install, { projectRoot: root, global: found.scope === 'global', replace: true, recompile: false });
+        const result = await install(verdict.install, {
+          projectRoot: root,
+          global: found.scope === 'global',
+          replace: true,
+          recompile: false,
+          automatic,
+          expectedPluginId: found.id,
+          expectedSource: plugin.source,
+        });
+        if (result.unchanged) {
+          row.status = 'current';
+          row.version = result.plugin.version;
+          row.commit = result.source.commit;
+          delete row.from;
+          delete row.to;
+          continue;
+        }
         row.status = 'updated';
         row.previous_version = plugin.version;
         row.version = result.plugin.version;
+        if (result.source?.kind === 'git') row.to = result.source.commit;
         row.previous_directory = result.previousDirectory;
       } catch (error) {
         row.status = 'failed';

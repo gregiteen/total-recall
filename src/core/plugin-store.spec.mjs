@@ -32,6 +32,7 @@ import {
 import { ensurePluginRecord, installPluginDependencies, pruneReplacementArchives, replacementArchiveDir, reconcileBundledDefaultRecords, readPluginRecord as readStoreRecord } from './plugin-store.mjs';
 import { projectPluginsDir, globalPluginsDir, listBundledPlugins, discoverPlugins } from './plugin-loader.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
+import * as pluginOperations from './ssss-operation-service.mjs';
 
 const FORBIDDEN = /rating|review|install_?count|download|verified|stars?\b/i;
 
@@ -309,9 +310,7 @@ describe('plugin-store', () => {
     expect(fs.existsSync(path.join(archive, 'not-an-archive'))).toBe(true);
   });
 
-  // Replacing a linked install archives the link itself. The prune followed it
-  // and deleted the linked checkout's own node_modules (found 2026-11-02).
-  it("replacing a linked install never touches the linked checkout's files", async () => {
+  it("refuses to replace a linked install and preserves its checkout", async () => {
     const checkout = path.join(tmp, 'checkout', 'linked');
     fs.mkdirSync(checkout, { recursive: true });
     writeFixturePlugin(checkout, { id: 'linked', name: 'Linked', version: '0.1.0', description: 'Fixture' }, { fs, path });
@@ -321,10 +320,59 @@ describe('plugin-store', () => {
     const copy = path.join(tmp, 'copy', 'linked');
     fs.mkdirSync(copy, { recursive: true });
     writeFixturePlugin(copy, { id: 'linked', name: 'Linked', version: '0.2.0', description: 'Fixture' }, { fs, path });
-    const result = await installPlugin(copy, { projectRoot: projA, replace: true });
-    expect(fs.lstatSync(result.previousDirectory).isSymbolicLink()).toBe(true);
+    await expect(installPlugin(copy, { projectRoot: projA, replace: true }))
+      .rejects.toThrow(/linked checkout/);
+    expect(fs.readlinkSync(path.join(globalPluginsDir(), 'linked'))).toBe(checkout);
     expect(fs.readFileSync(path.join(checkout, 'node_modules', 'dep', 'index.js'), 'utf8')).toBe('module.exports = 1;');
     expect(fs.existsSync(path.join(checkout, 'plugin.json'))).toBe(true);
+  });
+
+  it('restores the previous directory and record when staging cannot be promoted', async () => {
+    const source = path.join(tmp, 'rollback');
+    fs.mkdirSync(source);
+    const manifest = { id: 'rollback', name: 'Rollback', version: '1.0.0', description: 'Fixture' };
+    writeFixturePlugin(source, manifest, { fs, path });
+    const previous = await installPlugin(source, { projectRoot: projA, recompile: false });
+    writeFixturePlugin(source, { ...manifest, version: '1.1.0' }, { fs, path });
+
+    const nativeRename = fs.renameSync;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === previous.plugin.dir && path.basename(path.dirname(from)).startsWith('.install-')) {
+        throw new Error('fixture promotion failed');
+      }
+      return nativeRename(from, to);
+    });
+    try {
+      await expect(installPlugin(source, { projectRoot: projA, replace: true, recompile: false }))
+        .rejects.toThrow('fixture promotion failed');
+    } finally {
+      rename.mockRestore();
+    }
+    const installed = discoverPlugins(projA).find(plugin => plugin.id === 'rollback');
+    expect(installed.manifest.version).toBe('1.0.0');
+    expect(readStoreRecord(installed)).toMatchObject({ version: '1.0.0', sha256: previous.sha256 });
+    expect(fs.readdirSync(replacementArchiveDir(globalPluginsDir()))).toEqual([]);
+  });
+
+  it('restores the previous record when the install event fails after record write', async () => {
+    const source = path.join(tmp, 'record-rollback');
+    fs.mkdirSync(source);
+    const manifest = { id: 'record-rollback', name: 'Record rollback', version: '1.0.0', description: 'Fixture' };
+    writeFixturePlugin(source, manifest, { fs, path });
+    const options = { projectRoot: projA, recompile: false };
+    const previous = await installPlugin(source, options);
+    const installed = () => discoverPlugins(projA).find(plugin => plugin.id === manifest.id);
+    const previousRecord = readStoreRecord(installed());
+    writeFixturePlugin(source, { ...manifest, version: '1.1.0' }, { fs, path });
+
+    const event = vi.spyOn(pluginOperations, 'appendVfsEvent').mockRejectedValueOnce(new Error('fixture event failed'));
+    try {
+      await expect(installPlugin(source, { ...options, replace: true })).rejects.toThrow('fixture event failed');
+    } finally {
+      event.mockRestore();
+    }
+    expect(installed().manifest.version).toBe(previous.plugin.version);
+    expect(readStoreRecord(installed())).toEqual(previousRecord);
   });
 
   it('prunes an archived link by removing the link, never what it points at', () => {
@@ -449,6 +497,8 @@ describe('installPluginDependencies', () => {
     const args = fs.readFileSync(markerFile, 'utf8');
     expect(args).toContain('install');
     expect(args).toContain('--omit=dev');
+    expect(args).toContain('--no-save');
+    expect(args).toContain('--ignore-scripts');
   });
 
   it('throws when the dependency install fails', async () => {

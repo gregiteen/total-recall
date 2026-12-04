@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
   discoverPlugins,
@@ -34,6 +34,7 @@ import { writeVfsDocument, patchVfsDocument, deleteVfsDocument, appendVfsEvent }
 import { findVfsDocumentByPath } from './vfs-documents.mjs';
 import { readActivationRecord, projectActivationOverride, pluginActivation } from './plugin-state.mjs';
 import { DEFAULT_PLUGIN_IDS, REQUIRED_INSTALLATION_PLUGIN_IDS } from './default-plugins.mjs';
+import { logger } from './logger.mjs';
 
 const execFileAsync = promisify(execFile);
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
@@ -170,16 +171,16 @@ export async function ensurePluginRecord(plugin, options = {}) {
  * Who keeps an installed plugin's bytes current: the checkout a link points at,
  * the Total Recall package for a default plugin, or the install that copied it.
  */
-export function pluginManagedBy(plugin) {
+export function pluginManagedBy(plugin, source = readPluginRecord(plugin)?.source) {
   if (plugin.linked) return 'owner';
-  return DEFAULT_PLUGIN_IDS.includes(plugin.id) ? 'package' : 'install';
+  return DEFAULT_PLUGIN_IDS.includes(plugin.id) && source?.kind !== 'git' ? 'package' : 'install';
 }
 
 /**
  * Bring install records back in line with what is on disk, for the cases where
  * Total Recall itself can prove the answer:
  *  - a link is recorded as a link to its real target, whatever an older record says;
- *  - a default plugin whose bytes equal the bundle shipped by this package is recorded
+ *  - a package-managed default whose bytes equal the bundle is recorded
  *    as bundled with that hash (the package refreshes defaults during bootstrap, before
  *    a record can be written).
  * A copy that differs from its recorded hash for any other reason is left alone, so
@@ -207,7 +208,7 @@ export async function reconcilePluginRecords({ bundled = listBundledPlugins } = 
         source = { kind: 'link', ref: target };
         reason = 'linked-checkout';
       }
-    } else if (DEFAULT_PLUGIN_IDS.includes(plugin.id) && current !== previousSha) {
+    } else if (previousSource?.kind !== 'git' && DEFAULT_PLUGIN_IDS.includes(plugin.id) && current !== previousSha) {
       shipped ||= bundled();
       const pack = shipped.find((p) => p.id === plugin.id && p.valid);
       let packHash = null;
@@ -239,10 +240,8 @@ export async function syncAllPluginRecords(projectRoot = process.cwd()) {
  * Make the records of default plugins the bundled package wrote true again.
  *
  * `ensureRequiredPlugins` seeds and refreshes the defaults straight from the
- * bundled copies, outside this store, so their records kept an earlier source
- * and hash and `plugin info` called them changed. When the tree matches the
- * bundle, keep an explicit Git source if the installed hash still matches its
- * record. Otherwise record the bundled release. Leave links and trees that
+ * bundled copies, outside this store. Reconcile package-managed records when the
+ * tree matches the bundle. Leave links, explicit Git records and trees that
  * differ from the bundle alone.
  *
  * @param {{ pluginsDir?: string, sourceDir?: string, ids?: string[] }} [options]
@@ -256,14 +255,14 @@ export async function reconcileBundledDefaultRecords({ pluginsDir = globalPlugin
     const dir = path.join(pluginsDir, id);
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!stat || stat.isSymbolicLink()) continue;
+    const previous = findVfsDocumentByPath(recordPath(id), vaultRoot);
+    if (previous?.source?.kind === 'git') continue;
     const source = bundledPluginSource(id, sourceDir);
     if (!fs.existsSync(path.join(source, 'plugin.json'))) continue;
     if (!samePluginTree(dir, source)) continue;
     let manifest;
     try { manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')); } catch { continue; }
     const sha256 = hashPluginDir(dir).sha256;
-    const previous = findVfsDocumentByPath(recordPath(id), vaultRoot);
-    if (previous?.source?.kind === 'git' && previous.sha256 === sha256) continue;
     if (previous?.source?.kind === 'bundled' && previous?.sha256 === sha256 && previous?.version === manifest.version) continue;
     await writeRecord({ id, manifest, scope: 'global', pluginsDir, source: { kind: 'bundled', ref: id }, sha256, shared: previous?.shared || false });
     updated.push(id);
@@ -406,7 +405,7 @@ export function describePlugin(plugin, projectRoot = process.cwd()) {
     // A link is its owner's checkout: it changes with every edit there, and a hash taken
     // when it was linked says nothing about an installed copy having been altered.
     modified_since_install: !plugin.linked && !!(recordedSha && current?.sha256 && recordedSha !== current.sha256),
-    managed_by: pluginManagedBy(plugin),
+    managed_by: pluginManagedBy(plugin, record?.source ?? null),
     file_count: current?.file_count ?? null,
     size_bytes: current?.size_bytes ?? null,
     categories: m.ssss_schemas?.categories || [],
@@ -470,13 +469,13 @@ function readManifestFrom(dir) {
 }
 
 function assertNotInstalled(id, pluginsDir) {
-  if (fs.existsSync(path.join(pluginsDir, id))) {
+  if (fs.lstatSync(path.join(pluginsDir, id), { throwIfNoEntry: false })) {
     throw new Error(`Plugin '${id}' is already installed at ${path.join(pluginsDir, id)}. Remove it first.`);
   }
 }
 
 export function isGitSource(source) {
-  return /^(https:\/\/|http:\/\/|ssh:\/\/|git@)/.test(source) || source.endsWith('.git');
+  return /^(https:\/\/|ssh:\/\/|git@)/i.test(source) || source.endsWith('.git');
 }
 
 export async function recompileAfterPluginMutation(projectRoot = process.cwd(), isGlobal = false, dependencies = {}) {
@@ -500,10 +499,7 @@ export async function recompileAfterPluginMutation(projectRoot = process.cwd(), 
     }
     return { ok: true, inventoryUpdated: true };
   } catch (err) {
-    try {
-      const { logger } = await import('./logger.mjs');
-      logger.warn('plugin-store', `Automatic compilation after plugin change failed: ${err.message}`);
-    } catch {}
+    logger.warn('plugin-store', `Automatic compilation after plugin change failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
 }
@@ -547,7 +543,7 @@ async function compileLayer(compileSurface, projectRoot, isGlobal, compileOption
  *
  * @returns {Promise<{ installed: boolean, packages?: string[], reason?: string }>}
  */
-export async function installPluginDependencies(dest, id) {
+export async function installPluginDependencies(dest, id, { allowScripts = false } = {}) {
   const pkgPath = path.join(dest, 'package.json');
   if (!fs.existsSync(pkgPath)) return { installed: false, reason: 'no package.json' };
 
@@ -568,7 +564,10 @@ export async function installPluginDependencies(dest, id) {
   }
 
   try {
-    await execFileAsync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'], {
+    // Keep the manifest and lockfile bytes that were verified as plugin source.
+    const args = ['install', '--omit=dev', '--no-save', '--no-audit', '--no-fund', '--loglevel=error'];
+    if (!allowScripts) args.push('--ignore-scripts');
+    await execFileAsync('npm', args, {
       cwd: dest,
       timeout: 600_000,
       maxBuffer: 16 * 1024 * 1024
@@ -650,138 +649,183 @@ export function pruneReplacementArchives(archiveDir, { id, keep = 1, apply = tru
   return { archiveDir, kept, removed, stripped, bytesFreed };
 }
 
-/**
- * Install a plugin.
- * @param {string} source  bundled id | public share URL | `peer:<host>/<id>` | git URL | local path
- * @param {{ projectRoot?: string, global?: boolean, link?: boolean, peerDeps?: object, publicDeps?: object }} [options]
- */
+function assertReplaceablePlugin(id, dest, installed) {
+  const stat = fs.lstatSync(dest);
+  if (stat.isSymbolicLink() || installed?.source?.kind === 'link') throw new Error(`Plugin '${id}' is a linked checkout and cannot be replaced`);
+  if (!stat.isDirectory()) throw new Error(`Plugin '${id}' is not an installed directory`);
+  const gitMetadata = fs.lstatSync(path.join(dest, '.git'), { throwIfNoEntry: false });
+  if (gitMetadata && !gitMetadata.isDirectory()) throw new Error(`Plugin '${id}' is a linked Git checkout and cannot be replaced`);
+  if (gitMetadata && execFileSync('git', ['-C', dest, 'status', '--porcelain', '--untracked-files=normal'], { timeout: 30_000 }).length) {
+    throw new Error(`Plugin '${id}' is a dirty Git checkout and cannot be replaced`);
+  }
+  if (installed?.sha256 && hashPluginDir(dest).sha256 !== installed.sha256) {
+    throw new Error(`Plugin '${id}' has local changes and cannot be replaced`);
+  }
+}
+
+async function checkAutomaticGitInstall(dir, id, projectRoot) {
+  const { loadPluginModule } = await import('./plugin-runtime.mjs');
+  const { scanSource } = await loadPluginModule('security', 'scanner', { projectRoot });
+  const findings = await scanSource(dir);
+  const blocking = findings.filter(({ severity }) => severity === 'CRITICAL' || severity === 'HIGH');
+  if (blocking.length) throw new Error(`Security blocked automatic Git update of '${id}': ${blocking.length} high or critical finding(s)`);
+}
+
+function sameSource(left, right) {
+  return left?.kind === right?.kind && left?.ref === right?.ref && left?.commit === right?.commit && left?.pinned === right?.pinned;
+}
+
+async function lockPluginInstall(dest) {
+  const { acquireBrainUpdateLock, brainUpdateLockPath } = await import('./brain-updates.mjs');
+  const lock = brainUpdateLockPath(dest);
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
+  return () => {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+  };
+}
+
+/** Install or replace a plugin through the shared store. */
 export async function installPlugin(source, options = {}) {
-  const { projectRoot = process.cwd(), link = false, resolveBundle } = options;
+  const { projectRoot = process.cwd(), link = false, resolveBundle, expectedPluginId, expectedSource } = options;
   if (!source || typeof source !== 'string') throw new Error('Missing plugin source');
   source = source.trim();
-  // Nothing is installed per repository: every install goes to the shared
-  // folder, and a repository switches the plugin on or off with `plugin on|off`.
+  if (/^(?:http|git):\/\//i.test(source)) throw new Error('Git plugin sources require an encrypted transport. Use HTTPS or SSH.');
+  // Every install goes to the shared folder. A repository only switches activation.
   if (options.project === true) throw new Error("Plugins are installed only in the shared folder; a repository switches them with 'total-recall plugin on|off <id>'");
-  const isGlobal = true;
 
   const scope = 'global';
   const pluginsDir = globalPluginsDir();
-
+  const vaultRoot = vaultForPluginsDir(pluginsDir);
   let manifest;
-  let dest;
   let sourceRecord;
   let verifiedSha = null;
-  let dependencies = null;
-  let previousDirectory=null;
-  const prepareDestination=id=>{
-    const target=path.join(pluginsDir,id);
-    if(!options.replace || !fs.existsSync(target))return assertNotInstalled(id,pluginsDir);
-    const archive=path.join(replacementArchiveDir(pluginsDir),`${id}-${crypto.randomUUID()}`);
-    fs.mkdirSync(path.dirname(archive),{recursive:true});
-    fs.renameSync(target,archive);previousDirectory={target,archive};
+  let staging;
+  const stage = (write) => {
+    if (expectedPluginId && manifest.id !== expectedPluginId) {
+      throw new Error(`Expected plugin '${expectedPluginId}', but the source contains '${manifest.id}'`);
+    }
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    staging = fs.mkdtempSync(path.join(pluginsDir, '.install-'));
+    return write(staging, manifest.id);
   };
 
   try {
-
-  const resolved = resolveBundle ? await resolveBundle(source, options) : null;
-  const bundled = !resolved && ID_PATTERN.test(source) ? listBundledPlugins().find((p) => p.id === source) : null;
-
-  if (resolved) {
-    manifest = resolved.manifest;
-    const validation = validatePluginManifest(manifest);
-    if (!validation.valid) throw new Error(`Invalid plugin manifest: ${validation.errors.join('; ')}`);
-    prepareDestination(manifest.id);
-    dest = writeEntriesAtomic(pluginsDir, manifest.id, resolved.entries);
-    verifiedSha = resolved.sha256;
-    sourceRecord = resolved.source;
-  } else if (bundled) {
-    if (!bundled.valid) throw new Error(`Bundled plugin '${source}' is invalid: ${bundled.errors.join('; ')}`);
-    manifest = bundled.manifest;
-    prepareDestination(manifest.id);
-    dest = copyPluginAtomic(bundled.dir, pluginsDir, manifest.id);
-    sourceRecord = { kind: 'bundled', ref: manifest.id };
-  } else if (isGitSource(source)) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-plugin-'));
-    let commit;
-    try {
+    const resolved = resolveBundle ? await resolveBundle(source, options) : null;
+    const bundled = !resolved && ID_PATTERN.test(source) ? listBundledPlugins().find((p) => p.id === source) : null;
+    let candidate;
+    if (resolved) {
+      manifest = resolved.manifest;
+      const validation = validatePluginManifest(manifest);
+      if (!validation.valid) throw new Error(`Invalid plugin manifest: ${validation.errors.join('; ')}`);
+      candidate = stage((dir, id) => writeEntriesAtomic(dir, id, resolved.entries));
+      verifiedSha = resolved.sha256;
+      sourceRecord = resolved.source;
+    } else if (bundled) {
+      if (!bundled.valid) throw new Error(`Bundled plugin '${source}' is invalid: ${bundled.errors.join('; ')}`);
+      manifest = bundled.manifest;
+      candidate = stage((dir, id) => copyPluginAtomic(bundled.dir, dir, id));
+      sourceRecord = { kind: 'bundled', ref: manifest.id };
+    } else if (isGitSource(source)) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-plugin-'));
       try {
-        await execFileAsync('git', ['clone', '--depth', '1', '--', source, tmp], { timeout: 120_000 });
-        // The installed commit is what automatic updates compare against the remote head.
-        commit = (await execFileAsync('git', ['-C', tmp, 'rev-parse', 'HEAD'], { timeout: 30_000 })).stdout.trim();
-      } catch (err) {
-        throw new Error(`Failed to clone ${source}: ${(err.stderr || err.message || '').toString().trim()}`);
+        let commit;
+        try {
+          await execFileAsync('git', ['clone', '--depth', '1', '--', source, tmp], { timeout: 120_000 });
+          commit = (await execFileAsync('git', ['-C', tmp, 'rev-parse', 'HEAD'], { timeout: 30_000 })).stdout.trim();
+        } catch (error) {
+          throw new Error(`Failed to clone ${source}: ${(error.stderr || error.message).toString().trim()}`);
+        }
+        manifest = readManifestFrom(tmp);
+        candidate = stage((dir, id) => copyPluginAtomic(tmp, dir, id));
+        sourceRecord = { kind: 'git', ref: source, commit };
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
       }
-      manifest = readManifestFrom(tmp);
-      prepareDestination(manifest.id);
-      dest = copyPluginAtomic(tmp, pluginsDir, manifest.id);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-    sourceRecord = { kind: 'git', ref: source, commit };
-  } else {
-    const abs = path.isAbsolute(source) ? source : path.resolve(projectRoot, source);
-    if (!fs.existsSync(abs)) {
-      throw new Error(`No bundled plugin, share link, peer source, git URL or directory matches '${source}'`);
-    }
-    manifest = readManifestFrom(abs);
-    prepareDestination(manifest.id);
-    if (link) {
-      fs.mkdirSync(pluginsDir, { recursive: true });
-      dest = path.join(pluginsDir, manifest.id);
-      fs.symlinkSync(abs, dest, 'junction');
-      sourceRecord = { kind: 'link', ref: abs };
     } else {
-      dest = copyPluginAtomic(abs, pluginsDir, manifest.id);
-      sourceRecord = { kind: 'local', ref: abs };
+      const abs = path.resolve(projectRoot, source);
+      if (!fs.existsSync(abs)) {
+        throw new Error(`No bundled plugin, share link, peer source, git URL or directory matches '${source}'`);
+      }
+      manifest = readManifestFrom(abs);
+      candidate = stage((dir, id) => {
+        if (!link) return copyPluginAtomic(abs, dir, id);
+        const stagedLink = path.join(dir, id);
+        fs.symlinkSync(abs, stagedLink, 'junction');
+        return stagedLink;
+      });
+      sourceRecord = { kind: link ? 'link' : 'local', ref: abs };
     }
-  }
 
-  if (sourceRecord.kind !== 'link') {
+    const { id, name, version } = manifest;
+    const dest = path.join(pluginsDir, id);
+    const plugin = { id, name, version, dir: dest, scope };
+    const unlock = await lockPluginInstall(dest);
+    let sha256;
+    let dependencies = null;
+    let archive = null;
     try {
-      dependencies = await installPluginDependencies(dest, manifest.id);
-    } catch (err) {
-      // A plugin copied without its dependencies would break every plugin
-      // command in this scope, so undo the copy instead of leaving it behind.
-      fs.rmSync(dest, { recursive: true, force: true });
-      throw err;
+      const previous = readPluginRecord({ id, scope, pluginsDir });
+      const exists = Boolean(fs.lstatSync(dest, { throwIfNoEntry: false }));
+      if (!options.replace) assertNotInstalled(id, pluginsDir);
+      if (exists) assertReplaceablePlugin(id, dest, previous);
+      if (exists && sourceRecord.kind === 'git' && sameSource(sourceRecord, previous?.source)) {
+        return { plugin, source: previous.source, sha256: previous.sha256, dependencies, previousDirectory: null, unchanged: true, compilation: { skipped: true } };
+      }
+      if (expectedSource && (!exists || !sameSource(expectedSource, previous?.source))) {
+        throw new Error(`Plugin '${id}' changed since its update was checked`);
+      }
+      if (sourceRecord.kind === 'git' && options.automatic) await checkAutomaticGitInstall(candidate, id, projectRoot);
+      if (sourceRecord.kind !== 'link') {
+        dependencies = await installPluginDependencies(candidate, id, { allowScripts: previous?.allow_install_scripts === true });
+        if (dependencies.reason === 'npm unavailable') throw new Error(`Plugin '${id}' needs npm to install its dependencies`);
+      }
+      sha256 = verifiedSha || hashPluginDir(candidate).sha256;
+
+      // A checkout may have changed while dependencies were being installed.
+      if (exists) {
+        assertReplaceablePlugin(id, dest, previous);
+        archive = path.join(replacementArchiveDir(pluginsDir), `${id}-${crypto.randomUUID()}`);
+        fs.mkdirSync(path.dirname(archive), { recursive: true });
+        fs.renameSync(dest, archive);
+      } else {
+        assertNotInstalled(id, pluginsDir);
+      }
+
+      let switched = false;
+      let recorded = false;
+      try {
+        fs.renameSync(candidate, dest);
+        switched = true;
+        await writeRecord({ id, manifest, scope, pluginsDir, source: sourceRecord, sha256, shared: previous?.shared || false });
+        recorded = true;
+        await emit(vaultRoot, id, 'installed', { version, scope, source: sourceRecord, sha256 });
+      } catch (error) {
+        if (switched) fs.rmSync(dest, { recursive: true, force: true });
+        if (archive) fs.renameSync(archive, dest);
+        if (recorded) {
+          const rollback = { actorRole: 'system', intent: `Restore plugin record ${id}`, vaultRoot };
+          if (previous) await writeVfsDocument(recordPath(id), previous.frontmatter, previous.body, rollback);
+          else await deleteVfsDocument(recordPath(id), rollback);
+        }
+        throw error;
+      }
+      if (archive) {
+        try {
+          pruneReplacementArchives(path.dirname(archive), { id, keep: 1, prefer: path.basename(archive) });
+        } catch (error) {
+          logger.warn('plugin-store', `Could not prune replacement archives for '${id}': ${error.message}`);
+        }
+      }
+    } finally {
+      unlock();
     }
-  }
 
-  const sha256 = verifiedSha || hashPluginDir(dest).sha256;
-  const vaultRoot = vaultForPluginsDir(pluginsDir);
-  try {
-    await writeRecord({ id: manifest.id, manifest, scope, pluginsDir, source: sourceRecord, sha256 });
-    await emit(vaultRoot, manifest.id, 'installed', { version: manifest.version, scope, source: sourceRecord, sha256 });
-  } catch (err) {
-    // A plugin on disk without its record would be installed but unaccounted
-    // for. Undo the install rather than leave the two out of step.
-    const stat = fs.lstatSync(dest);
-    if (stat.isSymbolicLink()) fs.unlinkSync(dest);
-    else fs.rmSync(dest, { recursive: true, force: true });
-    throw new Error(`Plugin files were written but its record could not be: ${err.message}`);
-  }
-
-  // The install succeeded: keep only this replacement's copy of the plugin, without dependencies.
-  if (previousDirectory) {
-    pruneReplacementArchives(replacementArchiveDir(pluginsDir), { id: manifest.id, keep: 1, prefer: path.basename(previousDirectory.archive) });
-  }
-
-  // A batch of installs (automatic updates) compiles once after the batch instead.
-  const compilation = options.recompile === false ? { skipped: true } : await recompileAfterPluginMutation(projectRoot, isGlobal, options.compileDependencies || {});
-  return {
-    plugin: { id: manifest.id, name: manifest.name, version: manifest.version, dir: dest, scope },
-    source: sourceRecord,
-    sha256,
-    dependencies,
-    previousDirectory:previousDirectory?.archive || null,
-    compilation
-  };
-  }catch(error){
-    if(previousDirectory){
-      if(fs.existsSync(previousDirectory.target))fs.rmSync(previousDirectory.target,{recursive:true,force:true});
-      fs.renameSync(previousDirectory.archive,previousDirectory.target);
-    }
-    throw error;
+    // A batch of installs (automatic updates) compiles once after the batch.
+    const compilation = options.recompile === false ? { skipped: true } : await recompileAfterPluginMutation(projectRoot, true, options.compileDependencies || {});
+    return { plugin, source: sourceRecord, sha256, dependencies, previousDirectory: archive, compilation };
+  } finally {
+    if (staging) fs.rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -794,15 +838,20 @@ export async function uninstallPlugin(id, options = {}) {
   if (REQUIRED_INSTALLATION_PLUGIN_IDS.includes(id)) throw new Error('Required plugin ' + id + ' cannot be removed');
   const plugin = findInstalled(id, options);
   if (!plugin) throw new Error(`Plugin '${id}' is not installed`);
-  const stat = fs.lstatSync(plugin.dir);
-  if (stat.isSymbolicLink()) fs.unlinkSync(plugin.dir);
-  else fs.rmSync(plugin.dir, { recursive: true, force: true });
+  const unlock = await lockPluginInstall(plugin.dir);
+  try {
+    const linked = fs.lstatSync(plugin.dir).isSymbolicLink();
+    if (linked) fs.unlinkSync(plugin.dir);
+    else fs.rmSync(plugin.dir, { recursive: true, force: true });
 
-  const vaultRoot = vaultFor(plugin);
-  if (findVfsDocumentByPath(recordPath(id), vaultRoot)) {
-    await deleteVfsDocument(recordPath(id), { actorRole: 'system', intent: `Remove plugin record ${id}`, vaultRoot });
+    const vaultRoot = vaultFor(plugin);
+    if (findVfsDocumentByPath(recordPath(id), vaultRoot)) {
+      await deleteVfsDocument(recordPath(id), { actorRole: 'system', intent: `Remove plugin record ${id}`, vaultRoot });
+    }
+    await emit(vaultRoot, id, 'removed', { scope: plugin.scope, linked });
+  } finally {
+    unlock();
   }
-  await emit(vaultRoot, id, 'removed', { scope: plugin.scope, linked: stat.isSymbolicLink() });
   const compilation = await recompileAfterPluginMutation(options.projectRoot || process.cwd(), plugin.scope === 'global');
   return { id, dir: plugin.dir, scope: plugin.scope, compilation };
 }

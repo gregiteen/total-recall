@@ -1,3 +1,7 @@
+## 3.52.22 — 2026-12-04
+
+- Follow the recorded Git source for default plugins in manual and automatic updates. Automatic Git replacements pass the Security scan first. Stage replacements before switching the installed copy, keep the previous source tree, and refuse to replace linked or locally modified installs. Bundled refresh and record reconciliation preserve Git-owned defaults.
+
 ## 3.52.21 — 2026-12-03
 
 - Remove built-in background Research from the CLI, API, MCP tools, daemon, dashboard, and browser extension. Existing memories remain in their vaults.

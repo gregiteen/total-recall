@@ -10,12 +10,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { readPluginsDir, globalPluginsDir, bundledPluginsDir, bundledPluginSource, resolvePluginFile, validatePluginManifest } from './plugin-loader.mjs';
+import { readPluginsDir, globalPluginsDir, bundledPluginsDir, bundledPluginSource, resolvePluginFile, validatePluginManifest, vaultForPluginsDir } from './plugin-loader.mjs';
 import { DEFAULT_PLUGIN_IDS, REQUIRED_INSTALLATION_PLUGIN_IDS } from './default-plugins.mjs';
 import { comparePackageVersions } from './package-version.mjs';
 import { preparePluginDependencies } from './plugin-dependencies.mjs';
 import { resolveRelocatedGlobalBrainDir } from './global-brain-relocation.mjs';
 import { copyPluginAtomic, replacePluginAtomic, recoverInterruptedReplace } from './plugin-bundle.mjs';
+import { readActivationRecord } from './plugin-state.mjs';
 
 const require = createRequire(import.meta.url);
 export const BUNDLED_PLUGIN_DIR = bundledPluginsDir();
@@ -153,8 +154,8 @@ function runtimeFiles(manifest) {
 /** Refresh older copies and migrate the retired presentation of an otherwise intact same-release copy. */
 function isStaleInstall(id, target, source) {
   try {
-    // A link is its owner's checkout. Replacing it would delete that repository's files, .git included.
-    if (fs.lstatSync(target).isSymbolicLink()) return false;
+    // Links and Git working trees are maintained by their owner.
+    if (fs.lstatSync(target).isSymbolicLink() || fs.lstatSync(path.join(target, '.git'), { throwIfNoEntry: false })) return false;
     const installed = JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'));
     const bundled = JSON.parse(fs.readFileSync(path.join(source, 'plugin.json'), 'utf8'));
     if (comparePackageVersions(installed.version, bundled.version) === -1) return true;
@@ -220,7 +221,8 @@ function installDefaultsInto(brainDir, sourceDir) {
     if (!fs.lstatSync(target, { throwIfNoEntry: false })) {
       copyPluginAtomic(source, pluginsDir, id);
       refreshed.push(id);
-    } else if (isStaleInstall(id, target, source)) {
+    } else if (isStaleInstall(id, target, source)
+      && readActivationRecord(path.join(vaultForPluginsDir(pluginsDir), 'system', 'plugins', `${id}.md`), id)?.source?.kind !== 'git') {
       // Staged and renamed into place, keeping installed dependencies; a failure restores the previous copy.
       replacePluginAtomic(source, path.dirname(target), id);
       refreshed.push(id);
