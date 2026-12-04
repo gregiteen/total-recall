@@ -463,3 +463,27 @@ describe('an agent is not bound to one repository', () => {
     expect(lastCapsuleDelivery(root, 's2', { home })).not.toBeNull();
   });
 });
+
+describe('acknowledge on a busy machine', () => {
+  const killed = { ok: false, out: '', err: '', code: null, timedOut: true };
+  it('waits long enough for a slow context: over two minutes was measured at a load average of 73', async () => {
+    const { SELF_RUN_TIMEOUT_MS } = await import('./preflight-receipt.mjs');
+    expect(SELF_RUN_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * 60 * 1000);
+  });
+  it('says that context timed out, and writes no receipt', () => {
+    const result = acknowledge({ root, home, task: 't', run: run({ context: killed }) });
+    expect(result.ok).toBe(false);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toMatch(/context timed out after 10 minutes.*run the acknowledgement again/);
+    expect(readReceipt(root, home)).toBeNull();
+  });
+  it('says that rules verify timed out', () => {
+    const result = acknowledge({ root, home, task: 't', run: run({ rules: killed }) });
+    expect(result.ok).toBe(false);
+    expect(result.problems[0]).toMatch(/rules verify timed out/);
+  });
+  it('keeps the exit status in the message for a context that failed without timing out', () => {
+    const result = acknowledge({ root, home, task: 't', run: run({ context: { ok: false, out: '', err: 'boom', code: 2 } }) });
+    expect(result.problems).toEqual(['total-recall context did not return ready:true', 'context exit=2']);
+  });
+});

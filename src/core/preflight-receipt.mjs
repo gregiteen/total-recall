@@ -151,9 +151,17 @@ export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) 
 /** Run this package's own CLI, so `ack` uses exactly the semantics every caller gets. */
 function runSelf(args, cwd) {
   const env = args[0] === 'context' ? { ...process.env, TR_CONTEXT_RECEIPT: '1' } : process.env;
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8', timeout: 60000, maxBuffer: Infinity });
-  return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', code: r.status };
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8', timeout: SELF_RUN_TIMEOUT_MS, maxBuffer: Infinity });
+  return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', code: r.status, timedOut: r.error?.code === 'ETIMEDOUT' };
 }
+
+/**
+ * How long `ack` waits for its own `context` and `rules verify`. A busy machine is slow, not
+ * broken: `context` took over two minutes at a load average of 73 (2026-12-04), and a failed
+ * acknowledgement leaves an agent with no tools. The limit only ends a child that hangs.
+ */
+export const SELF_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+const timedOutProblem = (command) => `total-recall ${command} timed out after ${Math.round(SELF_RUN_TIMEOUT_MS / 60000)} minutes; the machine is probably busy, so run the acknowledgement again`;
 
 /**
  * Record a receipt after proving the capsule is ready and the rules verify, and hand back the
@@ -168,6 +176,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
   const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root);
+  if (context.timedOut) return { ok: false, problems: [timedOutProblem('context')] };
   if (!context.ok || !/^ready:true(?:\s|$)/.test(context.out)) {
     return { ok: false, problems: ['total-recall context did not return ready:true',
       `context exit=${context.code ?? '?'}`] };
@@ -184,6 +193,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   }
   const version = (context.out.match(/version:([0-9a-f]+)/) || [])[1] || null;
   const rules = run(['rules', 'verify'], root);
+  if (rules.timedOut) return { ok: false, problems: [timedOutProblem('rules verify')] };
   const ruleProblems = String(rules.out || '').split('\n').filter((line) => line.startsWith('✖ '));
   // A CLI before 3.52.14 reports an out-of-date short version as a problem. The rule already
   // reverts to its full text, so it neither blocks the acknowledgement nor earns a note (R-RB6).
