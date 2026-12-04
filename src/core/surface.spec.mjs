@@ -16,8 +16,10 @@ const coreSrcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 
 function expectStartupRouting(text) {
   expect(text).toContain('Main Chat stays with the user and owns the plan and its dependencies.');
-  expect(text).toContain('For project work, default to hybrid orchestration with `total-recall meta-harness orchestrate "<task>" --execute --json`.');
-  expect(text).toContain('Send the task, context, and constraints without harness or model pins.');
+  expect(text).toContain('For every job submission, use `total-recall meta-harness orchestrate "<task>" --execute --json`.');
+  expect(text).toContain('Send one coherent task brief with its context and constraints, without harness or model pins.');
+  expect(text).not.toContain('default to hybrid');
+  expect(text).not.toMatch(/meta-harness route/);
   expect(text).toContain('Decision selects the harness and model from available evidence.');
   expect(text).toContain('Watch and manage jobs, and check their evidence.');
   expect(text).toContain('Manage PRs and landing branches through checks, review, fixes, and authorized landing.');
