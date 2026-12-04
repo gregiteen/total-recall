@@ -328,7 +328,7 @@ export async function includedAdmission(agent, cwd, policy, { readKey = authKey,
     return { ok: false, failureKind: 'billing-policy', error: 'Store a Claude subscription token (claude setup-token) in Total Recall Auth and bind it with included-bind-claude-token.' };
   }
   const wall = activeQuotaWalls(includedBillingReceipts(await receipts()))[agent];
-  if (wall && !quotaWallCanRecheck(wall)) {
+  if (wall && !quotaWallCanRecheck(agent, wall)) {
     return { ok: false, failureKind: 'quota', error: STORED_QUOTA_MESSAGE, fromWall: true, resetsAt: wall.resetReported ? wall.until : null };
   }
   if (agent === 'codex') return codex(cwd);

@@ -43,7 +43,7 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
     const unbound = policy.enabled && agent.id === 'agy' && !policy.agy;
     const policyBlocked = policy.enabled && (unbound || !INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
     const wall = walls[agent.id];
-    const blockedByQuota = wall && !(policy.enabled && quotaWallCanRecheck(wall));
+    const blockedByQuota = wall && !(policy.enabled && quotaWallCanRecheck(agent.id, wall));
     const reason = decision && !agent.installed ? 'not installed'
       : decision && Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id) ? 'outside the requested harness scope'
       : unbound ? 'not bound to a Google plan; the operator runs: total-recall meta-harness included-bind-agy'

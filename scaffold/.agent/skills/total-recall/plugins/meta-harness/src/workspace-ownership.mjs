@@ -72,15 +72,18 @@ export function beginWorkspaceRemoval(workspace, directory = claimsDir()) {
   return publish('removal', [fs.realpathSync(workspace)], directory);
 }
 
-export function claimWorkspaces(workspaces, directory = claimsDir()) {
+export function claimWorkspaces(workspaces, directory = claimsDir(), { timeoutMs = 5000 } = {}) {
   const paths = [...new Set(workspaces.map(workspace => fs.realpathSync(workspace)))];
   if (!paths.length) throw new Error('Workspace ownership requires at least one path');
   const release = publish('claim', paths, directory);
   try {
     // Worktree setup is synchronous. Wait only for intersecting live removal intents.
     const signal = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = performance.now() + timeoutMs;
     while (livePaths(directory, 'removal', isProcessAlive).some(candidate => paths.some(workspace => overlaps(workspace, candidate)))) {
-      Atomics.wait(signal, 0, 0, 100);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error('Timed out waiting for managed workspace cleanup.');
+      Atomics.wait(signal, 0, 0, Math.min(100, remaining));
     }
     // Cleanup may have won the race and removed a workspace before the claim became visible.
     for (const workspace of paths) fs.statSync(workspace);

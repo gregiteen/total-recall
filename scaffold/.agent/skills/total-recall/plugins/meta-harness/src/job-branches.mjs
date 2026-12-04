@@ -121,11 +121,11 @@ export async function landJobBranch(cwd, name, { apply = false } = {}) {
   const owner = jobForBranch(plan.branch);
   const job = owner?.branch === plan.branch ? exactJob(owner.id) : null;
   const result = job?.result;
-  const attempt = result?.attempts?.findLast(row => row.branch === plan.branch && row.commit === plan.commit);
-  const outcome = result?.branch === plan.branch && result.commit === plan.commit ? result : attempt;
+  const outcome = result?.branch === plan.branch && result.commit === plan.commit ? result : null;
   const author = outcome?.harness || outcome?.agent;
-  if (!(outcome?.ok || result?.needsLanding === true) || !outcome?.baseCommit || !author) {
-    return { ...plan, ok: false, error: 'Landing requires a finished job receipt matching the exact branch tip.' };
+  const awaitingReview = outcome?.failureKind === 'review-unavailable' && outcome.needsLanding === true;
+  if (!(outcome?.ok === true || awaitingReview) || !outcome?.baseCommit || !author) {
+    return { ...plan, ok: false, error: 'Landing requires a finished job receipt for the exact branch tip that succeeded or is awaiting review.' };
   }
   const { closeOutJob } = await import('./closeout.mjs');
   const { linkDependencies } = await import('./worktree.mjs');

@@ -220,13 +220,18 @@ export async function recoverLegacyQuota(id, { resetsAt, apply = false } = {}) {
   });
 }
 
-/** Recheck every settled replay against live admission; reset times never substitute for route admission. */
+// Legacy records supply a reset directly and may predate typed quota receipts.
+function legacyQuotaWaiting(job, now) {
+  return job.replay?.kind === 'legacy-quota' && Date.parse(job.resetsAt) > now;
+}
+
+/** Recheck settled replays against live admission; a reported legacy reset also sets an earliest start. */
 export async function eligibleRetries(now = Date.now()) {
   const jobs = await recoverAbandonedJobs(readRows(await queueStore()), now);
   const busy = new Set(jobs.filter(retryInProgress).map(job => job.workspace));
   const eligible = [];
   for (const job of jobs) {
-    if (job.status !== 'waiting' || !job.replay || job.needsReview || busy.has(job.workspace) ||
+    if (job.status !== 'waiting' || !job.replay || job.needsReview || busy.has(job.workspace) || legacyQuotaWaiting(job, now) ||
         Date.parse(job.finishedAt) > now - 5 * 60_000) continue;
     busy.add(job.workspace);
     eligible.push(job.id);
@@ -284,6 +289,7 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
   const claimed = await mutateQueue(jobs => updateJob(jobs, id, job => {
     if (job.status !== 'waiting') throw new Error('Only a waiting job can be retried.');
     if (job.needsReview || !job.replay) throw new Error('Review the prior attempt and resubmit this task from its original workspace.');
+    if (legacyQuotaWaiting(job, now)) throw new Error(`The saved Claude job is waiting for included usage until ${job.resetsAt}.`);
     if (jobs.some(row => retryInProgress(row) && row.workspace === job.workspace)) {
       throw new Error('Another retry is already running in this workspace.');
     }

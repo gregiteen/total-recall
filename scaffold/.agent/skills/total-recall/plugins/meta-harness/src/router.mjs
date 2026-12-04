@@ -162,7 +162,7 @@ export async function inspectQuotas(options = {}) {
     const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan ?
       { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
     const wall = walls[agent.id];
-    const canRecheck = policy.enabled && quotaWallCanRecheck(wall);
+    const canRecheck = policy.enabled && quotaWallCanRecheck(agent.id, wall);
     const block = blocks[agent.id];
     const policyBlocked = policy.enabled && !INCLUDED_AGENTS.includes(agent.id);
     const explicitOpenRouter = !remote && Boolean(policy.openRouter?.[agent.id]);

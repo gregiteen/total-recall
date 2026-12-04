@@ -118,9 +118,8 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
     }
     if (frame.type === 'system' && frame.subtype === 'api_retry') {
       const failure = classifyNativeFailure(frame);
-      if (!parent && (!sessionId || !frame.session_id || frame.session_id === sessionId)) {
-        nativeQuotaRetry = failure.failureKind === 'quota'
-          ? { ...failure, resetsAt: failure.resetsAt || nativeQuotaRetry?.resetsAt || null } : null;
+      if (failure.failureKind === 'quota' && !parent && (!sessionId || !frame.session_id || frame.session_id === sessionId)) {
+        nativeQuotaRetry = { ...failure, resetsAt: failure.resetsAt || nativeQuotaRetry?.resetsAt || null };
       }
       emit('error', { text: `API retry ${frame.attempt}/${frame.max_retries}: ${frame.error}`,
         retry: true, attempt: frame.attempt, maxRetries: frame.max_retries,

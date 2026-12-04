@@ -88,8 +88,10 @@ export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs 
   return walls;
 }
 
-export function quotaWallCanRecheck(wall, now = Date.now()) {
-  return Boolean(wall && Date.parse(wall.observedAt) <= now - QUOTA_RECHECK_MS);
+export function quotaWallCanRecheck(harness, wall, now = Date.now()) {
+  // Codex can verify its current allowance without launching a model turn.
+  return Boolean(wall && (harness === 'codex' || !wall.resetReported) &&
+    Date.parse(wall.observedAt) <= now - QUOTA_RECHECK_MS);
 }
 
 export function proposalsFrom(scorecard, entries = []) {
