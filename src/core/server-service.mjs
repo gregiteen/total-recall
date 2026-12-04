@@ -5,22 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { processIdentity } from './startup-health.mjs';
+import { stableNodePath } from './managed-node.mjs';
+export { stableNodePath } from './managed-node.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const LABEL = 'com.totalrecall.server';
 const corePathEnv = new Set(['AGENT_DIR', 'TR_SECRETS_BRAIN', 'TR_SERVER_PID_FILE']);
 const inside = (root, value) => value === root || value.startsWith(root + path.sep);
 const real = value => { try { return fs.realpathSync(value); } catch { return path.resolve(value); } };
-
-export function stableNodePath(env = process.env) {
-  for (const dir of (env.PATH || '').split(path.delimiter)) {
-    if (!dir || !path.isAbsolute(dir)) continue;
-    const candidate = path.join(dir, 'node');
-    if (candidate.split(path.sep).includes('Cellar')) continue;
-    try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return candidate; } catch {}
-  }
-  throw new Error('No stable node executable on PATH. Add the node symlink directory to PATH.');
-}
 
 function convert(input, format, exec) {
   const result = exec('plutil', ['-convert', format, '-o', '-', '-'], { input, encoding: 'utf8', timeout: 5000 });
@@ -98,9 +90,11 @@ export async function ensureServerService({ dryRun = false, platform = process.p
       ? Object.fromEntries(Object.entries(value).map(([key, val]) => [key, substitute(val)])) : value;
   const plist = substitute(desired);
   plist.WorkingDirectory = packageRoot;
-  plist.ProgramArguments[0] = stableNodePath(env);
+  const nodeBin = stableNodePath(env);
+  plist.ProgramArguments[0] = nodeBin;
   plist.EnvironmentVariables = { ...plist.EnvironmentVariables,
-    ...serverEnvironment(existing.EnvironmentVariables, { packageRoot, oldRoot: existing.WorkingDirectory }) };
+    ...serverEnvironment(existing.EnvironmentVariables, { packageRoot, oldRoot: existing.WorkingDirectory }),
+    TR_MANAGED_NODE_BIN: nodeBin };
   const diff = plistDiff(existing, plist);
   if (dryRun) return { status: 'dry_run', plistPath, diff };
 

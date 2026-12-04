@@ -252,4 +252,28 @@ describe('plugin-runner', () => {
     p.manifest.cli.subcommands[0].args.push({ name: 'other', type: 'string', secret: true });
     await expect(runPluginCommand(p, { subcommand: 'save', stdinText: 'private', cwd: root })).rejects.toThrow(/exactly one/);
   });
+
+  it('uses the stable managed Node path for scheduled and interactive children after the old path is removed', async () => {
+    const stableNode = path.join(root, 'stable-node');
+    const oldNode = path.join(root, 'Cellar', 'node', 'old', 'bin', 'node');
+    fs.mkdirSync(path.dirname(oldNode), { recursive: true });
+    fs.symlinkSync(process.execPath, stableNode);
+    fs.symlinkSync(process.execPath, oldNode);
+    fs.rmSync(oldNode);
+    vi.stubEnv('TR_MANAGED_NODE_BIN', stableNode);
+
+    const scheduledPath = path.join(root, 'scheduled-node.json');
+    const scheduled = makePlugin(root, 'stable-scheduled', `import fs from 'node:fs';
+      export function run() { fs.writeFileSync(${JSON.stringify(scheduledPath)}, JSON.stringify({ argv0: process.argv0, managed: process.env.TR_MANAGED_NODE_BIN })); }`);
+    await expect(runPluginCommand(scheduled, { cwd: root })).resolves.toMatchObject({ ok: true });
+    expect(JSON.parse(fs.readFileSync(scheduledPath, 'utf8'))).toEqual({ argv0: stableNode, managed: stableNode });
+
+    const interactivePath = path.join(root, 'interactive-node.json');
+    const interactive = makePlugin(root, 'stable-interactive', `import fs from 'node:fs';
+      export function run() { fs.writeFileSync(${JSON.stringify(interactivePath)}, JSON.stringify({ argv0: process.argv0, managed: process.env.TR_MANAGED_NODE_BIN })); }`);
+    interactive.manifest.cli.subcommands = [{ name: 'ssh', interactive: true }];
+    await expect(runPluginCommand(interactive, { subcommand: 'ssh', stdin: 'inherit', tty: true, cwd: root }))
+      .resolves.toMatchObject({ ok: true, interactive: true });
+    expect(JSON.parse(fs.readFileSync(interactivePath, 'utf8'))).toEqual({ argv0: stableNode, managed: stableNode });
+  });
 });

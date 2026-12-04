@@ -95,6 +95,7 @@ describe.runIf(process.platform === 'darwin')('server LaunchAgent ensure', () =>
     const plist = decode();
     expect(plist.WorkingDirectory).toBe(root);
     expect(plist.ProgramArguments).toEqual([path.join(bin, 'node'), 'src/server/index.mjs']);
+    expect(plist.EnvironmentVariables.TR_MANAGED_NODE_BIN).toBe(path.join(bin, 'node'));
     expect(plist.EnvironmentVariables).toMatchObject({ HOST: '100.64.0.2', TR_LEADER_IP: '100.64.0.1',
       TR_SECRETS_BRAIN: path.join(home, 'secret-brain'), DISABLE_DAEMON: 'true', TR_SECRETS_PASSWORD: 'fixture-password',
       TR_SUPERVISED_DAEMON_ENTRY: path.join(home, 'daemon.mjs'), TR_DASHBOARD_BRAIN_DIR: path.join(home, 'shared-brain') });

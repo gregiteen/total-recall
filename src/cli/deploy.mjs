@@ -47,6 +47,7 @@ import { loadPluginModule } from '../core/plugin-runtime.mjs';
 import { writeFileSecure } from '../core/secure-file.mjs';
 import { authStoreDir } from '../core/connection-token.mjs';
 import { expandProcessPath } from '../core/path-expansion.mjs';
+import { stableNodePath } from '../core/managed-node.mjs';
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -251,7 +252,7 @@ function installPlist(templateName, dryRun) {
   const dest = path.join(launchAgentsDir(), templateName);
   let content = fs.readFileSync(src, 'utf8');
   content = content.replace(/__ROOT__/g, ROOT);
-  content = content.replace(/__NODE__/g, process.execPath);
+  content = content.replace(/__NODE__/g, stableNodePath());
   content = content.replace(/__HOME__/g, os.homedir());
   if (dryRun) {
     log(`  Would install ${templateName} → ${dest}`);
@@ -1479,7 +1480,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
       } else {
         let content = fs.readFileSync(src, 'utf8');
         content = content.replace(/__ROOT__/g, ROOT);
-        content = content.replace(/__NODE__/g, process.execPath);
+        content = content.replace(/__NODE__/g, stableNodePath());
         content = content.replace(/__HOME__/g, os.homedir());
         content = content.replace(/__BACKUP_REPO__/g, opts.backupRepo);
         fs.mkdirSync(launchAgentsDir(), { recursive: true });
@@ -1502,7 +1503,8 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
       : opts.backupObsidian;
     logStep('9.7/12', `Installing daily Obsidian rsync backup → ${obsidianPath}`);
 
-    const backupCmd = `${process.execPath} ${path.join(ROOT, 'bin', 'total-recall.mjs')} backup --obsidian "${obsidianPath}"`;
+    const backupNode = platform === 'macos' ? stableNodePath() : process.execPath;
+    const backupCmd = `${backupNode} ${path.join(ROOT, 'bin', 'total-recall.mjs')} backup --obsidian "${obsidianPath}"`;
 
     if (platform === 'linux') {
       const cronLine = `0 3 * * * root ${backupCmd}`;
@@ -1530,7 +1532,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   <string>com.totalrecall.obsidian-backup</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${process.execPath}</string>
+    <string>${backupNode}</string>
     <string>${path.join(ROOT, 'bin', 'total-recall.mjs')}</string>
     <string>backup</string>
     <string>--obsidian</string>
@@ -1545,6 +1547,8 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   </dict>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>TR_MANAGED_NODE_BIN</key>
+    <string>${backupNode}</string>
     <key>HOME</key>
     <string>${os.homedir()}</string>
     <key>PATH</key>

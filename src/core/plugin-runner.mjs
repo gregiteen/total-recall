@@ -14,6 +14,7 @@ import { readPluginRecord, recordPluginsDir } from './plugin-store.mjs';
 import { pluginExecutionEnabled } from './plugin-state.mjs';
 import { activatePluginOnUse, setPluginActive } from './plugin-activation.mjs';
 import { MAX_PLUGIN_TIMEOUT_MS, MAX_PLUGIN_CLI_TIMEOUT_MS } from './plugin-contracts/manifest.mjs';
+import { MANAGED_NODE_ENV, resolveManagedNodePath } from './managed-node.mjs';
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plugin-runner-child.mjs');
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -105,6 +106,12 @@ export function runPluginCommand(plugin, options = {}) {
   const safeArgs = (Array.isArray(args) ? args : []).map(String);
   if (stdinPayload !== undefined && !safeArgs.includes('--stdin')) safeArgs.push('--stdin');
   const childArgv = [CHILD, handler, command, ...(subcommand ? [String(subcommand)] : []), ...safeArgs];
+  // Only a terminal-attached invocation may use the operator's PATH as a fallback.
+  const attach = declaration?.interactive === true && stdin === 'inherit' && stdinPayload === undefined &&
+    !composable && (options.tty ?? stdioIsTerminal());
+  let nodeBin;
+  try { nodeBin = resolveManagedNodePath({ interactive: attach }); }
+  catch (err) { return Promise.reject(err); }
   // Only an explicitly selected project owns repository state. The cwd fallback above preserves legacy activation.
   const statePluginsDir = options.projectRoot ? projectPluginsDir(projectRoot) : recordPluginsDir(plugin);
   const env = {
@@ -117,16 +124,13 @@ export function runPluginCommand(plugin, options = {}) {
     ...(statePluginsDir ? { TR_PLUGIN_STATE_DIR: path.join(path.dirname(statePluginsDir), 'plugin-state', plugin.id) } : {}),
     ...(secretsBrainDir ? { TR_SECRETS_BRAIN: secretsBrainDir } : {}),
     TR_PLUGIN_COMMAND_MODE: composable ? 'composable' : 'cli',
+    [MANAGED_NODE_ENV]: nodeBin,
     // The handler sizes its own deadlines to the timer that will actually stop it.
     TR_PLUGIN_TIMEOUT_MS: String(timeoutMs),
   };
 
-  // An interactive subcommand (a remote shell, a sign-in) run by a person at a terminal is
-  // attached to that terminal: no pipes, no output buffer, no timer. Every other caller (the
-  // server, a script, a nested composable call, a stdin request) keeps the bounded path below.
-  const attach = declaration?.interactive === true && stdin === 'inherit' && stdinPayload === undefined &&
-    !composable && (options.tty ?? stdioIsTerminal());
-  if (attach) return runAttached(childArgv, { cwd, env });
+  // An interactive subcommand (a remote shell, a sign-in) runs without pipes or a timer.
+  if (attach) return runAttached(childArgv, { cwd, env, nodeBin });
 
   return new Promise((resolve) => {
     const started = Date.now();
@@ -138,7 +142,7 @@ export function runPluginCommand(plugin, options = {}) {
     let settled = false;
     let timeoutCleanup;
 
-    const child = spawn(process.execPath, childArgv, {
+    const child = spawn(nodeBin, childArgv, {
       cwd,
       detached: cliTimeout === undefined && process.platform !== 'win32',
       env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' },
@@ -227,7 +231,7 @@ export function runPluginCommand(plugin, options = {}) {
  * and the other terminal signals itself. Like a shell waiting on a job, this process ignores
  * SIGINT and SIGQUIT until the child exits, then reports the child's exit code.
  */
-function runAttached(childArgv, { cwd, env }) {
+function runAttached(childArgv, { cwd, env, nodeBin }) {
   return new Promise((resolve) => {
     const started = Date.now();
     const signals = process.platform === 'win32' ? ['SIGINT'] : ['SIGINT', 'SIGQUIT'];
@@ -244,7 +248,7 @@ function runAttached(childArgv, { cwd, env }) {
         output: message, stdout: '', stderr: message, durationMs: Date.now() - started,
       });
     };
-    const child = spawn(process.execPath, childArgv, { cwd, env, stdio: 'inherit' });
+    const child = spawn(nodeBin, childArgv, { cwd, env, stdio: 'inherit' });
     child.on('error', (err) => finish(null, null, err));
     child.on('close', (code, signal) => finish(code, signal));
   });
