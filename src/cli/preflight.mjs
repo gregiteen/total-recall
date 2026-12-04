@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import tty from 'node:tty';
+import { readStdinSync } from '../core/stdin-sync.mjs';
 import { ensureDependencies } from '../core/ensure-dependencies.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
@@ -49,10 +51,14 @@ async function configuredMaxAgeMs() {
   } catch { return undefined; }
 }
 
-/** Hooks pipe their payload in; a person running the command by hand has a terminal, which would block. */
+/**
+ * Hooks pipe their payload in; a person running the command by hand has a terminal, which would block.
+ * Checks fd 0 itself: touching process.stdin would open it as a libuv pipe and make it non-blocking.
+ * The pipe may already be non-blocking and the payload may arrive late, so read it with retries.
+ */
 function readStdin() {
-  if (process.stdin.isTTY) return '';
-  return fs.readFileSync(0, 'utf8') || '';
+  if (tty.isatty(0)) return '';
+  return readStdinSync() || '';
 }
 
 function flag(args, name) {
