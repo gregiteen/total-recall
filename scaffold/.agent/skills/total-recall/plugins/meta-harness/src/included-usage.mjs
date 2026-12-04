@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { configDir } from './paths.mjs';
 import { agentEnvironment, CODEX_PLAN_ARGS, findBinary, OPENROUTER_AGENTS, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted } from './worker.mjs';
-import { activeQuotaWalls, includedBillingReceipts, readReceipts } from './learner.mjs';
+import { activeQuotaWalls, includedBillingReceipts, quotaWallCanRecheck, readReceipts, STORED_QUOTA_MESSAGE } from './learner.mjs';
 import { retryStoreBusyAsync, storeBusy } from './store-busy.mjs';
 
 export const INCLUDED_AGENTS = ['claude', 'codex', 'agy'];
@@ -328,7 +328,9 @@ export async function includedAdmission(agent, cwd, policy, { readKey = authKey,
     return { ok: false, failureKind: 'billing-policy', error: 'Store a Claude subscription token (claude setup-token) in Total Recall Auth and bind it with included-bind-claude-token.' };
   }
   const wall = activeQuotaWalls(includedBillingReceipts(await receipts()))[agent];
-  if (wall) return { ok: false, failureKind: 'quota', error: 'This harness is waiting for included usage.', resetsAt: wall.resetReported ? wall.until : null };
+  if (wall && !quotaWallCanRecheck(wall)) {
+    return { ok: false, failureKind: 'quota', error: STORED_QUOTA_MESSAGE, fromWall: true, resetsAt: wall.resetReported ? wall.until : null };
+  }
   if (agent === 'codex') return codex(cwd);
   if (agent === 'agy') {
     // Checked on every run: the saved settings can change after the binding.

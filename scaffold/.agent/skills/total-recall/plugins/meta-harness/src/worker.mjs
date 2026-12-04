@@ -728,11 +728,18 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
   return { agents, evidence: 'Version and login probes only; actual execution requires a completed run' };
 }
 
-export async function dispatchAgent(request, { probe = runProcess, env = process.env, bootstrap = totalRecallBootstrap, sessionRunner, agentUser = {} } = {}) {
+export async function dispatchAgent(request, options) {
   const adapter = getActiveAdapters().find(item => item.id === request.agent);
   if (!adapter || !path.isAbsolute(request.cwd || '') || typeof request.prompt !== 'string' || !request.prompt.trim()) throw new Error('Explicit supported agent, absolute workspace and prompt required');
   if (Buffer.byteLength(request.prompt) > 65536) throw notReady(`The prompt is ${Buffer.byteLength(request.prompt)} bytes and the limit is 65536, so it was not sent`);
   if (!fs.statSync(request.cwd).isDirectory()) throw new Error('Selected workspace is not a directory');
+  const { claimWorkspaces } = await import('./workspace-ownership.mjs');
+  const release = claimWorkspaces([request.cwd]);
+  try { return await dispatchAgentInWorkspace(request, adapter, options); }
+  finally { release(); }
+}
+
+async function dispatchAgentInWorkspace(request, adapter, { probe = runProcess, env = process.env, bootstrap = totalRecallBootstrap, sessionRunner, agentUser = {} } = {}) {
   const binary = findBinary(adapter.binary, env);
   if (!binary) throw notReady(`${adapter.name} is not installed on the selected node`);
   // Claude refuses full permissions as root, so a root Linux host runs it as the configured non-root user.

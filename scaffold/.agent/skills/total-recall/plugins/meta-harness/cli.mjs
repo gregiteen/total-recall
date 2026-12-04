@@ -38,6 +38,7 @@ VALUE_FLAGS.push('--enable', '--disable', '--max-usage-percent');
 VALUE_FLAGS.push('--configuration');
 VALUE_FLAGS.push('--ids', '--fingerprint', '--resets-at');
 VALUE_FLAGS.push('--peer-workspaces', '--sandbox-workspace');
+VALUE_FLAGS.push('--root', '--repo', '--missing', '--land');
 const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
 VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
 const BOOLEAN_VALUES = ['true', 'false'];
@@ -274,6 +275,11 @@ async function runOperation(argv, { background = false } = {}) {
       maxUsagePercent: percent === undefined ? undefined : Number(percent) });
   }
   else if (operation === 'nodes') result = await listTargets();
+  else if (operation === 'workspace-ownership') {
+    if (args.slice(1).some(arg => arg !== '--json')) throw new Error('workspace-ownership accepts only --json');
+    const { workspaceOwnership } = await import('./src/workspace-ownership.mjs');
+    result = workspaceOwnership();
+  }
   else if (operation === 'active-sessions') {
     const { activeSessions, redactSecrets } = await import('./src/jobs.mjs');
     const { listIncludedJobs } = await import('./src/usage-queue.mjs');
@@ -519,7 +525,35 @@ async function runOperation(argv, { background = false } = {}) {
     if (selected>=0 && (!args[selected+1] || args[selected+1].startsWith('-'))) throw new Error('--agent requires an adapter identifier');
     const options = selected>=0 ? {agent:args[selected+1]} : {};
     if(operation==='maintenance') {
-      if (has('--models')) {
+      if (args.includes('--branches')) {
+        const allowed = new Set(['--branches', '--apply', '--dry-run', '--root', '--repo', '--detail', '--table', '--missing', '--land', '--json']);
+        if (!has('--branches') || positional.length || args.slice(1).some(arg => arg.startsWith('--') && !allowed.has(arg))) {
+          throw new Error('Use only the declared branch maintenance flags.');
+        }
+        const root = value('--root');
+        const repo = value('--repo');
+        const missing = value('--missing');
+        const land = value('--land');
+        const apply = has('--apply');
+        if ((root && (repo || missing || land)) || (missing && (land || apply)) || (apply && has('--dry-run'))) {
+          throw new Error('Choose a sweep scope or one branch action. Apply and dry run are mutually exclusive.');
+        }
+        const cwd = path.resolve(repo || process.cwd());
+        const { inspectJobBranch, landJobBranch, maintainJobBranches, sweepRepositories } = await import('./src/job-branches.mjs');
+        if (land) result = await landJobBranch(cwd, land, { apply });
+        else if (missing) result = inspectJobBranch(cwd, missing);
+        else {
+          const detail = has('--detail') || has('--table');
+          result = root ? sweepRepositories(path.resolve(root), { apply, detail }) : maintainJobBranches(cwd, { apply, detail });
+          if (has('--table') && !has('--json') && result.ok) {
+            const rows = result.repositories || [{ repository: path.basename(cwd), kept: result.kept }];
+            for (const row of rows) {
+              for (const item of row.kept || []) console.log([row.repository, item.branch, item.commit, item.reason].join('\t'));
+            }
+            return;
+          }
+        }
+      } else if (has('--models')) {
         const { syncModelCatalog } = await import('./src/model-catalog.mjs');
         result = await syncModelCatalog();
       } else if (has('--harnesses')) {

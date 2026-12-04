@@ -153,9 +153,8 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
     }
   }
   if (launchPrevented) {
-    // A launch refused for quota is a quota wall too (A-124): record it, so routing sees the harness as
-    // exhausted until its reset and picks another included harness instead of choosing it again.
-    if (result.failureKind === 'quota') {
+    // Record a new provider refusal, never a refusal derived from the existing wall.
+    if (result.failureKind === 'quota' && !result.fromWall) {
       try { await record({ harness: request.agent, role, task: String(request.contextTask || request.prompt || '').slice(0, 200), success: false,
         failureKind: 'quota', billingMode, error: result.error, resetsAt: result.resetsAt || null,
         ...(selected ? { selection: selected } : {}) }); } catch { /* bookkeeping must not hide the refusal */ }

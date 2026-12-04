@@ -18,7 +18,7 @@ import { ADAPTER_CATALOG, classifyTaskComplexity, computeEmpiricalScorecard } fr
 import { inspectAgents } from './worker.mjs';
 import { inspectNode } from './executor.mjs';
 import { agyModelEvidence, ensureAgyCatalog, getModelCatalog, joinHarnessModels } from './model-catalog.mjs';
-import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, recordRunReceipt } from './learner.mjs';
+import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, quotaWallCanRecheck, recordRunReceipt } from './learner.mjs';
 import { resolvePool, exclusionReason, isLocalExecutionNode } from './pool.mjs';
 import { readCodexRateLimits, measuredWalls, codexWindowsByLength } from './telemetry.mjs';
 import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy, includedAdmission } from './included-usage.mjs';
@@ -162,23 +162,24 @@ export async function inspectQuotas(options = {}) {
     const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan ?
       { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
     const wall = walls[agent.id];
+    const canRecheck = policy.enabled && quotaWallCanRecheck(wall);
     const block = blocks[agent.id];
     const policyBlocked = policy.enabled && !INCLUDED_AGENTS.includes(agent.id);
     const explicitOpenRouter = !remote && Boolean(policy.openRouter?.[agent.id]);
-    const reason = policyBlocked ? (explicitOpenRouter ? 'available through explicit OpenRouter dispatch' : 'outside the included usage route') : exclusionReason(agent, wall, block);
+    const reason = policyBlocked ? (explicitOpenRouter ? 'available through explicit OpenRouter dispatch' : 'outside the included usage route') : exclusionReason(agent, canRecheck ? null : wall, block);
     let status = 'ready';
     if (!agent.installed) status = 'not_installed';
     else if (policyBlocked) status = 'blocked';
     else if (agent.authenticated === false || block) status = 'needs_auth';
     else if (agent.blockedBy) status = 'blocked';
-    else if (wall) status = 'exhausted';
+    else if (wall) status = canRecheck ? 'unverified' : 'exhausted';
     else if (agent.authenticated === 'unknown') status = 'unverified';
     const quota = {
       installed: Boolean(agent.installed), version: agent.version || null,
       billingModel: policy.enabled && !remote && !claudePlan && !claudeToken && agent.id === 'claude' ? 'included-api-credits' :
         agent.id === 'ollama' ? 'local' : metered.has(agent.id) ? 'metered' : 'subscription',
       rolling5hUsedPercent: null, weeklyUsedPercent: null, usagePercent: null,
-      quotaSource: 'none', quotaNote: reason || 'No usage figure is available from this harness', status,
+      quotaSource: 'none', quotaNote: reason || (canRecheck ? 'The last quota refusal is old enough for an admission recheck' : 'No usage figure is available from this harness'), status,
       ...(explicitOpenRouter ? { explicitOpenRouter: true } : {}),
       ...(wall ? { resetsAt: wall.until, wallMessage: wall.message } : {}),
     };
@@ -315,7 +316,7 @@ export async function routeTask(taskDescription, options = {}) {
           { codex: options.codexAllowance, receipts: async () => pool.entries });
         if (!admission.ok) {
           reject(admission.error || 'included usage admission failed', admission.failureKind, admission.resetsAt);
-          if (admission.failureKind === 'quota') {
+          if (admission.failureKind === 'quota' && !admission.fromWall) {
             try {
               await (options.recordReceipt || recordRunReceipt)({ harness, role: 'Route', task: String(taskDescription).slice(0, 200),
                 success: false, failureKind: 'quota', billingMode: 'included', error: admission.error, resetsAt: admission.resetsAt });

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { claimWorkspaces } from './workspace-ownership.mjs';
 
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|secrets\.enc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?)$/i;
 const git = (cwd, args, timeout = 30000, options) => {
@@ -28,16 +29,31 @@ const ACTIVE_WORKTREES = new Map();
 /** `branch` creates a new branch from `ref`. Without it, the checkout is detached at `ref` (read-only use). */
 export function createWorktree(cwd, { branch, ref = 'HEAD', prefix = 'meta-harness-', existingBranch = false } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const args = branch ? existingBranch ? ['worktree', 'add', directory, branch] : ['worktree', 'add', '-b', branch, directory, ref] : ['worktree', 'add', '--detach', directory, ref];
-  const result = git(cwd, args, 120000);
-  if (result.status !== 0) {
+  let release;
+  try { release = claimWorkspaces([cwd, directory]); }
+  catch (error) {
     fs.rmSync(directory, { recursive: true, force: true });
-    throw new Error(`Creating a worktree failed: ${String(result.stderr).trim().slice(0, 300)}`);
+    throw error;
   }
-  ACTIVE_WORKTREES.set(directory, { cwd, branch: branch || null, base: headCommit(directory) });
-  seedMandatorySkills(cwd, directory);
-  linkPrivatePlans(cwd, directory);
-  return directory;
+  let registered = false;
+  try {
+    const args = branch ? existingBranch ? ['worktree', 'add', directory, branch] : ['worktree', 'add', '-b', branch, directory, ref] : ['worktree', 'add', '--detach', directory, ref];
+    const result = git(cwd, args, 120000);
+    if (result.status !== 0) {
+      throw new Error(`Creating a worktree failed: ${String(result.stderr || result.error || '').trim().slice(0, 300)}`);
+    }
+    registered = true;
+    ACTIVE_WORKTREES.set(directory, { cwd, branch: branch || null, base: headCommit(directory), release });
+    seedMandatorySkills(cwd, directory);
+    linkPrivatePlans(cwd, directory);
+    return directory;
+  } catch (error) {
+    try {
+      if (registered) removeWorktree(cwd, directory);
+      else fs.rmSync(directory, { recursive: true, force: true });
+    } finally { release(); }
+    throw error;
+  }
 }
 /**
  * Plans in docs/projects are private and untracked in public repositories, so a checkout lacks them
@@ -84,6 +100,12 @@ export function linkDependencies(cwd, directory) {
  * has none, a frozen install from the lockfile. Returns what it did, for the attempt record.
  */
 export function provideDependencies(cwd, directory, { run = spawnSync } = {}) {
+  const release = claimWorkspaces([cwd, directory]);
+  try { return provisionDependencies(cwd, directory, run); }
+  finally { release(); }
+}
+
+function provisionDependencies(cwd, directory, run) {
   if (!fs.existsSync(path.join(directory, 'package.json'))) return { action: 'none', reason: 'no package.json' };
   const target = path.join(directory, 'node_modules');
   if (fs.existsSync(target)) return { action: 'present' };
@@ -103,13 +125,18 @@ export function provideDependencies(cwd, directory, { run = spawnSync } = {}) {
 export const deleteBranch = (cwd, branch) => git(cwd, ['branch', '-D', branch]).status === 0;
 export function removeWorktree(cwd, directory) {
   if (!directory) return;
+  const claim = ACTIVE_WORKTREES.get(directory);
   ACTIVE_WORKTREES.delete(directory);
-  for (const link of ['node_modules', PLANS]) {
-    try { if (fs.lstatSync(path.join(directory, link)).isSymbolicLink()) fs.rmSync(path.join(directory, link)); } catch { /* no link */ }
+  try {
+    for (const link of ['node_modules', PLANS]) {
+      try { if (fs.lstatSync(path.join(directory, link)).isSymbolicLink()) fs.rmSync(path.join(directory, link)); } catch { /* no link */ }
+    }
+    git(cwd, ['worktree', 'remove', '--force', directory], 60000);
+    fs.rmSync(directory, { recursive: true, force: true });
+  } finally {
+    GIT_POINTERS.delete(path.resolve(directory));
+    claim?.release();
   }
-  git(cwd, ['worktree', 'remove', '--force', directory], 60000);
-  fs.rmSync(directory, { recursive: true, force: true });
-  GIT_POINTERS.delete(path.resolve(directory));
 }
 /**
  * An agent user can write the checkout directory, so it can unlink or replace `<cwd>/.git` even though it

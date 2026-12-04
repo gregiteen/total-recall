@@ -89,18 +89,82 @@ export function sweepJobBranches(cwd, { apply = true } = {}) {
   return { ok: true, cwd, applied: apply, deleted, kept };
 }
 
+export function inspectJobBranch(cwd, name) {
+  const branch = name.startsWith('meta-harness/') ? name : `meta-harness/${name}`;
+  const item = listJobBranches(cwd).find(row => row.branch === branch);
+  if (!item) throw new Error(`No local Metaharness branch named ${branch}.`);
+  const [target] = defaultRefs(cwd);
+  const base = target && text(cwd, ['merge-base', target, item.tip]);
+  if (!base) throw new Error('No common base with the default branch.');
+  const changes = run(cwd, ['diff', '--name-only', '-z', '--no-renames', base, item.tip, '--']);
+  if (changes.status !== 0) throw new Error('Could not read the job branch changes.');
+  const merge = run(cwd, ['merge-tree', '--write-tree', '--name-only', '--no-messages', target, item.tip]);
+  if (![0, 1].includes(merge.status)) throw new Error(`Could not check the branch merge: ${String(merge.stderr || merge.error || '').trim().slice(0, 300)}`);
+  const [tree, ...conflicts] = merge.stdout.trimEnd().split('\n');
+  const targetTree = text(cwd, ['rev-parse', `${target}^{tree}`]);
+  const pinned = (text(cwd, ['config', '--get-all', 'totalrecall.keepBranch']) || '').split('\n').includes(branch);
+  return {
+    ok: true, branch, commit: item.tip, target, base, worktree: item.worktree, pinned,
+    changes: changes.stdout.split('\0').filter(Boolean),
+    merges: merge.status === 0, conflicts: conflicts.filter(Boolean),
+    alreadyLanded: merge.status === 0 && tree === targetTree,
+  };
+}
+
+export async function landJobBranch(cwd, name, { apply = false } = {}) {
+  const plan = inspectJobBranch(cwd, name);
+  if (!apply) return { ...plan, applied: false };
+  if (plan.worktree || plan.pinned || !plan.merges) {
+    return { ...plan, ok: false, error: 'The branch is checked out, pinned, or has merge conflicts.' };
+  }
+  const { exactJob, jobForBranch } = await import('./jobs.mjs');
+  const owner = jobForBranch(plan.branch);
+  const job = owner?.branch === plan.branch ? exactJob(owner.id) : null;
+  const result = job?.result;
+  const attempt = result?.attempts?.findLast(row => row.branch === plan.branch && row.commit === plan.commit);
+  const outcome = result?.branch === plan.branch && result.commit === plan.commit ? result : attempt;
+  const author = outcome?.harness || outcome?.agent;
+  if (!(outcome?.ok || result?.needsLanding === true) || !outcome?.baseCommit || !author) {
+    return { ...plan, ok: false, error: 'Landing requires a finished job receipt matching the exact branch tip.' };
+  }
+  const { closeOutJob } = await import('./closeout.mjs');
+  const { linkDependencies } = await import('./worktree.mjs');
+  const { runQualityGate } = await import('./gate.mjs');
+  return closeOutJob({
+    cwd, branch: plan.branch, baseCommit: outcome.baseCommit, commit: plan.commit, author,
+    task: job.record.title, evidence: { goalCheck: outcome.goalCheck }, includedUsageOnly: true,
+    verifyCandidate: directory => {
+      linkDependencies(cwd, directory);
+      return runQualityGate(directory, { tier: 'full' });
+    },
+  });
+}
+
+function detailSweep(cwd, swept, detail) {
+  if (!detail || !swept.ok) return swept;
+  return { ...swept, kept: swept.kept.map(row => {
+    if (row.reason !== 'holds work that has not landed') return row;
+    try { return { ...row, ...inspectJobBranch(cwd, row.branch) }; }
+    catch (error) { return { ...row, inspectionError: error.message }; }
+  }) };
+}
+
 /** Sweep every repository directly inside `root`, for clearing what jobs left before the job-end sweep existed. */
-export function sweepRepositories(root, { apply = false } = {}) {
+export function sweepRepositories(root, { apply = false, detail = false } = {}) {
   const repositories = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const cwd = path.join(root, entry.name);
     if (!entry.isDirectory() || !fs.existsSync(path.join(cwd, '.git'))) continue;
-    const swept = sweepAfterJob(cwd, { apply });
+    const swept = detailSweep(cwd, sweepAfterJob(cwd, { apply }), detail);
     if (swept.ok === false) repositories.push({ repository: entry.name, error: swept.error });
     else if (swept.deleted.length || swept.kept.length) repositories.push({ repository: entry.name, deleted: swept.deleted.length, kept: swept.kept });
   }
   return { ok: repositories.every(row => !row.error), root, applied: apply, repositories,
     deleted: repositories.reduce((sum, row) => sum + (row.deleted || 0), 0), kept: repositories.reduce((sum, row) => sum + (row.kept?.length || 0), 0) };
+}
+
+export function maintainJobBranches(cwd, { apply = false, detail = false } = {}) {
+  return detailSweep(cwd, sweepAfterJob(cwd, { apply }), detail);
 }
 
 /** Job-end hook: bookkeeping must never change a job's result. */

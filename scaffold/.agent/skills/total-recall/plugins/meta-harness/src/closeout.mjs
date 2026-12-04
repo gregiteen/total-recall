@@ -60,9 +60,9 @@ async function removeJobBranch(cwd, branch, expected, { remote = true, protected
   if (exists && localJobRef(cwd, branch, expected).exists) checkedGit(cwd, ['update-ref', '-d', ref, expected], 'Removing the local job branch');
 }
 
-export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId,
+export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId, verifyCandidate,
   dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, reviewFn, superseded = [] }) {
-  let directory, review, landing;
+  let directory, review, landing, gate;
   let phase = 'landing';
   try {
     if (cancellationResult()) return cancellationResult();
@@ -87,6 +87,13 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
       checkedGit(directory, ['apply', '--3way', '--index', '-'], 'Applying the job to the remote default branch', { input: patch });
       candidate = commitAll(directory, `Metaharness: ${String(task || 'reviewed job').replace(/\s+/g, ' ').trim().slice(0, 80)}`);
       if (!candidate) throw new Error('The job patch did not produce a landing commit.');
+
+      if (verifyCandidate) {
+        phase = 'gate';
+        gate = await verifyCandidate(directory);
+        if (!gate.passed) return { ok: false, failureKind: 'gate', needsLanding: true, error: gate.summary, gate };
+        evidence = { ...evidence, gate };
+      }
 
       phase = 'review-unavailable';
       const { executeCodeReview, reviewUnavailable, reviewBlocksPush } = await import('./review.mjs');
@@ -118,9 +125,9 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
     phase = 'cleanup';
     for (const prior of superseded) await removeJobBranch(cwd, prior.branch, prior.commit, { protectedRef: target.ref });
     await removeJobBranch(cwd, branch, commit, { protectedRef: target.ref });
-    return { ok: true, review, landing: { ...landing, branchDeleted: true }, push: { pushed: !existing, ...landing } };
+    return { ok: true, review, ...(gate ? { gate } : {}), landing: { ...landing, branchDeleted: true }, push: { pushed: !existing, ...landing } };
   } catch (error) {
-    return { ok: false, failureKind: phase, needsLanding: !landing, error: error.message, review, ...(landing ? { landing } : {}),
+    return { ok: false, failureKind: phase, needsLanding: !landing, error: error.message, review, ...(gate ? { gate } : {}), ...(landing ? { landing } : {}),
       ...(phase === 'review-unavailable' && review?.failureKind === 'quota' ? { resetsAt: review.resetsAt ?? null } : {}) };
   } finally {
     if (directory) removeWorktree(cwd, directory);

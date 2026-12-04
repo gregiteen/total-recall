@@ -352,6 +352,13 @@
         ]
       },
       {
+        "name": "workspace-ownership",
+        "description": "Read exact local workspace ownership during setup and execution",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
         "name": "active-sessions",
         "description": "Read redacted active managed jobs on this node",
         "effect": "read",
@@ -1013,10 +1020,18 @@
       },
       {
         "name": "maintenance",
-        "description": "Daemon maintenance: official documentation and integration surfaces, the model catalog with --models, or each harness's own update with --harnesses",
+        "description": "Maintain documentation, models, harnesses, or job branches",
         "effect": "write",
         "output": "json",
         "args": [
+          { "name": "branches", "flag": "--branches", "type": "boolean", "label": "Inspect job branches and safely sweep redundant branches with --apply" },
+          { "name": "root", "flag": "--root", "type": "string", "label": "Check repositories directly inside this directory" },
+          { "name": "repo", "flag": "--repo", "type": "string", "label": "Check one repository" },
+          { "name": "detail", "flag": "--detail", "type": "boolean", "label": "Report changed files and merge status" },
+          { "name": "table", "flag": "--table", "type": "boolean", "label": "Print kept branches as a table" },
+          { "name": "missing", "flag": "--missing", "type": "string", "label": "Inspect the exact branch and its merge status" },
+          { "name": "land", "flag": "--land", "type": "string", "label": "Preview landing a branch that has an exact job receipt" },
+          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Apply a branch sweep or run verified branch closeout" },
           {
             "name": "models",
             "flag": "--models",
@@ -1033,7 +1048,7 @@
             "name": "dryRun",
             "flag": "--dry-run",
             "type": "boolean",
-            "label": "With --harnesses: report what would be updated and change nothing"
+            "label": "Preview harness updates or branch maintenance"
           },
           {
             "name": "localOnly",
