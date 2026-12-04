@@ -19,7 +19,7 @@ import { defaultTitleFromBody } from './memory-title.mjs';
 export const DUPLICATE_RULE_EXIT_CODE = 3;
 
 /** Save a standing lesson in its review brain using the same rule guard as remember. */
-export async function rememberLessonRule(content, { brainDir, title, sourceRef, hold = false,
+export async function rememberLessonRule(content, { brainDir, title, sourceRef, messages, hold = false,
   reason, sharedBrain = globalBrainDirFor(), projectRoot, routes = [], draftDecision, contradictionOptions } = {}) {
   if (typeof content !== 'string' || !content.trim()) throw new Error('Lesson rule has no content');
   const agentDir = path.resolve(brainDir, '../..');
@@ -34,14 +34,15 @@ export async function rememberLessonRule(content, { brainDir, title, sourceRef, 
   const candidate = { type: 'memory', slug, title: title || defaultTitleFromBody(content), category: 'invariants',
     status: hold ? 'draft' : 'active', body: content, tags: routes.length ? ['lesson-review'] : ['lesson-review', 'context:universal'],
     routes_to_skills: routes, modality: 'should', confidence: 1, importance: 3,
-    source: { type: 'remember-cli', session_id: sourceRef, evidence_count: 1, capture: 'self' },
+    source: { type: 'remember-cli', session_id: sourceRef, evidence_count: messages?.length || 1, capture: 'self' },
+    ...(messages?.length && { x_citations: [lessonCitation(sourceRef, messages, 'equivalent', content)] }),
     decay: { half_life_days: 180, access_count: 1 }, created: now, updated: now, last_accessed: now,
     ...(!isGlobal && { project: path.basename(repository) }) };
   const saved = await withRuleSaveLock([vaultDir, globalVaultDir], async () => {
     const own = loadNodes(vaultDir);
     const existing = own.find(node => node.slug === slug);
     if (existing && existing.body?.trim() === content.trim()) {
-      if (!hold && sourceRef && activeConciseRule(existing)) await attachLessonEvidence(vaultDir, existing, sourceRef, 'equivalent', content);
+      if (!hold && sourceRef && activeConciseRule(existing)) await attachLessonEvidence(vaultDir, existing, sourceRef, messages, 'equivalent', content);
       if (existing.status === 'draft' && (existing.x_contradicts || existing.x_rule_review)) {
         return { slug, draft: true, contradicts: existing.x_contradicts, detail: existing.x_rule_review };
       }
@@ -64,14 +65,14 @@ export async function rememberLessonRule(content, { brainDir, title, sourceRef, 
           .map(node => ({ vault, node, id: `${vault === globalVault ? 'global' : 'local'}:${node.slug}` })));
       const match = await matchLessonRule({ content, title, known, isGlobal, repo, reason });
       if (match) {
-        await attachLessonEvidence(match.vault, match.node, sourceRef, match.relationship, content);
+        await attachLessonEvidence(match.vault, match.node, sourceRef, messages, match.relationship, content);
         return { slug: match.node.slug, duplicate: true, relationship: match.relationship };
       }
       const guard = checkDuplicateRule({ slug, category: 'invariants', title, body: content }, { vaultDir, globalVaultDir: globalVault });
       const guarded = known.find(item => item.node.slug === guard.matchedNode?.slug && item.node.category === guard.matchedNode.category);
       if (guarded) {
         // The write guard would refuse this overlap. Preserve the correction as a reviewed edit request.
-        await attachLessonEvidence(guarded.vault, guarded.node, sourceRef, 'proposed-edit', content);
+        await attachLessonEvidence(guarded.vault, guarded.node, sourceRef, messages, 'proposed-edit', content);
         return { slug: guarded.node.slug, duplicate: true, relationship: 'proposed-edit' };
       }
     }
@@ -117,11 +118,17 @@ async function matchLessonRule({ content, title, known, isGlobal, repo, reason }
   return proposed;
 }
 
-async function attachLessonEvidence(vaultDir, node, sourceRef, relationship, content) {
+function lessonCitation(sourceRef, messages, relationship, content) {
+  const source = relationship === 'equivalent' ? 'lesson-review' : 'lesson-review:proposed-edit';
+  const anchors = messages?.map(({ turn, message }) => `${turn}.${message}`).join(',');
+  return { source, title: relationship === 'equivalent' ? 'Supporting lesson' : content,
+    url: `session://${sourceRef}${anchors ? `#messages=${anchors}` : ''}` };
+}
+
+async function attachLessonEvidence(vaultDir, node, sourceRef, messages, relationship, content) {
   const file = node._filePath;
   if (!file) throw new Error(`Cannot attach lesson evidence to ${node.slug}: rule path is missing`);
-  const source = relationship === 'equivalent' ? 'lesson-review' : 'lesson-review:proposed-edit';
-  const citation = { source, title: relationship === 'equivalent' ? 'Supporting lesson' : content, url: `session://${sourceRef}` };
+  const citation = lessonCitation(sourceRef, messages, relationship, content);
   for (let attempt = 0; attempt < 4; attempt++) {
     const raw = fs.readFileSync(file, 'utf8');
     const { data, content: body } = matter(raw);

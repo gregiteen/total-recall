@@ -9,26 +9,59 @@ import { writeNodeValidatedAsync } from './validated-write.mjs';
 let brainDir;
 beforeEach(() => { brainDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-placement-')), 'skills', 'total-recall'); });
 afterEach(() => fs.rmSync(path.resolve(brainDir, '../..'), { recursive: true, force: true }));
-const rule = { title: 'Instruction retention', description: 'Retain the operator-approved section.', evidence: 'Keep the approved section.',
-  witness: { entry: 2, offset: 3 }, placement: { kind: 'skill', reason: 'Applies to skill review', skillId: 'guide', scope: 'global' } };
+const evidence = { sourceRef: 'session/turns/1-5', entry: 2, messages: [{ turn: 2, message: 1, role: 'user' }] };
+const rule = { title: 'Instruction retention', description: 'Retain the operator-approved section.', provenance: { evidence },
+  placement: { kind: 'skill', reason: 'Applies to skill review', skillId: 'guide', scope: 'global' } };
 const revision = 'a'.repeat(64);
 const source = { skillId: 'guide', scope: 'global', source: { revision }, content: 'Remove the operator-approved section.' };
 
-it('submits the source revision and exact evidence once through the owner and never saves a general rule', async () => {
+it('submits the source revision and reconstructed evidence once through the skill owner', async () => {
   const submitLessonPlacement = vi.fn().mockResolvedValue({ status: 'submitted', receiptId: 'owner-receipt' });
   const skillOwner = { read: vi.fn().mockResolvedValue(source), load: vi.fn().mockResolvedValue({ submitLessonPlacement }) };
   const rememberRule = vi.fn();
-  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', rememberRule, skillOwner,
+  const options = { brainDir, sharedBrain: brainDir, rememberRule, skillOwner,
     contradictionOptions: { reason: async () => '{"contradicts":[]}' } };
   const receipt = await saveLessonPlacement(rule, options);
   expect(receipt).toMatchObject({ status: 'submitted', ownerReceipt: 'owner-receipt', target: { revision } });
   expect(submitLessonPlacement).toHaveBeenCalledWith(expect.objectContaining({ directive: rule.description,
-    evidence: { sourceRef: options.sourceRef, entry: 2, offset: 3, quote: rule.evidence }, target: { skillId: 'guide', scope: 'global', revision } }));
+    evidence, target: { skillId: 'guide', scope: 'global', revision } }));
   expect(await saveLessonPlacement(rule, options)).toEqual(receipt);
   expect(readLessonPlacement(brainDir, receipt.id)).toEqual(receipt);
   expect(lessonPlacementCounts(brainDir)).toEqual({ submitted: 1 });
   expect(submitLessonPlacement).toHaveBeenCalledTimes(1);
   expect(rememberRule).not.toHaveBeenCalled();
+});
+
+it('returns the original final receipt when a legacy quote-backed placement is replayed', async () => {
+  const saved = { id: 'b'.repeat(64), status: 'submitted', evidence: { sourceRef: evidence.sourceRef,
+    entry: 2, offset: 3, quote: 'Keep the approved section.' }, directive: rule.description, placement: rule.placement };
+  const dir = path.join(brainDir, 'memory-inbox', 'lesson-placements');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${saved.id}.json`), JSON.stringify(saved));
+  const load = vi.fn();
+  expect(await saveLessonPlacement(rule, { brainDir, sharedBrain: brainDir, skillOwner: { load } })).toEqual(saved);
+  expect(readLessonPlacement(brainDir, saved.id)).toEqual(saved);
+  expect(lessonPlacementCounts(brainDir)).toEqual({ submitted: 1 });
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('saves a validated skill preview with quote-free provenance and fails on malformed provider output', async () => {
+  const revisionAfter = 'c'.repeat(64);
+  const preview = vi.fn(async () => ({ status: 'preview', previousRevision: revision, proposedRevision: revisionAfter }));
+  const skillOwner = { read: async () => source, load: async () => ({}), preview };
+  const reason = vi.fn(async prompt => {
+    expect(JSON.parse(prompt).evidence).toEqual(evidence);
+    return JSON.stringify({ kind: 'new', before: source.content, after: rule.description });
+  });
+  const options = { brainDir, sharedBrain: brainDir, skillOwner, reason,
+    contradictionOptions: { reason: async () => '{"contradicts":[]}' } };
+  const receipt = await saveLessonPlacement(rule, options);
+  expect(readLessonPlacement(brainDir, receipt.id)).toMatchObject({ status: 'pending', proposedRevision: revisionAfter, evidence });
+  expect(preview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revision }),
+    expect.objectContaining({ provenance: `session://${evidence.sourceRef}`, after: rule.description }));
+  reason.mockResolvedValueOnce('broken provider response');
+  await expect(saveLessonPlacement({ ...rule, description: 'Another directive.' }, options)).rejects.toThrow(SyntaxError);
+  expect(preview).toHaveBeenCalledTimes(1);
 });
 
 it('saves a conflicting skill rule as a draft, asks once, and leaves incomplete targets pending', async () => {
@@ -38,7 +71,7 @@ it('saves a conflicting skill rule as a draft, asks once, and leaves incomplete 
     const { candidate, skillText } = JSON.parse(payload);
     return JSON.stringify({ contradicts: [{ slug: skillText[0].slug, quote_new: candidate.text, quote_old: source.content }] });
   });
-  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', skillOwner: { read: vi.fn().mockResolvedValue(source), load, preview },
+  const options = { brainDir, sharedBrain: brainDir, skillOwner: { read: vi.fn().mockResolvedValue(source), load, preview },
     contradictionOptions: { reason: judge } };
   const draft = await saveLessonPlacement(rule, options);
   expect(draft).toMatchObject({ status: 'draft', detail: expect.stringContaining(source.content), target: { revision } });
@@ -64,7 +97,7 @@ it('keeps active rules in force when general lessons contradict them or have no 
     const { candidate, neighbours } = JSON.parse(payload);
     return JSON.stringify({ contradicts: [{ slug: neighbours[0].slug, quote_new: candidate.text, quote_old: old }] });
   });
-  const options = { brainDir, sharedBrain: brainDir, sourceRef: 'session/turns/1-5', contradictionOptions: { reason } };
+  const options = { brainDir, sharedBrain: brainDir, contradictionOptions: { reason } };
   const conflict = await saveLessonPlacement(general, options);
   expect(conflict).toMatchObject({ status: 'draft', operatorQuestion: expect.stringContaining('older') });
   expect(await saveLessonPlacement(general, options)).toEqual(conflict);
