@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('node:os', () => ({ default: { platform: () => 'darwin', homedir: () => '/fixture' } }));
-vi.mock('node:fs', () => ({ default: { existsSync: () => true } }));
+vi.mock('node:fs', () => ({ default: { existsSync: () => true, accessSync: () => {}, constants: { X_OK: 1 }, statSync: () => ({ isFile: () => true }) } }));
 vi.mock('node:child_process', () => {
   const methods = { execSync: vi.fn(), execFileSync: vi.fn(), spawnSync: vi.fn(), spawn: vi.fn() };
   return { ...methods, default: methods };
@@ -55,7 +55,10 @@ describe('daemon manager ownership', () => {
   });
   it('start re-enables, bootstraps when unloaded and kickstarts', async () => {
     getDaemonObservation.mockReturnValue({ status: 'stopped' });
-    spawnSync.mockImplementation((cmd, args) => ({ status: args[0] === 'print' ? 113 : 0, stdout: '', stderr: '' }));
+    // plutil reads a healthy job whose executable is a stable, non-Cellar path, so nothing is repaired.
+    spawnSync.mockImplementation((cmd, args) => (cmd === 'plutil'
+      ? { status: 0, stdout: JSON.stringify({ ProgramArguments: ['/opt/homebrew/bin/node', 'daemon-loop.mjs'] }), stderr: '' }
+      : { status: args[0] === 'print' ? 113 : 0, stdout: '', stderr: '' }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await daemon(['start']);
     expect(launchctlCalls().map(args => args[0])).toEqual(['enable', 'print', 'bootstrap', 'kickstart']);

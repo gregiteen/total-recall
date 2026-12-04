@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBrainDir } from './agent-dir.mjs';
 import { startDaemon, stopDaemon, readPid, getDaemonObservation } from '../core/daemon-control.mjs';
+import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -61,6 +62,53 @@ function launchAgentPlist(name) {
 
 function hasLaunchd() {
   return os.platform() === 'darwin' && fs.existsSync(launchAgentPlist('com.totalrecall.daemon'));
+}
+
+function isExecutableFile(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+  try { fs.accessSync(value, fs.constants.X_OK); return fs.statSync(value).isFile(); } catch { return false; }
+}
+
+/**
+ * Validate a launchd job's ProgramArguments[0] before any stop or reload. An executable that is
+ * missing, not executable, or under a removable Cellar version is replaced by the stable PATH node
+ * and written back atomically. Returns { repaired, from, to }. A missing plist is not repaired here.
+ */
+export function repairLaunchdExecutable({ plistPath, run = spawnSync, exists = isExecutableFile, stableNode = stableNodePath } = {}) {
+  if (!fs.existsSync(plistPath)) return { repaired: false, reason: 'no plist' };
+  const read = run('plutil', ['-convert', 'json', '-o', '-', plistPath], { encoding: 'utf8' });
+  if (read.status !== 0 || read.error) throw new Error(`Cannot read ${plistPath}: ${(read.stderr || read.error?.message || '').trim()}`);
+  const plist = JSON.parse(read.stdout);
+  const current = Array.isArray(plist.ProgramArguments) ? plist.ProgramArguments[0] : undefined;
+  if (exists(current) && !isVersionedCellarPath(current)) return { repaired: false, from: current, to: current };
+  const target = stableNode();
+  if (!exists(target) || isVersionedCellarPath(target)) throw new Error(`No stable Node executable for ${plistPath}: ${target}`);
+  plist.ProgramArguments[0] = target;
+  const json = JSON.stringify(plist);
+  const xml = run('plutil', ['-convert', 'xml1', '-o', '-', '-'], { input: json, encoding: 'utf8' });
+  if (xml.status !== 0 || xml.error) throw new Error(`Cannot convert repaired plist: ${(xml.stderr || xml.error?.message || '').trim()}`);
+  const pending = `${plistPath}.${process.pid}.tmp`;
+  fs.writeFileSync(pending, xml.stdout, { mode: 0o600 });
+  fs.renameSync(pending, plistPath);
+  return { repaired: true, from: current, to: target };
+}
+
+/**
+ * Repair the managed job's executable and, when it changed, boot the stale job out so launchd
+ * reloads the corrected definition. Ensure and start both call this before they enable or kickstart.
+ */
+function prepareLaunchdJob(label) {
+  const result = repairLaunchdExecutable({ plistPath: launchAgentPlist(label) });
+  if (!result.repaired) return result;
+  const target = `gui/${process.getuid()}/${label}`;
+  const loaded = () => spawnSync('launchctl', ['print', target], { stdio: 'ignore' }).status === 0;
+  if (loaded()) {
+    console.error(`  Replacing obsolete executable ${result.from} with ${result.to} for ${label}`);
+    launchctlOrThrow(['bootout', target], 'bootout');
+    for (let i = 0; i < 40 && loaded(); i++) spawnSync('sleep', ['0.25']);
+    if (loaded()) throw new Error(`${label} did not unload after its executable was repaired`);
+  }
+  return result;
 }
 
 function printHelp() {
@@ -130,6 +178,7 @@ function launchctlOrThrow(args, action) {
 /** Start re-enables the job explicitly, loads it if needed, then starts it. */
 function launchctlStart() {
   console.error(`  Starting ${LAUNCHD_LABEL} via launchctl...`);
+  prepareLaunchdJob(LAUNCHD_LABEL);
   launchctlOrThrow(['enable', launchdTarget()], 'enable');
   if (!launchdLoaded()) launchctlOrThrow(['bootstrap', launchdDomain(), launchAgentPlist(LAUNCHD_LABEL)], 'bootstrap');
   launchctlOrThrow(['kickstart', launchdTarget()], 'kickstart');
@@ -241,6 +290,8 @@ export default async function daemon(args) {
         // launchd reports is the one holding the brain lock.
         const label='com.totalrecall.daemon',target=`gui/${process.getuid()}/${label}`;
         const launchdPid=()=>{const r=spawnSync('launchctl',['list',label],{encoding:'utf8'});const m=r.status===0&&/"PID"\s*=\s*(\d+)/.exec(r.stdout||'');return m?Number(m[1]):0;};
+        // A stale executable must be repaired before the job is enabled, reloaded or verified.
+        prepareLaunchdJob(label);
         // stop disables the job; ensure is an explicit start, so it re-enables it.
         const enable=spawnSync('launchctl',['enable',target],{encoding:'utf8'});
         if(enable.status!==0)throw new Error(`Cannot enable ${label}: ${(enable.stderr||'').trim()}`);
