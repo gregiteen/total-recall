@@ -100,16 +100,25 @@ export function repairLaunchdExecutable({ plistPath, run = spawnSync, exists = i
 async function prepareLaunchdJob({ label = LAUNCHD_LABEL, uid = process.getuid(), run = spawnSync, plistPath = launchAgentPlist(label),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const result = repairLaunchdExecutable({ plistPath, run });
-  if (!result.repaired) return result;
+  const desired = result.to;
+  if (!desired) return result;
   const target = `gui/${uid}/${label}`;
-  const loaded = () => run('launchctl', ['print', target], { stdio: 'ignore' }).status === 0;
-  if (loaded()) {
-    console.error(`  Replacing obsolete executable ${result.from} with ${result.to} for ${label}`);
-    const out = run('launchctl', ['bootout', target], { encoding: 'utf8' });
-    if (out.status !== 0 || out.error) throw new Error(`launchctl bootout failed: ${(out.stderr || out.error?.message || `exit ${out.status}`).trim()}`);
-    for (let i = 0; i < 40 && loaded(); i++) await sleep(250);
-    if (loaded()) throw new Error(`${label} did not unload after its executable was repaired`);
-  }
+  // null: not loaded. Otherwise the executable the loaded job runs ('' when launchd omits it).
+  // The reload decision uses this value, not whether the plist was rewritten by this call, so a
+  // failed bootout is retried on the next ensure or start instead of skipped.
+  const loadedProgram = () => {
+    const r = run('launchctl', ['print', target], { encoding: 'utf8' });
+    if (r.status !== 0) return null;
+    const m = /^\s*program = (.+)$/m.exec(r.stdout || '');
+    return m ? m[1].trim() : '';
+  };
+  const current = loadedProgram();
+  if (current === null || current === desired) return result;
+  console.error(`  Replacing obsolete executable ${current || 'unknown'} with ${desired} for ${label}`);
+  const out = run('launchctl', ['bootout', target], { encoding: 'utf8' });
+  if (out.status !== 0 || out.error) throw new Error(`launchctl bootout failed: ${(out.stderr || out.error?.message || `exit ${out.status}`).trim()}`);
+  for (let i = 0; i < 40 && loadedProgram() !== null; i++) await sleep(250);
+  if (loadedProgram() !== null) throw new Error(`${label} did not unload after its executable was repaired`);
   return result;
 }
 

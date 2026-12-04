@@ -64,8 +64,8 @@ function readArgs(file) {
  * A launchd and brain-lock model. Every launchctl call must name the fixture GUI daemon target.
  * plutil runs for real so the plist repair is proven against the actual converter.
  */
-function fakeLaunchd({ loaded, launchdPid, lock, onBootstrap, onKickstart, stopClearsLock = true }) {
-  const state = { loaded, launchdPid, lock, calls: [] };
+function fakeLaunchd({ loaded, launchdPid, lock, program, plistPath, failBootout = 0, onBootstrap, onKickstart, stopClearsLock = true }) {
+  const state = { loaded, launchdPid, lock, program, failBootout, calls: [] };
   const run = (cmd, args = [], opts = {}) => {
     if (cmd === 'plutil') return spawnSync(cmd, args, opts);
     if (cmd !== 'launchctl') throw new Error(`unexpected command ${cmd}`);
@@ -77,9 +77,10 @@ function fakeLaunchd({ loaded, launchdPid, lock, onBootstrap, onKickstart, stopC
     state.calls.push(verb);
     const ok = { status: 0, stdout: '', stderr: '' };
     switch (verb) {
-      case 'print': return { ...ok, status: state.loaded ? 0 : 113 };
+      case 'print': return state.loaded ? { ...ok, stdout: `\tprogram = ${state.program}\n` } : { ...ok, status: 113 };
       case 'enable': return ok;
       case 'bootout':
+        if (state.failBootout > 0) { state.failBootout--; return { ...ok, status: 5, stderr: 'Boot-out failed: 5' }; }
         if (state.launchdPid && state.lock === state.launchdPid && stopClearsLock) state.lock = null;
         state.loaded = false; state.launchdPid = 0;
         return ok;
@@ -87,7 +88,8 @@ function fakeLaunchd({ loaded, launchdPid, lock, onBootstrap, onKickstart, stopC
         if (!state.loaded) return { ...ok, status: 113, stderr: 'Could not find service' };
         return { ...ok, stdout: `{\n\t"PID" = ${state.launchdPid};\n\t"Label" = "${LABEL}";\n}` };
       case 'bootstrap':
-        state.loaded = true; state.launchdPid = onBootstrap(state);
+        // launchd runs the executable the plist names at load time.
+        state.loaded = true; state.program = readArgs(plistPath)[0]; state.launchdPid = onBootstrap(state);
         return ok;
       case 'kickstart':
         state.launchdPid = onKickstart(state);
@@ -130,7 +132,7 @@ describe('launchd ensure with a stale executable', () => {
 
     const lock = { current: 111 };
     const { state, run } = fakeLaunchd({
-      loaded: true, launchdPid: 111, lock: 111,
+      loaded: true, launchdPid: 111, lock: 111, program: oldNode, plistPath,
       onBootstrap: () => { lock.current = 222; return 222; },
       onKickstart: () => { lock.current = 333; return 333; },
     });
@@ -152,7 +154,7 @@ describe('launchd ensure with a stale executable', () => {
     // launchd starts PID 333, but a foreign detached daemon (999) keeps the brain lock.
     const lock = { current: 999 };
     const { run } = fakeLaunchd({
-      loaded: true, launchdPid: 111, lock: 999,
+      loaded: true, launchdPid: 111, lock: 999, program: stable, plistPath,
       onBootstrap: () => 222,
       onKickstart: () => 333,
     });
@@ -168,11 +170,48 @@ describe('launchd ensure with a stale executable', () => {
     writePlist(plistPath, [stable, 'src/core/daemon-loop.mjs']);
     const lock = { current: 222 };
     const { state, run } = fakeLaunchd({
-      loaded: true, launchdPid: 222, lock: 222,
+      loaded: true, launchdPid: 222, lock: 222, program: stable, plistPath,
       onBootstrap: () => 222, onKickstart: () => 333,
     });
     const result = await ensureLaunchdDaemon([], { ...fixtureDeps({ run, lock }), plistPath, label: LABEL });
     expect(state.calls).not.toContain('bootout');
     expect(result.pid).toBe(222);
+  });
+
+  it('retries the reload after a failed bootout instead of skipping it on the corrected plist', async () => {
+    const root = fixtureRoot();
+    const oldNode = homebrewNode(root, '25.9.0_1');
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    const stable = path.join(bin, 'node');
+    fs.symlinkSync(oldNode, stable);
+    process.env.PATH = fixturePath(bin);
+    const plistPath = path.join(root, `${LABEL}.plist`);
+    writePlist(plistPath, [oldNode, 'src/core/daemon-loop.mjs']);
+    fs.rmSync(path.join(root, 'Cellar', 'node', '25.9.0_1'), { recursive: true, force: true });
+    homebrewNode(root, '26.1.0');
+    fs.rmSync(stable, { force: true });
+    fs.symlinkSync(path.join(root, 'Cellar', 'node', '26.1.0', 'bin', 'node'), stable);
+
+    const lock = { current: 111 };
+    const { state, run } = fakeLaunchd({
+      loaded: true, launchdPid: 111, lock: 111, program: oldNode, plistPath, failBootout: 1,
+      onBootstrap: () => { lock.current = 222; return 222; },
+      onKickstart: () => { lock.current = 333; return 333; },
+    });
+    const deps = { ...fixtureDeps({ run, lock }), plistPath, label: LABEL };
+
+    // First attempt: the plist is corrected, but bootout fails and the old job stays loaded.
+    await expect(ensureLaunchdDaemon(['--restart'], deps)).rejects.toThrow('launchctl bootout failed');
+    expect(readArgs(plistPath)).toEqual([stable, 'src/core/daemon-loop.mjs']);
+    expect(state.loaded).toBe(true);
+    expect(state.program).toBe(oldNode);
+
+    // Retry: the loaded program still differs from the corrected plist, so the job is reloaded.
+    state.calls.length = 0;
+    const result = await ensureLaunchdDaemon(['--restart'], deps);
+    expect(state.calls).toContain('bootout');
+    expect(state.program).toBe(stable);
+    expect(result).toEqual({ ok: true, manager: 'launchd', pid: 333, enabled: true });
   });
 });

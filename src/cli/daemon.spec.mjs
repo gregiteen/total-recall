@@ -61,8 +61,9 @@ describe('daemon manager ownership', () => {
       : { status: args[0] === 'print' ? 113 : 0, stdout: '', stderr: '' }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await daemon(['start']);
-    expect(launchctlCalls().map(args => args[0])).toEqual(['enable', 'print', 'bootstrap', 'kickstart']);
-    expect(launchctlCalls()[2]).toEqual(['bootstrap', `gui/${process.getuid()}`, '/fixture/Library/LaunchAgents/com.totalrecall.daemon.plist']);
+    // The first print reads the loaded program before enable; it is read-only and never reloads a matching job.
+    expect(launchctlCalls().map(args => args[0])).toEqual(['print', 'enable', 'print', 'bootstrap', 'kickstart']);
+    expect(launchctlCalls()[3]).toEqual(['bootstrap', `gui/${process.getuid()}`, '/fixture/Library/LaunchAgents/com.totalrecall.daemon.plist']);
   });
 });
 
