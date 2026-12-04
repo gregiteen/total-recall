@@ -25,6 +25,7 @@ export const diffBetween = (cwd, base, head) => must(cwd, ['diff', `${base}...${
 
 /** Checkouts this process created and has not removed, so termination can clean them up. */
 const ACTIVE_WORKTREES = new Map();
+const WORKTREE_REMOVAL = { recursive: true, force: true, maxRetries: 5 };
 
 /** `branch` creates a new branch from `ref`. Without it, the checkout is detached at `ref` (read-only use). */
 export function createWorktree(cwd, { branch, ref = 'HEAD', prefix = 'meta-harness-', existingBranch = false } = {}) {
@@ -32,7 +33,7 @@ export function createWorktree(cwd, { branch, ref = 'HEAD', prefix = 'meta-harne
   let release;
   try { release = claimWorkspaces([cwd, directory]); }
   catch (error) {
-    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, WORKTREE_REMOVAL);
     throw error;
   }
   let registered = false;
@@ -50,7 +51,7 @@ export function createWorktree(cwd, { branch, ref = 'HEAD', prefix = 'meta-harne
   } catch (error) {
     try {
       if (registered) removeWorktree(cwd, directory);
-      else fs.rmSync(directory, { recursive: true, force: true });
+      else fs.rmSync(directory, WORKTREE_REMOVAL);
     } finally { release(); }
     throw error;
   }
@@ -132,7 +133,7 @@ export function removeWorktree(cwd, directory) {
       try { if (fs.lstatSync(path.join(directory, link)).isSymbolicLink()) fs.rmSync(path.join(directory, link)); } catch { /* no link */ }
     }
     git(cwd, ['worktree', 'remove', '--force', directory], 60000);
-    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, WORKTREE_REMOVAL);
   } finally {
     GIT_POINTERS.delete(path.resolve(directory));
     claim?.release();

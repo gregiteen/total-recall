@@ -464,7 +464,7 @@
   "meta-harness/src/verify-ssss.mjs": "82a6ce7c88819608ebe8b2605725d56e9985f386d28bb0ecb8b9282f0c2894de",
   "meta-harness/src/worker.mjs": "98c43c54f8c809d77986bbc12cb220f9c52f6fe94d9bb81f116d86ecb349b247",
   "meta-harness/src/workspace-ownership.mjs": "e00667c625fd57fd37f5c51c3e2347c66ffc4d775f565f6b0c2def78ababcaa2",
-  "meta-harness/src/worktree.mjs": "5599e6239e8d1d49eca2dceeab9ef84a982bb4b49e42497df88ae45aa30db223",
+  "meta-harness/src/worktree.mjs": "1804b73a6dcf1e03b9c62dd851d62c32275b6bbe840b64e2e3c884a0eaac6ea8",
   "meta-harness/ui/chunks/adapter-docs-freshness.md": "68a84ee188be4fb83cd4d2ec962e10d00a48954149863c544b0c6359576b02f1",
   "meta-harness/ui/chunks/chat-handoff.md": "729f08e5bb6a9bf4f69fbc8d72e611c38c472a6c6e327a3249b2e14d12179c91",
   "meta-harness/ui/chunks/fleet-maintenance.md": "30449493eb29d6c523c109e140a025d8ce8fce5bbb7249f675c09c01ab163993",
