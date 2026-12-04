@@ -100,6 +100,7 @@ export async function syncAccessFromPeers(options = {}) {
   const mesh = await import('./mesh.mjs');
   const { resolveNodeAccess } = await import('./mesh-access.mjs');
   const exec = options.exec || mesh.execMeshCommand;
+  if (!options.listNodes) await mesh.ensureMeshStatus();
   const list = options.listNodes || (() => mesh.listEnrichedMeshNodes(vaultRoot));
   const save =
     options.save || ((hostname, patch) => mesh.setMeshNodeAccess(hostname, patch, { vaultRoot }));

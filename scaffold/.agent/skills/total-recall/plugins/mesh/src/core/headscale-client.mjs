@@ -1,5 +1,5 @@
 import { importHostModule } from '../host-runtime.mjs';
-const { loadPluginModule: __loadOwnedPlugin } = await importHostModule('src/core/plugin-runtime.mjs');
+const hostRuntime = await importHostModule('src/core/plugin-runtime.mjs');
 /**
  * Headscale control-server client.
  *
@@ -10,8 +10,17 @@ const { loadPluginModule: __loadOwnedPlugin } = await importHostModule('src/core
  * brick (`capability/headscale-api.mjs`). No control-server URL is ever
  * hardcoded — it comes from the operator's own secret entry or environment.
  */
-const { getSecretsCatalog, getSecret } = await __loadOwnedPlugin('auth', 'secrets-store');
-const { hostSecretsBrainDir } = await __loadOwnedPlugin('auth', 'host-secrets-store');
+async function getSecretsCatalog(...args) {
+  return (await hostRuntime.loadPluginModule('auth', 'secrets-store')).getSecretsCatalog(...args);
+}
+
+async function getSecret(...args) {
+  return (await hostRuntime.loadPluginModule('auth', 'secrets-store')).getSecret(...args);
+}
+
+async function hostSecretsBrainDir(...args) {
+  return (await hostRuntime.loadPluginModule('auth', 'host-secrets-store')).hostSecretsBrainDir(...args);
+}
 import { throttledFetch } from './throttled-fetch.mjs';
 import { createHeadscaleApi, assertSecureControlUrl, normalizeControlUrl, buildMeshSshPolicy } from '../../capability/headscale-api.mjs';
 
@@ -33,7 +42,7 @@ export function headscaleUrlFromEnv() {
  * The caller's project brain never creates or selects a second credential store.
  */
 async function locateHeadscaleKey(brainDir) {
-  const target = hostSecretsBrainDir();
+  const target = await hostSecretsBrainDir();
 
   const local = await getSecretsCatalog(target);
   const hit = local.keys.find((k) => k.provider === 'headscale');

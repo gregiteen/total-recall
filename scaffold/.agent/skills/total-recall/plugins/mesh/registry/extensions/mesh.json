@@ -1,0 +1,35 @@
+{
+  "registry": "mesh",
+  "extends": "ssss",
+  "version": "1.1.0",
+  "description": "Mesh node records: one document per machine observed on the operator's mesh or LAN.",
+  "document_primitives": {
+    "mesh_node": {
+      "family": "mesh",
+      "append_only": false,
+      "portability": "tenant_private",
+      "filename_convention": "system/mesh-nodes/<slug>.md, where <slug> is the kebab-case form of the node's hostname.",
+      "required_fields": ["type", "title", "description", "timestamp", "hostname"],
+      "optional_fields": [
+        "ip",
+        "lan_ip",
+        "brain_port",
+        "status",
+        "last_heartbeat",
+        "os",
+        "role",
+        "labels",
+        "capabilities",
+        "notes",
+        "transports",
+        "interfaces",
+        "io",
+        "access"
+      ],
+      "patterns": {
+        "hostname": "\\S"
+      },
+      "notes": "Qualified type mesh:mesh_node. Stored documents carry the name mesh_node, which resolves to it. Every value is an observation or an operator entry; no machine name is a constant."
+    }
+  }
+}

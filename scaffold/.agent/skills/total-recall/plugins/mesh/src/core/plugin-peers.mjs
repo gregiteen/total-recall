@@ -7,7 +7,7 @@
  * exactly as observed — reachable, offline, not configured, running a version
  * without plugin sharing, or failing — never smoothed over.
  */
-import { listEnrichedMeshNodes, isMeshAvailable } from './mesh.mjs';
+import { listEnrichedMeshNodes, isMeshAvailable, ensureMeshStatus } from './mesh.mjs';
 import { getMeshSyncAuthorization } from './mesh-auth.mjs';
 import { throttledFetch } from './throttled-fetch.mjs';
 
@@ -58,6 +58,7 @@ async function readJsonOrNull(res) {
  * @param {{ peers?: object[], fetchImpl?: Function, authorization?: string|null, meshAvailable?: boolean }} [deps]
  */
 export async function listPeerPlugins(deps = {}) {
+  if (deps.meshAvailable === undefined || deps.peers === undefined) await ensureMeshStatus();
   const meshAvailable = deps.meshAvailable ?? isMeshAvailable();
   if (!meshAvailable) {
     return { mesh: { available: false, configured: false }, peers: [] };
@@ -135,6 +136,7 @@ function sameHost(a, b) {
  * @returns {Promise<{ bundle: object, advertised: object, peer: object }>}
  */
 export async function fetchPeerBundle(hostname, id, deps = {}) {
+  if (!deps.peers) await ensureMeshStatus();
   const peers = deps.peers ?? listEnrichedMeshNodes();
   const peer = peers.find((p) => !p.self && (sameHost(p.hostname, hostname) || p.ip === hostname));
   if (!peer) throw new Error(`No mesh peer named '${hostname}'`);

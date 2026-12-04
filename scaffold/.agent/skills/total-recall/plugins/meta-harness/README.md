@@ -16,7 +16,9 @@ Read supported adapter IDs and the available permission categories from the cata
 
 ### Practical workflow
 
-Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The tracked command exits with the completed orchestration result. Executed routes and coordination runs also return the final result by default. Use `--background` to explicitly detach and get a job ID. `watch <job-id> --json` is available for an on-demand status check.
+Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The command returns the verified result or a recovery hold with the original job ID. Use `watch <job-id> --json` to follow that ID through retry and completion. The daemon retries eligible holds after the provider reset and retains completed subtasks. A write with uncertain state stays queued for verification.
+
+Executed routes and coordination runs return the final result by default. Use `--background` to explicitly detach and get a job ID.
 
 Run `total-recall meta-harness router-benchmark --json` from a Total Recall source checkout, or use `--core-root /path/to/total-recall` when running from another repository. Read the retrieval metrics, labels and readiness scenarios in the result. Omit `--save` to avoid creating a report record. This benchmark does not execute an agent or call a provider.
 
@@ -130,11 +132,13 @@ bounded and refreshed after 24 hours. Maintenance uses the existing Total Recall
 daemon's plugin task, attempting every stale adapter per run. Failed pages remain
 visible as failures and cannot certify complete coverage; successful cached
 content remains readable. `setup --node <recorded-node>` selects maintenance
-placement for `maintenance`, `maintenance --models` and `alerts check` without
-creating a second scheduler. `maintenance --harnesses` runs daily on the same node and updates each installed
-harness with that harness's own update command; `--dry-run` reports what is waiting and changes
-nothing. Hermes is asked first, because its update restarts the gateway; pi, cline, openclaw and DSH wait
-while a copy is running. The Hermes and Cursor gates run through a launcher outside the Total Recall
+placement for `maintenance`, `maintenance --models`, `maintenance --harnesses` and `alerts check` without
+creating a second scheduler. `maintenance --harnesses` uses that daily placement to run the existing updater locally and
+on reachable, authenticated Mesh peers. Offline peers are checked again the next day. Each peer needs an active
+Metaharness installation that supports the fleet operation. Use `--dry-run` to preview the fleet, `--local-only`
+or `--agent <id>` to limit scope to this host, and `--receipt` to read the last saved fleet receipt on the runner.
+The updater uses each harness's own update command and records busy and externally managed installations.
+Hermes is asked first, because its update restarts the gateway. The Hermes and Cursor gates run through a launcher outside the Total Recall
 package, so an update of Total Recall cannot leave their fail-closed hooks without a command. Each maintenance step reports its failures. A failed
 setup or gate install does not prevent documentation refresh for other harnesses.
 

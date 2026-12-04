@@ -1,0 +1,631 @@
+/**
+ * Hybrid Orchestrator:
+ * - Keeps deterministic route/dispatch as the fast zero-cost execution spine.
+ * - Uses a real frontier Orchestrator agent to decompose high-level goals into titled,
+ *   dependency-ordered subtasks and runs independent waves in parallel.
+ * - Provides event-driven failure recovery (resume saved session first per invariants-13b086f9,
+ *   then harness failover) and safe reviewed-branch landing.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { dispatchWithReceipt } from './dispatch.mjs';
+import { executeRoutedTask } from './cascade.mjs';
+import { localExecutionNode } from './pool.mjs';
+import { routeTask } from './router.mjs';
+import { continueJob } from './session-jobs.mjs';
+import { isGitRepo, isDirty, headCommit } from './worktree.mjs';
+import { reviewBlocksPush } from './review.mjs';
+import { closeOutJob } from './closeout.mjs';
+import { lastJsonWith } from './json-reply.mjs';
+import { summarizeTaskTitle } from './jobs.mjs';
+import { createThread, appendThreadTurn, updateThread } from './threads.mjs';
+import { notifyAlert } from './alerts.mjs';
+import { cancellationResult } from './worker.mjs';
+import { sessionOptions } from './session/run.mjs';
+import { startOrchestrationJob, checkpointOrchestrationJob, finishOrchestrationJob } from './usage-queue.mjs';
+
+const PLAN_GOAL = 'Return a valid task plan with titled subtasks and dependency IDs. The orchestrator will execute the plan.';
+const RETRYABLE_PLANNING = new Set(['admission-unavailable', 'agent', 'circuit-breaker', 'goal', 'lost', 'not-ready', 'process', 'quota', 'schema']);
+const NO_COMPLETED_RESULT = 'Agent returned no completed result.';
+const LIMIT_FIELDS = ['maxBudgetUsd', 'maxTokens', 'maxTurns'];
+const MAX_SUBTASKS = 12;
+const MAX_LANDING_REVIEWS = 5;
+
+function defaultExecGit(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function safeCwd(candidate, fallback) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return fallback;
+  const resolved = path.resolve(fallback, candidate.trim());
+  try {
+    if (fs.statSync(resolved).isDirectory()) return resolved;
+  } catch { /* fall back to default cwd */ }
+  return fallback;
+}
+
+/** Parse the orchestrator agent's JSON decomposition into validated, titled subtasks. */
+export function parseOrchestrationPlan(response, defaultCwd = process.cwd(), fallbackGoal = '') {
+  const parsed = typeof response === 'string'
+    ? lastJsonWith(response, 'subtasks')
+    : (response && Array.isArray(response.subtasks) ? response : null);
+
+  const fallbackTitle = summarizeTaskTitle(fallbackGoal, { repo: path.basename(defaultCwd), operation: 'orchestrate' });
+  if (!parsed || !Array.isArray(parsed.subtasks) || !parsed.subtasks.length) {
+    return {
+      parsed: false,
+      title: fallbackTitle,
+      subtasks: [{
+        id: 't1',
+        title: fallbackTitle,
+        cwd: defaultCwd,
+        task: String(fallbackGoal || '').trim(),
+        dependsOn: [],
+      }],
+    };
+  }
+
+  const seen = new Set();
+  const subtasks = [];
+  for (let i = 0; i < Math.min(parsed.subtasks.length, MAX_SUBTASKS); i += 1) {
+    const raw = parsed.subtasks[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const taskText = String(raw.task || raw.prompt || '').trim();
+    if (!taskText) continue;
+    let id = typeof raw.id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(raw.id.trim())
+      ? raw.id.trim()
+      : `t${i + 1}`;
+    while (seen.has(id)) id = `${id}_${i + 1}`;
+    seen.add(id);
+    const cwd = safeCwd(raw.cwd, defaultCwd);
+    const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
+    const title = rawTitle
+      ? summarizeTaskTitle(rawTitle, { repo: path.basename(cwd), explicit: true })
+      : summarizeTaskTitle(taskText, { repo: path.basename(cwd), operation: 'task' });
+    const dependsOn = Array.isArray(raw.dependsOn)
+      ? raw.dependsOn.map(d => String(d).trim()).filter(Boolean)
+      : [];
+    subtasks.push({ id, title, cwd, task: taskText, dependsOn });
+  }
+
+  if (!subtasks.length) {
+    return {
+      parsed: false,
+      title: fallbackTitle,
+      subtasks: [{ id: 't1', title: fallbackTitle, cwd: defaultCwd, task: String(fallbackGoal || '').trim(), dependsOn: [] }],
+    };
+  }
+
+  const validIds = new Set(subtasks.map(s => s.id));
+  for (const s of subtasks) {
+    s.dependsOn = s.dependsOn.filter(dep => validIds.has(dep) && dep !== s.id);
+  }
+
+  const planTitle = typeof parsed.title === 'string' && parsed.title.trim()
+    ? summarizeTaskTitle(parsed.title.trim(), { repo: path.basename(defaultCwd), explicit: true })
+    : fallbackTitle;
+
+  return { parsed: true, title: planTitle, subtasks };
+}
+
+/** Group subtasks into topological execution waves so independent work runs in parallel. */
+export function buildExecutionWaves(subtasks = []) {
+  const remaining = new Map(subtasks.map(s => [s.id, s]));
+  const completed = new Set();
+  const waves = [];
+
+  while (remaining.size > 0) {
+    const wave = [];
+    for (const subtask of remaining.values()) {
+      if ((subtask.dependsOn || []).every(dep => completed.has(dep))) {
+        wave.push(subtask);
+      }
+    }
+    if (!wave.length) {
+      // Break any dependency cycle deterministically by running the remaining items in one wave.
+      waves.push([...remaining.values()]);
+      break;
+    }
+    waves.push(wave);
+    for (const s of wave) {
+      remaining.delete(s.id);
+      completed.add(s.id);
+    }
+  }
+  return waves;
+}
+
+/**
+ * Safely land a reviewed Metaharness branch onto the current checkout.
+ * Refuses dirty working trees and blocking review findings; never forces or discards local work.
+ */
+export function landReviewedBranch(cwd, branch, { review = null, execGit = defaultExecGit, checkDirty = isDirty, checkRepo = isGitRepo, getHead = headCommit } = {}) {
+  if (!branch) return { landed: false, reason: 'No branch produced by this run.' };
+  if (!checkRepo(cwd)) return { landed: false, reason: 'Target directory is not a Git repository.' };
+  if (review && reviewBlocksPush(review)) {
+    return { landed: false, reason: 'Cross-model review reported blocking findings.' };
+  }
+  if (checkDirty(cwd)) {
+    return { landed: false, reason: 'Target checkout has uncommitted changes; skipped auto-merge.' };
+  }
+  try {
+    execGit(cwd, ['merge', '--no-ff', '--no-edit', branch]);
+    return { landed: true, branch, commit: getHead(cwd) };
+  } catch (error) {
+    let conflicts = [];
+    try {
+      const out = execGit(cwd, ['diff', '--name-only', '--diff-filter=U']);
+      conflicts = out ? out.split('\n').filter(Boolean) : [];
+      execGit(cwd, ['merge', '--abort']);
+    } catch { /* merge may not have started */ }
+    return {
+      landed: false,
+      branch,
+      reason: conflicts.length ? `Merge conflicts in ${conflicts.join(', ')}` : String(error?.message || error).slice(0, 200),
+      ...(conflicts.length ? { conflicts } : {}),
+    };
+  }
+}
+
+/**
+ * Event-driven failure recovery:
+ * 1. If the failed job has a saved sessionId and did not hit a quota/billing refusal,
+ *    resume that saved session (per invariants-13b086f9) rather than restarting from scratch.
+ * 2. Otherwise ask Decision again if the failure permits a fresh attempt.
+ */
+export async function recoverSubtask(subtask, failedResult, {
+  resumeFn = continueJob,
+  routeFn = executeRoutedTask,
+  routeOptions = {},
+} = {}) {
+  const attempts = Array.isArray(failedResult?.attempts) ? failedResult.attempts : [];
+  const lastAttempt = attempts[attempts.length - 1] || {};
+  const sessionId = failedResult?.sessionId || lastAttempt.sessionId || null;
+  const recordedAttempt = lastAttempt.progressFile && lastAttempt.sessionId && lastAttempt.branch && !lastAttempt.keptWorktree
+    ? { progressFile: lastAttempt.progressFile, sessionId: lastAttempt.sessionId, branch: lastAttempt.branch,
+      baseCommit: failedResult.baseCommit, workspace: subtask.cwd } : null;
+  const jobId = failedResult?.job || (recordedAttempt && routeOptions.retryId) || null;
+  const failureKind = failedResult?.failureKind || lastAttempt.failureKind || 'agent';
+  const triedHarnesses = new Set(attempts.map(a => a.harness).filter(Boolean));
+  if (failedResult?.route?.selected) triedHarnesses.add(failedResult.route.selected);
+
+  // Strategy 1: Resume saved session when available and failure is recoverable on that harness.
+  if (sessionId && jobId && !failedResult?.needsLanding && !failedResult?.queued &&
+      !['quota', 'billing-policy', 'auth', 'model', 'limit', 'decision', 'interrupted', 'security'].includes(failureKind)) {
+    try {
+      const resumed = await resumeFn(
+        jobId,
+        `Continue from the saved session and finish "${subtask.title}". Verify all tests pass before completing.`,
+        { ...(recordedAttempt ? { recordedAttempt, gate: routeOptions.gate, gateOptions: routeOptions.gateOptions } : {}),
+          ...(routeOptions.timeoutMs ? { deadlineMs: routeOptions.timeoutMs } : {}) },
+      );
+      if (resumed?.ok) {
+        return { recovered: true, strategy: 'resume', result: resumed, diagnosis: `Resumed saved session for ${subtask.title}` };
+      }
+      return {
+        recovered: false,
+        strategy: 'resume',
+        result: resumed,
+        diagnosis: `Resume failed for ${subtask.title}: ${resumed?.error || 'no completed result'}`,
+      };
+    } catch (error) {
+      return {
+        recovered: false,
+        strategy: 'resume',
+        result: failedResult,
+        diagnosis: `Resume threw for ${subtask.title}: ${error.message}`,
+      };
+    }
+  }
+
+  // A route manages its own unfinished branch and quota replay. Recovery never creates a competing branch.
+  if (triedHarnesses.size && !failedResult?.branch && !failedResult?.queued && !failedResult?.needsLanding &&
+      !['decision', 'limit', 'interrupted', 'billing-policy', 'security', 'not-ready', 'admission-unavailable'].includes(failureKind)) {
+    try {
+      const retried = await routeFn(subtask.task, {
+        ...routeOptions,
+        cwd: subtask.cwd,
+        excludeHarnesses: [...new Set([...(routeOptions.excludeHarnesses || []), ...triedHarnesses])],
+        stageContext: { ...routeOptions.stageContext, previousFailure: failedResult?.error ?? lastAttempt.error ?? null },
+      });
+      const harness = retried?.harness || retried?.route?.selected || null;
+      return {
+        recovered: retried?.ok === true, strategy: 'failover', harness, result: retried,
+        diagnosis: retried?.ok ? `Recovered ${subtask.title}` : retried?.error || 'Failover returned no completed result.',
+      };
+    } catch (error) {
+      return { recovered: false, strategy: 'failover', result: failedResult, diagnosis: `Failover failed: ${error.message}` };
+    }
+  }
+
+  return {
+    recovered: false,
+    strategy: 'escalate',
+    result: failedResult,
+    diagnosis: failedResult?.error || lastAttempt.error || 'No recovery harness or saved session available.',
+  };
+}
+
+function buildPlannerPrompt(goal, cwd) {
+  return [
+    'You are the Metaharness Orchestrator.',
+    'Decompose the operator goal into the smallest clean set of independent, parallelizable subtasks.',
+    `Default repository: ${cwd}`,
+    'Rules:',
+    '- Give every subtask a crisp human title (4-8 words, prefixed with project name if multi-repo).',
+    '- Keep atomic single-repo requests as 1 subtask; split independent modules or repos into parallel subtasks.',
+    '- Use dependsOn only when one subtask genuinely requires another to finish first.',
+    '- Return the plan directly. Do not perform the subtasks or wait for workers.',
+    '- Return ONLY valid JSON with keys: {"title":"...","subtasks":[{"id":"t1","title":"...","cwd":"...","task":"...","dependsOn":[]}]}',
+    '',
+    `Goal:\n${goal}`,
+  ].join('\n');
+}
+
+/**
+ * Orchestrate a high-level goal:
+ * 1. Frontier Orchestrator agent decomposes goal into titled subtasks.
+ * 2. When execute=true, runs dependency waves in parallel via executeRoutedTask.
+ * 3. Runs event-driven recovery on failed subtasks and optional safe branch landing.
+ */
+export async function orchestrateGoal(goal, options = {}) {
+  const id = options.orchestrationId;
+  if (!id || options.execute !== true) return runOrchestration(goal, options);
+  if (!options.retry) {
+    const { cwd, node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator, placement } = options;
+    await startOrchestrationJob(id, goal, path.resolve(cwd || process.cwd()), {
+      ...sessionOptions(options), node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator,
+      ...(placement ? { placement } : {}),
+    });
+  }
+  let result;
+  try {
+    result = await runOrchestration(goal, options, checkpoint => checkpointOrchestrationJob(id, checkpoint));
+  } catch (error) {
+    result = { ok: false, mode: 'orchestrate', failureKind: 'execution', error: error.message };
+  }
+  result = { ...result, ...cancellationResult(), job: id };
+  // Explicit caps survive planner failover only when the checkpoint proves their remaining amount.
+  if (LIMIT_FIELDS.some(key => options[key] !== undefined) && !result.launchPrevented && result.limitStateVerified !== true) result.recoverable = false;
+  const recovery = await finishOrchestrationJob(id, result);
+  if (recovery.status !== 'waiting') return result;
+  // A hold is not a failure: the same job resumes from the usage queue after the reset.
+  const held = !recovery.needsReview;
+  return { ...result, queued: true, queueId: id, needsReview: recovery.needsReview,
+    ...(held ? { held: true, status: 'held', resetsAt: recovery.resetsAt ?? null,
+      message: `Held, not failed: job ${id} resumes automatically${recovery.resetsAt ? ` after ${recovery.resetsAt}` : ''}. Follow it with watch ${id}.` } : {}) };
+}
+
+async function runOrchestration(goal, options, save = async () => {}) {
+  if (cancellationResult()) return cancellationResult();
+  if (options.placement) {
+    await save({ phase: 'executing', inFlight: ['offload'] });
+    const jobId = options.orchestrationId;
+    const { placement } = options;
+    const run = options.placeJob || (placement.node === 'cloudroom' ? (await import('./sandbox-placement.mjs')).placeSandboxJob
+      : (await import('./fleet-placement.mjs')).placeFleetJob);
+    const result = await run(goal, placement, { jobId });
+    // A held peer retains its own retry. A closed sandbox can be restarted safely at a reported reset.
+    const recoverable = placement.node === 'cloudroom' && result.failureKind === 'quota' &&
+      Boolean(result.resetsAt) && result.cleanup === 'closed';
+    return { ...result, mode: 'orchestrate', recoverable };
+  }
+  const started = Date.now();
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const limits = Object.fromEntries([...LIMIT_FIELDS, 'approvalPolicy', 'questionTimeoutMs']
+    .filter(key => options[key] !== undefined).map(key => [key, options[key]]));
+  let { plan, plannerReceipt, threadId, outcomes: savedOutcomes = [] } = options.checkpoint || {};
+  if (!plan) {
+    const node = localExecutionNode(options);
+    const timeoutMs = options.timeoutMs;
+    const permissions = { read: true, write: false };
+    const plannerOptions = {
+      ...options, node, cwd, goal: PLAN_GOAL, role: 'Orchestrator', permissions, timeoutMs, model: undefined,
+      agent: options.orchestrator,
+    };
+    const prior = options.checkpoint?.plannerFailure;
+    const plannerCaps = [['maxBudgetUsd', 'costUsd'], ['maxTokens', 'tokens'], ['maxTurns', 'turns']]
+      .filter(([field]) => options[field] !== undefined);
+    const plannerUsage = { ...(options.checkpoint?.plannerUsage || {}) };
+    let plannerLaunched = options.checkpoint?.plannerLaunched === true;
+    const plannerLimits = () => {
+      const remaining = {};
+      for (const [field, usedField] of plannerCaps) {
+        const used = plannerLaunched ? plannerUsage[usedField] : 0;
+        if (!Number.isFinite(used)) return null;
+        remaining[field] = Math.max(0, options[field] - used);
+      }
+      return remaining;
+    };
+    let currentLimits = plannerLimits();
+    if (plannerCaps.length && (options.checkpoint?.plannerAttemptInFlight || !currentLimits)) {
+      return { ok: false, mode: 'orchestrate', failureKind: 'limit', recoverable: false,
+        error: 'The previous planner attempt has no verified remaining job allowance.' };
+    }
+    if (currentLimits && Object.values(currentLimits).some(value => value <= 0)) {
+      return { ok: false, mode: 'orchestrate', failureKind: 'limit', recoverable: false,
+        error: 'The explicit planner job limit is exhausted.' };
+    }
+    const alternate = prior && !options.orchestrator
+      ? await routeTask(goal, { ...plannerOptions, ...currentLimits,
+        excludeHarnesses: [...(options.excludeHarnesses || []), prior.harness],
+        stageContext: { previousFailure: prior.kind } })
+      : null;
+    const prompt = buildPlannerPrompt(goal, cwd);
+    const walled = [];
+    let planner = alternate?.ok ? alternate : await routeTask(goal, { ...plannerOptions, ...(currentLimits || {}) });
+    let planResult;
+    for (;;) {
+      if (!planner.ok) {
+        const failureKind = walled.length ? 'quota' : planner.failureKind || planner.deferred?.failureKind;
+        const resetsAt = [...walled, planner.deferred?.resetsAt].filter(value => Number.isFinite(Date.parse(value))).sort()[0];
+        return { ...planner, failureKind, resetsAt, mode: 'orchestrate',
+          ...(failureKind === 'quota' ? { error: 'The included usage allowance is exhausted.', launchPrevented: !plannerLaunched } : {}),
+          recoverable: RETRYABLE_PLANNING.has(failureKind), durationMs: Date.now() - started,
+          plannerUsage, plannerLaunched,
+          limitStateVerified: !plannerLaunched || LIMIT_FIELDS.every(field => options[field] === undefined) || plannerLimits() !== null };
+      }
+      if (plannerCaps.length) {
+        await save({ phase: 'planning', plannerUsage, plannerLaunched, plannerAttemptInFlight: true });
+      }
+      planResult = await dispatchWithReceipt({
+        agent: planner.selected, ...(planner.model !== null ? { model: planner.model } : {}),
+        node, cwd, contextCwd: cwd, contextTask: prompt, prompt, goal: PLAN_GOAL,
+        ...limits, ...(currentLimits || {}), trackTurns: true,
+        permissions, timeoutMs, allowUnknownAuth: options.allowUnknownAuth === true,
+      }, { node, role: 'Orchestrator', manageWrites: false, dispatchFn: options.dispatchFn, validateModel: options.modelValidator,
+        usagePolicy: options.policy ? async () => options.policy : undefined, admit: options.admit, retryId: options.orchestrationId,
+        selection: planner, includedUsageOnly: planner.requiresIncludedUsage === true });
+      // A planner at its usage limit hands planning to another included harness in the same pass.
+      if (!planResult.launchPrevented) {
+        const measured = planResult.usage || {};
+        const observed = { costUsd: measured.costUsd, tokens: measured.inputTokens + measured.outputTokens, turns: planResult.turns };
+        for (const [, field] of plannerCaps) {
+          const priorUsage = plannerLaunched ? plannerUsage[field] : 0;
+          plannerUsage[field] = Number.isFinite(priorUsage) && Number.isFinite(observed[field]) && observed[field] >= 0
+            ? priorUsage + observed[field] : null;
+        }
+        plannerLaunched = true;
+      }
+      if (planResult.ok || planResult.failureKind !== 'quota' || options.orchestrator || !options.orchestrationId) break;
+      if (!planResult.launchPrevented && LIMIT_FIELDS.some(field => options[field] !== undefined) && !plannerLimits()) {
+        planResult = { ...planResult, failureKind: 'limit', error: 'The planner quota attempt did not report usage needed to preserve the explicit job limit.', recoverable: false };
+        break;
+      }
+      walled.push(planResult.resetsAt);
+      plannerOptions.excludeHarnesses = [...(plannerOptions.excludeHarnesses || []), planner.selected];
+      await save({ phase: 'planning', plannerUsage, plannerLaunched,
+        plannerFailure: { harness: planner.selected, kind: 'quota' } });
+      currentLimits = plannerLimits();
+      if (currentLimits && Object.values(currentLimits).some(value => value <= 0)) {
+        planResult = { ...planResult, failureKind: 'limit', error: 'The explicit planner job limit is exhausted.', recoverable: false };
+        break;
+      }
+      planner = await routeTask(goal, { ...plannerOptions, ...(currentLimits || {}), stageContext: { previousFailure: 'quota' } });
+    }
+    if (!planResult.ok) {
+      await save({ phase: 'planning', plannerUsage, plannerLaunched,
+        plannerFailure: { harness: planner.selected, kind: planResult.failureKind } });
+      return { ...planResult, mode: 'orchestrate', durationMs: Date.now() - started,
+        recoverable: RETRYABLE_PLANNING.has(planResult.failureKind), plannerUsage, plannerLaunched,
+        limitStateVerified: !plannerLaunched || LIMIT_FIELDS.every(field => options[field] === undefined) || plannerLimits() !== null };
+    }
+    plannerReceipt = { harness: planner.selected, model: planner.model, decisionId: planner.decisionId ?? null,
+      stateHash: planner.stateHash ?? null, decisionModel: planner.decisionModel ?? null,
+      observedModel: planResult.model ?? null, receiptId: planResult.receiptId ?? null };
+    plan = parseOrchestrationPlan(planResult.response || '', cwd, goal);
+  }
+  const waves = buildExecutionWaves(plan.subtasks);
+
+  if (options.execute !== true) {
+    return {
+      ok: true,
+      mode: 'orchestrate',
+      executed: false,
+      orchestrator: plannerReceipt.harness, plannerReceipt,
+      title: plan.title,
+      plannerParsed: plan.parsed,
+      subtasks: plan.subtasks,
+      waves: waves.map(w => w.map(s => s.id)),
+      durationMs: Date.now() - started,
+    };
+  }
+
+  if (!threadId) {
+    try {
+      threadId = createThread({ title: plan.title, platform: 'meta-harness', branch: null }).id;
+      appendThreadTurn(threadId, { role: 'orchestrator', agent: plannerReceipt.harness, summary: `Planned ${plan.subtasks.length} subtask(s) in ${waves.length} wave(s).` });
+    } catch { /* thread tracking must not block execution */ }
+  }
+
+  const routeFn = options.routeFn || executeRoutedTask;
+  const resumeFn = options.resumeFn || continueJob;
+  const landFn = options.landFn || landReviewedBranch;
+  const closeFn = options.closeFn || closeOutJob;
+  const outcomes = new Map(savedOutcomes.map(entry => [entry.id, entry]));
+  const recoverAuthSubtasks = new Set(options.recoverAuthSubtasks);
+  const inFlight = new Set();
+  let writing = Promise.resolve();
+  const checkpoint = phase => {
+    writing = writing.then(() => save({ phase, plan, plannerReceipt, threadId, outcomes: [...outcomes.values()], inFlight: [...inFlight] }));
+    return writing;
+  };
+  await checkpoint('between-steps');
+  const results = [];
+
+  for (let w = 0; w < waves.length; w += 1) {
+    if (cancellationResult()) break;
+    const wave = waves[w];
+    const waveResults = await Promise.all(wave.map(async subtask => {
+      const saved = outcomes.get(subtask.id);
+      if (saved?.ok || (saved && !saved.recoverable && !saved.skipped && !recoverAuthSubtasks.has(subtask.id))) return saved;
+      const blockedDep = (subtask.dependsOn || []).find(dep => outcomes.get(dep)?.ok !== true);
+      if (blockedDep) {
+        const skipped = {
+          id: subtask.id,
+          title: subtask.title,
+          cwd: subtask.cwd,
+          ok: false,
+          skipped: true,
+          error: `Skipped because dependency ${blockedDep} failed.`,
+        };
+        outcomes.set(subtask.id, skipped);
+        return skipped;
+      }
+
+      const routeOpts = {
+        ...limits,
+        cwd: subtask.cwd,
+        node: options.node,
+        gate: options.gate === true,
+        gateOptions: options.gateOptions,
+        model: options.model,
+        timeoutMs: options.timeoutMs,
+        orchestration: true,
+        retryId: options.orchestrationId,
+        allowUnknownAuth: options.allowUnknownAuth === true,
+        availableHarnesses: options.availableHarnesses, role: 'Subtask Implementer',
+        requireIndependentVerifier: options.allowSameFamily !== true,
+        stageContext: { parentGoal: goal, title: subtask.title, dependencies: subtask.dependsOn },
+      };
+
+      inFlight.add(subtask.id);
+      await checkpoint('executing');
+      let runResult;
+      const waitingReview = saved?.pendingLanding;
+      let resumedContinuation = Boolean(saved?.continuation && !waitingReview);
+      try {
+        // Finished work that only lacked its review is reviewed and landed; the agent does not run again.
+        runResult = waitingReview
+          ? { ...await closeFn({ cwd: subtask.cwd, branch: waitingReview.branch, baseCommit: waitingReview.baseCommit,
+            commit: waitingReview.commit, author: waitingReview.author, task: subtask.task, threadId,
+            evidence: { goalCheck: saved.goalCheck ?? null, gate: saved.gate ?? null }, dispatchFn: options.dispatchFn,
+            allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
+            retryId: options.orchestrationId }),
+          branch: waitingReview.branch, commit: waitingReview.commit, baseCommit: waitingReview.baseCommit, harness: waitingReview.author,
+          gate: saved.gate, goalCheck: saved.goalCheck }
+          : saved?.continuation
+          ? await resumeFn(options.orchestrationId, `Continue the saved work and verify completion of "${subtask.title}". Prior failure: ${saved.error}`, {
+            recordedAttempt: saved.continuation, gate: routeOpts.gate, gateOptions: routeOpts.gateOptions,
+            ...(routeOpts.timeoutMs ? { deadlineMs: routeOpts.timeoutMs } : {}),
+          })
+          : await routeFn(subtask.task, routeOpts);
+      } catch (error) {
+        runResult = { ok: false, error: String(error?.message || error), failureKind: 'agent', attempts: [] };
+      }
+
+      let recovery = null;
+      if (!saved?.continuation && !saved?.pendingLanding && !runResult?.ok && !runResult?.cancelled && !cancellationResult()) {
+        recovery = await recoverSubtask(subtask, runResult, {
+          resumeFn,
+          routeFn,
+          routeOptions: routeOpts,
+        });
+        if (recovery.recovered && recovery.result) {
+          runResult = recovery.result;
+        } else if (recovery.strategy === 'resume' && recovery.result && recovery.result !== runResult) {
+          resumedContinuation = true;
+          runResult = { ...runResult, ...recovery.result, attempts: runResult.attempts, baseCommit: runResult.baseCommit };
+        }
+      }
+
+      const lastAttempt = Array.isArray(runResult?.attempts) && runResult.attempts.length
+        ? runResult.attempts[runResult.attempts.length - 1]
+        : null;
+      const branch = runResult?.branch || lastAttempt?.branch || saved?.continuation?.branch || null;
+      const review = runResult?.review || lastAttempt?.review || null;
+      let landing = null;
+      if (runResult?.ok && options.autoMerge === true && branch) {
+        landing = landFn(subtask.cwd, branch, { review });
+      }
+
+      const runFailureKind = runResult?.failureKind || lastAttempt?.failureKind || null;
+      const stalledContinuation = !runResult?.ok && resumedContinuation && runFailureKind === 'agent' &&
+        runResult?.error === NO_COMPLETED_RESULT;
+      const failureKind = stalledContinuation ? 'continuation-needs-review' : runFailureKind;
+      const progressFile = runResult?.progressFile || lastAttempt?.progressFile;
+      const sessionId = runResult?.sessionId || lastAttempt?.sessionId;
+      const continuation = !runResult?.ok && progressFile && sessionId && branch && !runResult?.needsLanding &&
+        !runResult?.keptWorktree && !lastAttempt?.keptWorktree
+        ? { progressFile, sessionId, branch, workspace: subtask.cwd,
+          baseCommit: runResult.baseCommit || saved?.continuation?.baseCommit } : saved?.continuation;
+      const landingCommit = runResult?.commit || lastAttempt?.commit;
+      const landingBase = runResult?.baseCommit || saved?.pendingLanding?.baseCommit;
+      const author = runResult?.harness || lastAttempt?.harness || saved?.pendingLanding?.author;
+      const landingAttempts = (saved?.pendingLanding?.attempts || 0) + (review?.failureKind === 'quota' ? 0 : 1);
+      // An unreviewed finished branch waits for its reviewer; five reviews without a verdict need a person.
+      const pendingLanding = !runResult?.ok && failureKind === 'review-unavailable' && runResult?.needsLanding &&
+        branch && landingCommit && landingBase && author && landingAttempts <= MAX_LANDING_REVIEWS
+        ? { branch, commit: landingCommit, baseCommit: landingBase, author, attempts: landingAttempts } : null;
+      const recoverable = !runResult?.ok && !stalledContinuation && (pendingLanding || continuation && (RETRYABLE_PLANNING.has(failureKind) || failureKind === 'gate') ||
+        (!branch && (runResult?.queued || (runResult?.launchPrevented && RETRYABLE_PLANNING.has(failureKind)))));
+      const entry = {
+        id: subtask.id,
+        title: subtask.title,
+        cwd: subtask.cwd,
+        ok: runResult?.ok === true,
+        branch,
+        commit: landing?.commit || runResult?.commit || lastAttempt?.commit || null,
+        ...(runResult?.goalCheck || lastAttempt?.goalCheck ? { goalCheck: runResult?.goalCheck || lastAttempt.goalCheck } : {}),
+        ...(runResult?.gate || lastAttempt?.gate ? { gate: runResult?.gate || lastAttempt.gate } : {}),
+        ...(review ? { review } : {}),
+        ...(recovery ? { recovery: { recovered: recovery.recovered, strategy: recovery.strategy, diagnosis: recovery.diagnosis } } : {}),
+        ...(landing || runResult?.landing ? { landing: landing || runResult.landing } : {}),
+        ...(runResult?.ok ? {} : {
+          error: stalledContinuation ? 'The saved session returned no completed result after resuming. Review the retained attempt and prior effects before retrying.'
+            : runResult?.error || recovery?.diagnosis || 'Subtask failed.',
+          failureKind,
+          ...(runResult?.decisionAuth && runResult.launchPrevented === true ? { decisionAuth: runResult.decisionAuth, launchPrevented: true } : {}),
+          recoverable: Boolean(recoverable), ...(continuation ? { continuation } : {}),
+          ...(pendingLanding ? { pendingLanding } : {}),
+          ...(runResult?.resetsAt ? { resetsAt: runResult.resetsAt } : {}) }),
+      };
+      outcomes.set(subtask.id, entry);
+      inFlight.delete(subtask.id);
+      await checkpoint('executing');
+      return entry;
+    }));
+    results.push(...waveResults);
+    await checkpoint('between-steps');
+  }
+
+  const allOk = results.length === plan.subtasks.length && results.every(r => r.ok);
+  const failed = results.filter(r => !r.ok);
+  const pending = failed.filter(r => r.recoverable);
+  if (threadId) {
+    try {
+      updateThread(threadId, {
+        status: allOk ? 'completed' : pending.length ? 'active' : 'failed',
+        summary: allOk
+          ? `Completed ${results.length}/${results.length} subtasks.`
+          : `${failed.length}/${results.length} subtasks failed: ${failed.map(f => `${f.title} (${f.error})`).join('; ')}`,
+      });
+    } catch { /* non-fatal */ }
+  }
+
+  // A hold resumes by itself, so only work that needs a person raises the alert.
+  if (failed.some(r => !r.skipped && !r.recoverable) && options.notify !== false) {
+    try {
+      await notifyAlert({
+        title: `Metaharness Orchestrator: ${failed.length} subtask(s) need attention`,
+        message: failed.map(f => `${f.title}: ${f.error}`).join('\n').slice(0, 600),
+      });
+    } catch { /* alert delivery is best-effort */ }
+  }
+
+  return {
+    ok: allOk,
+    mode: 'orchestrate',
+    executed: true,
+    orchestrator: plannerReceipt.harness, plannerReceipt,
+    title: plan.title,
+    threadId: threadId || null,
+    subtasks: results,
+    waves: waves.map(w => w.map(s => s.id)),
+    ...(failed.length ? { error: failed.find(r => !r.skipped)?.error || failed[0].error,
+      failureKind: failed.find(r => !r.skipped)?.failureKind || 'execution', recoverable: pending.length > 0,
+      ...(pending.some(r => r.resetsAt) ? { resetsAt: pending.map(r => r.resetsAt).filter(Boolean).sort()[0] } : {}) } : {}),
+    durationMs: Date.now() - started,
+  };
+}

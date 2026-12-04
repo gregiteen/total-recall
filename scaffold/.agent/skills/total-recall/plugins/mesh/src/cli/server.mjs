@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { meshTargetOf, provisionHeadscale, updateHeadscale, updateConsole, sshExec } from '../../capability/control-server.mjs';
 import { saveCredential } from '../core/credentials.mjs';
-import { brainDir } from '../core/config.mjs';
+import runtimeConfig from '../core/config.mjs';
 import { PluginStateStore } from '../ssss-store.mjs';
 
 const TARGET_FILE = 'mesh-server.json';
@@ -30,13 +30,13 @@ function targetPath(dir) {
   return path.join(dir, TARGET_FILE);
 }
 
-export function saveTarget(target, dir = brainDir) {
+export function saveTarget(target, dir = runtimeConfig.brainDir) {
   if (!meshTargetOf({ name: target?.name, ssh: { host: target?.host, user: target?.user, port: target?.port }, domain: target?.domain })) throw new Error('Invalid mesh server target');
   const store = new PluginStateStore(path.resolve(targetPath(dir)), 'mesh');
   store.read(null); store.write(target);
 }
 
-export function loadTarget(dir = brainDir) {
+export function loadTarget(dir = runtimeConfig.brainDir) {
   const file = targetPath(dir);
   const saved = new PluginStateStore(path.resolve(file), 'mesh').read(null);
   if (!saved) return null;
@@ -71,7 +71,7 @@ export function copyToClipboard(text, run = spawnSync) {
 
 export default async function server(args = [], deps = {}) {
   const sub = args[0];
-  const dir = deps.dir || brainDir;
+  const dir = deps.dir || runtimeConfig.brainDir;
   const log = (step) => console.error(`  mesh server: ${step}`);
   if (sub === 'init') {
     const target = targetFromArgs(args);

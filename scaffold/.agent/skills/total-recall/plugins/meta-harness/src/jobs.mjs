@@ -37,7 +37,7 @@ export function humanizeRepo(repo) {
     .join(' ');
 }
 
-function redactSecrets(text) {
+export function redactSecrets(text) {
   let out = text;
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, '[redacted]');
   return out;
@@ -91,7 +91,7 @@ function repoLabel(cwd) {
   return base;
 }
 
-export function startJob(operation, { id = newJobId(), title, task, cwd } = {}) {
+export function startJob(operation, { id = newJobId(), title, task, cwd, parentJob } = {}) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const directory = jobsDir();
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -108,6 +108,7 @@ export function startJob(operation, { id = newJobId(), title, task, cwd } = {}) 
     title: resolvedTitle,
     ...(explicitTitle ? { explicitTitle: true } : {}),
     ...(repo ? { repo } : {}),
+    ...(validJobId(parentJob) ? { parentJob } : {}),
   };
   fs.writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
   // The worker mirrors its live events into this file and owns the watchdog.
@@ -142,6 +143,34 @@ export function exactJob(id) {
   try { job = readJob(log); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   return job.record?.job === id ? { id, log, ...job } : null;
+}
+
+/** Find newer local receipts linked by an explicit parent or the retained native session. */
+export function jobSuccessors(id, startedAt, sessionId) {
+  const directory = jobsDir();
+  const since = Date.parse(startedAt);
+  const successors = [];
+  for (const name of fs.readdirSync(directory)) {
+    if (!name.endsWith('.log')) continue;
+    const candidate = name.slice(0, -4);
+    if (candidate === id || !validJobId(candidate)) continue;
+    try {
+      const log = path.join(directory, name);
+      if (fs.statSync(log).mtimeMs < since) continue;
+      const { record, result } = readJob(log);
+      if (!record || !(Date.parse(record.startedAt) > since)) continue;
+      let continuedSession;
+      if (sessionId && !['resume', 'fork', 'usage-retry'].includes(record.operation) && !record.parentJob && !result?.parentJob) continue;
+      if (sessionId) {
+        try { continuedSession = JSON.parse(fs.readFileSync(path.join(directory, `${candidate}.status.json`), 'utf8')).session_id; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      if (record.parentJob !== id && result?.parentJob !== id && (!sessionId || continuedSession !== sessionId)) continue;
+      successors.push({ id: candidate, operation: record.operation, startedAt: record.startedAt,
+        finished: Boolean(result), ...(result ? { ok: result.ok, failureKind: result.failureKind } : {}) });
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return successors.sort((left, right) => right.startedAt.localeCompare(left.startedAt));
 }
 
 export function jobPage({ limit, offset }) {
@@ -224,13 +253,73 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
-/** Redacted current local jobs. Native interactive and remote jobs have separate owners. */
-export function activeSessions({ directory = jobsDir(), isAlive = pidAlive } = {}) {
+/** Redacted recent finished/failed/cancelled local jobs so completed work never vanishes silently. */
+export function recentJobs({ directory = jobsDir(), limit = 8, activeIds = new Set() } = {}) {
+  let files;
+  try { files = fs.readdirSync(directory); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const candidates = [];
+  for (const name of files) {
+    if (!name.endsWith('.log')) continue;
+    const job = name.slice(0, -4);
+    if (!validJobId(job) || activeIds.has(job)) continue;
+    try {
+      const mtimeMs = fs.statSync(path.join(directory, name)).mtimeMs;
+      candidates.push({ job, name, mtimeMs });
+    } catch { /* removed meanwhile */ }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const recent = [];
+  for (const { job, name, mtimeMs } of candidates) {
+    if (recent.length >= limit) break;
+    try {
+      const { record, result } = readJob(path.join(directory, name));
+      if (!result) continue;
+      const repo = typeof record?.repo === 'string' ? record.repo : null;
+      const operation = typeof record?.operation === 'string' ? record.operation : null;
+      const rawTitle = typeof record?.title === 'string' ? record.title
+        : typeof result?.route?.task === 'string' ? result.route.task : null;
+      const title = rawTitle
+        ? (record?.explicitTitle ? rawTitle : summarizeTaskTitle(rawTitle, { repo, operation: operation || 'task' }))
+        : summarizeTaskTitle('', { repo, operation: operation || 'task' });
+      const lastAttempt = Array.isArray(result.attempts) && result.attempts.length
+        ? result.attempts[result.attempts.length - 1]
+        : null;
+      const harness = result.agent || lastAttempt?.harness || result.route?.selected || null;
+      const branch = result.branch || lastAttempt?.branch || null;
+      const commit = result.commit || lastAttempt?.commit || null;
+      const sessionId = result.sessionId || lastAttempt?.sessionId || null;
+      const status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : result.queued ? 'queued' : 'failed';
+      const errorText = !result.ok && typeof result.error === 'string'
+        ? redactSecrets(result.error).replace(/\s+/g, ' ').trim().slice(0, 140)
+        : null;
+      const hasSessionFile = fs.existsSync(path.join(directory, `${job}.session.json`));
+      recent.push({
+        job,
+        title,
+        repo,
+        operation,
+        harness,
+        status,
+        branch,
+        commit,
+        error: errorText,
+        canResume: status !== 'completed' && Boolean(sessionId || hasSessionFile),
+        startedAt: record?.startedAt || null,
+        finishedAt: new Date(mtimeMs).toISOString(),
+      });
+    } catch { /* skip unreadable log */ }
+  }
+  return recent;
+}
+
+/** Redacted current local jobs plus recent finished runs. Native interactive and remote jobs have separate owners. */
+export function activeSessions({ directory = jobsDir(), isAlive = pidAlive, recentLimit = 8 } = {}) {
   const observedAt = new Date().toISOString();
   const sessions = [];
   let files;
   try { files = fs.readdirSync(directory); }
-  catch (error) { if (error.code === 'ENOENT') return { ok: true, observedAt, sessions }; throw error; }
+  catch (error) { if (error.code === 'ENOENT') return { ok: true, observedAt, sessions, recent: [] }; throw error; }
   for (const file of files) {
     if (!/^[a-z0-9-]+\.pid$/.test(file)) continue;
     const job = file.slice(0, -4);
@@ -265,7 +354,9 @@ export function activeSessions({ directory = jobsDir(), isAlive = pidAlive } = {
     }
   }
   sessions.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
-  return { ok: true, observedAt, sessions };
+  const activeIds = new Set(sessions.map(s => s.job));
+  const recent = recentLimit > 0 ? recentJobs({ directory, limit: recentLimit, activeIds }) : [];
+  return { ok: true, observedAt, sessions, recent };
 }
 
 /** Inspect the exact background dispatch receipt, including orphaned reservations. */

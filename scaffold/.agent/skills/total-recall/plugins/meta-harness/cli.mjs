@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { configDir } from './src/paths.mjs';
 import { inspectAgents, getActiveAdapters, getCustomAdaptersDirs, loadCustomAdapters, validateCustomAdapter, adapterPath } from './src/worker.mjs';
 import { inspectNode, listTargets, executeCommand, executeOnNode, hostModule, readPeerMetaHarness } from './src/executor.mjs';
@@ -23,8 +24,8 @@ import { listThreads, getThread, createThread, updateThread, closeThread, delete
 import { readReviews } from './src/reviews.mjs';
 import { executeCodeReview } from './src/review.mjs';
 import { stopOnTermination, finishCancellation } from './src/termination.mjs';
-import { cancellationResult } from './src/worker.mjs';
-import { startJob, cancelJob, resolveJob, jobForBranch, jobSummary } from './src/jobs.mjs';
+import { cancellationResult, readProgressStatus } from './src/worker.mjs';
+import { startJob, cancelJob, exactJob, resolveJob, jobForBranch, jobSuccessors, jobSummary } from './src/jobs.mjs';
 import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { continueJob } from './src/session-jobs.mjs';
@@ -35,6 +36,8 @@ const VALUE_FLAGS = ['--result-schema-json', '--goal', '--max-turns', '--max-bud
 VALUE_FLAGS.push('--k', '--repeats', '--catalog-samples', '--corpus', '--baseline', '--min-recall', '--min-mrr', '--max-p95-ms', '--max-recall-drop', '--core-root');
 VALUE_FLAGS.push('--enable', '--disable', '--max-usage-percent');
 VALUE_FLAGS.push('--configuration');
+VALUE_FLAGS.push('--ids', '--fingerprint', '--resets-at');
+VALUE_FLAGS.push('--peer-workspaces', '--sandbox-workspace');
 const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
 VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
 const BOOLEAN_VALUES = ['true', 'false'];
@@ -87,6 +90,18 @@ export async function run(argv = [], { backgroundJobId } = {}) {
     catch (error) { console.error(`Metaharness MCP: ${error.message}`); process.exitCode = 1; }
     return;
   }
+  const args = argv.slice(3);
+  if (!backgroundJobId && args[0] === 'orchestrate' && flagOn(args, '--execute') &&
+      !flagOn(args, '--background') && !args.some(arg => arg === '--help' || arg === '-h') &&
+      parseArguments(args).positional.length > 0) {
+    let result;
+    try { result = await observeOrchestration(await detachRun(argv)); }
+    catch (error) { result = { ok: false, failureKind: 'process', error: error.message }; }
+    // 75 (temporary failure) tells the caller the job is held and will resume, not that it failed.
+    if (!result.ok) process.exitCode = result.held ? 75 : 1;
+    console.log(JSON.stringify(result));
+    return;
+  }
   stopOnTermination();
   let job, result;
   const previousJob = process.env.TR_METAHARNESS_JOB;
@@ -101,7 +116,8 @@ export async function run(argv = [], { backgroundJobId } = {}) {
         cwd = parsed.value('--cwd') || process.cwd();
         task = parsed.positional.join(' ');
       } catch { /* let runOperation report flag errors */ }
-      job = startJob(operation, { ...(backgroundJobId ? { id: backgroundJobId } : {}), title, task, cwd });
+      const parentJob = ['resume', 'fork', 'usage-retry'].includes(operation) ? parseArguments(args).positional[0] : undefined;
+      job = startJob(operation, { ...(backgroundJobId ? { id: backgroundJobId } : {}), title, task, cwd, parentJob });
       process.env.TR_METAHARNESS_JOB = job.job;
     }
     result = await runOperation(argv, { background: Boolean(backgroundJobId) });
@@ -115,7 +131,7 @@ export async function run(argv = [], { backgroundJobId } = {}) {
   result = finishCancellation(result);
   if (result !== undefined) {
     if (job) {
-      if (result.execution?.remote && result.job) result.execution = { ...result.execution, remoteJob: result.job };
+      if (result.execution?.remote && result.job && !result.execution.remoteJob) result.execution = { ...result.execution, remoteJob: result.job };
       result = { ...result, job: job.job };
     }
     job?.finish(result);
@@ -131,6 +147,23 @@ async function detachRun(argv) {
   const args = [...withoutFlag(argv, '--background'), ...(argv.includes('--execute') && !argv.includes('--wait') ? ['--wait'] : [])];
   return launchDetachedJob(id => ['--input-type=module', '-e',
     `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(args)}, {backgroundJobId:${JSON.stringify(id)}}))`]);
+}
+
+async function observeOrchestration(launch) {
+  console.error(JSON.stringify({ job: launch.job, progress: launch.log }));
+  for (;;) {
+    const record = exactJob(launch.job);
+    if (record?.result) return record.result;
+    try { process.kill(launch.pid, 0); }
+    catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      const { orchestrationJob } = await import('./src/usage-queue.mjs');
+      const owned = await orchestrationJob(launch.job);
+      return { ok: false, job: launch.job, failureKind: 'lost', error: 'The orchestration process stopped before reporting a result.',
+        ...(owned ? { queued: true, queueId: launch.job } : {}) };
+    }
+    await delay(500);
+  }
 }
 
 async function runOperation(argv, { background = false } = {}) {
@@ -242,8 +275,16 @@ async function runOperation(argv, { background = false } = {}) {
   }
   else if (operation === 'nodes') result = await listTargets();
   else if (operation === 'active-sessions') {
-    const { activeSessions } = await import('./src/jobs.mjs');
+    const { activeSessions, redactSecrets } = await import('./src/jobs.mjs');
+    const { listIncludedJobs } = await import('./src/usage-queue.mjs');
     result = activeSessions();
+    const orchestration = new Map((await listIncludedJobs()).filter(job => job.role === 'Orchestrator').map(job => [job.id, job]));
+    result.recent = result.recent.map(row => {
+      const job = orchestration.get(row.job);
+      return job ? { ...row, status: job.status === 'waiting' ? 'queued' : job.status,
+        canResume: job.status === 'waiting' && job.canRetry,
+        error: job.lastError ? redactSecrets(job.lastError).replace(/\s+/g, ' ').slice(0, 140) : null } : row;
+    });
   }
   else if (operation === 'adoption') {
     const node = value('--node');
@@ -280,23 +321,42 @@ async function runOperation(argv, { background = false } = {}) {
     }
     else result = { user: await users.readAgentUser(), required: users.agentUserRequired() };
   }
-  else if (['usage-queue', 'usage-retry', 'usage-cancel', 'usage-reconcile', 'usage-drain'].includes(operation)) {
+  else if (operation === 'successors') {
+    const original = exactJob(positional[0]);
+    if (!original) throw new Error('No local job matches that exact ID.');
+    const status = readProgressStatus(original.log.replace(/\.log$/, '.events.jsonl'));
+    result = { ok: true, original: original.id, sessionId: status?.session_id || null,
+      successors: jobSuccessors(original.id, original.record.startedAt, status?.session_id) };
+  }
+  else if (['usage-queue', 'usage-retry', 'usage-recover', 'usage-cancel', 'usage-reconcile', 'usage-drain',
+    'usage-auth-preview', 'usage-auth-rearm'].includes(operation)) {
     const queue = await import('./src/usage-queue.mjs');
     if (operation === 'usage-queue') result = { ok: true, jobs: await queue.listIncludedJobs() };
     else if (operation === 'usage-drain') {
-      const next = await queue.nextPipelineRetry();
-      if (!next) result = { ok: true, status: 'idle' };
+      const eligible = await queue.eligibleRetries();
+      if (!eligible.length) result = { ok: true, status: 'idle' };
       else if (evaluateRunawayBreakers().tripped) result = { ok: true, status: 'in-progress', reason: 'shared-capacity' };
       else {
         const { readIncludedPolicy } = await import('./src/included-usage.mjs');
         if (!(await readIncludedPolicy()).enabled) result = { ok: false, error: 'Queued pipelines need included usage enabled.' };
-        else result = { ...await detachRun([...argv.slice(0, 3), 'usage-retry', next, '--background', '--json']), queueId: next };
+        else {
+          // Every settled hold gets a live admission retry; jobs in one workspace go one at a time.
+          const started = [];
+          for (const next of eligible) started.push({ ...await detachRun([...argv.slice(0, 3), 'usage-retry', next, '--background', '--json']), queueId: next });
+          result = { ...started[0], started };
+        }
       }
     }
     else if (operation === 'usage-reconcile') result = await queue.archiveUnreplayableReasoning({ apply: has('--apply') });
+    else if (operation === 'usage-auth-preview' || operation === 'usage-auth-rearm') {
+      if (positional.length) throw new Error('Supply parent IDs with --ids.');
+      result = await queue.recoverDecisionAuthParents({ ids: value('--ids')?.split(','), fingerprint: value('--fingerprint'),
+        apply: operation === 'usage-auth-rearm' });
+    }
     else if (!positional[0]) throw new Error('Choose a queued job ID.');
+    else if (operation === 'usage-recover') result = await queue.recoverLegacyQuota(positional[0], { resetsAt: value('--resets-at'), apply: has('--apply') });
     else if (operation === 'usage-cancel') result = { ok: true, job: await queue.cancelIncludedJob(positional[0]) };
-    else result = await queue.retryIncludedJob(positional[0]);
+    else result = await queue.retryIncludedJob(positional[0], { retryJobId: process.env.TR_METAHARNESS_JOB });
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'benchmarks') result = await getBenchmarks();
@@ -315,7 +375,7 @@ async function runOperation(argv, { background = false } = {}) {
     const pool = await resolvePool({ allowUnknownAuth: has('--allow-unknown-auth') });
     result = { ...decomposeTask(task, { availableHarnesses: pool.ready.map(h => h.id) }), excluded: pool.excluded };
   }
-  else if (operation === 'coordinate' || operation === 'orchestrate') {
+  else if (operation === 'coordinate') {
     const task = positional.join(' ');
     if (!task) throw new Error(`${operation} requires a task description`);
     result = await coordinateTask(task, {
@@ -324,6 +384,22 @@ async function runOperation(argv, { background = false } = {}) {
       node: value('--node') || 'local', cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout(),
     });
     if (!result.ok) process.exitCode = 1;
+  }
+  else if (operation === 'orchestrate') {
+    const task = positional.join(' ');
+    if (!task) throw new Error('orchestrate requires a task description');
+    const options = {
+      ...controls(), execute: has('--execute'), orchestrator: value('--orchestrator'),
+      orchestrationId: process.env.TR_METAHARNESS_JOB,
+      autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' },
+      allowSameFamily: has('--allow-same-family'), node: value('--node') || 'local', cwd: value('--cwd'),
+      allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout(),
+    };
+    const { placementOptions } = await import('./src/fleet-placement.mjs');
+    const placement = placementOptions({ value, has, controls: options });
+    const { orchestrateGoal } = await import('./src/orchestrator.mjs');
+    result = await orchestrateGoal(task, { ...options, ...(placement ? { placement } : {}) });
+    if (!result.ok) process.exitCode = result.held ? 75 : 1;
   }
   else if (operation === 'threads') {
     const sub = args[1] || 'list';
@@ -447,8 +523,13 @@ async function runOperation(argv, { background = false } = {}) {
         const { syncModelCatalog } = await import('./src/model-catalog.mjs');
         result = await syncModelCatalog();
       } else if (has('--harnesses')) {
-        const { updateHarnesses } = await import('./src/harness-updates.mjs');
-        result = await updateHarnesses({ only: options.agent || null, dryRun: has('--dry-run') });
+        const { latestHarnessFleetReceipt, localMaintenanceBudget, maintainHarnessFleet } = await import('./src/harness-fleet.mjs');
+        const dryRun = has('--dry-run');
+        if (has('--receipt')) result = { ok: true, receipt: await latestHarnessFleetReceipt() };
+        else if (has('--local-only') || options.agent) {
+          const { updateHarnesses } = await import('./src/harness-updates.mjs');
+          result = await updateHarnesses({ only: options.agent || null, dryRun, budgetMs: localMaintenanceBudget() });
+        } else result = await maintainHarnessFleet({ dryRun });
       } else {
         result=await maintainIntegrations(options);
       }
@@ -552,6 +633,17 @@ async function runOperation(argv, { background = false } = {}) {
     }
     const { readProgress } = await import('./src/worker.mjs');
     result = { ok: true, file, job: jobSummary(path.basename(file, '.events.jsonl')), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
+    if (result.job.operation === 'orchestrate') {
+      const { orchestrationJob, orchestrationResult } = await import('./src/usage-queue.mjs');
+      const job = await orchestrationJob(result.job.id);
+      if (job) {
+        const finished = ['completed', 'cancelled'].includes(job.status);
+        result.job = { ...result.job, finished, ok: job.status === 'completed' };
+        result.orchestration = job;
+        result.status = { ...result.status, state: { waiting: 'queued', completed: 'finished' }[job.status] || job.status,
+          result: job.status === 'running' ? null : orchestrationResult(job) };
+      }
+    }
   }
   else if(operation==='dispatch') {
     if(!args.includes('--stdin'))throw new Error('Task requests must arrive through stdin: pass --stdin with JSON {agent, cwd, prompt}');

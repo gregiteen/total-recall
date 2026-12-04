@@ -1,26 +1,36 @@
 /**
- * Model and benchmark catalog: a projection of real sources, refreshed out of band.
+ * Model and benchmark catalog: a projection of real sources.
  * Reads never touch the network and never invent a figure. An unavailable source keeps its
  * last good data and reports its error; a source never fetched is simply absent.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { derivedDir } from './paths.mjs';
-import { findBinary } from './worker.mjs';
+import { AGY_PAID_ENV, findBinary, harnessEnvironment, runProcess } from './worker.mjs';
+import { agyPlanProblems } from './included-usage.mjs';
+import { hostModule } from './executor.mjs';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/models';
 const AA_URL = 'https://artificialanalysis.ai/api/v2/language/models/free';
 const SWE_PRO_URL = 'https://labs.scale.com/leaderboard/swe_bench_pro_public';
 const TBENCH_URL = 'https://www.tbench.ai/';
-const EMPTY = () => ({ updatedAt: null, source: 'not-synced', harnessModels: {}, sources: {}, pricing: {}, codingIndex: {}, leaderboards: {} });
+const EMPTY = () => ({ updatedAt: null, source: 'not-synced', harnessModels: {}, harnessSources: {}, sources: {}, pricing: {}, codingIndex: {}, leaderboards: {} });
+// Match the AI Models owner's verified-inventory freshness and maximum fallback age.
+const AGY_FRESH_MS = 60 * 60_000;
+const AGY_MAX_AGE_MS = 7 * 24 * AGY_FRESH_MS;
 
 const catalogFile = () => path.join(derivedDir(), 'model-catalog.json');
+const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
 export function getModelCatalog() {
   try {
     const data = JSON.parse(fs.readFileSync(catalogFile(), 'utf8'));
-    if (data?.sources) return { ...EMPTY(), ...data };
+    if (isRecord(data?.sources)) return { ...EMPTY(), ...data,
+      harnessModels: isRecord(data.harnessModels) ? data.harnessModels : {},
+      harnessSources: isRecord(data.harnessSources) ? data.harnessSources : {},
+    };
   } catch { /* not synced yet */ }
   return EMPTY();
 }
@@ -89,20 +99,125 @@ async function fromSource(previous, name, url, load, count) {
   }
 }
 
-/** Ask each installed harness for its own model list. One failing does not hide the others. */
-function harnessModelList(run) {
-  const readers = {
-    agy: ['agy', ['models'], text => text.split('\n').map(line => line.split('\t')).filter(parts => parts.length === 2).map(([id, name]) => ({ id: id.trim(), name: name.trim() }))],
-    ollama: ['ollama', ['list'], text => text.split('\n').slice(1).map(line => line.trim().split(/\s+/)[0]).filter(id => id && !/embed|bge-|minilm|rerank/i.test(id)).map(id => ({ id, name: id }))],
-    codex: ['codex', ['debug', 'models'], text => (JSON.parse(text).models || []).map(model => ({ id: model.slug, name: model.display_name || model.slug }))],
-  };
-  const models = {}, errors = {};
-  for (const [harness, [bin, args, parse]] of Object.entries(readers)) {
-    const binary = findBinary(bin);
-    if (!binary) continue;
-    try { models[harness] = parse(run(binary, args)); } catch (error) { errors[harness] = String(error.message).slice(0, 200); }
+const harnessSources = {
+  agy: { provider: 'agy', command: 'total-recall ai-models models --provider agy', source: 'Antigravity account model list (agy models)', url: 'https://antigravity.google/docs/models' },
+  claude: { provider: 'anthropic', command: 'total-recall ai-models models --provider anthropic', source: 'Anthropic API model list via AI Models', url: 'https://platform.claude.com/docs/en/api/models/list' },
+  codex: { command: 'codex debug models', source: 'Codex CLI model projection', url: 'https://learn.chatgpt.com/docs/app-server#list-models-modellist' },
+  ollama: { command: 'ollama list', source: 'Installed Ollama models', url: 'https://docs.ollama.com/cli' },
+};
+
+function ownerModels(text, provider) {
+  let reply;
+  try { reply = JSON.parse(text); }
+  catch { throw Object.assign(new Error('AI Models returned invalid JSON'), { code: 'invalid-response' }); }
+  const snapshot = reply?.providers?.[provider];
+  if (reply?.ok === true && snapshot?.ok === true) return snapshot.models;
+  const failure = snapshot?.error || reply?.error;
+  const code = /^[a-z][a-z0-9_-]*$/i.test(failure?.code) ? failure.code : 'provider-failed';
+  const status = code === 'provider_http_error' ? failure.message?.match(/\bHTTP \d{3}\b/)?.[0] : null;
+  throw Object.assign(new Error(`AI Models ${provider}: ${status || code}`), { code });
+}
+
+async function readHarnessModels(harness, { env = process.env, run = runProcess, find = findBinary, now = Date.now, checkAgy = agyPlanProblems } = {}) {
+  const { provider, ...source } = harnessSources[harness];
+  const bin = provider ? env.TOTAL_RECALL_BIN || 'total-recall' : harness;
+  const binary = find(bin, env);
+  const attemptedAt = new Date(now()).toISOString();
+  const failure = (code, error, skipped = false) => ({ ...source, ok: false, attemptedAt, code, error, ...(skipped ? { skipped } : {}) });
+  if (!binary) return { status: failure('executable-missing', `${provider ? 'Total Recall' : harness} executable is unavailable`, !provider) };
+  if (harness === 'agy' && checkAgy({ home: env.HOME }).length) {
+    return { status: failure('billing-policy', 'Antigravity settings do not verify the signed-in personal plan') };
   }
-  return { models, errors };
+  const childEnv = provider ? { ...env, PATH: harnessEnvironment(env).PATH } : harnessEnvironment(env);
+  if (harness === 'agy') for (const name of AGY_PAID_ENV) delete childEnv[name];
+  const args = provider ? ['ai-models', 'models', '--provider', provider, '--json']
+    : harness === 'codex' ? ['debug', 'models'] : ['list'];
+  try {
+    // Give the owner time to return its native probe outcome (AI Models allows 20 seconds for agy).
+    const result = await run(binary, args, { env: childEnv, timeoutMs: provider ? 45_000 : 15_000 });
+    if (result.reason || result.signal) return { status: failure(result.reason || 'signal', `Inventory command stopped: ${result.reason || result.signal}`) };
+    if (result.exitCode !== 0) return { status: failure('process-failed', `Inventory command exited with status ${result.exitCode ?? 'unknown'}`) };
+    const rows = provider ? ownerModels(result.stdout, provider)
+      : harness === 'codex' ? JSON.parse(result.stdout).models?.map(row => ({ id: row.slug, name: row.display_name }))
+        : result.stdout.split('\n').slice(1).map(line => ({ id: line.trim().split(/\s+/)[0] })).filter(row => row.id && !/embed|bge-|minilm|rerank/i.test(row.id));
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id || /\s/.test(row.id))) {
+      return { status: failure('invalid-response', 'Inventory returned invalid model rows') };
+    }
+    if (!rows.length && harness !== 'ollama') return { status: failure('empty-inventory', 'Inventory returned no usable model rows') };
+    const models = [...new Map(rows.map(({ id, name }) => [id, { id, name: typeof name === 'string' && name ? name : id }])).values()];
+    return { models, status: { ...source, ok: true, attemptedAt, fetchedAt: new Date(now()).toISOString(), count: models.length } };
+  } catch (error) {
+    const code = error.code || (error instanceof SyntaxError ? 'invalid-response' : 'inventory-failed');
+    return { status: failure(code, error.code && provider ? error.message.slice(0, 200) : 'Inventory could not be read') };
+  }
+}
+
+function applyHarnessModels(catalog, outcomes, attemptedAll = false) {
+  for (const [harness, { models, status }] of Object.entries(outcomes)) {
+    const previous = catalog.harnessSources[harness];
+    if ((previous?.attemptedAt || '') > status.attemptedAt) continue;
+    const lastGood = previous?.fetchedAt ? { fetchedAt: previous.fetchedAt, count: previous.count } : {};
+    catalog.harnessSources[harness] = models ? status : { ...lastGood, ...status };
+    if (models) catalog.harnessModels[harness] = models;
+  }
+  const states = Object.values(catalog.harnessSources);
+  const errors = Object.entries(catalog.harnessSources).filter(([, status]) => !status.ok && !status.skipped)
+    .map(([harness, status]) => `${harness}: ${status.error}`);
+  const lastGood = states.map(status => status.fetchedAt).filter(Boolean).sort().at(-1);
+  catalog.sources.harnesses = {
+    ok: states.some(status => status.ok) && !errors.length,
+    ...(lastGood ? { fetchedAt: lastGood } : {}),
+    count: Object.values(catalog.harnessModels).flat().length,
+    ...(errors.length ? { error: errors.join('; ') } : {}),
+    ...(attemptedAll ? { complete: true } : { complete: catalog.sources.harnesses?.complete === true }),
+  };
+}
+
+async function updateCatalog(update) {
+  const { acquireBrainUpdateLock, brainUpdateLockPath } = await hostModule('brain-updates');
+  const lock = brainUpdateLockPath(catalogFile());
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 5_000, pollMs: 100 });
+  try {
+    const catalog = getModelCatalog();
+    update(catalog);
+    saveCatalog(catalog);
+    const stored = getModelCatalog();
+    if (JSON.stringify(stored) !== JSON.stringify(catalog)) throw new Error('Model catalog write could not be verified by readback');
+    return stored;
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+  }
+}
+
+export function agyModelEvidence(catalog, now = Date.now()) {
+  const source = catalog.harnessSources?.agy;
+  const age = now - Date.parse(source?.fetchedAt);
+  const rows = catalog.harnessModels?.agy || [];
+  const verified = Number.isFinite(age) && age >= 0 && Array.isArray(rows) && rows.length > 0 && rows.length === source?.count;
+  const unavailable = source?.code === 'billing-policy' || source?.code === 'oauth_required' || source?.code === 'agy_not_installed';
+  return {
+    models: verified && age < AGY_MAX_AGE_MS && !unavailable ? rows : [],
+    fresh: verified && age < AGY_FRESH_MS && source.ok === true,
+    source: source ? { ...source, stale: !verified || age >= AGY_FRESH_MS } : null,
+  };
+}
+
+let agyRefresh;
+export async function ensureAgyCatalog({ now = Date.now, ...options } = {}) {
+  const previous = getModelCatalog();
+  if (agyModelEvidence(previous, now()).fresh) return previous;
+  agyRefresh ??= (async () => {
+    const outcome = await readHarnessModels('agy', { ...options, now });
+    try { return await updateCatalog(next => applyHarnessModels(next, { agy: outcome })); }
+    catch {
+      const { provider: _provider, ...source } = harnessSources.agy;
+      applyHarnessModels(previous, { agy: { status: { ...source, ok: false,
+        attemptedAt: outcome.status.attemptedAt, code: 'catalog-readback-failed', error: 'Could not verify the saved Antigravity inventory' } } });
+      return previous;
+    }
+  })().finally(() => { agyRefresh = undefined; });
+  return agyRefresh;
 }
 
 function secretFrom(names) {
@@ -115,9 +230,8 @@ function secretFrom(names) {
   return null;
 }
 
-export async function syncModelCatalog({ fetchImpl = fetch, secret = secretFrom, run = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }) } = {}) {
+export async function syncModelCatalog({ fetchImpl = fetch, secret = secretFrom, ...options } = {}) {
   const previous = getModelCatalog();
-  const next = { ...previous, sources: { ...previous.sources } };
   const getJson = async (url, headers = {}) => {
     const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(30000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -128,10 +242,9 @@ export async function syncModelCatalog({ fetchImpl = fetch, secret = secretFrom,
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.text();
   };
-  const apply = (name, key, outcome) => { next.sources[name] = outcome.status; if (outcome.data) next[key] = outcome.data; };
-
-  apply('openrouter', 'pricing', await fromSource(previous, 'openrouter', OPENROUTER_URL, async () => parseOpenRouter(await getJson(OPENROUTER_URL)), data => Object.keys(data).length));
-  apply('artificialAnalysis', 'codingIndex', await fromSource(previous, 'artificialAnalysis', AA_URL, async () => {
+  const inventory = Promise.all(Object.keys(harnessSources).map(async harness => [harness, await readHarnessModels(harness, options)]));
+  const pricing = fromSource(previous, 'openrouter', OPENROUTER_URL, async () => parseOpenRouter(await getJson(OPENROUTER_URL)), data => Object.keys(data).length);
+  const index = fromSource(previous, 'artificialAnalysis', AA_URL, async () => {
     const key = secret(['DEVELOPER_ARTIFICIAL_ANALYSIS_API_KEY', 'ARTIFICIAL_ANALYSIS_API_KEY']);
     if (!key) throw new Error('No Artificial Analysis key in the auth store');
     const rows = {};
@@ -141,24 +254,37 @@ export async function syncModelCatalog({ fetchImpl = fetch, secret = secretFrom,
       more = json.pagination?.has_more === true;
     }
     return rows;
-  }, data => Object.keys(data).length));
-  next.sources.artificialAnalysis.attribution = 'Data from Artificial Analysis (artificialanalysis.ai)';
-
-  const swe = await fromSource(previous, 'sweBenchPro', SWE_PRO_URL, async () => parseSweBenchPro(await getText(SWE_PRO_URL)), rows => rows.length);
-  next.sources.sweBenchPro = swe.status;
-  const terminal = await fromSource(previous, 'terminalBench', TBENCH_URL, async () => parseTerminalBench(await getText(TBENCH_URL)), parsed => parsed.rows.length);
-  next.sources.terminalBench = { ...terminal.status, ...(terminal.data ? { benchmark: terminal.data.benchmark } : {}) };
-  next.leaderboards = { sweBenchPro: swe.data || previous.leaderboards?.sweBenchPro || [], terminalBench: terminal.data?.rows || previous.leaderboards?.terminalBench || [] };
-
-  const { models, errors } = harnessModelList(run);
-  next.harnessModels = { ...previous.harnessModels, ...models };
-  const failures = Object.entries(errors).map(([harness, error]) => `${harness}: ${error}`).join('; ');
-  next.sources.harnesses = { ok: !failures, fetchedAt: new Date().toISOString(), count: Object.values(next.harnessModels).flat().length, ...(failures ? { error: failures } : {}) };
-  next.updatedAt = new Date().toISOString();
-  next.source = 'sync';
-  saveCatalog(next);
-  const failed = Object.entries(next.sources).filter(([, status]) => !status.ok).map(([name, status]) => ({ source: name, error: status.error }));
-  return { ok: failed.length === 0, sources: next.sources, failed };
+  }, data => Object.keys(data).length);
+  const [prices, indices, swe, terminal, inventories] = await Promise.all([
+    pricing, index,
+    fromSource(previous, 'sweBenchPro', SWE_PRO_URL, async () => parseSweBenchPro(await getText(SWE_PRO_URL)), rows => rows.length),
+    fromSource(previous, 'terminalBench', TBENCH_URL, async () => parseTerminalBench(await getText(TBENCH_URL)), parsed => parsed.rows.length),
+    inventory,
+  ]);
+  const stored = await updateCatalog(next => {
+    const apply = (name, outcome, set) => {
+      next.sources[name] = outcome.data ? outcome.status : { ...next.sources[name], ok: false, url: outcome.status.url,
+        attemptedAt: outcome.status.attemptedAt, error: outcome.status.error };
+      if (outcome.data) set(outcome.data);
+    };
+    apply('openrouter', prices, data => { next.pricing = data; });
+    apply('artificialAnalysis', indices, data => { next.codingIndex = data; });
+    next.sources.artificialAnalysis.attribution = 'Data from Artificial Analysis (artificialanalysis.ai)';
+    apply('sweBenchPro', swe, data => { next.leaderboards.sweBenchPro = data; });
+    apply('terminalBench', terminal, data => {
+      next.leaderboards.terminalBench = data.rows;
+      next.sources.terminalBench.benchmark = data.benchmark;
+    });
+    applyHarnessModels(next, Object.fromEntries(inventories), true);
+    next.updatedAt = new Date().toISOString();
+    next.source = 'sync';
+  });
+  const failed = Object.entries(stored.sources).filter(([name, status]) => name !== 'harnesses' && !status.ok)
+    .map(([name, status]) => ({ source: name, error: status.error }));
+  for (const [harness, status] of Object.entries(stored.harnessSources)) {
+    if (!status.ok && !status.skipped) failed.push({ source: harness, code: status.code, error: status.error });
+  }
+  return { ok: failed.length === 0, readBackVerified: true, sources: stored.sources, harnessSources: stored.harnessSources, failed };
 }
 
 /** Attach only figures whose normalized names match. Nothing is estimated for a model without a match. */
@@ -181,14 +307,19 @@ export function joinHarnessModels(catalog = getModelCatalog()) {
   return rows;
 }
 
-export function saveCatalog(catalog) {
+function saveCatalog(catalog) {
   fs.mkdirSync(path.dirname(catalogFile()), { recursive: true });
-  const temporary = `${catalogFile()}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(catalog, null, 2));
-  fs.renameSync(temporary, catalogFile());
+  const temporary = `${catalogFile()}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(catalog, null, 2), { flag: 'wx' });
+    fs.renameSync(temporary, catalogFile());
+  } finally { fs.rmSync(temporary, { force: true }); }
   const cell = value => value ?? '-';
   const lines = ['# Fleet Model Catalog', '', `Updated: ${catalog.updatedAt}`, '', '## Sources', ''];
   for (const [name, status] of Object.entries(catalog.sources)) lines.push(`- **${name}**: ${status.ok ? `ok, ${status.count} rows, ${status.fetchedAt}` : `failed: ${status.error}`}${status.url ? ` (${status.url})` : ''}${status.attribution ? `. ${status.attribution}` : ''}`);
+  for (const [name, status] of Object.entries(catalog.harnessSources || {})) {
+    lines.push(`- **${name} inventory**: ${status.ok ? `ok, ${status.count} rows, ${status.fetchedAt}` : `${status.skipped ? 'skipped' : 'failed'}: ${status.error}`}`);
+  }
   lines.push('', '## Harness models', '', '| Harness | Model | Input / Output per 1M | Intelligence index | Engineering index | SWE-bench Pro | Terminal-Bench |', '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
   for (const row of joinHarnessModels(catalog)) lines.push(`| ${row.harness} | \`${row.id}\` | ${row.pricing ? `$${row.pricing.promptPer1M} / $${row.pricing.completionPer1M}` : '-'} | ${cell(row.intelligenceIndex)} | ${cell(row.engineeringIndex)} | ${cell(row.sweBenchPro)} | ${cell(row.terminalBench)} |`);
   fs.writeFileSync(path.join(path.dirname(catalogFile()), 'MODELS.md'), lines.join('\n') + '\n');

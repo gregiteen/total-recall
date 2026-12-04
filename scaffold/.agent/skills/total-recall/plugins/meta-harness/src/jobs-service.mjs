@@ -10,6 +10,7 @@ import { hostModule } from './executor.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { cancelJob, exactJob, jobPage } from './jobs.mjs';
 import { readProgressStatus } from './worker.mjs';
+import { cancelIncludedJob, orchestrationJob, orchestrationResult } from './usage-queue.mjs';
 
 export function jobError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -77,9 +78,15 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
   return { job_id: job };
 }
 
-function loadJob(id, job = exactJob(id)) {
+async function loadJob(id, job = exactJob(id)) {
   if (!job) throw jobError(404, 'Job not found.');
   const status = readProgressStatus(jobPaths(id).events);
+  const orchestration = job.record.operation === 'orchestrate' ? await orchestrationJob(id) : null;
+  if (orchestration) {
+    const state = { waiting: 'queued', completed: 'finished' }[orchestration.status] || orchestration.status;
+    const result = ['finished', 'cancelled'].includes(state) ? orchestrationResult(orchestration) : null;
+    return { job, status, state, result, orchestration };
+  }
   const result = job.result || (status?.result?.failureKind === 'lost' ? status.result : null);
   const state = result ? (result.cancelled ? 'cancelled' : result.ok ? 'finished' : 'failed')
     : status?.state === 'stalled' ? 'stalled' : 'running';
@@ -159,24 +166,25 @@ export async function runJobAction(action, args) {
   if (action === 'create') return createDispatchJob(args);
   if (action === 'list') {
     const ids = jobPage({ limit: args.limit + 1, offset: args.offset });
-    const jobs = ids.slice(0, args.limit).flatMap(id => {
+    const jobs = (await Promise.all(ids.slice(0, args.limit).map(async id => {
       // Reservations have no receipt until their worker starts.
       const job = exactJob(id);
-      return job ? [summary(loadJob(id, job))] : [];
-    });
+      return job ? summary(await loadJob(id, job)) : null;
+    }))).filter(Boolean);
     return { jobs, next_offset: ids.length > args.limit ? args.offset + args.limit : null };
   }
-  const snapshot = loadJob(args.id);
+  const snapshot = await loadJob(args.id);
   switch (action) {
     case 'get':
-      return { ...summary(snapshot), result: snapshot.result, waiting: snapshot.result ? [] : waitingRequests(args.id) };
+      return { ...summary(snapshot), result: snapshot.result, waiting: snapshot.result ? [] : waitingRequests(args.id),
+        ...(snapshot.state === 'queued' ? { recovery: orchestrationResult(snapshot.orchestration) } : {}) };
     case 'events': {
       // A short destination-side wait avoids opening an SSH session on every idle tick.
       const deadline = Date.now() + (args.waitMs === 8000 ? args.waitMs : 0);
       let batch = eventBatch(snapshot, args.cursor);
       while (!batch.frames.length && !batch.done && !batch.more && Date.now() < deadline) {
         await delay(250);
-        batch = eventBatch(loadJob(args.id), args.cursor);
+        batch = eventBatch(await loadJob(args.id), args.cursor);
       }
       return batch;
     }
@@ -186,7 +194,8 @@ export async function runJobAction(action, args) {
       if (snapshot.result) throw jobError(409, 'The job has finished.');
       try {
         if (action === 'cancel') {
-          await cancelJob(args.id, { exact: true });
+          if (snapshot.state === 'queued') await cancelIncludedJob(args.id);
+          else await cancelJob(args.id, { exact: true });
           return { ok: true, state: 'cancelled' };
         }
         const { command } = await appendCommand(args.id, { ...args.command, type: action }, { local: true, exact: true });

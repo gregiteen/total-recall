@@ -39,6 +39,7 @@ export async function recordRunReceipt(receipt = {}) {
     timestamp: new Date().toISOString(),
     harness: receipt.harness,
     model: receipt.model ?? null,
+    ...(receipt.selection ? { selection: receipt.selection } : {}),
     exitCode: receipt.exitCode ?? null,
     finishedReason: receipt.finishedReason ?? null,
     role: receipt.role || null,

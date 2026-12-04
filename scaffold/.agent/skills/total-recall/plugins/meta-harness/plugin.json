@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.33",
+  "version": "0.5.34",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "skills": [
     {
@@ -852,6 +852,26 @@
         ]
       },
       {
+        "name": "successors",
+        "description": "Find newer local job receipts linked to an exact original job",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true }
+        ]
+      },
+      {
+        "name": "usage-recover",
+        "description": "Preview or register a saved native Claude quota failure under its original job ID",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true },
+          { "name": "resetsAt", "type": "string", "label": "Recorded UTC reset", "flag": "--resets-at", "required": true },
+          { "name": "apply", "type": "boolean", "label": "Register for quota retry", "flag": "--apply" }
+        ]
+      },
+      {
         "name": "usage-queue",
         "description": "List jobs waiting for included usage and their reset evidence",
         "effect": "read",
@@ -876,6 +896,42 @@
             "type": "boolean",
             "label": "Archive matching records",
             "flag": "--apply"
+          }
+        ]
+      },
+      {
+        "name": "usage-auth-preview",
+        "description": "Read recovery evidence for original parent jobs held by Decision Auth",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "ids",
+            "type": "string",
+            "label": "Exact parent IDs, comma separated",
+            "flag": "--ids"
+          }
+        ]
+      },
+      {
+        "name": "usage-auth-rearm",
+        "description": "Revalidate and arm explicitly approved Decision Auth parents in the existing queue",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "ids",
+            "type": "string",
+            "label": "Exact parent IDs, comma separated",
+            "flag": "--ids",
+            "required": true
+          },
+          {
+            "name": "fingerprint",
+            "type": "string",
+            "label": "Fingerprint from the preview of these exact parents",
+            "flag": "--fingerprint",
+            "required": true
           }
         ]
       },
@@ -971,13 +1027,25 @@
             "name": "harnesses",
             "flag": "--harnesses",
             "type": "boolean",
-            "label": "Update each installed harness with its own update command"
+            "label": "Update installed harnesses across the Mesh"
           },
           {
             "name": "dryRun",
             "flag": "--dry-run",
             "type": "boolean",
             "label": "With --harnesses: report what would be updated and change nothing"
+          },
+          {
+            "name": "localOnly",
+            "flag": "--local-only",
+            "type": "boolean",
+            "label": "With --harnesses: run on this node only"
+          },
+          {
+            "name": "receipt",
+            "flag": "--receipt",
+            "type": "boolean",
+            "label": "With --harnesses: read the latest fleet maintenance receipt"
           },
           {
             "name": "agent",
@@ -1189,7 +1257,7 @@
             "name": "jev",
             "flag": "--jev",
             "type": "boolean",
-            "label": "Classify through the decision plugin"
+            "label": "Compatibility flag. Automatic routing uses Decision."
           },
           {
             "name": "tier",
@@ -1486,6 +1554,30 @@
             "label": "Execute live stages and return their final outcome"
           },
           {
+            "name": "node",
+            "flag": "--node",
+            "type": "string",
+            "label": "Local, automatic, a recorded Mesh peer, or cloudroom"
+          },
+          {
+            "name": "readOnly",
+            "flag": "--read-only",
+            "type": "boolean",
+            "label": "Offload a read-only analysis job"
+          },
+          {
+            "name": "peerWorkspaces",
+            "flag": "--peer-workspaces",
+            "type": "string",
+            "label": "JSON object of verified peer workspace mappings"
+          },
+          {
+            "name": "sandboxWorkspace",
+            "flag": "--sandbox-workspace",
+            "type": "string",
+            "label": "Dedicated sandbox workspace ID"
+          },
+          {
             "name": "background",
             "flag": "--background",
             "type": "boolean",
@@ -1747,7 +1839,7 @@
       "process-manager": "src/process-manager.mjs",
       "gate-adapters": "src/gate-adapters/index.mjs"
     },
-    "routers": ["src/jobs-router-runtime.mjs"],
+    "routers": ["src/jobs-router-runtime.mjs", "src/harness-maintenance-router-runtime.mjs"],
     "setup_command": "setup"
   },
   "branding": {

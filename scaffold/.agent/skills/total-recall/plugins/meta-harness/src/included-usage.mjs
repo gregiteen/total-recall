@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { configDir } from './paths.mjs';
 import { agentEnvironment, CODEX_PLAN_ARGS, findBinary, OPENROUTER_AGENTS, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted } from './worker.mjs';
 import { activeQuotaWalls, includedBillingReceipts, readReceipts } from './learner.mjs';
+import { retryStoreBusyAsync, storeBusy } from './store-busy.mjs';
 
 export const INCLUDED_AGENTS = ['claude', 'codex', 'agy'];
 const AGY_PLAN = 'google-personal';
@@ -293,21 +294,32 @@ export function evaluateCodexAllowance({ account, limits }, now = Date.now()) {
     return { ok: false, plan, failureKind: 'billing-policy', error: 'Codex did not confirm that paid credits are unavailable.' };
   }
   const full = windows.filter(window => window.usedPercent >= 100);
+  const observedAt = new Date(now).toISOString();
+  const observedWindows = windows.map(window => ({
+    usedPercent: window.usedPercent, windowMinutes: window.windowDurationMins ?? null,
+    resetsAt: Number.isFinite(window.resetsAt) ? new Date(window.resetsAt * 1000).toISOString() : null,
+  }));
+  const usagePercent = Math.max(...windows.map(window => window.usedPercent));
   if (full.length) {
     const resets = full.map(window => window.resetsAt * 1000);
-    return { ok: false, plan, failureKind: 'quota', error: 'Codex has reached an included usage limit.',
+    return { ok: false, plan, usagePercent, observedAt, windows: observedWindows, failureKind: 'quota', error: 'Codex has reached an included usage limit.',
       resetsAt: resets.every(reset => Number.isFinite(reset) && reset > now) ? new Date(Math.max(...resets)).toISOString() : null };
   }
-  return { ok: true, plan, usagePercent: Math.max(...windows.map(window => window.usedPercent)) };
+  return { ok: true, plan, usagePercent, observedAt, windows: observedWindows };
 }
 
 export async function readCodexAllowance(cwd, { query = queryCodexAccount } = {}) {
-  try { return evaluateCodexAllowance(await query(cwd)); }
-  catch (error) { return { ok: false, failureKind: 'billing-policy', error: error.message }; }
+  let report;
+  try { report = await query(cwd); }
+  catch (error) { return { ok: false, failureKind: 'admission-unavailable', error: error.message }; }
+  return evaluateCodexAllowance(report || {});
 }
 
+/** A busy state guard says nothing about the credential, so it is never an authentication failure. */
+const admissionFailure = error => (storeBusy(error) ? 'admission-unavailable' : 'auth');
+
 export async function includedAdmission(agent, cwd, policy, { readKey = authKey, readToken = authClaudeToken, codex = readCodexAllowance,
-  receipts = readReceipts, agy = agyPlanProblems } = {}) {
+  receipts = readReceipts, agy = agyPlanProblems, retry } = {}) {
   if (!INCLUDED_AGENTS.includes(agent)) return { ok: false, failureKind: 'billing-policy', error: 'This harness is outside the included usage policy.' };
   if (agent === 'agy' && !policy.agy) {
     return { ok: false, failureKind: 'billing-policy', error: 'Antigravity is not bound to a Google plan on this node; the operator binds it with: total-recall meta-harness included-bind-agy' };
@@ -326,19 +338,19 @@ export async function includedAdmission(agent, cwd, policy, { readKey = authKey,
   // The token in Total Recall Auth comes first: it works on every node without a per-machine login.
   if (claudeTokenCurrent(policy)) {
     try {
-      const token = await readToken(policy.claudeToken.keyName);
+      const token = await retryStoreBusyAsync(() => readToken(policy.claudeToken.keyName), retry);
       if (sha256(token) !== policy.claudeToken.fingerprint) throw new Error(`${policy.claudeToken.keyName} changed in Total Recall Auth; bind it again with included-bind-claude-token.`);
       return { ok: true, claudeToken: token };
     } catch (error) {
-      return { ok: false, failureKind: 'auth', error: error.message };
+      return { ok: false, failureKind: admissionFailure(error), error: error.message };
     }
   }
   if (policy.claudePlan) return { ok: true, claudePlan: policy.claudePlan.organization };
   try {
-    const key = await readKey(policy.claude.keyName);
+    const key = await retryStoreBusyAsync(() => readKey(policy.claude.keyName), retry);
     if (sha256(key) !== policy.claude.fingerprint) throw new Error('The Claude key changed; verify the new key against the Max grant.');
     return { ok: true, key };
   } catch (error) {
-    return { ok: false, failureKind: 'auth', error: error.message };
+    return { ok: false, failureKind: admissionFailure(error), error: error.message };
   }
 }

@@ -8,6 +8,7 @@ import { INTERNAL_JOB_MARKER } from './session/run.mjs';
 import { readCodexRateLimits } from './telemetry.mjs';
 import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
+import { routeTask } from './router.mjs';
 
 // One reasoning generation is bounded; the reasoning config may lower or raise it.
 const DEFAULT_REASONING_MAX_TOKENS = 64000;
@@ -159,6 +160,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   }
   config ||= loadRuntimeConfig();
   const text = `${INTERNAL_JOB_MARKER}\n${system ? `${system}\n\n---\n\n${prompt}` : prompt}`;
+  if (config.lessonReview === true) return runApprovedLessonReview(text, config, dependencies);
   const agents = (config.agents || []).filter(agent => agent.enabled !== false).sort((a, b) => a.priority - b.priority);
   if (!agents.length) throw new Error(`No background reasoning harness is configured. ${REASONING_CONFIG_HINT}`);
   const { resolvePool } = await import('./pool.mjs');
@@ -216,11 +218,56 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   throw new Error(`All CLI agents failed (${[...held, ...failures].join('; ')})`);
 }
 
-/** A caller that forbids paid API use must opt into this separate runtime operation. */
+async function runApprovedLessonReview(text, config, dependencies) {
+  const approvedPairs = (config.agents || []).filter(agent => agent.enabled !== false && agent.name && agent.model)
+    .map(({ name, model }) => ({ harness: name, model }));
+  if (!approvedPairs.length) throw new Error('Lesson Review requires an approved exact harness and model.');
+  const goal = 'Review the session for durable lessons, rule violations and skill gaps.';
+  const cwd = config.cwd || process.cwd();
+  const timeoutMs = (config.timeout || 300) * 1000;
+  const maxTokens = config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS;
+  const permissions = { read: true, write: false };
+  const route = await routeTask(goal, {
+    ...dependencies.routing, policy: await (dependencies.readPolicy || readIncludedPolicy)(),
+    cwd, role: 'Lesson Review', reviewContext: { type: 'lesson-review', goal, size: { inputBytes: Buffer.byteLength(text, 'utf8') } },
+    approvedPairs, availableHarnesses: approvedPairs.map(pair => pair.harness),
+    includedPlanOnly: true, permissions, maxTurns: 1, maxTokens, timeoutMs, maxUsagePercent: config.maxUsagePercent,
+  });
+  const defer = (error, resetsAt) => {
+    const remaining = Date.parse(resetsAt) - Date.now();
+    throw Object.assign(new Error(error), { code: 'REASONING_DEFERRED',
+      retryAfterMs: remaining > 0 ? Math.max(60_000, remaining) : REASONING_HOLD_MS });
+  };
+  if (route.deferred) defer(route.deferred.reason, route.deferred.resetsAt);
+  if (!route.ok) throw Object.assign(new Error(route.error), { code: 'REASONING_SELECTION_FAILED', failureKind: route.failureKind });
+  const result = await (dependencies.dispatch || dispatchTask)(route.selected, text, {
+    cwd, node: 'local', timeoutMs, model: route.model, write: false, role: 'Lesson Review', allowUnknownAuth: false,
+    internalReasoning: true, includedPlanOnly: true, maxTurns: 1, maxTokens, contextTask: goal, selection: route,
+  });
+  if (result.ok === true || result.success === true) return result.response || '';
+  if (result.failureKind === 'quota' || result.failureKind === 'circuit-breaker') defer(result.error, result.resetsAt);
+  throw Object.assign(new Error(result.queueError || result.error || 'Lesson Review launch failed.'), { failureKind: result.failureKind });
+}
+
+/** The Lesson Review caller explicitly opts in with pairs approved against the Lessons profile. */
 export function callIncludedPlanRuntime(prompt, system, config, dependencies) {
   return callLocalRuntime(prompt, system, {
     ...(config || loadRuntimeConfig()), includedPlanOnly: true, node: 'local', allowUnknownAuth: false,
   }, dependencies);
+}
+
+/** Select a repair target from the remaining bindings approved by the Lesson Fix caller. */
+export async function selectLessonFixTarget(task, { cwd, approvedPairs, ...constraints } = {}) {
+  if (!Array.isArray(approvedPairs) || !approvedPairs.length ||
+      approvedPairs.some(pair => typeof pair?.harness !== 'string' || !pair.harness || typeof pair.model !== 'string' || !pair.model)) {
+    return { ok: false, selected: null, model: null, deferred: null, failureKind: 'not-ready',
+      error: 'Lesson Fix requires approved exact harness and model pairs.' };
+  }
+  return routeTask(task, {
+    ...constraints, cwd, approvedPairs, agent: undefined, node: 'local', role: 'Lesson Fix',
+    availableHarnesses: approvedPairs.map(pair => pair.harness).filter(harness => !constraints.availableHarnesses || constraints.availableHarnesses.includes(harness)),
+    includedPlanOnly: true, allowUnknownAuth: false, permissions: { read: true, write: true },
+  });
 }
 
 export async function callLocalRuntimeRaw(messages, config, _tools, dependencies) {

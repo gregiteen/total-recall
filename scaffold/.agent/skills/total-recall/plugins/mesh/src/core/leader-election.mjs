@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getMeshPeers, getMeshSelf } from './mesh.mjs';
-import { brainDir } from './config.mjs';
+import { ensureMeshStatus, getMeshPeers, getMeshSelf } from './mesh.mjs';
+import runtimeConfig from './config.mjs';
 
 /**
  * Deterministic lowest-mesh-IP leader election.
@@ -39,7 +39,7 @@ export const FAILOVER_BOUND_MS = 12_000;
  * leads — fail-closed, which is the right default for an explicit operator
  * choice, and far better than electing a leader that cannot do the work.
  */
-export function leaderPin(brain = brainDir) {
+export function leaderPin(brain = runtimeConfig.brainDir) {
   const raw = String(process.env.TR_LEADER_IP || '').trim();
   if (raw) return raw;
 
@@ -74,7 +74,7 @@ function validPort(value) {
  * bare "fetch failed" once a minute, forever. The pin names the port alongside
  * the IP (`TR_LEADER_PORT`, or `leaderPort` in config/leader.json).
  */
-export function leaderPort(brain = brainDir) {
+export function leaderPort(brain = runtimeConfig.brainDir) {
   const raw = String(process.env.TR_LEADER_PORT || '').trim();
   if (raw) return validPort(raw);
   try {
@@ -90,7 +90,7 @@ export function leaderPort(brain = brainDir) {
  * Record the operator pin in <brain>/config/leader.json, keeping any note.
  * The env vars still win when the supervisor sets them.
  */
-export function setLeaderPin({ ip, port } = {}, brain = brainDir) {
+export function setLeaderPin({ ip, port } = {}, brain = runtimeConfig.brainDir) {
   const octets = String(ip || '').split('.').map(Number);
   if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
     throw new Error(`Leader pin needs a mesh IPv4 address, got "${ip}"`);
@@ -122,6 +122,9 @@ function compareNodes(a, b) {
  * each node wrote a private, node-local lease document and could elect itself.
  */
 export async function getLeaderInfo() {
+  // A fresh daemon has read no status yet; without this every node briefly
+  // saw an empty mesh and declared itself a follower.
+  await ensureMeshStatus();
   const nodes = getMeshPeers({ includeSelf: true }).filter((node) => node.online);
   if (nodes.length === 0) return null;
 
@@ -145,8 +148,8 @@ export async function getLeaderInfo() {
  * mesh.normalizeNode already strips MagicDNS trailing dots on DNSName.
  */
 export async function isLeader() {
-  const self = getMeshSelf();
   const leader = await getLeaderInfo();
+  const self = getMeshSelf();
   if (!self?.ip || !leader?.ip) return false;
   return self.ip === leader.ip;
 }

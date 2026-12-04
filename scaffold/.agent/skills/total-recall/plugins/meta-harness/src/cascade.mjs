@@ -2,15 +2,15 @@
  * Verification-gated escalation: run the routed harness on its own branch, run the gate,
  * and hand any failure to a stronger harness with the diagnostic.
  */
-import { evaluateGateCascade } from '../capability/index.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
 import { notifyAlert } from './alerts.mjs';
 import { recordRunReceipt } from './learner.mjs';
-import { resolvePool, localExecutionNode } from './pool.mjs';
+import { localExecutionNode } from './pool.mjs';
 import { routeTask } from './router.mjs';
 import { runQualityGate } from './gate.mjs';
 import { isGitRepo, isDirty, gitPointerProblem, createWorktree, removeWorktree, commitAll, linkDependencies, deleteBranch, provideDependencies, headCommit } from './worktree.mjs';
 import { closeOutJob } from './closeout.mjs';
+import { sweepAfterJob } from './job-branches.mjs';
 import { forwardRemoteOperation } from './remote-operation.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { configDir } from './paths.mjs';
@@ -19,6 +19,7 @@ import { cancellationResult, getActiveAdapters } from './worker.mjs';
 import { sessionOptions } from './session/run.mjs';
 import fs from 'node:fs';
 import { jobPaths } from './control.mjs';
+import { newJobId } from './jobs.mjs';
 
 // A routed attempt gets time in proportion to the work the route measured (A-101); --timeout-ms overrides.
 export const ROUTED_TIMEOUT_MS = { local: 15 * 60_000, budget: 30 * 60_000, frontier: 90 * 60_000 };
@@ -53,27 +54,51 @@ export async function executeRoutedTask(task, options = {}) {
   // another harness's billing; dispatch still applies every admission check.
   if (options.agent !== undefined && !getActiveAdapters().some(adapter => adapter.id === options.agent)) throw new Error(`Unknown harness ${options.agent}`);
   const chosen = options.agent === undefined ? null : { ok: true, selected: options.agent, tier: 'frontier', reason: 'Chosen by the operator' };
-  const route = options.route || chosen || await routeTask(task, options);
-  const replay = { kind: 'route', gate: options.gate === true, gateOptions: options.gateOptions, controls };
+  const select = options.routeFn || routeTask;
+  const routeOptions = { ...options, availableHarnesses: options.availableHarnesses || options.pool,
+    verifierHarness: options.reviewer,
+    permissions: { read: true, write: true } };
+  const route = chosen || options.route || await select(task, routeOptions);
+  const replay = { kind: 'route', gate: options.gate === true, gateOptions: options.gateOptions,
+    controls: { ...controls, availableHarnesses: routeOptions.availableHarnesses, reviewer: options.reviewer,
+      requireIndependentVerifier: routeOptions.requireIndependentVerifier, excludeHarnesses: options.excludeHarnesses },
+    ...(chosen ? { agent: options.agent } : {}) };
   if (!route.selected && route.deferred) {
-    const blocked = { ok: false, failureKind: 'quota', error: 'The included usage allowance is exhausted.', resetsAt: route.deferred.resetsAt };
+    const blocked = { ok: false, failureKind: 'quota', error: 'The included usage allowance is exhausted.',
+      resetsAt: route.deferred.resetsAt, launchPrevented: true };
+    if (options.retryId) return { ...blocked, route, attempts: [], queued: true, queueId: options.retryId };
     const job = await queueIncludedJob({ agent: route.deferred.harness, cwd, prompt: task }, blocked,
       { role: 'Routed', replay, launchPrevented: true });
     return { ...blocked, route, attempts: [], queued: true, queueId: job.id };
   }
-  if (!route.selected) return { ok: false, route, attempts: [], error: 'No harness can take this task right now.' };
+  if (!route.selected) return { ok: false, route, attempts: [], failureKind: route.failureKind || 'not-ready',
+    error: route.error || 'No harness can take this task right now.',
+    ...(route.decisionAuth && route.launchPrevented === true ? { decisionAuth: route.decisionAuth, launchPrevented: true } : {}) };
   const node = localExecutionNode(options, route.placement);
-  const pool = chosen ? [options.agent] : options.pool || (await resolvePool(options)).ready.map(h => h.id);
   const maxAttempts = chosen ? 1 : options.maxAttempts || 3;
-  const id = `route-${Date.now().toString(36)}`;
+  const id = `route-${newJobId()}`;
   const attempts = [];
   const alerts = [];
   const tried = new Set();
-  let harness = route.selected, diagnostic = null, previous = null, carried = null;
-  const timeoutMs = options.timeoutMs || ROUTED_TIMEOUT_MS[route.tier] || ROUTED_TIMEOUT_MS.budget;
+  // Included usage never fails a route: the route holds once, under its caller's job or its own queue entry.
+  const holdForUsage = async (resetsAt, harness, detail = {}) => {
+    const launchPrevented = attempts.every(prior => prior.launchPrevented);
+    const blocked = { ok: false, failureKind: 'quota', error: 'The included usage allowance is exhausted.',
+      resetsAt: resetsAt || null, launchPrevented, route, attempts, alerts, baseCommit, ...detail };
+    if (options.retryId) return { ...blocked, queued: true, queueId: options.retryId };
+    try {
+      const job = await queueIncludedJob({ agent: harness, cwd, prompt: task, permissions: { read: true, write: true } }, blocked,
+        { role: 'Routed', replay, launchPrevented });
+      return { ...blocked, queued: true, queueId: job.id, needsReview: job.needsReview };
+    } catch (error) { return { ...blocked, queueError: error.message }; }
+  };
+  let selection = route, diagnostic = null, previous = null, carried = null, selectionFailure = null;
+  const timeoutMs = options.timeoutMs ?? (options.orchestration ? undefined : ROUTED_TIMEOUT_MS[route.tier] || ROUTED_TIMEOUT_MS.budget);
 
-  for (let index = 1; index <= maxAttempts && harness; index += 1) {
+  for (let index = 1; index <= maxAttempts && selection.selected; index += 1) {
     if (cancellationResult()) return { route, attempts, alerts, ...cancellationResult() };
+    const harness = selection.selected;
+    const model = selection.model ?? options.model;
     tried.add(harness);
     const branch = `meta-harness/${id}-${index}-${harness}`;
     // An escalation continues from the previous attempt's unfinished work instead of starting over (A-102).
@@ -82,7 +107,9 @@ export async function executeRoutedTask(task, options = {}) {
     // A-107: each attempt streams its agent's events here live; the path is announced first.
     const progressFile = options.progressDir === false ? undefined
       : path.join(options.progressDir || path.join(configDir(), 'jobs'), `${id}-${index}-${harness}.events.jsonl`);
-    const attempt = { harness, branch: null, commit: null, startCommit, gate: null, escalatedFrom: previous, ...(progressFile ? { progressFile } : {}) };
+    const attempt = { harness, model: model ?? null, stateHash: selection.stateHash ?? null,
+      decisionId: selection.decisionId ?? null, decisionModel: selection.decisionModel ?? null,
+      branch: null, commit: null, startCommit, gate: null, escalatedFrom: previous, ...(progressFile ? { progressFile } : {}) };
     attempts.push(attempt);
     if (progressFile) console.error(JSON.stringify({ progress: progressFile, attempt: index, harness }));
     // A-109: the agent gets the repository's dependencies in its own checkout, so its tests run.
@@ -90,9 +117,17 @@ export async function executeRoutedTask(task, options = {}) {
     try {
       attempt.dependencies = (options.provideDependencies || provideDependencies)(cwd, directory);
       const prompt = `Work only in this checkout. Do not commit; the harness commits your changes.\nTask:\n${task}${diagnostic ? `\n\nA previous attempt by ${previous} failed. Diagnostic:\n${diagnostic}` : ''}`;
-      const result = await dispatchWithReceipt({ agent: harness, node, branch, cwd: directory, contextCwd: cwd, contextTask: task, prompt, permissions: { read: true, write: true }, timeoutMs,
-        ...controls, goal: controls.goal || task.slice(0, 4000),
-        ...(progressFile ? { progressFile } : {}), allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Routed', complexityScore: route.complexity?.score, escalatedFrom: previous, replay, retryId: options.retryId });
+      // The route owns the hold, so one attempt's quota result does not queue a competing replay.
+      const result = await dispatchWithReceipt({ agent: harness, node, branch, cwd: directory, contextCwd: cwd, contextTask: task, prompt, permissions: { read: true, write: true }, timeoutMs, queueIfExhausted: false,
+        ...controls, ...(model !== undefined ? { model } : {}), goal: controls.goal || task.slice(0, 4000),
+        ...(progressFile ? { progressFile } : {}), allowUnknownAuth: options.allowUnknownAuth === true }, {
+        dispatchFn: options.dispatchFn, validateModel: options.modelValidator, usagePolicy: options.policy ? async () => options.policy : undefined,
+        admit: options.admit, role: 'Routed', complexityScore: route.complexity?.score, escalatedFrom: previous,
+        replay, retryId: options.retryId, selection, includedUsageOnly: selection.requiresIncludedUsage === true,
+      });
+      attempt.observedModel = result.model ?? null;
+      attempt.receiptId = result.receiptId ?? null;
+      attempt.launchPrevented = result.launchPrevented === true;
       attempt.ok = result.ok === true;
       if (result.cancelled) stopped = result;
       attempt.durationMs = result.durationMs;
@@ -110,7 +145,10 @@ export async function executeRoutedTask(task, options = {}) {
       } else {
         attempt.error = result.error;
         attempt.failureKind = result.failureKind;
-        if (result.queued || result.queueError || (result.failureKind === 'quota' && options.retryId) || ['billing-policy', 'limit', 'interrupted'].includes(result.failureKind)) stopped = result;
+        attempt.resetsAt = result.resetsAt ?? null;
+        // A quota result moves to another included harness; a remote hold or a hard refusal ends the route.
+        if (result.queued || result.queueError || ['billing-policy', 'limit', 'interrupted'].includes(result.failureKind)) stopped = result;
+        if (result.failureKind === 'admission-unavailable' && attempts.some(prior => !prior.launchPrevented)) stopped = result;
       }
       if (attempt.ok && options.gate && !cancellationResult()) {
         linkDependencies(cwd, directory);
@@ -150,6 +188,8 @@ export async function executeRoutedTask(task, options = {}) {
       else {
         removeWorktree(cwd, directory);
         if (!attempt.ok && !attempt.wip && !attempt.commit && !attempt.sessionId) { deleteBranch(cwd, branch); attempt.branch = null; }
+        // An earlier attempt's branch is contained in this one once it carried the work forward; drop it now, whatever the route's outcome.
+        if (!attempt.ok) sweepAfterJob(cwd);
       }
     }
 
@@ -160,7 +200,8 @@ export async function executeRoutedTask(task, options = {}) {
       const closeout = await closeOutJob({ cwd, branch, baseCommit, commit: attempt.commit || baseCommit, author: harness, task,
         evidence: reviewEvidence(options.jobId || process.env.TR_METAHARNESS_JOB, attempt), superseded,
         dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer,
-        allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses });
+        allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
+        includedUsageOnly: selection.requiresIncludedUsage === true, retryId: options.retryId });
       Object.assign(attempt, { ok: closeout.ok, review: closeout.review, failureKind: closeout.failureKind, error: closeout.error,
         ...(closeout.needsLanding ? { needsLanding: true } : {}) });
       if (closeout.failureKind !== 'review') {
@@ -171,17 +212,28 @@ export async function executeRoutedTask(task, options = {}) {
     }
     if (stopped) return { ...stopped, route, attempts, alerts };
 
-    // Escalation stays with harnesses that can run the requested model.
-    const remaining = pool.filter(item => !tried.has(item) && (!route.modelSelection || route.modelSelection.compatible.includes(item)));
-    const next = remaining.length ? evaluateGateCascade(harness, { testsPassed: false }, remaining) : null;
+    if (index === maxAttempts) break;
     diagnostic = attempt.gate?.summary || attempt.error || 'The previous attempt failed.';
     previous = harness;
-    harness = next?.recommendedHarness && !tried.has(next.recommendedHarness) ? next.recommendedHarness : null;
-    if (harness) alerts.push(await notifyAlert({ title: 'Metaharness: escalating', message: `${previous} failed on "${task.slice(0, 60)}"; escalating to ${harness}.`, severity: 'warning' }));
+    selection = await select(task, { ...routeOptions,
+      includedUsageOnly: routeOptions.includedUsageOnly || route.requiresIncludedUsage === true,
+      excludeHarnesses: [...(options.excludeHarnesses || []), ...tried],
+      stageContext: { ...options.stageContext, previousAttempt: { harness, model: model ?? null, diagnostic, failureKind: attempt.failureKind ?? null } },
+    });
+    if (!selection.selected) selectionFailure = selection;
+    else alerts.push(await notifyAlert({ title: 'Metaharness: escalating', message: `${previous} failed on "${task.slice(0, 60)}"; escalating to ${selection.selected}.`, severity: 'warning' }));
   }
   const lastAttempt = attempts.at(-1);
-  const error = lastAttempt?.error || lastAttempt?.gate?.summary || 'No attempt passed.';
-  const failureKind = lastAttempt?.failureKind || (lastAttempt?.gate?.passed === false ? 'gate' : undefined);
+  const walls = attempts.filter(prior => prior.failureKind === 'quota');
+  if (lastAttempt?.failureKind === 'quota' || (selectionFailure && (selectionFailure.deferred || walls.length))) {
+    const resets = [...walls.map(prior => prior.resetsAt), selectionFailure?.deferred?.resetsAt].filter(value => Number.isFinite(Date.parse(value))).sort();
+    // Only the last attempt's own saved session can be continued by the caller.
+    return holdForUsage(resets[0], walls.at(-1)?.harness || selectionFailure?.deferred?.harness || lastAttempt.harness,
+      lastAttempt.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {});
+  }
+  const error = selectionFailure?.error || lastAttempt?.error || lastAttempt?.gate?.summary || 'No attempt passed.';
+  const failureKind = selectionFailure?.failureKind || lastAttempt?.failureKind || (lastAttempt?.gate?.passed === false ? 'gate' : undefined);
   return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, baseCommit,
-    ...(failureKind ? { failureKind } : {}), ...(lastAttempt?.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {}) };
+    ...(failureKind ? { failureKind } : {}), ...(selectionFailure ? { selectionFailure } : {}),
+    ...(lastAttempt?.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {}) };
 }

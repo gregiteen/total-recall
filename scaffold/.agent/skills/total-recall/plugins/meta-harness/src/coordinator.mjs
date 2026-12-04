@@ -18,11 +18,12 @@ import { runQualityGate } from './gate.mjs';
 import { forwardRemoteOperation } from './remote-operation.mjs';
 import { cancellationResult } from './worker.mjs';
 import { sessionOptions } from './session/run.mjs';
+import { routeTask } from './router.mjs';
 import { createModelValidator, filterPoolByModel } from './model-selection.mjs';
 
 const OPEN_THREADS = new Set();
 const MAX_BLUEPRINT = 20000;
-const PROVIDER_REFUSALS = new Set(['quota', 'auth', 'not-ready', 'billing-policy', 'model']);
+const PROVIDER_REFUSALS = new Set(['quota', 'auth', 'not-ready', 'model', 'admission-unavailable']);
 const STAGE_GOALS = {
   Explorer: 'Return evidence-backed findings for the Architect, including the relevant files, symbols, interfaces and any requested read-only research. Identify any evidence that could not be obtained and the reason. Leave architecture and implementation to later stages.',
   Architect: 'Deliver an actionable blueprint, the affected files or interfaces, and the checks that will verify the task. Include dependencies and open decisions. Leave implementation to the Implementer.',
@@ -119,15 +120,12 @@ async function runPipeline(task, poolInfo, options) {
   const pool = poolInfo.ready;
   const cwd = options.cwd || process.cwd();
   const execute = options.execute === true;
-  const preferences = { ...options };
-  if (execute) for (const role of ['orchestrator', 'explorer', 'architect', 'implementer', 'verifier']) {
-    if (poolInfo.excluded.some(row => row.harness === preferences[role] && row.failureKind === 'quota')) delete preferences[role];
-  }
-  const roles = assignPipelineRoles(pool, preferences);
+  const roles = execute ? {} : assignPipelineRoles(pool, options);
   const withSubagents = options.subagents !== false;
-  const stages = roles.orchestrator ? buildStages(roles, withSubagents) : [];
+  const stages = execute || roles.orchestrator ? buildStages(roles, withSubagents) : [];
   if (options.model !== undefined) for (const item of stages) if (item.role === 'Implementer') item.model = options.model;
-  const base = { mode: 'pipeline', task, ...modelFields(options), orchestrator: roles.orchestrator?.id || null, executedLive: execute, excluded: poolInfo.excluded, heterogeneousFamiliesVerified: roles.heterogeneousFamilies, stages };
+  const base = { mode: 'pipeline', task, ...modelFields(options), orchestrator: options.orchestrator || roles.orchestrator?.id || null,
+    executedLive: execute, excluded: poolInfo.excluded, heterogeneousFamiliesVerified: roles.heterogeneousFamilies ?? false, stages };
 
   if (!execute) {
     const blockers = [];
@@ -136,53 +134,78 @@ async function runPipeline(task, poolInfo, options) {
     else if (!roles.heterogeneousFamilies) blockers.push('Only one model family is available, so no independent Verifier exists.');
     return { ...base, ok: blockers.length === 0, threadId: null, blockers };
   }
-  if (!roles.orchestrator) throw new Error(`No harness can take work right now: ${poolInfo.excluded.map(e => `${e.harness} (${e.reason})`).join(', ') || 'none installed'}`);
-  if (!roles.implementer) throw new Error(`No harness that can take work can run model ${options.model}`);
-  if (!roles.heterogeneousFamilies && options.allowSameFamily !== true) throw new Error('Refusing to run: only one model family is available, so no independent Verifier exists. Pass --allow-same-family to accept self-review.');
+  if (options.allowSameFamily !== true && new Set(pool.map(harness => harness.family)).size === 1) {
+    throw new Error('Refusing to run: only one model family is available, so no independent Verifier exists. Pass --allow-same-family to accept self-review.');
+  }
   if (!isGitRepo(cwd)) throw new Error('A pipeline writes on its own branch, so it must run inside a git repository');
-
+  const pins = { Explorer: options.explorer, Architect: options.architect || options.orchestrator,
+    Implementer: options.implementer, Verifier: options.verifier || options.reviewer };
+  for (const pin of Object.values(pins).filter(Boolean)) {
+    if (!pool.some(harness => harness.id === pin) && !poolInfo.excluded.some(row => row.harness === pin && row.failureKind === 'quota')) {
+      throw new Error(`Selected harness ${pin} is not ready for this task`);
+    }
+  }
   const complexity = classifyTaskComplexity(task);
   // Validate the repository before creating lifecycle state: an unborn repository has no usable base.
   const baseCommit = headCommit(cwd);
   const warnings = isDirty(cwd) ? ['The working tree has uncommitted changes; the branch starts from the last commit and does not include them.'] : [];
-  const thread = createThread({ title: task.slice(0, 80), task, platform: roles.orchestrator.id, model: roles.orchestrator.name, status: 'active' });
+  const thread = createThread({ title: task.slice(0, 80), task, platform: options.orchestrator || 'meta-harness', status: 'active' });
   OPEN_THREADS.add(thread.id);
   const branch = options.branch || `meta-harness/${thread.id}`;
   const unavailable = new Map();
   let author = null, executedLive = false;
-  const run = async (stage, preferred, prompt, { workdir = cwd } = {}) => {
+  const run = async (stage, prompt, { workdir = cwd, context: stageContext } = {}) => {
     stage.status = 'running';
     const writing = stage.role === 'Implementer';
     const verifying = stage.role === 'Verifier';
-    const sorted = [...pool].sort((a, b) => b.qualityScore - a.qualityScore);
-    const candidates = [...new Set([preferred, ...sorted].filter(Boolean))].filter(harness =>
-      (!writing || !options.modelCompatible || options.modelCompatible.includes(harness.id)) &&
-      (!verifying || options.allowSameFamily === true || harness.family !== author.family));
-    if (verifying) candidates.sort((a, b) => Number(a.family === author.family) - Number(b.family === author.family));
+    const tried = new Set();
+    const timeoutMs = stageTimeoutMs(stage.role, options.timeoutMs);
+    const goal = writing ? options.goal || task.slice(0, 4000) : STAGE_GOALS[stage.role];
     stage.attempts = [];
-    let result;
-    for (const harness of candidates) {
-      if (unavailable.has(harness.id)) {
-        result ||= unavailable.get(harness.id);
-        continue;
+    let result, requiresIncludedUsage = false;
+    for (let index = 0; index < pool.length; index += 1) {
+      const pin = !tried.size && !unavailable.has(pins[stage.role]) ? pins[stage.role] : undefined;
+      const route = await routeTask(task, {
+        ...options, agent: undefined, cwd, model: writing ? options.model : undefined, goal,
+        role: stage.role, permissions: stage.permissions, timeoutMs, requiredHarness: pin,
+        includedUsageOnly: requiresIncludedUsage || options.includedUsageOnly === true,
+        excludeHarnesses: [...new Set([...unavailable.keys(), ...tried])],
+        independentFrom: verifying && options.allowSameFamily !== true ? author.id : undefined,
+        requireIndependentVerifier: writing && options.allowSameFamily !== true, verifierHarness: pins.Verifier,
+        stageContext: { ...stageContext, priorAttempt: result ? { harness: stage.harness, error: result.error, failureKind: result.failureKind } : null },
+      });
+      if (!route.ok) {
+        if (route.deferred) {
+          stage.harness ||= route.deferred.harness;
+          result = { ok: false, failureKind: 'quota', error: route.deferred.reason, resetsAt: route.deferred.resetsAt, launchPrevented: true };
+        } else if (!result || route.failureKind === 'decision') {
+          result = { ok: false, failureKind: route.failureKind, error: route.error, launchPrevented: true };
+        }
+        break;
       }
-      if (writing && options.allowSameFamily !== true &&
-          !pool.some(peer => peer.family !== harness.family && !unavailable.has(peer.id))) continue;
-      Object.assign(stage, { harness: harness.id, harnessName: harness.name, modelFamily: harness.family });
+      const harness = route.selected;
+      requiresIncludedUsage ||= route.requiresIncludedUsage === true;
+      tried.add(harness);
+      Object.assign(stage, { harness, harnessName: route.selectedName, modelFamily: route.selectedFamily, model: route.model });
       const context = stage.attempts.length && writing ? '\n\nA prior provider lost access. Inspect and continue any work in this checkout.' : '';
-      result = await dispatchWithReceipt({ agent: harness.id, node: 'local', cwd: workdir, contextCwd: cwd, contextTask: task, prompt: prompt + context,
-        ...sessionOptions({ ...options, cwd }), timeoutMs: stageTimeoutMs(stage.role, options.timeoutMs), goal: writing ? options.goal || task.slice(0, 4000) : STAGE_GOALS[stage.role],
-        ...(writing && options.model !== undefined ? { model: options.model } : {}),
+      result = await dispatchWithReceipt({ agent: harness, model: route.model, node: 'local', cwd: workdir, contextCwd: cwd, contextTask: task, prompt: prompt + context,
+        ...sessionOptions({ ...options, cwd }), timeoutMs, goal,
         permissions: stage.permissions, allowUnknownAuth: options.allowUnknownAuth === true, queueIfExhausted: false },
-      { dispatchFn: options.dispatchFn, role: stage.role, complexityScore: complexity.score });
+      { dispatchFn: options.dispatchFn, validateModel: options.modelValidator, admit: options.admit,
+        usagePolicy: options.policy ? async () => options.policy : undefined, selection: route,
+        includedUsageOnly: route.requiresIncludedUsage === true, role: stage.role, complexityScore: complexity.score });
       executedLive ||= result.launchPrevented !== true;
-      stage.attempts.push({ harness: harness.id, ok: result.ok, failureKind: result.failureKind, error: result.error, resetsAt: result.resetsAt, launchPrevented: result.launchPrevented });
-      appendThreadTurn(thread.id, { role: stage.role.toLowerCase(), agent: harness.id, content: result.error || result.response || '' });
+      stage.attempts.push({ harness, model: route.model, observedModel: result.model ?? null, receiptId: result.receiptId ?? null,
+        stateHash: route.stateHash, decisionId: route.decisionId, decisionModel: route.decisionModel,
+        ok: result.ok, failureKind: result.failureKind, error: result.error, resetsAt: result.resetsAt, launchPrevented: result.launchPrevented });
+      appendThreadTurn(thread.id, { role: stage.role.toLowerCase(), agent: harness, content: result.error || result.response || '' });
       const readOnlyIncomplete = !writing && result.failureKind === 'agent' && result.error === 'Agent returned no completed result.';
       if (result.ok || result.cancelled || (!readOnlyIncomplete && !PROVIDER_REFUSALS.has(result.failureKind))) break;
-      if (result.failureKind !== 'model') unavailable.set(harness.id, result);
+      if (result.failureKind === 'admission-unavailable' && stage.attempts.some(attempt => !attempt.launchPrevented)) break;
+      if (result.failureKind !== 'model') unavailable.set(harness, result);
     }
     result ||= { ok: false, failureKind: 'not-ready', error: verifying ? 'No independent verifier is available.' : 'No eligible provider can run this stage.', launchPrevented: true };
+    if (result.resetsAt !== undefined) stage.resetsAt = result.resetsAt;
     stage.status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'failed';
     stage.output = result.ok ? result.response || null : result.error || result.response || 'Provider failed without reporting a reason.';
     for (const key of ['goalCheck', 'structured', 'sessionId', 'progressFile', 'usage']) if (result[key] !== undefined) stage[key] = result[key];
@@ -195,17 +218,17 @@ async function runPipeline(task, poolInfo, options) {
   try {
     let digest = '';
     if (withSubagents) {
-      const explorer = await run(stage('Explorer'), roles.explorer, `[ROLE: EXPLORER]\nDo not change any file. Gather evidence, sources and read-only audit findings for the Architect. Find the files, symbols and interfaces relevant to this task. Later phases own the design, implementation and final verification.\nTask:\n${task}`);
+      const explorer = await run(stage('Explorer'), `[ROLE: EXPLORER]\nDo not change any file. Gather evidence, sources and read-only audit findings for the Architect. Find the files, symbols and interfaces relevant to this task. Later phases own the design, implementation and final verification.\nTask:\n${task}`);
       if (!explorer.ok) { ok = false; return finish(); }
       digest = synthesizeOneWayValve(explorer.response, { maxChars: 2000 });
       stage('Explorer').contextDigest = digest;
     }
-    const architect = await run(stage('Architect'), roles.architect, `[ROLE: ARCHITECT]\nDo not change any file. Task:\n${task}\n\nExplorer digest:\n${digest || 'None.'}\n\nProduce a concise blueprint, the files to change, and how to verify the result.`);
+    const architect = await run(stage('Architect'), `[ROLE: ARCHITECT]\nDo not change any file. Task:\n${task}\n\nExplorer digest:\n${digest || 'None.'}\n\nProduce a concise blueprint, the files to change, and how to verify the result.`, { context: { explorerDigest: digest } });
     if (!architect.ok) { ok = false; return finish(); }
     const blueprint = architect.response.length > MAX_BLUEPRINT ? `${architect.response.slice(0, MAX_BLUEPRINT)}\n[Blueprint shortened to ${MAX_BLUEPRINT} characters.]` : architect.response;
 
     implementerDir = createWorktree(cwd, { branch, ref: baseCommit });
-    const implementer = await run(stage('Implementer'), roles.implementer, `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit; the harness commits your changes.\nTask:\n${task}\n\nBlueprint:\n${blueprint}`, { workdir: implementerDir });
+    const implementer = await run(stage('Implementer'), `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit; the harness commits your changes.\nTask:\n${task}\n\nBlueprint:\n${blueprint}`, { workdir: implementerDir, context: { blueprint } });
     if (!implementer.ok) {
       // A failed stage after real edits (a goal check, a timeout) must not discard them: keep them on the branch.
       ok = false;
@@ -213,7 +236,7 @@ async function runPipeline(task, poolInfo, options) {
       wip = Boolean(commit);
       return finish();
     }
-    author = pool.find(harness => harness.id === stage('Implementer').harness);
+    author = { id: stage('Implementer').harness, family: stage('Implementer').modelFamily };
     commit = commitAll(implementerDir, `meta-harness: ${task.slice(0, 60)}\n\nImplementer: ${author.id}`);
     if (!commit) commit = headCommit(implementerDir);
     stage('Implementer').commit = commit;
@@ -231,7 +254,7 @@ async function runPipeline(task, poolInfo, options) {
       const diff = diffBetween(cwd, base, candidate);
       const verifyDir = createWorktree(cwd, { ref: candidate, prefix: 'meta-harness-verify-' });
       try {
-        const verification = await run(stage('Verifier'), roles.verifier, `[ROLE: INDEPENDENT VERIFIER]\nYou are the orchestrator's final reviewer. Do not change any file. Run the checks you can and audit candidate ${candidate} for this task:\n${task}\n\nBlueprint:\n${blueprint}\n\nDiff${diff.length > 30000 ? ' (first 30000 characters; read the rest from this checkout)' : ''}:\n${diff.slice(0, 30000)}\n\nEnd your reply with exactly one JSON object: {"verdict":"PASS"|"FAIL","findings":["..."]}`, { workdir: verifyDir });
+        const verification = await run(stage('Verifier'), `[ROLE: INDEPENDENT VERIFIER]\nYou are the orchestrator's final reviewer. Do not change any file. Run the checks you can and audit candidate ${candidate} for this task:\n${task}\n\nBlueprint:\n${blueprint}\n\nDiff${diff.length > 30000 ? ' (first 30000 characters; read the rest from this checkout)' : ''}:\n${diff.slice(0, 30000)}\n\nEnd your reply with exactly one JSON object: {"verdict":"PASS"|"FAIL","findings":["..."]}`, { workdir: verifyDir, context: { blueprint, candidateCommit: candidate, changedBytes: Buffer.byteLength(diff), author } });
         const parsed = verification.ok ? parseVerification(verification.response) : { parsed: false, verdict: 'NOT_RUN', findings: [] };
         const passed = parsed.verdict === 'PASS';
         const verifier = stage('Verifier');
@@ -283,7 +306,7 @@ async function runPipeline(task, poolInfo, options) {
         !stage('Implementer')?.attempts?.some(attempt => !attempt.launchPrevented) &&
         ['quota', 'circuit-breaker'].includes(failureKind);
       const resets = failed?.attempts?.map(attempt => attempt.resetsAt).filter(at => Number.isFinite(Date.parse(at))).sort();
-      const hold = canHold ? await holdPipeline(task, options, { failureKind, error, resetsAt: resets?.[0] }, failed?.harness) : {};
+      const hold = canHold ? await holdPipeline(task, options, { failureKind, error, resetsAt: failed?.resetsAt || resets?.[0] }, failed?.harness) : {};
       const kept = (ok || cancelled || wip || closeout) && commit;
       updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: kept ? branch : null, commit, baseCommit,
         ...(hold.queued ? { summary: `Waiting for capacity (queue ${hold.queueId})` } : {}) });
@@ -384,7 +407,7 @@ export async function coordinateTask(taskDescription, options = {}) {
   if (!['pipeline', 'orchestrate', 'council', 'race'].includes(mode)) throw new Error(`Unsupported coordination mode: ${mode}`);
   localExecutionNode(options);
   let poolInfo = await resolvePool(options);
-  if (options.model !== undefined) {
+  if (options.model !== undefined && (!options.execute || mode === 'council' || mode === 'race')) {
     // Council and race seats all run the model, so their pool narrows. A pipeline keeps every harness
     // for its other roles and gives the Implementer role to one that can run the model.
     const filtered = filterPoolByModel(poolInfo, options.model, options.modelValidator || createModelValidator());

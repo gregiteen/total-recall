@@ -14,6 +14,7 @@ const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/
 const questionMethods = new Set(['tool/requestUserInput', 'item/tool/requestUserInput']);
 const featureForMethod = { 'turn/steer': 'reply', 'turn/interrupt': 'interrupt', 'thread/fork': 'fork', 'thread/goal/set': 'goal' };
 const textInput = text => [{ type: 'text', text }];
+export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
 const nativeAuthFiles = ['auth.json', 'auth.lock', 'auth.json.lock'];
 const sharedCodexFiles = [...nativeAuthFiles, 'config.toml', 'AGENTS.md', 'AGENTS.override.md',
@@ -137,7 +138,8 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
   const usage = { inputTokens: 0, outputTokens: 0, costUsd: null };
   let child, lines, started, sessionId = null, activeTurn = null, sequence = 0, model = null;
   let closed = false, exited = false, settled = false, closing, completion = null, finishTimer;
-  let queued = 0, controlTail = Promise.resolve(), limitError = null, stderr = '', bytes = 0;
+  let queued = 0, controlTail = Promise.resolve(), limitError = null, stderr = '', frameBytes = 0;
+  const maxFrameBytes = Number.isSafeInteger(options.maxFrameBytes) && options.maxFrameBytes > 0 ? options.maxFrameBytes : MAX_FRAME_BYTES;
   let resolveDone, resolveExit;
   let done = new Promise(resolve => { resolveDone = resolve; });
   const exit = new Promise(resolve => { resolveExit = resolve; });
@@ -380,9 +382,13 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       });
       child.stdin.on('error', error => { if (!closed) fail(error, 'transport'); });
       child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-4096); });
+      // Bound the one JSON-RPC message still being read, not the session's total
+      // output: command output streams as many small notifications, and a long or
+      // noisy job is not a fault. Only a single unterminated message this large is.
       child.stdout.on('data', chunk => {
-        bytes += chunk.length;
-        if (bytes > 32 * 1024 * 1024) fail(new Error('Codex transport output limit reached.'), 'limit');
+        const newline = chunk.lastIndexOf(10);
+        frameBytes = newline === -1 ? frameBytes + chunk.length : chunk.length - newline - 1;
+        if (frameBytes > maxFrameBytes) fail(new Error(`Codex sent a single protocol message over ${maxFrameBytes} bytes.`), 'transport');
       });
       lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
       lines.on('line', line => {
@@ -400,6 +406,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       if (options.ephemeral && (options.forkSession || options.sessionId)) throw new Error('An ephemeral Codex thread cannot resume or fork.');
       const result = await rpc(options.forkSession ? 'thread/fork' : options.sessionId ? 'thread/resume' : 'thread/start', {
         ...(options.ephemeral ? { ephemeral: true } : {}),
+        ...(options.exactModel && !options.sessionId ? { model: options.exactModel } : {}),
         ...(options.sessionId ? { threadId: options.sessionId, excludeTurns: true } : {}),
         ...(options.forkSession && options.atTurn ? { lastTurnId: options.atTurn } : {}),
         cwd, sandbox: 'danger-full-access', approvalPolicy: options.approvalPolicy === 'operator' || options.approvalPolicy === 'rules'
@@ -408,6 +415,9 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
       sessionId = result?.thread?.id;
       if (typeof result?.model === 'string') model = result.model;
       if (!sessionId) throw new Error('Codex returned no thread ID.');
+      if (options.exactModel && model && model !== options.exactModel) {
+        throw Object.assign(new Error(`Codex reported ${model} for selected model ${options.exactModel}; no turn was started.`), { failureKind: 'model' });
+      }
       // Refuse before any turn when the server would persist a thread asked to be ephemeral.
       if (options.ephemeral && result.thread.ephemeral !== true) throw new Error('Codex ignored ephemeral: true; refusing to run a persistent reasoning thread.');
       if (!options.ephemeral) {

@@ -5,10 +5,11 @@ description: Inspect current fleet observations and distinguish members from rec
 timestamp: "2026-11-08T09:10:00Z"
 plugin: mesh
 id: node-roster
-intents: [list mesh nodes, show enrolled peers, which machines are online, recorded mesh node]
+intents: [list mesh nodes, show enrolled peers, which machines are online, recorded mesh node, open remote for a mesh node]
 surfaces: [page, right]
+panel: network
 operations: [nodes]
-data: ["nodes:/nodes/0/network_state", "nodes:/nodes/0/access_state", "nodes:/nodes/0/vault_only"]
+data: ["nodes:/nodes/0/id", "nodes:/nodes/0/network_state", "nodes:/nodes/0/access_state", "nodes:/nodes/0/vault_only"]
 ---
 
 <style>
@@ -21,6 +22,7 @@ data: ["nodes:/nodes/0/network_state", "nodes:/nodes/0/access_state", "nodes:/no
   <h2>Compare node records</h2>
   <dl>
     <dt>Membership</dt><dd>Read current network state for enrolled machines.</dd>
+    <dt>Remote</dt><dd>Open the remote for an enrolled machine from its roster row.</dd>
     <dt>Recorded only</dt><dd>Keep an earlier record separate from current membership and liveness.</dd>
   </dl>
 </section>

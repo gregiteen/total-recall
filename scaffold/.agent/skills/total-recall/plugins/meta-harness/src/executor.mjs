@@ -16,8 +16,16 @@ export function hostPackageRoot() {
   return root;
 }
 
-export async function hostModule(name) {
-  return import(pathToFileURL(path.join(hostPackageRoot(), 'src/core', `${name}.mjs`)).href);
+export async function hostModule(name, { liveMesh = true } = {}) {
+  const url = module => pathToFileURL(path.join(hostPackageRoot(), 'src/core', `${module}.mjs`)).href;
+  if (name !== 'mesh') return import(url(name));
+
+  const { loadPluginModule } = await import(url('plugin-runtime'));
+  const mesh = await loadPluginModule('mesh', 'mesh');
+  if (!liveMesh) return mesh;
+  if (typeof mesh.ensureMeshStatus !== 'function') throw new Error('The Mesh plugin cannot refresh live node status');
+  if (!await mesh.ensureMeshStatus()) throw new Error('Live Mesh node status is unavailable');
+  return mesh;
 }
 
 export async function listTargets() {
@@ -40,7 +48,7 @@ export async function listTargets() {
 export function workerProgram(request) {
   // Materialize a portable module graph. The stdin launcher imports only Node
   // built-ins. Relative imports resolve inside this owned bundle on the node.
-  const names = ['worker.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'ssss-store.mjs',
+  const names = ['worker.mjs', 'failure-classification.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'ssss-store.mjs', 'test-alerts.mjs',
     ...(request.operation === 'evaluation' ? ['evaluation-cases.mjs'] : []),
     ...fs.readdirSync(new URL('./session/', import.meta.url)).filter(name => name.endsWith('.mjs')).map(name => `session/${name}`)];
   const files = Object.fromEntries(names.map(name => [name, fs.readFileSync(new URL(name, import.meta.url), 'utf8')]));

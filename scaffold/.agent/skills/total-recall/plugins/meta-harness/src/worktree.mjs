@@ -7,7 +7,9 @@ import { spawnSync } from 'node:child_process';
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|secrets\.enc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?)$/i;
 const git = (cwd, args, timeout = 30000, options) => {
   assertGitPointer(cwd, options);
-  return spawnSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, input: options?.input });
+  // A background read must not take the operator's index lock (git: GIT_OPTIONAL_LOCKS). Commands that write the index still lock it.
+  return spawnSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, input: options?.input,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
 };
 export { git as runWorktreeGit };
 function must(cwd, args, what, options) {
