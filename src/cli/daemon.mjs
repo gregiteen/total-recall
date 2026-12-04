@@ -97,18 +97,63 @@ export function repairLaunchdExecutable({ plistPath, run = spawnSync, exists = i
  * Repair the managed job's executable and, when it changed, boot the stale job out so launchd
  * reloads the corrected definition. Ensure and start both call this before they enable or kickstart.
  */
-function prepareLaunchdJob(label) {
-  const result = repairLaunchdExecutable({ plistPath: launchAgentPlist(label) });
+async function prepareLaunchdJob({ label = LAUNCHD_LABEL, uid = process.getuid(), run = spawnSync, plistPath = launchAgentPlist(label),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const result = repairLaunchdExecutable({ plistPath, run });
   if (!result.repaired) return result;
-  const target = `gui/${process.getuid()}/${label}`;
-  const loaded = () => spawnSync('launchctl', ['print', target], { stdio: 'ignore' }).status === 0;
+  const target = `gui/${uid}/${label}`;
+  const loaded = () => run('launchctl', ['print', target], { stdio: 'ignore' }).status === 0;
   if (loaded()) {
     console.error(`  Replacing obsolete executable ${result.from} with ${result.to} for ${label}`);
-    launchctlOrThrow(['bootout', target], 'bootout');
-    for (let i = 0; i < 40 && loaded(); i++) spawnSync('sleep', ['0.25']);
+    const out = run('launchctl', ['bootout', target], { encoding: 'utf8' });
+    if (out.status !== 0 || out.error) throw new Error(`launchctl bootout failed: ${(out.stderr || out.error?.message || `exit ${out.status}`).trim()}`);
+    for (let i = 0; i < 40 && loaded(); i++) await sleep(250);
     if (loaded()) throw new Error(`${label} did not unload after its executable was repaired`);
   }
   return result;
+}
+
+/**
+ * Launchd `ensure`: repair the stale executable, enable and load the managed job, restart it when
+ * asked, then succeed only when the PID launchd reports is the PID holding the brain lock.
+ * Dependencies are injectable so the ordering and ownership rules can be tested without live launchctl.
+ */
+export async function ensureLaunchdDaemon(args = [], deps = {}) {
+  const label = deps.label ?? LAUNCHD_LABEL;
+  const uid = deps.uid ?? process.getuid();
+  const run = deps.run ?? spawnSync;
+  const readOwner = deps.readOwner ?? readPid;
+  const stopOwner = deps.stopOwner ?? stopDaemon;
+  const plistPath = deps.plistPath ?? launchAgentPlist(label);
+  const sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const settleMs = deps.settleMs ?? 3000;
+  const target = `gui/${uid}/${label}`;
+  const launchdPid = () => {
+    const r = run('launchctl', ['list', label], { encoding: 'utf8' });
+    const m = r.status === 0 && /"PID"\s*=\s*(\d+)/.exec(r.stdout || '');
+    return m ? Number(m[1]) : 0;
+  };
+  // A stale executable must be repaired before the job is enabled, reloaded or verified.
+  await prepareLaunchdJob({ label, uid, run, plistPath, sleep });
+  // stop disables the job; ensure is an explicit start, so it re-enables it.
+  const enable = run('launchctl', ['enable', target], { encoding: 'utf8' });
+  if (enable.status !== 0) throw new Error(`Cannot enable ${label}: ${(enable.stderr || '').trim()}`);
+  if (run('launchctl', ['list', label], { stdio: 'ignore' }).status !== 0) {
+    const boot = run('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { encoding: 'utf8' });
+    if (boot.status !== 0) throw new Error(`Cannot load ${label}: ${(boot.stderr || '').trim()}`);
+  }
+  const owner = await readOwner();
+  const managedPid = launchdPid();
+  if (owner && owner !== managedPid && !await stopOwner()) throw new Error('Cannot stop verified detached daemon');
+  if (args.includes('--restart') || !managedPid || (owner && owner !== managedPid)) {
+    const kick = run('launchctl', ['kickstart', '-k', target], { encoding: 'utf8' });
+    if (kick.status !== 0) throw new Error(`launchctl kickstart failed: ${(kick.stderr || '').trim()}`);
+  }
+  await sleep(settleMs);
+  const pid = await readOwner();
+  const current = launchdPid();
+  if (!pid || pid !== current) throw new Error('Managed daemon did not retain ownership of the brain lock');
+  return { ok: true, manager: 'launchd', pid, enabled: true };
 }
 
 function printHelp() {
@@ -176,9 +221,9 @@ function launchctlOrThrow(args, action) {
 }
 
 /** Start re-enables the job explicitly, loads it if needed, then starts it. */
-function launchctlStart() {
+async function launchctlStart() {
   console.error(`  Starting ${LAUNCHD_LABEL} via launchctl...`);
-  prepareLaunchdJob(LAUNCHD_LABEL);
+  await prepareLaunchdJob({ label: LAUNCHD_LABEL });
   launchctlOrThrow(['enable', launchdTarget()], 'enable');
   if (!launchdLoaded()) launchctlOrThrow(['bootstrap', launchdDomain(), launchAgentPlist(LAUNCHD_LABEL)], 'bootstrap');
   launchctlOrThrow(['kickstart', launchdTarget()], 'kickstart');
@@ -285,30 +330,9 @@ export default async function daemon(args) {
   switch (subcommand) {
     case 'ensure': {
       if(useLaunchd){
-        // macOS: the launchd agent owns the daemon. Load it if needed, restart it
-        // on --restart (or start it when nothing runs), then verify the process
-        // launchd reports is the one holding the brain lock.
-        const label='com.totalrecall.daemon',target=`gui/${process.getuid()}/${label}`;
-        const launchdPid=()=>{const r=spawnSync('launchctl',['list',label],{encoding:'utf8'});const m=r.status===0&&/"PID"\s*=\s*(\d+)/.exec(r.stdout||'');return m?Number(m[1]):0;};
-        // A stale executable must be repaired before the job is enabled, reloaded or verified.
-        prepareLaunchdJob(label);
-        // stop disables the job; ensure is an explicit start, so it re-enables it.
-        const enable=spawnSync('launchctl',['enable',target],{encoding:'utf8'});
-        if(enable.status!==0)throw new Error(`Cannot enable ${label}: ${(enable.stderr||'').trim()}`);
-        if(spawnSync('launchctl',['list',label],{stdio:'ignore'}).status!==0){
-          const boot=spawnSync('launchctl',['bootstrap',`gui/${process.getuid()}`,launchAgentPlist(label)],{encoding:'utf8'});
-          if(boot.status!==0)throw new Error(`Cannot load ${label}: ${(boot.stderr||'').trim()}`);
-        }
-        const owner=readPid(),managedPid=launchdPid();
-        if(owner && owner!==managedPid && !await stopDaemon())throw new Error('Cannot stop verified detached daemon');
-        if(args.includes('--restart') || !managedPid || (owner && owner!==managedPid)){
-          const kick=spawnSync('launchctl',['kickstart','-k',target],{encoding:'utf8'});
-          if(kick.status!==0)throw new Error(`launchctl kickstart failed: ${(kick.stderr||'').trim()}`);
-        }
-        await new Promise(resolve=>setTimeout(resolve,3000));
-        const pid=readPid(),current=launchdPid();
-        if(!pid || pid!==current)throw new Error('Managed daemon did not retain ownership of the brain lock');
-        console.log(JSON.stringify({ok:true,manager:'launchd',pid,enabled:true}));
+        // macOS: the launchd agent owns the daemon. Repair, load, restart on --restart, then verify
+        // that the launchd-reported PID holds the brain lock (see ensureLaunchdDaemon).
+        console.log(JSON.stringify(await ensureLaunchdDaemon(args)));
         break;
       }
       if(!useSystemd)throw new Error('Managed daemon ensure needs systemd or a launchd agent on the daemon host');
@@ -346,7 +370,7 @@ export default async function daemon(args) {
     }
     case 'start':
       if (useSystemd) systemdStart();
-      else if (useLaunchd) launchctlStart();
+      else if (useLaunchd) await launchctlStart();
       else directStart();
       break;
     case 'stop':
