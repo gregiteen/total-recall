@@ -42,6 +42,7 @@ async function streamEvents(req, res, transport, pollMs) {
   const onClose = () => abort.abort();
   res.once('close', onClose);
   let lastWrite = Date.now();
+  let observed = null;
   const write = async data => {
     if (!res.write(data)) await once(res, 'drain', { signal });
     lastWrite = Date.now();
@@ -57,6 +58,10 @@ async function streamEvents(req, res, transport, pollMs) {
     res.flushHeaders();
     for (;;) {
       if (signal.aborted) return;
+      if (batch.snapshot && (batch.snapshot.state !== observed?.state || batch.snapshot.hold_reason !== observed?.hold_reason)) {
+        observed = batch.snapshot;
+        await write(`event: snapshot\ndata: ${JSON.stringify(observed)}\n\n`);
+      }
       for (const { type, data } of batch.frames) {
         await write(`id: ${data.seq}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
         cursor = data.seq;
@@ -66,7 +71,8 @@ async function streamEvents(req, res, transport, pollMs) {
         if (Date.now() - lastWrite >= 15_000) await write(': keep-alive\n\n');
         await delay(pollMs, undefined, { signal });
       }
-      batch = await transport('events', { id, cursor, follow: !batch.more });
+      batch = await transport('events', { id, cursor, follow: !batch.more,
+        ...(observed ? { knownState: observed.state, knownHoldReason: observed.hold_reason } : {}) });
     }
   } catch (error) {
     if (!signal.aborted) throw error;

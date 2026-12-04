@@ -14,8 +14,16 @@ let root, files;
 beforeAll(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-mesh-tls-'));
   files = { TR_TLS_CERT: path.join(root, 'cert.pem'), TR_TLS_KEY: path.join(root, 'key.pem') };
+  const config = path.join(root, 'openssl.cnf');
+  fs.writeFileSync(config, `[req]
+distinguished_name = subject
+x509_extensions = extensions
+[subject]
+[extensions]
+subjectAltName = DNS:${hostname}
+`);
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', `/CN=${hostname}`, '-keyout', files.TR_TLS_KEY, '-out', files.TR_TLS_CERT], { stdio: 'ignore' });
+    '-config', config, '-subj', `/CN=${hostname}`, '-keyout', files.TR_TLS_KEY, '-out', files.TR_TLS_CERT], { stdio: 'ignore' });
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -31,12 +39,12 @@ it('serves the same Express app on HTTPS with valid hostname, secure cookies and
     res.cookie('test', 'session', { secure: req.secure });
     res.json({ transport: req.protocol });
   });
-  const http = app.listen(0, '127.0.0.1');
   const options = loadMeshTls(files);
   const onUpgrade = vi.fn((_req, socket) => socket.end());
   const tls = listenMeshHttps(app, { ...options, port: 0 }, { ip: '127.0.0.1', hostname }, {
     onUpgrade, onError: error => { throw error; },
   });
+  const http = app.listen(0, '127.0.0.1');
   try {
     await Promise.all([once(http, 'listening'), once(tls, 'listening')]);
     const ofHttp = await fetch(`http://127.0.0.1:${http.address().port}/health`);

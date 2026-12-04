@@ -508,14 +508,18 @@ export async function runLessonFix(task, ctx, {
   catch (error) {
     if (error.status !== 404) throw error;
   }
-  if (current?.result) {
+  if (current) {
     if (current.operation !== 'orchestrate') return absentReceipt(expectedJob);
-    return lessonFixReceipt(current.result, task, expectedJob, current.state, { readCommand, readEquivalent });
+    if (['queued', 'waiting', 'starting', 'running', 'stalled'].includes(current.state)) {
+      const recovery = current.recovery ?? current.result;
+      return wait(expectedJob, current.state, recovery?.error, recovery?.resetsAt);
+    }
+    if (current.result) {
+      return lessonFixReceipt(current.result, task, expectedJob, current.state, { readCommand, readEquivalent });
+    }
+    return absentReceipt(expectedJob);
   }
-  if (current && ['queued', 'waiting', 'starting', 'running'].includes(current.state)) {
-    return wait(expectedJob, current.state, current.recovery?.error, current.recovery?.resetsAt);
-  }
-  if (current || (recorded === expectedJob && task.lesson_receipt?.status !== 'submission-uncertain')) {
+  if (recorded === expectedJob && task.lesson_receipt?.status !== 'submission-uncertain') {
     return absentReceipt(expectedJob);
   }
 
@@ -551,6 +555,10 @@ export async function runLessonFix(task, ctx, {
     const uncertain = wait(expectedJob, 'submission-uncertain', error.message);
     if (uncertain.lessonReceipt.polls >= 3) return absentReceipt(expectedJob);
     return uncertain;
+  }
+  if (accepted?.held === true && accepted.queued === true &&
+      accepted.job === expectedJob && accepted.queueId === expectedJob) {
+    return wait(expectedJob, 'queued', accepted.error, accepted.resetsAt);
   }
   if (accepted?.ok !== true || accepted.job !== expectedJob) {
     return { success: false, terminal: true, error: 'Metaharness did not return a matching orchestration receipt',

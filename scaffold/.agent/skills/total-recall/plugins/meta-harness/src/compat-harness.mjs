@@ -81,6 +81,7 @@ export async function dispatchTask(id, prompt, options = {}, dependencies = {}) 
   const { dispatchWithReceipt } = await import('./dispatch.mjs');
   const result = await (dependencies.dispatch || dispatchWithReceipt)({
     agent: id, cwd: remote ? options.cwd : path.resolve(options.cwd || process.cwd()), prompt,
+    ...(options.contextTask ? { contextTask: options.contextTask } : {}),
     node: options.node || 'local', permissions: { read: true, write: options.write === true },
     allowUnknownAuth: options.allowUnknownAuth === true, timeoutMs: options.timeoutMs,
     tools: options.tools, settingSources: options.settingSources, model: options.model,
@@ -90,7 +91,7 @@ export async function dispatchTask(id, prompt, options = {}, dependencies = {}) 
     ...(options.includedPlanOnly === true ? { includedPlanOnly: true } : {}),
     ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
-  }, { node: options.node || 'local', role: options.role || 'Dispatch' });
+  }, { node: options.node || 'local', role: options.role || 'Dispatch', selection: options.selection });
   return { ...result, harnessId: id, harnessName: HARNESS_SPECS[id]?.name || id, success: result.ok === true };
 }
 

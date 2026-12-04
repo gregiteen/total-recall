@@ -75,7 +75,8 @@ async function forward({ mesh, hostname }, action, args) {
   const value = report.value;
   const qualify = job => ({ ...job, job_id: qualifiedId(hostname, job.job_id), node: hostname });
   if (action === 'list') return { ...value, jobs: value.jobs.map(qualify) };
-  if (action === 'events') return { ...value, frames: value.frames.map(frame => ({ ...frame, data: qualify(frame.data) })) };
+  if (action === 'events') return { ...value, frames: value.frames.map(frame => ({ ...frame, data: qualify(frame.data) })),
+    ...(value.snapshot ? { snapshot: qualify(value.snapshot) } : {}) };
   return ['create', 'get'].includes(action) ? qualify(value) : value;
 }
 

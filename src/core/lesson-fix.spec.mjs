@@ -120,6 +120,27 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     });
   });
 
+  it('retains a matching capacity hold through submission and provisional owner results', async () => {
+    const { owner, run, jobs } = fixture();
+    owner.submitLessonOrchestration.mockImplementationOnce(async ({ key }) => {
+      const job = `request-${key}`;
+      const held = { ok: false, job, queueId: job, held: true, queued: true,
+        failureKind: 'host-capacity', error: 'Host load exceeds the configured limit' };
+      jobs.set(job, { operation: 'orchestrate', state: 'queued', result: held,
+        recovery: { ...held, resetsAt: '2026-12-03T19:00:00Z' } });
+      return held;
+    });
+    const first = await run();
+    expect(first).toMatchObject({ retryAt: '2026-12-03T18:12:30.000Z',
+      lessonReceipt: { status: 'queued', job: first.job }, error: 'Host load exceeds the configured limit' });
+    const recorded = { execution_job: first.job, lesson_receipt: first.lessonReceipt };
+    expect(await run(recorded)).toMatchObject({ job: first.job, retryAt: '2026-12-03T19:00:00.000Z',
+      lessonReceipt: { status: 'queued' } });
+    jobs.set(first.job, { operation: 'orchestrate', state: 'finished', result: { ok: true, lessonOutcome: { status: 'no-op' } } });
+    expect(await run(recorded)).toMatchObject({ success: true, job: first.job, lessonReceipt: { status: 'no-op' } });
+    expect(owner.submitLessonOrchestration).toHaveBeenCalledOnce();
+  });
+
   it('keeps an ambiguous submission on one key and stops after bounded attempts', async () => {
     const { owner, run } = fixture();
     owner.submitLessonOrchestration.mockRejectedValue(new Error('Transport interrupted'));

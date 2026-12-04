@@ -8,6 +8,7 @@ import { INTERNAL_JOB_MARKER } from './session/run.mjs';
 import { readCodexRateLimits } from './telemetry.mjs';
 import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
+import { routeTask } from './router.mjs';
 
 // One reasoning generation is bounded; the reasoning config may lower or raise it.
 const DEFAULT_REASONING_MAX_TOKENS = 64000;
@@ -159,6 +160,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   }
   config ||= loadRuntimeConfig();
   const text = `${INTERNAL_JOB_MARKER}\n${system ? `${system}\n\n---\n\n${prompt}` : prompt}`;
+  if (config.lessonReview === true) return runApprovedLessonReview(text, config, dependencies);
   const agents = (config.agents || []).filter(agent => agent.enabled !== false).sort((a, b) => a.priority - b.priority);
   if (!agents.length) throw new Error(`No background reasoning harness is configured. ${REASONING_CONFIG_HINT}`);
   const { resolvePool } = await import('./pool.mjs');
@@ -216,11 +218,77 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   throw new Error(`All CLI agents failed (${[...held, ...failures].join('; ')})`);
 }
 
-/** A caller that forbids paid API use must opt into this separate runtime operation. */
+async function runApprovedLessonReview(text, config, dependencies) {
+  const approvedPairs = (config.agents || []).filter(agent => agent.enabled !== false && agent.name && agent.model)
+    .map(({ name, model }) => ({ harness: name, model }));
+  if (!approvedPairs.length) throw new Error('Lesson Review requires an approved exact harness and model.');
+  const goal = 'Review the session for durable lessons, rule violations and skill gaps.';
+  const cwd = config.cwd || process.cwd();
+  const timeoutMs = (config.timeout || 300) * 1000;
+  const maxTokens = config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS;
+  const permissions = { read: true, write: false };
+  const route = dependencies.route || routeTask;
+  const policy = await (dependencies.readPolicy || readIncludedPolicy)();
+  const dispatch = dependencies.dispatch || dispatchTask;
+  // A harness that hits its included-usage limit is dropped for this review and the next approved pair runs.
+  // Its quota receipt may not be written yet, so exclusion is explicit rather than left to routing.
+  const exhausted = [];
+  let pairs = approvedPairs;
+  while (pairs.length) {
+    const selection = await route(goal, {
+      ...dependencies.routing, policy,
+      cwd, role: 'Lesson Review', reviewContext: { type: 'lesson-review', goal, size: { inputBytes: Buffer.byteLength(text, 'utf8') } },
+      approvedPairs: pairs, availableHarnesses: pairs.map(pair => pair.harness),
+      includedPlanOnly: true, permissions, maxTurns: 1, maxTokens, timeoutMs, maxUsagePercent: config.maxUsagePercent,
+    });
+    if (selection.deferred) {
+      exhausted.push({ reason: selection.deferred.reason, resetsAt: selection.deferred.resetsAt });
+      break;
+    }
+    if (!selection.ok) throw Object.assign(new Error(selection.error), { code: 'REASONING_SELECTION_FAILED', failureKind: selection.failureKind });
+    const result = await dispatch(selection.selected, text, {
+      cwd, node: 'local', timeoutMs, model: selection.model, write: false, role: 'Lesson Review', allowUnknownAuth: false,
+      internalReasoning: true, includedPlanOnly: true, maxTurns: 1, maxTokens, contextTask: goal, selection,
+    });
+    if (result.ok === true || result.success === true) return result.response || '';
+    if (result.failureKind === 'circuit-breaker') deferLessonReview([{ reason: result.error, resetsAt: result.resetsAt }]);
+    if (result.failureKind === 'quota') {
+      exhausted.push({ reason: `${selection.selected}: ${result.error || 'included usage exhausted'}`, resetsAt: result.resetsAt });
+      pairs = pairs.filter(pair => pair.harness !== selection.selected);
+      continue;
+    }
+    throw Object.assign(new Error(result.queueError || result.error || 'Lesson Review launch failed.'), { failureKind: result.failureKind });
+  }
+  deferLessonReview(exhausted);
+}
+
+/** Every approved harness is exhausted or deferred: wait for the earliest reset that frees one of them. */
+function deferLessonReview(exhausted) {
+  const resets = exhausted.map(item => Date.parse(item.resetsAt)).filter(Number.isFinite);
+  const remaining = resets.length ? Math.min(...resets) - Date.now() : NaN;
+  throw Object.assign(new Error(exhausted.map(item => item.reason).join('; ') || 'Lesson Review is deferred.'), { code: 'REASONING_DEFERRED',
+    retryAfterMs: remaining > 0 ? Math.max(60_000, remaining) : REASONING_HOLD_MS });
+}
+
+/** The Lesson Review caller explicitly opts in with pairs approved against the Lessons profile. */
 export function callIncludedPlanRuntime(prompt, system, config, dependencies) {
   return callLocalRuntime(prompt, system, {
     ...(config || loadRuntimeConfig()), includedPlanOnly: true, node: 'local', allowUnknownAuth: false,
   }, dependencies);
+}
+
+/** Select a repair target from the remaining bindings approved by the Lesson Fix caller. */
+export async function selectLessonFixTarget(task, { cwd, approvedPairs, ...constraints } = {}) {
+  if (!Array.isArray(approvedPairs) || !approvedPairs.length ||
+      approvedPairs.some(pair => typeof pair?.harness !== 'string' || !pair.harness || typeof pair.model !== 'string' || !pair.model)) {
+    return { ok: false, selected: null, model: null, deferred: null, failureKind: 'not-ready',
+      error: 'Lesson Fix requires approved exact harness and model pairs.' };
+  }
+  return routeTask(task, {
+    ...constraints, cwd, approvedPairs, agent: undefined, node: 'local', role: 'Lesson Fix',
+    availableHarnesses: approvedPairs.map(pair => pair.harness).filter(harness => !constraints.availableHarnesses || constraints.availableHarnesses.includes(harness)),
+    includedPlanOnly: true, allowUnknownAuth: false, permissions: { read: true, write: true },
+  });
 }
 
 export async function callLocalRuntimeRaw(messages, config, _tools, dependencies) {

@@ -107,10 +107,13 @@ async function harnessScenario(c) {
     const agents = ['codex', 'claude'].map(id => ({ id, installed: true, versionVerified: true, version: 'scenario', authenticated: c.scenario !== 'inactive' }));
     const receipts = c.scenario === 'quota' ? agents.map(a => ({ harness: a.id, success: false, failureKind: 'quota', timestamp: new Date().toISOString(), resetsAt: new Date(Date.now() + 3600000).toISOString() })) : [];
     const result = await routeTask(c.intent, { inspect: async () => ({ agents }), receipts: async () => receipts,
+      policy: { enabled: false }, codexModels: () => null,
+      modelCatalog: () => ({ harnessModels: Object.fromEntries(agents.map(agent => [agent.id, [{ id: `${agent.id}-corpus-model` }]])) }),
+      requestDecision: async ({ questions }) => ({ answers: { selection: { value: questions.selection.options[0] } } }),
       fleet: () => ({ ok: true, nodes: [] }), openRouterKey: '', openRouterManagementKey: '', codexAllowance: async () => { throw new Error('Unexpected provider probe'); }, recordReceipt: async () => { throw new Error('Unexpected receipt mutation'); } });
     const correct = c.expected.length ? c.expected.includes(result.selected) : !result.selected;
     return { selected: result.selected, tier: result.tier, excluded: result.excluded, correct, refusalCorrect: c.expected.length ? null : correct,
-      candidates: result.candidates, evidence: 'Real routeTask with declared readiness/receipt scenario; not live provider readiness' };
+      candidates: result.candidates, evidence: 'Route admission and choice handling with controlled readiness, receipts and Decision response. Provider ranking and availability were not measured.' };
   } finally {
     if (previous === undefined) delete process.env.TR_SECRETS_BRAIN; else process.env.TR_SECRETS_BRAIN = previous;
     fs.rmSync(scratch, { recursive: true, force: true });

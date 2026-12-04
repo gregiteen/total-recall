@@ -1,6 +1,7 @@
 /** The orchestrator owns review, publication and cleanup of completed write jobs. */
 import { commitAll, createWorktree, removeWorktree, runWorktreeGit } from './worktree.mjs';
 import { cancellationResult, runProcess } from './worker.mjs';
+import { sweepAfterJob } from './job-branches.mjs';
 
 const REMOTE = 'origin';
 const SHA = '(?:[0-9a-f]{40}|[0-9a-f]{64})';
@@ -59,10 +60,24 @@ async function removeJobBranch(cwd, branch, expected, { remote = true, protected
   if (exists && localJobRef(cwd, branch, expected).exists) checkedGit(cwd, ['update-ref', '-d', ref, expected], 'Removing the local job branch');
 }
 
-export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId,
-  dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, reviewFn, superseded = [] }) {
-  let directory, review, landing;
+export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId, verifyCandidate,
+  dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, reviewFn, superseded = [], autoLand = true }) {
+  let directory, review, landing, gate;
   let phase = 'landing';
+  const approve = async target => {
+    phase = 'review-unavailable';
+    const { executeCodeReview, reviewUnavailable, reviewBlocksPush } = await import('./review.mjs');
+    review = await (reviewFn || executeCodeReview)({ cwd, author, task, evidence, threadId,
+      target, dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId });
+    if (review?.ok !== true || reviewUnavailable(review)) {
+      throw new Error(review?.error || review?.reviewStoreError || review?.review?.summary || 'The reviewer gave no verdict.');
+    }
+    phase = 'review';
+    if (reviewBlocksPush(review) || review.review?.verdict !== 'APPROVE') {
+      const findings = review.review?.findings?.length ? JSON.stringify(review.review.findings) : '';
+      throw new Error([review.review?.summary, findings].filter(Boolean).join(' ') || review.error || 'The reviewer did not approve the changes.');
+    }
+  };
   try {
     if (cancellationResult()) return cancellationResult();
     const oid = new RegExp(`^${SHA}$`);
@@ -71,10 +86,16 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
     checkedGit(cwd, ['merge-base', '--is-ancestor', baseCommit, commit], 'Verifying the job base');
     const patch = checkedGit(cwd, ['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', baseCommit, commit, '--'], 'Reading the completed job changes');
     if (!patch) {
+      landing = { commit: baseCommit, noChanges: true };
       phase = 'cleanup';
       for (const prior of superseded) await removeJobBranch(cwd, prior.branch, prior.commit, { remote: false });
       await removeJobBranch(cwd, branch, commit, { remote: false });
-      return { ok: true, landing: { commit: baseCommit, noChanges: true, branchDeleted: true } };
+      return { ok: true, landing: { ...landing, branchDeleted: true } };
+    }
+    if (!autoLand) {
+      await approve(`${baseCommit}...${commit}`);
+      if (cancellationResult()) return { ...cancellationResult(), review };
+      return { ok: true, review, publication: 'awaiting-authorization' };
     }
 
     const target = remoteHead(cwd);
@@ -87,24 +108,31 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
       candidate = commitAll(directory, `Metaharness: ${String(task || 'reviewed job').replace(/\s+/g, ' ').trim().slice(0, 80)}`);
       if (!candidate) throw new Error('The job patch did not produce a landing commit.');
 
-      phase = 'review-unavailable';
-      const { executeCodeReview, reviewUnavailable, reviewBlocksPush } = await import('./review.mjs');
-      review = await (reviewFn || executeCodeReview)({ cwd, author, task, evidence, threadId,
-        target: `${target.commit}...${candidate}`, dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly });
-      if (review?.ok !== true || reviewUnavailable(review)) {
-        throw new Error(review?.error || review?.reviewStoreError || review?.review?.summary || 'The reviewer gave no verdict.');
+      if (verifyCandidate) {
+        phase = 'gate';
+        gate = await verifyCandidate(directory);
+        if (!gate.passed) return { ok: false, failureKind: 'gate', needsLanding: true, error: gate.summary, gate };
+        evidence = { ...evidence, gate };
       }
-      phase = 'review';
-      if (reviewBlocksPush(review) || review.review?.verdict !== 'APPROVE') {
-        const findings = review.review?.findings?.length ? JSON.stringify(review.review.findings) : '';
-        throw new Error([review.review?.summary, findings].filter(Boolean).join(' ') || review.error || 'The reviewer did not approve the landing commit.');
-      }
+
+      await approve(`${target.commit}...${candidate}`);
       if (cancellationResult()) return { ...cancellationResult(), review };
 
       phase = 'landing';
       const beforePush = remoteHead(cwd);
-      if (beforePush.ref !== target.ref || beforePush.commit !== target.commit) throw new Error('The remote default changed during review.');
-      await guardedPush(cwd, [REMOTE, `${candidate}:${target.ref}`], 'Pushing the reviewed job to the default branch');
+      if (beforePush.ref !== target.ref) throw new Error('The repository changed its default branch during review.');
+      if (beforePush.commit !== target.commit) {
+        phase = 'landing-advanced';
+        throw new Error('The remote default changed during review.');
+      }
+      try {
+        await guardedPush(cwd, [REMOTE, `${candidate}:${target.ref}`], 'Pushing the reviewed job to the default branch');
+      } catch (error) {
+        // Re-read after a push failure. The remote may have accepted it or another closeout may have won the race.
+        const observed = remoteHead(cwd);
+        if (observed.ref === target.ref && observed.commit !== target.commit) phase = 'landing-advanced';
+        throw error;
+      }
     }
 
     const published = remoteHead(cwd);
@@ -117,10 +145,13 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
     phase = 'cleanup';
     for (const prior of superseded) await removeJobBranch(cwd, prior.branch, prior.commit, { protectedRef: target.ref });
     await removeJobBranch(cwd, branch, commit, { protectedRef: target.ref });
-    return { ok: true, review, landing: { ...landing, branchDeleted: true }, push: { pushed: !existing, ...landing } };
+    return { ok: true, review, ...(gate ? { gate } : {}), landing: { ...landing, branchDeleted: true }, push: { pushed: !existing, ...landing } };
   } catch (error) {
-    return { ok: false, failureKind: phase, needsLanding: !landing, error: error.message, review, ...(landing ? { landing } : {}) };
+    return { ok: false, failureKind: phase, needsLanding: !landing, error: error.message, review, ...(gate ? { gate } : {}), ...(landing ? { landing } : {}),
+      ...(phase === 'review-unavailable' && review?.failureKind === 'quota' ? { resetsAt: review.resetsAt ?? null } : {}) };
   } finally {
     if (directory) removeWorktree(cwd, directory);
+    // Every job end clears branches that hold nothing unlanded, so none accumulate when a closeout fails.
+    sweepAfterJob(cwd);
   }
 }
