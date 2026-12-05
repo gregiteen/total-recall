@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // Hook runners may hand the hook a pipe whose open file description is non-blocking,
@@ -68,5 +69,26 @@ describe('preflight gate (real process) on a non-blocking, late-written pipe', (
     const answer = JSON.parse(r.out.trim().split('\n').pop());
     expect(answer.decision).toBe('allow');
     expect(r.code).toBe(0);
+  }, 30000);
+
+  it('still denies with exit 2 when stdin fails to read for a reason other than EAGAIN', () => {
+    // A directory as stdin makes readSync throw EISDIR: a real read failure, which must not be retried or allowed.
+    const dirFd = fs.openSync(HERE, 'r');
+    try {
+      const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { stdio: [dirFd, 'pipe', 'pipe'], env: { ...process.env, TR_META_HARNESS_RUN: '' }, encoding: 'utf8', timeout: 20000 });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('could not read its input');
+      expect(r.stderr).toContain('EISDIR');
+      expect(JSON.parse(r.stdout.trim().split('\n').pop()).decision).toBe('deny');
+    } finally {
+      fs.closeSync(dirFd);
+    }
+  }, 30000);
+
+  it('reads a late payload in the prompt hook and exits 0', async () => {
+    const r = await runLate([BIN, 'preflight', 'remind', '--json'], JSON.stringify({ cwd: HERE, prompt: 'hello' }), { env: { ...process.env, TR_META_HARNESS_RUN: '' } });
+    expect(r.err).not.toContain('EAGAIN');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out.trim().split('\n').pop())).toHaveProperty('reminder');
   }, 30000);
 });
