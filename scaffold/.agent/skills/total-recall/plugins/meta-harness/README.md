@@ -16,7 +16,9 @@ Read supported adapter IDs and the available permission categories from the cata
 
 ### Practical workflow
 
-Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The tracked command exits with the completed orchestration result. Executed routes and coordination runs also return the final result by default. Use `--background` to explicitly detach and get a job ID. `watch <job-id> --json` is available for an on-demand status check.
+Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The command returns the verified result or a recovery hold with the original job ID. Use `watch <job-id> --json` to follow that ID through retry and completion. The daemon retries eligible holds after the provider reset and retains completed subtasks. A write with uncertain state stays queued for verification.
+
+Executed routes and coordination runs return the final result by default. Use `--background` to explicitly detach and get a job ID.
 
 Run `total-recall meta-harness router-benchmark --json` from a Total Recall source checkout, or use `--core-root /path/to/total-recall` when running from another repository. Read the retrieval metrics, labels and readiness scenarios in the result. Omit `--save` to avoid creating a report record. This benchmark does not execute an agent or call a provider.
 
@@ -46,14 +48,11 @@ never changed. Git trusts only this checkout through the child process's runtime
 `safe.directory` setting. HOME, USER and LOGNAME select the account; Claude still
 receives its subscription token from Total Recall Auth.
 
-Claude's MCP server gets access only to this job's inbox/events under the root
-brain, plus plugin source and Node. `ask`, replies and `operator` approvals use
-those files. `rules` approvals call `total-recall decision run`, which cannot read
-root's brain or Auth store as the agent user, so they deny on failure. MCP alert
-delivery also requires root's Auth access and may fail; questions and approvals
-remain visible through `watch`. No brain or secret-store ACL is granted to work
-around these limits. Other platforms and non-root launches retain their existing
-identity and configuration.
+Claude's MCP server gets access to the job's inbox and events under the root
+brain, plus plugin source and Node. Operator questions and replies use those
+files and are visible through `watch`. Tool permission responses are automatic.
+MCP alert delivery requires root's Auth access. Other platforms and non-root
+launches retain their existing identity and configuration.
 
 `total-recall meta-harness router-benchmark --json` evaluates the real host
 `shortlistActions -> queryCliSemanticIndex` and owner `routeTask` separately.
@@ -130,11 +129,13 @@ bounded and refreshed after 24 hours. Maintenance uses the existing Total Recall
 daemon's plugin task, attempting every stale adapter per run. Failed pages remain
 visible as failures and cannot certify complete coverage; successful cached
 content remains readable. `setup --node <recorded-node>` selects maintenance
-placement for `maintenance`, `maintenance --models` and `alerts check` without
-creating a second scheduler. `maintenance --harnesses` runs daily on the same node and updates each installed
-harness with that harness's own update command; `--dry-run` reports what is waiting and changes
-nothing. Hermes is asked first, because its update restarts the gateway; pi, cline, openclaw and DSH wait
-while a copy is running. The Hermes and Cursor gates run through a launcher outside the Total Recall
+placement for `maintenance`, `maintenance --models`, `maintenance --harnesses` and `alerts check` without
+creating a second scheduler. `maintenance --harnesses` uses that daily placement to run the existing updater locally and
+on reachable, authenticated Mesh peers. Offline peers are checked again the next day. Each peer needs an active
+Metaharness installation that supports the fleet operation. Use `--dry-run` to preview the fleet, `--local-only`
+or `--agent <id>` to limit scope to this host, and `--receipt` to read the last saved fleet receipt on the runner.
+The updater uses each harness's own update command and records busy and externally managed installations.
+Hermes is asked first, because its update restarts the gateway. The Hermes and Cursor gates run through a launcher outside the Total Recall
 package, so an update of Total Recall cannot leave their fail-closed hooks without a command. Each maintenance step reports its failures. A failed
 setup or gate install does not prevent documentation refresh for other harnesses.
 
@@ -191,7 +192,9 @@ A native login probe reads account metadata. A headless request can still fail i
 
 Run `total-recall meta-harness included-enforce` to limit this node's managed dispatches to included usage. Use `included-status --probe --json` to see the Claude billing bindings and read current Codex allowance without an agent turn. Codex uses the built-in ChatGPT route and requires the signed-in plan to report no paid credit.
 
-To approve OpenRouter on this node, run `total-recall meta-harness openrouter-bind <harness> <auth-key-name> --model <openrouter-model-id> --json`. Then select that harness by name when dispatching. Automatic routing continues to choose from the included subscription pool.
+To configure OpenRouter on this node, run `total-recall meta-harness openrouter-bind dsh <auth-key-name> --model <openrouter-model-id> --json`. Set `openRouterManagementCredential` to its Auth credential name when enabling automatic metered recovery. Metaharness verifies the actual DSH headless model and available headroom before using that binding. Automatic routing checks included plans first.
+
+Use the Metaharness Config panel or `total-recall meta-harness configuration --stdin --json` to set operator-owned routing. The `routingProfiles` field is a JSON string. Each profile contains an ordered list of exact harness and model pairs. Supported profiles are `default`, `review`, `repair`, `quota` and `cloudroom`. A fresh install has no profiles. Runtime admission still checks the selected account, model and node.
 
 Run `total-recall harness dispatch codex "Run pwd and report the output" --json` to see the final reply and `toolResults`. Codex, Claude, DSH, Pi, Hermes and OpenClaw report native tool outcomes, available exit codes and bounded output. OpenClaw reports `toolEvidenceError` if its gateway cannot return the run's tool results. For background jobs, run `total-recall meta-harness process logs <job-id> --json` and read `toolResults` in the completion record. Adoption receipts retain the outcomes without the output text.
 
@@ -200,6 +203,8 @@ For Claude Max, sign in on the execution host with `claude auth login --claudeai
 Before using `included-bind-claude --stdin`, verify the Max credit grant, key hint and organization in Claude Console. Supply `keyName` (the Total Recall Auth entry), `organization`, the masked `keyHint`, `expiresAt`, `creditSource: "claude-max"`, `paidBalanceCents: 0` and false values for `autoReload`, `paymentMethod` and `invoiced`. The binding expires with the observed grant. Reverify after a key or billing change.
 
 `usage-queue --json` lists deferred jobs. Use `usage-retry <id>` after the reported reset to run a replayable job through the same policy, or `usage-cancel <id>` to cancel it. Review a job marked `needsReview` in the original workspace before resubmitting it. A queued result has `queued: true` and a `queueId` and has not succeeded.
+
+The `lessonQueueMaxAgeHours` setting defaults to six hours from submission. Expired waiting jobs record `lesson-expired`. Active attempts may finish. Managed worker tool approvals are automatic alongside the installed harness hooks.
 
 A completed model turn is distinct from a completed plugin operation. `commandExecutionVerified` requires a successful native shell result. Direct CLI execution returns the CLI process's exit receipt. Muse preserves its actual headless JSONL log and documented process exit status. Verify accounts, provider delivery and mutations through the real runtime.
 

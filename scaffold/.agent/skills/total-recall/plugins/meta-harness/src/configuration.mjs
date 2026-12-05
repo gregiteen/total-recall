@@ -1,0 +1,74 @@
+import manifest from '../plugin.json' with { type: 'json' };
+import { hostModule } from './executor.mjs';
+
+const defaults = Object.fromEntries(manifest.configuration.fields.filter(field => field.default !== undefined)
+  .map(field => [field.name, field.default]));
+const profiles = new Set(['default', 'review', 'repair', 'quota', 'cloudroom', 'council', 'race']);
+
+export const validCloudroomWorkspace = name =>
+  /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name ?? '') && !['root', 'legacy'].includes(name);
+
+async function installedPlugin() {
+  const [{ getPlugin }, store] = await Promise.all([hostModule('plugin-loader'), hostModule('plugin-store')]);
+  return { plugin: getPlugin(manifest.id), ...store };
+}
+
+export async function readMetaharnessConfiguration(env = process.env) {
+  if (env.TR_PLUGIN_CONFIG && (!env.TR_PLUGIN_ID || env.TR_PLUGIN_ID === manifest.id)) {
+    return { ...defaults, ...JSON.parse(env.TR_PLUGIN_CONFIG) };
+  }
+  let values;
+  try {
+    const { plugin, readPluginRecord } = await installedPlugin();
+    if (plugin) values = readPluginRecord(plugin)?.configuration;
+  } catch (error) {
+    if (env.TR_PACKAGE_ROOT) throw error;
+  }
+  return { ...defaults, ...values };
+}
+
+export function routingProfiles(value) {
+  if (!value) return {};
+  const parsed = JSON.parse(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Routing profiles require a JSON object.');
+  for (const [name, pairs] of Object.entries(parsed)) {
+    if (!profiles.has(name) || !Array.isArray(pairs) || pairs.length > 64 || pairs.some(pair =>
+      !pair || !/^[a-z][a-z0-9-]{0,63}$/.test(pair.harness || '') ||
+      typeof pair.model !== 'string' || !pair.model.trim() || pair.model.length > 180 ||
+      /[\x00-\x20]/.test(pair.model) || Object.keys(pair).some(key => !['harness', 'model'].includes(key)))) {
+      throw new Error('Routing profiles require lists of exact harness and model pairs.');
+    }
+    if (new Set(pairs.map(({ harness, model }) => `${harness}:${model}`)).size !== pairs.length) {
+      throw new Error(`The ${name} routing profile contains a duplicate pair.`);
+    }
+  }
+  return parsed;
+}
+
+export function lessonQueueMaxAgeMs(configuration) {
+  const age = configuration.lessonQueueMaxAgeHours * 3_600_000;
+  if (!Number.isSafeInteger(age) || age <= 0) throw new Error('Lesson queue age requires a positive duration in hours.');
+  return age;
+}
+
+export async function saveMetaharnessConfiguration(overrides) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new Error('Plugin settings require a JSON object.');
+  const [{ plugin, readPluginRecord, patchPluginRecord }, { configurationValues }] = await Promise.all([
+    installedPlugin(), hostModule('plugin-contracts/configuration'),
+  ]);
+  if (!plugin) throw new Error('The installed Metaharness plugin is unavailable.');
+  const values = configurationValues(manifest.configuration, { ...readPluginRecord(plugin)?.configuration, ...overrides });
+  routingProfiles(values.routingProfiles);
+  lessonQueueMaxAgeMs(values);
+  if (!(values.maxLoadPerCore > 0) || !Number.isSafeInteger(values.maxManagedJobs) || values.maxManagedJobs < 1) {
+    throw new Error('Host admission requires a positive load threshold and a positive managed-job limit.');
+  }
+  if (values.openRouterManagementCredential && !/^[A-Z][A-Z0-9_]{1,100}$/.test(values.openRouterManagementCredential)) {
+    throw new Error('Use a credential name from Total Recall Auth.');
+  }
+  if (values.cloudroomWorkspace && !validCloudroomWorkspace(values.cloudroomWorkspace)) {
+    throw new Error('Set a dedicated Cloudroom workspace ID.');
+  }
+  await patchPluginRecord(plugin, { configuration: values });
+  return values;
+}

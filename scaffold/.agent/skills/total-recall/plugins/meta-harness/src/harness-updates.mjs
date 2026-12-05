@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findBinary, runProcess, agentEnvironment } from './worker.mjs';
+import { findBinary, runProcess, harnessEnvironment, probeInstalledVersion, HARNESS_VERSION_TIMEOUT_MS } from './worker.mjs';
 
 export const HARNESS_UPDATERS = Object.freeze({
   claude: { binary: 'claude', update: ['update'] },
@@ -28,12 +28,16 @@ export const HARNESS_UPDATERS = Object.freeze({
   cline: { binary: 'cline', update: ['update'], idleOnly: true },
   openclaw: { binary: 'openclaw', update: ['update', '--yes'], idleOnly: true },
   dsh: { binary: 'dsh', npm: '@deepseek-ai/dsh', idleOnly: true },
+  goose: { binary: 'goose', update: ['update'], standalone: true, idleOnly: true },
+  aider: { binary: 'aider', uv: 'aider-chat', idleOnly: true },
+  openhands: { binary: 'openhands', uv: 'openhands', idleOnly: true },
+  muse: { binary: 'muse', owner: 'The Muse Code launcher checks for updates on normal launches.' },
+  ollama: { binary: 'ollama', owner: 'The Ollama app or its installer owns updates for this CLI.' },
 });
 
 /** Under the ten minutes a plugin task may run, so the report is written before the runner stops it. */
 export const UPDATE_BUDGET_MS = 9 * 60_000;
 const CHECK_TIMEOUT_MS = 60_000;
-const VERSION_TIMEOUT_MS = 15_000;
 const MAX_FLEET_HARNESS_MS = 120_000;
 
 const firstLine = (text) => String(text || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) || null;
@@ -78,17 +82,24 @@ export function npmPrefixOf(binary, name) {
 
 /** Command lines of every other process on this machine, for telling whether a harness is in use. */
 async function otherCommandLines(run) {
-  const listed = await run('ps', ['-axo', 'pid=,command='], { timeoutMs: 15_000, env: agentEnvironment() });
+  const listed = await run('ps', ['-axo', 'pid=,command='], { timeoutMs: 15_000, env: harnessEnvironment() });
   if (failedRun(listed)) throw new Error(`could not list processes: ${tail(listed)}`);
   return listed.stdout.split('\n').map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
     .filter((match) => Number(match[1]) !== process.pid && Number(match[1]) !== process.ppid).map((match) => match[2]);
 }
 
 /** A running copy of this harness: a process started from its binary, or from the files behind it. */
-function runningCopy(lines, binary, directories = []) {
+function runningCopy(lines, binary, directories = [], entrypoints = []) {
   const files = [...new Set([binary, real(binary)])];
-  return lines.find((line) => files.some((file) => ` ${line} `.includes(` ${file} `))
-    || directories.some((directory) => line.includes(`${directory}${path.sep}`))) || null;
+  return lines.some((line) => files.some((file) => ` ${line} `.includes(` ${file} `))
+    || entrypoints.includes(path.basename(line.trim().split(/\s+/, 1)[0]))
+    || directories.some((directory) => line.includes(`${directory}${path.sep}`)));
+}
+
+async function reinstallGate(id) {
+  const { get, install } = await import('./gate-adapters/index.mjs');
+  if (!get(id)) return false;
+  await install(id);
 }
 
 /**
@@ -97,13 +108,15 @@ function runningCopy(lines, binary, directories = []) {
  * @param {{ only?: string, dryRun?: boolean, env?: object, run?: Function, find?: Function, gates?: Function, processes?: Function, now?: () => number, budgetMs?: number }} [options]
  */
 export async function updateHarnesses({ only = null, dryRun = false, env = process.env, run = runProcess, find = findBinary,
-  gates = async (id) => (await import('./gate-adapters/index.mjs')).install(id), processes = () => otherCommandLines(run),
+  gates = reinstallGate, processes = () => otherCommandLines(run),
   now = Date.now, budgetMs = UPDATE_BUDGET_MS } = {}) {
-  if (only && !HARNESS_UPDATERS[only]) {
+  if (only && !Object.hasOwn(HARNESS_UPDATERS, only)) {
     return { ok: false, rows: [{ harness: only, status: 'unsupported', detail: 'No update command is recorded for this harness, so it is not updated here.' }] };
   }
   const started = now();
   const rows = [];
+  const commandEnv = harnessEnvironment(env);
+  const home = commandEnv.HOME || commandEnv.USERPROFILE || os.homedir();
   const plan = Object.entries(HARNESS_UPDATERS).filter(([harness]) => !only || harness === only);
   for (const [index, [harness, spec]] of plan.entries()) {
     const row = { harness };
@@ -112,14 +125,14 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
       const binary = find(spec.binary, env);
       if (!binary) { row.status = 'not-present'; continue; }
       const begin = now();
-      const reserved = (plan.length - index - 1) * VERSION_TIMEOUT_MS;
+      const reserved = (plan.length - index - 1) * HARNESS_VERSION_TIMEOUT_MS;
       const left = budgetMs - (begin - started) - reserved;
-      if (left < VERSION_TIMEOUT_MS) { row.status = 'not-run'; row.detail = 'The time allowed for one run was used up by the harnesses before this one.'; continue; }
+      if (left < HARNESS_VERSION_TIMEOUT_MS) { row.status = 'not-run'; row.detail = 'The time allowed for one run was used up by the harnesses before this one.'; continue; }
       const deadline = begin + (only ? left : Math.min(left, MAX_FLEET_HARNESS_MS));
       const options = (limit) => {
         const timeoutMs = Math.min(limit, deadline - now());
         if (timeoutMs < 1) throw new Error('The harness maintenance deadline expired.');
-        return { cwd: os.homedir(), env: agentEnvironment(env), timeoutMs };
+        return { cwd: home, env: commandEnv, timeoutMs };
       };
       // A runtime pinned in a versioned folder belongs to whatever installed it there.
       if (real(binary).split(path.sep).includes('tr-harness-runtimes')) {
@@ -127,17 +140,42 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
         row.detail = 'Installed as a pinned runtime, which its installer moves. An update from inside it would leave the pin wrong.';
         continue;
       }
-      // Some harnesses print their version on stderr.
       const version = async () => {
-        const shown = await run(binary, ['--version'], options(VERSION_TIMEOUT_MS));
-        const line = firstLine(shown.stdout) || firstLine(shown.stderr);
-        if (failedRun(shown) || !line) throw new Error('Could not verify the installed harness version.');
-        return line;
+        const { timeoutMs } = options(HARNESS_VERSION_TIMEOUT_MS);
+        const result = await probeInstalledVersion(harness, binary, { run, env, timeoutMs, now });
+        if (result.failure) throw new Error(`Could not verify the installed harness version (${result.failure}).`);
+        return result.line;
       };
       row.before = await version();
+      if (spec.owner || (spec.standalone && real(binary) !== path.join(real(home), '.local/bin', spec.binary))) {
+        row.status = 'managed';
+        row.detail = spec.owner || 'The Goose installer or package manager owns this installation outside the standalone CLI location.';
+        continue;
+      }
 
       let command = spec.update ? [binary, spec.update] : null;
       let packageDir = null;
+      let uvEnv;
+      if (spec.uv) {
+        packageDir = path.dirname(path.dirname(real(binary)));
+        if (path.basename(packageDir) !== spec.uv || !fs.existsSync(path.join(packageDir, 'uv-receipt.toml'))) {
+          row.status = 'managed';
+          row.detail = `No uv receipt for ${spec.uv} owns this executable. Its installer owns updates.`;
+          continue;
+        }
+        const uv = find('uv', env);
+        if (!uv) throw new Error('The uv tool owner is unavailable.');
+        uvEnv = { ...commandEnv };
+        for (const key of ['UV_TOOL_DIR', 'UV_TOOL_BIN_DIR']) {
+          if (env[key]) uvEnv[key] = env[key];
+        }
+        const roots = await run(uv, ['tool', 'dir'], { ...options(CHECK_TIMEOUT_MS), env: uvEnv });
+        const toolDir = firstLine(roots.stdout);
+        if (failedRun(roots) || !toolDir || real(toolDir) !== path.dirname(packageDir)) {
+          throw new Error(`uv could not verify the tool directory for ${spec.uv}.`);
+        }
+        command = [uv, ['tool', 'upgrade', spec.uv]];
+      }
       if (spec.npm) {
         const installed = npmPrefixOf(binary, spec.npm);
         if (!installed) { row.status = 'unsupported'; row.detail = `Not an npm global install of ${spec.npm}, so npm is not used to move it.`; continue; }
@@ -161,13 +199,15 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
         row.pending = firstLine(String(checked.stdout).split(/\r?\n/).filter((line) => /available/i.test(line)).join('\n'));
       }
       if (spec.idleOnly) {
-        const busy = runningCopy(await processes(), binary, packageDir ? [packageDir] : []);
-        if (busy) { row.status = 'busy'; row.detail = `In use (${busy.slice(0, 120)}), so it was left alone. The next run tries again.`; continue; }
+        const entrypoints = spec.uv || spec.standalone ? [spec.binary] : [];
+        if (harness === 'openhands') entrypoints.push('openhands-acp');
+        const busy = runningCopy(await processes(), binary, packageDir ? [packageDir] : [], entrypoints);
+        if (busy) { row.status = 'busy'; row.detail = 'In use, so it was left alone. The next run tries again.'; continue; }
       }
       if (dryRun) { row.status = row.pending ? 'would-update' : 'would-run'; continue; }
-      const updateMs = deadline - now() - VERSION_TIMEOUT_MS;
+      const updateMs = deadline - now() - HARNESS_VERSION_TIMEOUT_MS;
       if (updateMs < 1) throw new Error('The harness deadline leaves no time for an update and version verification.');
-      const updated = await run(command[0], command[1], options(updateMs));
+      const updated = await run(command[0], command[1], { ...options(updateMs), ...(uvEnv ? { env: uvEnv } : {}) });
       if (failedRun(updated)) {
         row.status = 'failed'; row.detail = tail(updated);
         row.after = await version().catch(() => null);
@@ -177,7 +217,7 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
       row.status = buildOf(row.after) !== buildOf(row.before) ? 'updated' : 'current';
       if (row.status === 'updated') {
         // A new release can rewrite the file its hooks live in, so the gate is put back at once.
-        try { await gates(harness); row.gate = 'reinstalled'; }
+        try { if (await gates(harness) !== false) row.gate = 'reinstalled'; }
         catch (error) { row.gate = `not reinstalled: ${error.message}`; row.status = 'failed'; row.detail = 'Updated, but the Total Recall gate could not be put back.'; }
       }
     } catch (error) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PUBLIC_SCAFFOLD_VAULT_SEEDS } from './scaffold-vault.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -32,5 +33,15 @@ describe('distribution pack hygiene (LR-4)', () => {
       .map(f => f.path)
       .filter(filePath => PRIVATE_STATE_PATTERNS.some(re => re.test(filePath)));
     expect(leaked).toEqual([]);
+  });
+
+  it('ships only the exact public scaffold memory-vault seeds', () => {
+    const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    const files = JSON.parse(raw)[0]?.files?.map(file => file.path) || [];
+    const prefix = 'scaffold/.agent/skills/total-recall/memory-vault/';
+    const shipped = files.filter(file => file.startsWith(prefix)).sort();
+    const allowed = PUBLIC_SCAFFOLD_VAULT_SEEDS.map(file => `${prefix}${file}`).sort();
+    expect(shipped).toEqual(allowed);
+    expect(shipped.some(file => /\/preferences\/|\/config\//.test(file))).toBe(false);
   });
 });

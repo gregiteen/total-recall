@@ -8,13 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { projectBundledSkills, verifyBundledProjection } from 'tr-plugin-skill-manager/bundled-skills';
 import { readScaffoldSkillArtifact } from './scaffold-skill-artifact.mjs';
+import { PUBLIC_SCAFFOLD_VAULT_SEEDS } from '../src/core/scaffold-vault.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stateManifest = 'total-recall/scripts/brain-state.json';
 export const scaffoldVaultSeeds = [
-  'concepts/cli-help-reference.md',
-  'invariants/operating-instructions.md',
-  'preferences/always-websearch-gap.md',
+  ...PUBLIC_SCAFFOLD_VAULT_SEEDS,
 ].map(file => `total-recall/memory-vault/${file}`);
 const pluginRoot = 'total-recall/plugins';
 

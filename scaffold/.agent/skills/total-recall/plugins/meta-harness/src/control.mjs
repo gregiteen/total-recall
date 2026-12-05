@@ -61,8 +61,16 @@ export async function appendCommand(target, command, { local = false, exact = fa
   const id = typeof target === 'string' ? target : target?.id || target?.job;
   const job = exact ? exactJob(id) : resolveJob(id);
   if (!job) throw new Error('Job not found.');
-  if (job.result) throw new Error(`Job ${job.id} has finished.`);
   const entry = normalizeCommand(command);
+  if (job.result) {
+    // A held orchestration is still open in the queue: keep the follow-up for its resumed run.
+    if (job.result.queued && ['reply', 'goal'].includes(entry.type)) {
+      const { addQueuedFollowUp } = await import('./usage-queue.mjs');
+      await addQueuedFollowUp(job.result.queueId || job.id, entry);
+      return { ok: true, job: job.id, queued: true, command: entry };
+    }
+    throw new Error(`Job ${job.id} has finished.`);
+  }
   const node = job.record?.node;
   if (!local && node && node !== 'local') {
     if (typeof node !== 'string' || node.startsWith('-') || /[\0\r\n]/.test(node)) throw new Error('Invalid job node.');
@@ -106,19 +114,64 @@ export async function appendCommand(target, command, { local = false, exact = fa
  * another consumer. MCP answers have their own recipient so a worker cannot also
  * send them to the driver. Await close() before releasing the driver.
  */
+/**
+ * Parse only the complete lines appended since the last call. A file that shrank was replaced,
+ * so it is read again from the start (`reset` is true). An incomplete last line waits for its end.
+ */
+export function lineCursor(file) {
+  let offset = 0, partial = '';
+  return () => {
+    let size;
+    try { size = fs.statSync(file).size; }
+    catch (error) { if (error.code === 'ENOENT') { const reset = offset > 0; offset = 0; partial = ''; return { rows: [], reset }; } throw error; }
+    let reset = false;
+    if (size < offset) { offset = 0; partial = ''; reset = true; }
+    if (size === offset) return { rows: [], reset };
+    const fd = fs.openSync(file, 'r');
+    let chunk;
+    try {
+      const buffer = Buffer.alloc(size - offset);
+      const read = fs.readSync(fd, buffer, 0, buffer.length, offset);
+      chunk = buffer.subarray(0, read);
+      offset += read;
+    } finally { fs.closeSync(fd); }
+    const lines = (partial + chunk.toString('utf8')).split('\n');
+    partial = lines.pop();
+    const rows = [];
+    for (const line of lines) {
+      if (!line) continue;
+      try { rows.push(JSON.parse(line)); } catch { /* a corrupt line never blocks later commands */ }
+    }
+    return { rows, reset };
+  };
+}
+
 export function tailInbox(job, onCommand, { pollMs = 50, recipient = 'driver', onError = () => {} } = {}) {
   const { inbox, events } = jobPaths(job);
   fs.mkdirSync(path.dirname(inbox), { recursive: true, mode: 0o700 });
   fs.closeSync(fs.openSync(inbox, 'a', 0o600));
   let closed = false, running = null;
   const seen = new Set();
+  // Each tick costs a stat of the inbox. The events file, which grows with every mirrored worker
+  // event, is read only for its new bytes and only while a command for this recipient is pending.
+  const nextCommands = lineCursor(inbox), nextEvents = lineCursor(events);
+  let commands = [];
+  const acknowledged = new Set();
   const poll = () => {
     if (closed || running) return running;
     running = (async () => {
-      const acknowledged = new Set(readLines(events).filter(row => row.kind === 'ack' && row.commandId).map(row => row.commandId));
-      for (const command of readLines(inbox)) {
+      const inboxBatch = nextCommands();
+      const mine = inboxBatch.rows.filter(command => command.id && (command.recipient || 'driver') === recipient);
+      commands = (inboxBatch.reset ? mine : commands.concat(mine)).filter(command => !seen.has(command.id));
+      const pending = commands;
+      if (!pending.length) return;
+      const eventBatch = nextEvents();
+      if (eventBatch.reset) acknowledged.clear();
+      for (const row of eventBatch.rows) if (row.kind === 'ack' && row.commandId) acknowledged.add(row.commandId);
+      for (const command of pending) {
         if (closed) break;
-        if (!command.id || seen.has(command.id) || acknowledged.has(command.id) || (command.recipient || 'driver') !== recipient) continue;
+        if (acknowledged.has(command.id)) seen.add(command.id);
+        if (seen.has(command.id)) continue;
         let result;
         try { result = await onCommand(command); }
         catch (error) {
@@ -134,6 +187,7 @@ export function tailInbox(job, onCommand, { pollMs = 50, recipient = 'driver', o
         appendEvent(job, { kind: 'ack', command: command.type || command.command, commandId: command.id,
           requestId: command.requestId, ok: true, text: `Handled ${command.type || command.command}`, ...(result?.via ? { via: result.via } : {}) });
       }
+      commands = commands.filter(command => !seen.has(command.id));
     })().catch(onError).finally(() => { running = null; });
     return running;
   };

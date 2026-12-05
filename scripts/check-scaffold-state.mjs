@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { findBrainState, isBrainState, BRAIN_STATE_MANIFEST } from '../src/core/brain-state.mjs';
+import { PUBLIC_SCAFFOLD_VAULT_SEEDS, findUnapprovedScaffoldVaultEntries } from '../src/core/scaffold-vault.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCAFFOLD_BRAIN = path.join(ROOT, 'scaffold', '.agent', 'skills', 'total-recall');
@@ -49,11 +50,8 @@ if (!pinnedPluginsValid) { console.error('❌ scaffold plugin source differs fro
 
 // 1. Nothing state-like may ship.
 const found = findBrainState(SCAFFOLD_BRAIN).filter((rel) => {
-  // memory-vault is the one deliberate exception: a small curated set of seed
-  // nodes ships so a new brain starts with the operating rules. It is allowed
-  // ONLY because sync-scaffold copies an explicit allowlist into it rather
-  // than syncing the directory.
-  return !rel.startsWith('memory-vault') && !(rel === 'plugins' && pinnedPluginsValid);
+  // Inspect memory-vault children against their exact public seed allowlist below.
+  return rel !== 'memory-vault' && !(rel === 'plugins' && pinnedPluginsValid);
 });
 
 if (found.length) {
@@ -65,6 +63,19 @@ if (found.length) {
   failed = 1;
 } else {
   console.log('✅ shipped scaffold carries no per-brain state');
+}
+
+const unapprovedVaultEntries = findUnapprovedScaffoldVaultEntries(path.join(SCAFFOLD_BRAIN, 'memory-vault'));
+const missingPublicSeeds = PUBLIC_SCAFFOLD_VAULT_SEEDS.filter(file =>
+  !fs.statSync(path.join(SCAFFOLD_BRAIN, 'memory-vault', file), { throwIfNoEntry: false })?.isFile(),
+);
+if (unapprovedVaultEntries.length || missingPublicSeeds.length) {
+  console.error('❌ shipped scaffold memory-vault differs from its explicit public seed allowlist:');
+  for (const file of unapprovedVaultEntries) console.error(`   unexpected: ${file}`);
+  for (const file of missingPublicSeeds) console.error(`   missing: memory-vault/${file}`);
+  failed = 1;
+} else {
+  console.log('✅ shipped scaffold memory-vault matches its explicit public seed allowlist');
 }
 
 // 2. The travelling copy must match the canonical one.

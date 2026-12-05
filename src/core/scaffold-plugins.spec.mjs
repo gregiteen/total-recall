@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,20 @@ beforeEach(() => {
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(source, { recursive: true, force: true }); });
 
 describe('scaffold plugin release set', () => {
+  it('prints help without syncing and still rejects unknown options', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const script = path.join(root, 'scripts/sync-scaffold-plugins.mjs');
+    const lockFile = path.join(root, 'scripts/scaffold-plugins.json');
+    const pluginFile = path.join(root, 'scaffold/.agent/skills/total-recall/plugins/meta-harness/plugin.json');
+    const beforeLock = fs.readFileSync(lockFile);
+    const beforePlugin = fs.readFileSync(pluginFile);
+    const help = execFileSync(process.execPath, [script, '--help'], { cwd: root, encoding: 'utf8' });
+    expect(help).toContain('Usage: npm run sync:scaffold-plugins');
+    expect(fs.readFileSync(lockFile)).toEqual(beforeLock);
+    expect(fs.readFileSync(pluginFile)).toEqual(beforePlugin);
+    expect(() => execFileSync(process.execPath, [script, '--unknown'], { cwd: root, encoding: 'utf8' })).toThrow();
+  });
+
   it('excludes tests, node_modules and .gitignore (npm never ships it)', () => {
     for (const p of ['test/a.mjs', 'src/x.spec.mjs', 'src/y.test.js', 'vitest.config.mjs', '.gitignore', 'ui/.gitignore', 'node_modules/a/i.js']) expect(isReleaseFile(p)).toBe(false);
     for (const p of ['cli.mjs', 'src/routes/secrets.mjs', 'ui/home.js', 'README.md']) expect(isReleaseFile(p)).toBe(true);

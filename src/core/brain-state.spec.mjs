@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isBrainState, rsyncExcludes, findBrainState, BRAIN_STATE } from './brain-state.mjs';
+import { findUnapprovedScaffoldVaultEntries } from './scaffold-vault.mjs';
 import { syncScaffold } from '../../scripts/sync-scaffold.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -44,6 +45,29 @@ describe('isBrainState', () => {
   it('handles empty and odd input without throwing', () => {
     expect(isBrainState('')).toBe(false);
     expect(isBrainState(undefined)).toBe(false);
+  });
+});
+
+describe('public scaffold vault allowlist', () => {
+  it('allows only the authored public seed and rejects preference and config entries', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-scaffold-vault-'));
+    const vault = path.join(root, 'memory-vault');
+    const put = (file, value) => {
+      const target = path.join(vault, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, value);
+    };
+    try {
+      put('invariants/operating-instructions.md', 'Public product instructions');
+      put('preferences/private-preference.md', 'Private preference');
+      put('config/private.yml', 'private: true');
+      expect(findUnapprovedScaffoldVaultEntries(vault)).toEqual([
+        'memory-vault/config/private.yml',
+        'memory-vault/preferences/private-preference.md',
+      ]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -90,9 +114,7 @@ describe('the shipped scaffold', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-owner-scaffold-'));
     const scaffold = 'scaffold/.agent/skills/';
     const adjacent = [
-      'total-recall/memory-vault/concepts/cli-help-reference.md',
       'total-recall/memory-vault/invariants/operating-instructions.md',
-      'total-recall/memory-vault/preferences/always-websearch-gap.md',
       'total-recall/plugins/example/plugin.json',
     ];
     const put = (file, content) => {
@@ -147,7 +169,7 @@ describe('the shipped scaffold', () => {
   it('the gate script exits non-zero when state is present', () => {
     const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-gate-'));
     try {
-      for (const relative of ['scripts/check-scaffold-state.mjs', 'scripts/scaffold-plugins.json', 'src/core/brain-state.mjs', 'src/core/brain-state.json', 'package.json']) {
+      for (const relative of ['scripts/check-scaffold-state.mjs', 'scripts/scaffold-plugins.json', 'src/core/brain-state.mjs', 'src/core/brain-state.json', 'src/core/scaffold-vault.mjs', 'package.json']) {
         const destination = path.join(fake, relative);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.copyFileSync(path.join(REPO, relative), destination);
@@ -155,6 +177,11 @@ describe('the shipped scaffold', () => {
       const brain = path.join(fake, 'scaffold/.agent/skills/total-recall');
       fs.mkdirSync(path.join(brain, 'scripts'), { recursive: true });
       fs.copyFileSync(path.join(REPO, 'src/core/brain-state.json'), path.join(brain, 'scripts/brain-state.json'));
+      fs.mkdirSync(path.join(brain, 'memory-vault/invariants'), { recursive: true });
+      fs.copyFileSync(
+        path.join(REPO, 'scaffold/.agent/skills/total-recall/memory-vault/invariants/operating-instructions.md'),
+        path.join(brain, 'memory-vault/invariants/operating-instructions.md'),
+      );
       fs.cpSync(path.join(REPO, 'scaffold/.agent/skills/total-recall/plugins'), path.join(brain, 'plugins'), { recursive: true });
       const run = () => execFileSync(process.execPath, [path.join(fake, 'scripts/check-scaffold-state.mjs')], { cwd: fake, encoding: 'utf8', stdio: 'pipe' });
       expect(run()).toContain('carries no per-brain state');

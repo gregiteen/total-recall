@@ -6,8 +6,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { modelRefusal } from './worker.mjs';
-import { getModelCatalog, normalizeModelName } from './model-catalog.mjs';
-import { codexModelRefusal } from './codex-models.mjs';
+import { agyModelEvidence, getModelCatalog, normalizeModelName } from './model-catalog.mjs';
+import { codexAccountModels, codexModelRefusal } from './codex-models.mjs';
 
 /** Ask the AI Models owner. Null means it gave no verdict (not installed, not implemented, or unreadable). */
 export function queryAiModels(harness, model, { bin = process.env.TOTAL_RECALL_BIN || 'total-recall' } = {}) {
@@ -30,7 +30,8 @@ export function queryAiModels(harness, model, { bin = process.env.TOTAL_RECALL_B
 }
 
 /** One validator per decision: after the owner fails to answer once, it is not asked again. */
-export function createModelValidator({ aiModels = queryAiModels, catalog = getModelCatalog, local = true, codexRefusal = codexModelRefusal } = {}) {
+export function createModelValidator({ aiModels = queryAiModels, catalog = getModelCatalog, local = true, codexRefusal = codexModelRefusal,
+  codexModels = codexAccountModels, exact = false } = {}) {
   let ownerAnswers = true, listed;
   return (harness, model) => {
     const refusal = modelRefusal(harness, model);
@@ -38,9 +39,23 @@ export function createModelValidator({ aiModels = queryAiModels, catalog = getMo
     // The account's own list decides first: the API catalog also holds models the account cannot run.
     const unavailable = local && harness === 'codex' ? codexRefusal(model) : null;
     if (unavailable) return { ok: false, harness, model, source: 'codex-account', reason: unavailable };
+    if (local && exact && harness === 'codex') {
+      return codexModels()?.includes(model) ? { ok: true, harness, model, source: 'codex-account' }
+        : { ok: false, harness, model, source: 'codex-account', reason: 'Current Codex account inventory does not verify the exact model.' };
+    }
+    if (local && exact && harness === 'agy') {
+      const evidence = agyModelEvidence(catalog());
+      return evidence.models.some(row => row.id === model) ? { ok: true, harness, model, source: 'agy-account' }
+        : { ok: false, harness, model, source: 'agy-account', reason: evidence.source?.error || 'Verified Antigravity account inventory does not list the exact model.' };
+    }
     if (ownerAnswers) {
       const answer = aiModels(harness, model);
-      if (answer) return { ok: answer.ok, harness, model, source: 'ai-models', ...(answer.ok ? {} : { reason: answer.reason || `AI Models does not list ${model} for ${harness}` }) };
+      if (answer) {
+        const exactMismatch = exact && answer.ok && (answer.source === 'alias' || (answer.matched && answer.matched !== model));
+        return { ok: answer.ok && !exactMismatch, harness, model, source: 'ai-models',
+          ...(exactMismatch ? { reason: 'AI Models did not verify this exact ID' }
+            : answer.ok ? {} : { reason: answer.reason || `AI Models does not list ${model} for ${harness}` }) };
+      }
       ownerAnswers = false;
     }
     // Another node's catalog is not this one's: its destination validates against its own.
@@ -49,7 +64,7 @@ export function createModelValidator({ aiModels = queryAiModels, catalog = getMo
     const models = listed[harness];
     if (Array.isArray(models) && models.length) {
       const key = normalizeModelName(model);
-      if (models.some(row => row.id === model || normalizeModelName(row.id) === key)) return { ok: true, harness, model, source: 'catalog' };
+      if (models.some(row => row.id === model || (!exact && normalizeModelName(row.id) === key))) return { ok: true, harness, model, source: 'catalog' };
       return { ok: false, harness, model, source: 'catalog', reason: `${harness} does not list ${model}. Listed: ${models.slice(0, 12).map(row => row.id).join(', ')}` };
     }
     return { ok: true, harness, model, source: 'unverified', note: `No model list for ${harness}; only a completed run proves ${model} works there.` };

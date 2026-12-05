@@ -87,10 +87,16 @@ describe('open-source repo hygiene', () => {
       .map((f) => f.split('/memory-vault/')[1])
       .sort();
     expect(vault).toEqual([
-      'concepts/cli-help-reference.md',
       'invariants/operating-instructions.md',
-      'preferences/always-websearch-gap.md',
     ]);
+    expect(existsSync(path.join(
+      ROOT,
+      'scaffold/.agent/skills/total-recall/memory-vault/concepts/cli-help-reference.md',
+    ))).toBe(false);
+    expect(existsSync(path.join(
+      ROOT,
+      'scaffold/.agent/skills/total-recall/memory-vault/preferences/always-websearch-gap.md',
+    ))).toBe(false);
     // Personal/deployment leaks. The mesh rule targets a CONCRETE address
     // (for example 100.64.0.1 or 100.64.0.10) but NOT the documentation CIDR
     // `100.64.0.0/10` (RFC 6598), which legitimately appears in mesh

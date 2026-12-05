@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { classifyFailure, classifyNativeFailure } from '../failure-classification.mjs';
 
 // Protocol sources: code.claude.com/docs/en/{cli-reference,headless}.md and
 // agent-sdk/{streaming-vs-single-mode,typescript}.md (updated 2026-11-30).
@@ -13,17 +14,14 @@ const ownedSwitches = new Set(['-p', '--print', '--verbose', '--replay-user-mess
   '--include-hook-events', '--forward-subagent-text', '--no-session-persistence']);
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content)
   ? content.filter(block => block.type === 'text').map(block => block.text).join('\n') : '';
-const failureKind = (text, subtype) => /error_max_(turns|budget_usd)/.test(subtype || '') ? 'limit'
-  : /quota|rate.?limit|usage limit|credit|\b429\b/i.test(text) ? 'quota'
-  : /not (?:logged|signed) in|authenticat|invalid api key|\b401\b/i.test(text) ? 'auth' : 'agent';
-
 /** Own one Claude stream-json process. Only Node built-ins are used on remote nodes. */
 export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
   options = {}, onEvent = () => {}, onFrame = () => {}, spawnFn = spawn, runAs } = {}) {
   const capabilities = Object.fromEntries(controls.map(key => [key, 'unsupported']));
   let sessionId = options.forkSession ? randomUUID() : options.sessionId || randomUUID();
   let child, lines, started = false, closing = false, exited = false, initialized = false;
-  let settled = false, stderr = '', response = '', closePromise, continuation;
+  let settled = false, stderr = '', response = '', closePromise, continuation, model = null;
+  let nativeQuotaRetry = null;
   let usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   let processCostUsd = 0;
   let resolveReady, rejectReady, resolveDone, resolveExit;
@@ -48,7 +46,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
   const complete = result => {
     if (settled) return;
     settled = true;
-    resolveDone({ ok: false, response, sessionId, usage: { ...usage }, structured: undefined,
+    resolveDone({ ok: false, response, sessionId, ...(model ? { model } : {}), usage: { ...usage }, structured: undefined,
       error: null, failureKind: null, ...result });
   };
   const fail = error => {
@@ -56,7 +54,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
     rejectReady(new Error(message));
     rejectPending(new Error(message));
     emit('error', { text: message });
-    complete({ error: message, failureKind: failureKind(message) });
+    complete({ error: message, failureKind: classifyFailure(message).failureKind });
   };
   const writable = () => {
     if (!started || closing || exited || !child?.stdin?.writable) throw new Error('Claude session is not open.');
@@ -81,6 +79,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
     const parentFields = parent ? { parent_tool_use_id: parent } : {};
     if (frame.type === 'system' && frame.subtype === 'init') {
       sessionId = frame.session_id || sessionId;
+      if (typeof frame.model === 'string') model = frame.model;
       const reported = Array.isArray(frame.capabilities) ? frame.capabilities : [];
       Object.assign(capabilities, { reply: 'native',
         interrupt: reported.includes('interrupt_receipt_v1') || reported.includes('interrupt_cancel_queued_v1') ? 'native' : 'metaharness',
@@ -108,7 +107,20 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       }
       return;
     }
+    if (frame.type === 'rate_limit_event') {
+      if (parent || (sessionId && frame.session_id && frame.session_id !== sessionId)) return;
+      const failure = classifyNativeFailure(frame);
+      if (failure.failureKind === 'quota') {
+        nativeQuotaRetry = failure;
+        emit('error', { text: 'Claude rate limit rejected the request.', ...failure, sessionId });
+      }
+      return;
+    }
     if (frame.type === 'system' && frame.subtype === 'api_retry') {
+      const failure = classifyNativeFailure(frame);
+      if (failure.failureKind === 'quota' && !parent && (!sessionId || !frame.session_id || frame.session_id === sessionId)) {
+        nativeQuotaRetry = { ...failure, resetsAt: failure.resetsAt || nativeQuotaRetry?.resetsAt || null };
+      }
       emit('error', { text: `API retry ${frame.attempt}/${frame.max_retries}: ${frame.error}`,
         retry: true, attempt: frame.attempt, maxRetries: frame.max_retries,
         retryDelayMs: frame.retry_delay_ms, errorStatus: frame.error_status });
@@ -138,6 +150,17 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       return;
     }
     if (frame.type === 'assistant' || frame.type === 'user') {
+      // A later assistant frame proves the native retry recovered; do not attach
+      // that earlier retry event to an unrelated terminal failure.
+      if (frame.type === 'assistant' && !parent) {
+        const failure = classifyNativeFailure(frame);
+        if (failure.failureKind === 'quota') {
+          nativeQuotaRetry = { ...failure, resetsAt: failure.resetsAt || nativeQuotaRetry?.resetsAt || null };
+        } else if (!frame.error) nativeQuotaRetry = null;
+      }
+      if (frame.type === 'assistant' && !parent && typeof frame.message?.model === 'string' && frame.message.model !== '<synthetic>') {
+        model = frame.message.model;
+      }
       const content = frame.message?.content;
       const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text', text: content }] : [];
       if (frame.type === 'user' && !parent && !blocks.some(block => block.type === 'tool_result')) {
@@ -178,9 +201,20 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       processCostUsd = reportedCost;
       const ok = frame.subtype === 'success' && !frame.is_error;
       const error = ok ? null : frame.errors?.join('\n') || frame.result || frame.subtype || 'Claude reported failure.';
+      const nativeErrorText = [frame.subtype, ...(Array.isArray(frame.errors) ? frame.errors : []),
+        typeof frame.error === 'string' ? frame.error : frame.error?.message, frame.result].filter(Boolean).join('\n');
+      const failure = ok ? null : /^error_max_(turns|budget_usd)$/.test(frame.subtype || '')
+        ? { failureKind: 'limit' } : classifyFailure(nativeErrorText);
+      // A provider's typed retry event is durable evidence even when the terminal
+      // result omits the provider error. Never infer this from assistant response text.
+      const nativeQuota = !ok && failure.failureKind !== 'limit' ? nativeQuotaRetry : null;
+      const classifiedFailure = nativeQuota
+        ? { ...nativeQuota, resetsAt: nativeQuota.resetsAt || failure.resetsAt }
+        : failure;
       const result = { ok, response: frame.result ?? response, sessionId, usage: { ...usage },
         ...(options.trackTurns ? { turns: frame.num_turns || 1 } : {}),
-        structured: frame.structured_output, error, failureKind: ok ? null : failureKind(error, frame.subtype) };
+        structured: frame.structured_output, error, failureKind: classifiedFailure?.failureKind ?? null,
+        ...(classifiedFailure?.resetsAt ? { resetsAt: classifiedFailure.resetsAt } : {}) };
       if (frame.origin?.kind === 'task-notification') {
         const notifiedTasks = [...backgroundTasks].filter(([, task]) => task.notified);
         const completedTask = frame.origin.runId ? notifiedTasks.find(([, task]) => task.runId === frame.origin.runId)
@@ -189,6 +223,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       }
       emit('usage', { ...usage });
       response = '';
+      nativeQuotaRetry = null;
       if (ok && backgroundTasks.size) {
         // A result can mean the agent yielded. Leave stdin open and let Claude
         // deliver the native completion and run its next turn in this process.
@@ -208,11 +243,6 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       const flag = args[i].split('=')[0];
       if (ownedValues.has(flag)) { if (!args[i].includes('=')) i++; continue; }
       if (ownedSwitches.has(flag)) continue;
-      // The MCP prompt tool must get approval requests under an operator/rules policy.
-      if (options.approvalPolicy && options.approvalPolicy !== 'auto') {
-        if (flag === '--dangerously-skip-permissions') continue;
-        if (flag === '--permission-mode') { if (!args[i].includes('=')) i++; continue; }
-      }
       result.push(args[i]);
     }
     result.push('-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',

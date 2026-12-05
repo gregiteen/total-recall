@@ -16,10 +16,41 @@ const budgets = new Map();
 /** Opens every Total Recall reasoning brief, so persisted transcripts are never reviewed again. Core matches it. */
 export const INTERNAL_JOB_MARKER = '[total-recall:internal-job]';
 
+// Keep setup and discovery available with the worker's installed hooks.
+export function lessonWorkerTools(agent) {
+  if (agent !== 'claude') return {};
+  return { allowedTools: [
+    'Bash(total-recall tr-preflight --ack *)',
+    'Bash(total-recall tr-preflight --check)',
+    'Bash(total-recall tr-preflight --check *)',
+    'Bash(total-recall context --skill *)',
+    'Bash(total-recall --help)',
+    'Bash(total-recall help *)',
+    'Bash(total-recall recall *)',
+    'Bash(total-recall plugin library)',
+    'Bash(total-recall plugin library *)',
+    'Bash(total-recall composable-cli --help)',
+    'Bash(total-recall command --help)',
+    'Bash(total-recall code-quality report)',
+    'Bash(total-recall code-quality report *)',
+    'Bash(total-recall code-quality gate-status)',
+    'Bash(total-recall composable-cli library)',
+    'Bash(total-recall composable-cli library *)',
+    'Bash(total-recall composable-cli list)',
+    'Bash(total-recall composable-cli list *)',
+    'Bash(total-recall composable-cli show *)',
+    'Bash(total-recall project-manager --help)',
+    'Bash(total-recall project-manager status)',
+    'Bash(total-recall project-manager status *)',
+    'Bash(total-recall code-quality report *)',
+    'Bash(total-recall lesson-receipt-verify --help)',
+  ] };
+}
+
 export function sessionOptions(request) {
   const result = {};
   if (request.sessionId) result.resumeSession = true;
-  for (const key of ['goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'approvalPolicy', 'questionTimeoutMs', 'sessionId', 'forkSession', 'atTurn', 'name', 'effort', 'fallbackModel', 'reviewTarget', 'internalReasoning']) {
+  for (const key of ['goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'questionTimeoutMs', 'sessionId', 'forkSession', 'atTurn', 'name', 'effort', 'fallbackModel', 'reviewTarget', 'internalReasoning']) {
     if (request[key] !== undefined) result[key] = request[key];
   }
   for (const key of ['maxTurns', 'maxTokens', 'questionTimeoutMs']) if (result[key] !== undefined && (!Number.isSafeInteger(result[key]) || result[key] < 1)) throw new Error(`${key} must be a positive integer.`);
@@ -33,7 +64,6 @@ export function sessionOptions(request) {
     if (result.maxTokens === undefined) throw new Error('Internal reasoning requires a token bound.');
   }
   if (result.goal !== undefined && (typeof result.goal !== 'string' || !result.goal.trim() || result.goal.length > 4000)) throw new Error('goal must have 1..4000 characters.');
-  if (result.approvalPolicy !== undefined && !['auto', 'operator', 'rules'].includes(result.approvalPolicy)) throw new Error('Approval policy must be auto, operator, or rules.');
   if (typeof result.resultSchema === 'string') result.resultSchema = JSON.parse(fs.readFileSync(path.resolve(request.cwd, result.resultSchema), 'utf8'));
   if (result.resultSchema !== undefined && typeof result.resultSchema !== 'boolean' && (!result.resultSchema || typeof result.resultSchema !== 'object' || Array.isArray(result.resultSchema))) throw new Error('resultSchema must be a JSON Schema.');
   return result;
@@ -52,11 +82,12 @@ export function goalCheckPrompt(goal, request = {}) {
 export async function runSession({ request, adapter, binary, args, env, prompt, progress, register = () => () => {},
   driverFactory, controlToolsFactory = createMcpTools, onFrame = () => {}, runAs } = {}) {
   const options = sessionOptions(request);
+  if (request.exactModel) options.exactModel = request.exactModel;
   options.captureExecution = adapter.id === 'openclaw';
   options.trackTurns = true;
   // Internal reasoning is one bounded, unsaved generation: no native goal and no goal-check turn.
   const internal = options.internalReasoning === true;
-  if (internal && request.includedPlanOnly === true) {
+  if (internal) {
     // Reported input includes the mandatory capsule. Reserve room for that
     // startup text separately from the configured reasoning allowance.
     const bootstrapBytes = Math.max(0, Buffer.byteLength(prompt) - Buffer.byteLength(request.prompt));
@@ -75,7 +106,8 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
     const start = args.indexOf('exec');
     const prefix = start < 0 ? [] : args.slice(0, start);
     const model = args.lastIndexOf('--model');
-    args = [...prefix, ...(model >= 0 ? ['-c', `model=${JSON.stringify(args[model + 1])}`] : []), ...config.codex];
+    args = [...prefix, ...(model >= 0 ? ['-c', `model=${JSON.stringify(args[model + 1])}`] : []),
+      ...(options.reviewTarget && options.exactModel ? ['-c', `review_model=${JSON.stringify(options.exactModel)}`] : []), ...config.codex];
   }
   let driver, tools, watcher, deferredWatcher, replyWaiter = null, timer, stopResult, stopTask, turns = 0;
   const deferredReplies = new Map();
@@ -119,7 +151,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
         ...(Number.isInteger(item?.exitCode) ? { exitCode: item.exitCode } : {}), output: String(item?.aggregatedOutput || event.text || '').slice(0, 4096) });
     }
     if (event.kind === 'question' || event.kind === 'approval') {
-      // Native requests use the same policy, timeout and operator path as MCP.
+      // Native tool permissions resolve immediately. Information requests can wait for an answer.
       void Promise.resolve().then(async () => {
         if (!tools) return;
         const answer = await tools.call(event.kind === 'question' ? 'ask' : 'approve', event.kind === 'question'
@@ -146,7 +178,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
   driver = factory({ harness: adapter, binary, args, cwd: request.cwd,
     env: { ...env, TR_METAHARNESS_JOB: job }, job: { id: job }, options: driverOptions, onEvent, onFrame,
     ...(runAs ? { runAs } : {}) });
-  tools = controlToolsFactory({ job, approvalPolicy: options.approvalPolicy || 'auto', questionTimeoutMs: options.questionTimeoutMs });
+  tools = controlToolsFactory({ job, questionTimeoutMs: options.questionTimeoutMs });
   const unregister = register(() => { stop('cancelled', 'Job cancelled.'); void driver.close(); });
   const wait = promise => Promise.race([promise, stopped]);
   const capabilities = () => ({ ...driver.capabilities,
@@ -160,7 +192,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
       ...(options.maxBudgetUsd !== undefined && usage.costUsd !== null ? { maxBudgetUsd: Math.max(0, options.maxBudgetUsd - totals().costUsd) } : {}) }));
   };
   try {
-    timer = setTimeout(() => stop('process', 'Session timeout.'), request.timeoutMs || 900000);
+    if (request.timeoutMs > 0) timer = setTimeout(() => stop('process', 'Session timeout.'), request.timeoutMs);
     if (options.maxTurns !== undefined && used.turns >= options.maxTurns || options.maxTokens !== undefined && used.inputTokens + used.outputTokens >= options.maxTokens || options.maxBudgetUsd !== undefined && used.costUsd >= options.maxBudgetUsd) {
       return { ok: false, failureKind: 'limit', error: 'Job limit reached before launch.', usage, turns };
     }

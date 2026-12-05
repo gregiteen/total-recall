@@ -1,8 +1,22 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.33",
+  "version": "0.5.49",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
+  "configuration": {
+    "fields": [
+      { "name": "maxLoadPerCore", "label": "Maximum one-minute load per core", "type": "number", "default": 0.85 },
+      { "name": "maxManagedJobs", "label": "Maximum active managed jobs", "type": "number", "default": 4 },
+      { "name": "lessonQueueMaxAgeHours", "label": "Maximum Lesson queue age in hours", "type": "number", "default": 6 },
+      { "name": "routingProfiles", "label": "Ordered routing profiles (JSON)", "type": "string" },
+      { "name": "cloudroomWorkspace", "label": "Cloudroom workspace for automatic read-only placement", "type": "string" },
+      { "name": "openRouterManagementCredential", "label": "OpenRouter management credential name in Auth", "type": "string" }
+    ]
+  },
+  "reuse": {
+    "commands": ["total-recall system-monitor capacity"],
+    "owned": "Managed harness admission, job state and replay."
+  },
   "skills": [
     {
       "id": "meta-harness",
@@ -352,11 +366,29 @@
         ]
       },
       {
+        "name": "workspace-ownership",
+        "description": "Read exact local workspace ownership during setup and execution",
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
         "name": "active-sessions",
         "description": "Read redacted active managed jobs on this node",
         "effect": "read",
         "output": "json",
         "args": []
+      },
+      {
+        "name": "capacity-status",
+        "description": "Read normalized load, saturation, active managed jobs and admission across the mesh",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "countOnly", "flag": "--count-only", "type": "boolean", "label": "Return only the active managed-job count" },
+          { "name": "all", "flag": "--all", "type": "boolean", "label": "Read all recorded mesh nodes" },
+          { "name": "cloudroom", "flag": "--cloudroom", "type": "boolean", "label": "Read Cloudroom subscription admission" }
+        ]
       },
       {
         "name": "nodes",
@@ -473,12 +505,6 @@
             "flag": "--result-schema",
             "type": "string",
             "label": "JSON Schema file"
-          },
-          {
-            "name": "approvals",
-            "flag": "--approvals",
-            "type": "string",
-            "label": "auto, operator, or rules"
           },
           {
             "name": "questionTimeoutMs",
@@ -705,12 +731,6 @@
         "effect": "write",
         "args": [
           {
-            "name": "approvals",
-            "flag": "--approvals",
-            "type": "string",
-            "label": "Approval policy: auto, operator, or rules"
-          },
-          {
             "name": "questionTimeoutMs",
             "flag": "--question-timeout-ms",
             "type": "number",
@@ -724,6 +744,12 @@
         "effect": "read",
         "output": "json",
         "args": [
+          {
+            "name": "result",
+            "flag": "--result",
+            "type": "boolean",
+            "label": "Include the final result for an exact job ID"
+          },
           {
             "name": "job",
             "type": "string",
@@ -852,11 +878,50 @@
         ]
       },
       {
+        "name": "successors",
+        "description": "Find newer local job receipts linked to an exact original job",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true }
+        ]
+      },
+      {
+        "name": "usage-recover",
+        "description": "Preview or register a saved native Claude quota failure under its original job ID",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true },
+          { "name": "resetsAt", "type": "string", "label": "Recorded UTC reset", "flag": "--resets-at", "required": true },
+          { "name": "apply", "type": "boolean", "label": "Register for quota retry", "flag": "--apply" }
+        ]
+      },
+      {
         "name": "usage-queue",
         "description": "List jobs waiting for included usage and their reset evidence",
         "effect": "read",
         "output": "json",
         "args": []
+      },
+      {
+        "name": "usage-reset-report",
+        "description": "Record an operator-reported count of discretionary subscription resets remaining",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "harness", "type": "string", "label": "Included harness", "required": true, "positional": true },
+          { "name": "remaining", "type": "number", "label": "Discretionary resets remaining", "required": true, "positional": true }
+        ]
+      },
+      {
+        "name": "configuration",
+        "description": "Read or update the installed Metaharness plugin configuration",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "stdin", "flag": "--stdin", "type": "boolean", "label": "Read settings as JSON from stdin" }
+        ]
       },
       {
         "name": "usage-drain",
@@ -876,6 +941,42 @@
             "type": "boolean",
             "label": "Archive matching records",
             "flag": "--apply"
+          }
+        ]
+      },
+      {
+        "name": "usage-auth-preview",
+        "description": "Read recovery evidence for original parent jobs held by Decision Auth",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "ids",
+            "type": "string",
+            "label": "Exact parent IDs, comma separated",
+            "flag": "--ids"
+          }
+        ]
+      },
+      {
+        "name": "usage-auth-rearm",
+        "description": "Revalidate and arm explicitly approved Decision Auth parents in the existing queue",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "ids",
+            "type": "string",
+            "label": "Exact parent IDs, comma separated",
+            "flag": "--ids",
+            "required": true
+          },
+          {
+            "name": "fingerprint",
+            "type": "string",
+            "label": "Fingerprint from the preview of these exact parents",
+            "flag": "--fingerprint",
+            "required": true
           }
         ]
       },
@@ -907,6 +1008,28 @@
             "label": "Queued job ID",
             "required": true,
             "positional": true
+          }
+        ]
+      },
+      {
+        "name": "usage-priority",
+        "description": "Change a waiting job's queue priority: mission (work the owner names mission-critical) drains first, then critical (operator alerts)",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Queued job ID",
+            "required": true,
+            "positional": true
+          },
+          {
+            "name": "priority",
+            "flag": "--priority",
+            "type": "string",
+            "label": "critical, high, normal or background",
+            "required": true
           }
         ]
       },
@@ -957,10 +1080,18 @@
       },
       {
         "name": "maintenance",
-        "description": "Daemon maintenance: official documentation and integration surfaces, the model catalog with --models, or each harness's own update with --harnesses",
+        "description": "Maintain documentation, models, harnesses, or job branches",
         "effect": "write",
         "output": "json",
         "args": [
+          { "name": "branches", "flag": "--branches", "type": "boolean", "label": "Inspect job branches and safely sweep redundant branches with --apply" },
+          { "name": "root", "flag": "--root", "type": "string", "label": "Check repositories directly inside this directory" },
+          { "name": "repo", "flag": "--repo", "type": "string", "label": "Check one repository" },
+          { "name": "detail", "flag": "--detail", "type": "boolean", "label": "Report changed files and merge status" },
+          { "name": "table", "flag": "--table", "type": "boolean", "label": "Print kept branches as a table" },
+          { "name": "missing", "flag": "--missing", "type": "string", "label": "Inspect the exact branch and its merge status" },
+          { "name": "land", "flag": "--land", "type": "string", "label": "Preview landing a branch that has an exact job receipt" },
+          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Apply a branch sweep or run verified branch closeout" },
           {
             "name": "models",
             "flag": "--models",
@@ -971,13 +1102,25 @@
             "name": "harnesses",
             "flag": "--harnesses",
             "type": "boolean",
-            "label": "Update each installed harness with its own update command"
+            "label": "Update installed harnesses across the Mesh"
           },
           {
             "name": "dryRun",
             "flag": "--dry-run",
             "type": "boolean",
-            "label": "With --harnesses: report what would be updated and change nothing"
+            "label": "Preview harness updates or branch maintenance"
+          },
+          {
+            "name": "localOnly",
+            "flag": "--local-only",
+            "type": "boolean",
+            "label": "With --harnesses: run on this node only"
+          },
+          {
+            "name": "receipt",
+            "flag": "--receipt",
+            "type": "boolean",
+            "label": "With --harnesses: read the latest fleet maintenance receipt"
           },
           {
             "name": "agent",
@@ -1155,12 +1298,6 @@
             "label": "JSON Schema file"
           },
           {
-            "name": "approvals",
-            "flag": "--approvals",
-            "type": "string",
-            "label": "auto, operator, or rules"
-          },
-          {
             "name": "questionTimeoutMs",
             "flag": "--question-timeout-ms",
             "type": "number",
@@ -1189,7 +1326,7 @@
             "name": "jev",
             "flag": "--jev",
             "type": "boolean",
-            "label": "Classify through the decision plugin"
+            "label": "Compatibility flag. Automatic routing uses Decision."
           },
           {
             "name": "tier",
@@ -1283,12 +1420,6 @@
             "flag": "--result-schema",
             "type": "string",
             "label": "JSON Schema file"
-          },
-          {
-            "name": "approvals",
-            "flag": "--approvals",
-            "type": "string",
-            "label": "auto, operator, or rules"
           },
           {
             "name": "questionTimeoutMs",
@@ -1484,6 +1615,36 @@
             "flag": "--execute",
             "type": "boolean",
             "label": "Execute live stages and return their final outcome"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "type": "string",
+            "label": "Local, automatic, a recorded Mesh peer, or cloudroom"
+          },
+          {
+            "name": "priority",
+            "flag": "--priority",
+            "type": "string",
+            "label": "Queue priority when held: critical (operator alerts), high, normal or background"
+          },
+          {
+            "name": "readOnly",
+            "flag": "--read-only",
+            "type": "boolean",
+            "label": "Offload a read-only analysis job"
+          },
+          {
+            "name": "peerWorkspaces",
+            "flag": "--peer-workspaces",
+            "type": "string",
+            "label": "JSON object of verified peer workspace mappings"
+          },
+          {
+            "name": "sandboxWorkspace",
+            "flag": "--sandbox-workspace",
+            "type": "string",
+            "label": "Dedicated Cloudroom workspace ID, including fallback for automatic peer placement"
           },
           {
             "name": "background",
@@ -1743,11 +1904,12 @@
       "harness-compat": "src/compat-harness.mjs",
       "reasoning-runtime": "src/reasoning.mjs",
       "background-dispatch": "src/jobs.mjs",
+      "capacity": "src/capacity.mjs",
       "jobs-service": "src/jobs-service.mjs",
       "process-manager": "src/process-manager.mjs",
       "gate-adapters": "src/gate-adapters/index.mjs"
     },
-    "routers": ["src/jobs-router-runtime.mjs"],
+    "routers": ["src/jobs-router-runtime.mjs", "src/harness-maintenance-router-runtime.mjs"],
     "setup_command": "setup"
   },
   "branding": {
@@ -1809,10 +1971,10 @@
       "schedule": "*/5 * * * *",
       "command": "alerts check",
       "placement": "selected-node",
-      "timeout_ms": 60000
+      "timeout_ms": 120000
     },
     {
-      "intent": "Resume capacity-held pipelines without exceeding local usage limits",
+      "intent": "Resume held managed jobs when host capacity and included usage allow",
       "schedule": "*/5 * * * *",
       "command": "usage-drain",
       "timeout_ms": 60000

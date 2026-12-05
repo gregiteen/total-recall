@@ -10,6 +10,14 @@ import { DEFAULT_PLUGIN_IDS, NPM_DEFAULT_PLUGIN_EXPORTS } from '../src/core/defa
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'scaffold-plugins.json'), 'utf8'));
+const args = process.argv.slice(2);
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(`Usage: npm run sync:scaffold-plugins -- [--plugin <id>] [--source <directory>] [--check]
+
+Sync the selected plugin's public release files into the Core scaffold and update its pinned hash lock.
+--source requires --plugin. --check reports drift without writing. Without --plugin, sync all bundled plugins.
+`);
+} else {
 const { values: { plugin, source, check } } = parseArgs({ options: {
   plugin: { type: 'string' }, source: { type: 'string' }, check: { type: 'boolean' },
 } });
@@ -33,3 +41,4 @@ const { changes, files } = syncScaffoldPlugins({ root, ids, write: !check, sourc
 for (const c of changes) console.log(`${c.change.padEnd(8)} ${c.file}`);
 console.log(`${check ? 'Checked' : 'Synced'} ${ids.join(', ')}: ${files} pinned files, ${changes.length} change(s)${check && changes.length ? ' — run without --check to apply' : ''}`);
 if (check && changes.length) process.exitCode = 1;
+}

@@ -39,6 +39,7 @@ export async function recordRunReceipt(receipt = {}) {
     timestamp: new Date().toISOString(),
     harness: receipt.harness,
     model: receipt.model ?? null,
+    ...(receipt.selection ? { selection: receipt.selection } : {}),
     exitCode: receipt.exitCode ?? null,
     finishedReason: receipt.finishedReason ?? null,
     role: receipt.role || null,
@@ -67,11 +68,15 @@ export async function recordRunReceipt(receipt = {}) {
 export const includedBillingReceipts = (entries = []) =>
   entries.filter(run => run.billingMode === 'included' || (!run.billingMode && run.failureKind === 'quota'));
 
+// The stored-wall refusal is not another observation of provider capacity.
+export const STORED_QUOTA_MESSAGE = 'This harness is waiting for included usage.';
+const QUOTA_RECHECK_MS = 30 * 60_000;
+
 /** A harness is walled from its last quota failure until the reported reset, or until a later success proves it clear. */
 export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000) {
   const latest = new Map();
   for (const run of entries) {
-    if (run.success || run.failureKind === 'quota') latest.set(run.harness, run);
+    if (run.success || (run.failureKind === 'quota' && run.error !== STORED_QUOTA_MESSAGE)) latest.set(run.harness, run);
   }
   const walls = {};
   for (const [harness, run] of latest) {
@@ -81,6 +86,11 @@ export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs 
     if (until > now) walls[harness] = { until: new Date(until).toISOString(), resetReported: Boolean(run.resetsAt), observedAt: run.timestamp, message: run.error };
   }
   return walls;
+}
+
+export function quotaWallCanRecheck(harness, wall, now = Date.now()) {
+  return Boolean(wall && (harness === 'codex' || !wall.resetReported) &&
+    Date.parse(wall.observedAt) <= now - QUOTA_RECHECK_MS);
 }
 
 export function proposalsFrom(scorecard, entries = []) {

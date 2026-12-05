@@ -7,7 +7,7 @@ const run = async (binary, args, { cwd, timeoutMs }) => {
   return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr, error: result.reason ? new Error(result.reason) : undefined };
 };
 
-export async function runQualityGate(directory, { tier = 'fast', runner = run, timeoutMs = 600000 } = {}) {
+export async function runQualityGate(directory, { tier = 'fast', runner = run, timeoutMs = tier === 'full' ? 0 : 600000 } = {}) {
   const result = await runner(process.env.TOTAL_RECALL_BIN || 'total-recall', ['code-quality-check', '--tier', tier, '--json'], { cwd: directory, timeoutMs });
   const output = `${result.stdout || ''}\n${result.stderr || ''}`.trim();
   if (result.error || result.status === null) return { status: 'unavailable', passed: false, tier, summary: `The gate did not run: ${result.error?.message || 'terminated'}` };
