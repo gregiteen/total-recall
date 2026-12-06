@@ -9,8 +9,9 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { beginNativeAcknowledgment, confirmNativeAcknowledgment, continueNativeAcknowledgment, planNativeAcknowledgment, readNativeDelivery, rewriteNativeAcknowledgment, stageNativeAcknowledgment, startNativeDelivery } from '../core/native-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -116,11 +117,39 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: takeCaller(root, 'ack', { task }) });
+  const caller = takeCaller(root, 'ack', { task, details: true });
+  const nativeCall = caller?.nativeCall || caller?.codexCall;
+  const nativeState = nativeCall ? readNativeDelivery(caller.session, { harness: nativeCall.harness }) : null;
+  const harnessName = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi', grok: 'Grok', openclaw: 'OpenClaw' }[nativeCall?.harness]
+    || nativeCall?.harness || 'Codex';
+  if (args[1] === '--continue') {
+    const block = nativeCall && continueNativeAcknowledgment({ ...nativeCall, session: caller.session });
+    if (!block) return printFailure(['There is no verified acknowledgment to continue. Start a fresh session and acknowledge again.']);
+    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block }));
+    else console.log(block);
+    return;
+  }
+  if (nativeCall && (!nativeCall.toolUseId || nativeState?.generation !== nativeCall.generation)) {
+    return printFailure([harnessName + ' changed context before the acknowledgment. Run it again in the current session.']);
+  }
+  const plan = nativeState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session,
+    ...(nativeState && { harnessName, prepareDelivery: true, planDelivery: (current, skills) =>
+      planNativeAcknowledgment(plan, current, nativeState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
   const ok = result.ok && dependencies?.ok !== false;
   const commands = result.ok && !rulesOnly ? await taskCommands(task) : [];
+  if (nativeCall && ok) {
+    const block = stageNativeAcknowledgment({ ...nativeCall, session: caller.session, result });
+    if (!block) return printFailure([harnessName + ' could not stage the acknowledgment in the current context. Run it again.']);
+    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block, commands, dependencies }));
+    else {
+      printTaskCommands(commands);
+      console.log(block);
+    }
+    return;
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
@@ -131,7 +160,7 @@ async function ack(args) {
     const detail = dependencies.ok ? (dependencies.command?.join(' ') || dependencies.trigger) : dependencies.error;
     console.log(`  dependencies: ${dependencies.status} — ${detail}`);
     if (!dependencies.ok) {
-      console.error('✖ Dependency install failed. Repair dependencies before edit or test work. The instruction receipt is recorded.');
+      console.error('✖ Dependency install failed. Repair dependencies before edit or test work.');
       process.exitCode = 1;
     }
   }
@@ -195,7 +224,20 @@ async function gate(args) {
     if (!call || typeof call !== 'object' || Array.isArray(call)) return deny('gate-error', 'TR-PREFLIGHT gate input must be a JSON object.');
     const harness = flag(args, '--harness');
     if (harness) {
-      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) };
+      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call) || Boolean(call.parentToolCallId),
+        nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call),
+        nativeDelivery: harness === 'codex' || args.includes('--native-delivery'),
+        rewriteNativeAck: ['claude', 'pi', 'grok', 'openclaw'].includes(harness) && args.includes('--rewrite-native-ack'),
+        nativeToolUseId: call.tool_use_id || call.toolUseId || call.toolCallId,
+        codexPilotRoot: harness === 'codex' ? flag(args, '--codex-pilot-root') : undefined };
+      const rewrite = answer => {
+        if (!answer?.nativeCommand) return null;
+        if (harness === 'pi' || harness === 'openclaw') return JSON.stringify({ block: false, updatedCommand: answer.nativeCommand });
+        return JSON.stringify({ hookSpecificOutput: {
+          hookEventName: 'PreToolUse', ...(harness === 'codex' && { permissionDecision: 'allow' }),
+          updatedInput: { ...(call.tool_input || call.toolInput), command: answer.nativeCommand },
+        } });
+      };
       const { adapters, failures } = await loadGateAdapters(typeof call.cwd === 'string' ? call.cwd : process.cwd());
       const adapter = adapters?.get?.(harness);
       if (!adapter) {
@@ -206,6 +248,8 @@ async function gate(args) {
         if (!native) return deny('gate-error', `${cause} The gate fails closed.`);
         const answer = evaluate(native, { harness, ...identity });
         if (answer.decision === 'allow') {
+          const output = rewrite(answer);
+          if (output) console.log(output);
           if (answer.warning) process.stderr.write(`${answer.warning}\n`);
           process.exitCode = 0;
           return;
@@ -214,7 +258,9 @@ async function gate(args) {
       }
       let last = null;
       const out = await adapter.run({ stdin: call, decideWith: (c) => (last = evaluate(c, { harness, ...identity, readablePaths: adapter.readablePaths })) });
-      if (out?.stdout) process.stdout.write(out.stdout);
+      const rewritten = out?.exitCode === 0 ? rewrite(last) : null;
+      if (rewritten) console.log(rewritten);
+      else if (out?.stdout) process.stdout.write(out.stdout);
       process.exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 2;
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
       return;
@@ -253,7 +299,13 @@ async function install(args) {
     return;
   }
   try {
-    const res = adapters.install(harness, { dryRun });
+    const nativeDelivery = args.includes('--native-delivery');
+    if (nativeDelivery && adapters.get(harness)?.instructionDelivery !== 'native') {
+      console.error('✖ This adapter has no native acknowledgment delivery integration.');
+      process.exitCode = 1;
+      return;
+    }
+    const res = adapters.install(harness, { dryRun, nativeDelivery });
     if (res.unsupported) process.exitCode = 1;
     if (args.includes('--json')) {
       console.log(JSON.stringify({ ok: !res.unsupported, harness, action: res.unsupported ? 'unsupported' : (dryRun ? 'would-install' : 'installed'), ...res }));
@@ -446,7 +498,8 @@ function evaluate(call, options = {}) {
   }
 }
 
-function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null } = {}) {
+function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null,
+  nativeDelivery, nativeToolUseId, codexPilotRoot, rewriteNativeAck } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
   const root = findRoot(call.cwd || process.cwd());
@@ -457,6 +510,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const delegated = runByRouter || subagent;
   const own = session ? lastSessionAck(session) : null;
   const ownAck = own?.voided ? 0 : (own?.at || 0);
+  const nativeState = nativeDelivery && !delegated && (!codexPilotRoot || root === codexPilotRoot)
+    ? readNativeDelivery(session, { harness }) : null;
+  const nativeAckPending = Boolean(nativeState && (!nativeState.retained || nativeState.activeToolUseId));
   const check = () => (delegated ? checkAnyReceipt(root, { maxAgeMs: limit }) : checkAgentReceipt(root, session, { maxAgeMs: limit }));
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
@@ -464,9 +520,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const decision = decide(call, {
     readablePaths,
     ownedCommands: () => declared.owned,
-    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
+    sessionAcknowledged: (result) => runByRouter || subagent || (!nativeAckPending && sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs })),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
-    sessionLapsed: () => (own?.voided ? 'compacted' : Boolean(ownAck)),
+    sessionLapsed: () => (own?.voided && !['codex-ack-pending', 'native-ack-pending'].includes(own.voided) ? 'compacted' : Boolean(own)),
     // The user's new instruction is newer than what this session acknowledged for.
     // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
     promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
@@ -514,10 +570,18 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // The decision is made. Nothing after this line may change it, so keep all bookkeeping in this block.
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
-      if (session && isAckCommand(call.command)) markSessionAck(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
+      const ackCommand = session && isAckCommand(call.command);
       // A subagent shares its parent's session id and has not seen the parent's capsule.
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
-      if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);
+      if (ackCommand || verb) {
+        const ackRoot = findRoot(ackDirectory(call.command, call.cwd || process.cwd()));
+        const nativeCall = ackCommand && nativeState && (!codexPilotRoot || ackRoot === codexPilotRoot)
+          ? beginNativeAcknowledgment(session, nativeToolUseId, { continuation: isAckContinuation(call.command), harness })
+          : null;
+        if (nativeCall && (codexPilotRoot || rewriteNativeAck)) decision.nativeCommand = rewriteNativeAcknowledgment(call.command);
+        if (ackCommand && !nativeCall) markSessionAck(ackRoot, session);
+        if (verb) noteCaller(ackRoot, session, verb, call.command, { nativeCall });
+      }
     }
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
@@ -594,10 +658,23 @@ function remind(args) {
  * handed, in any repository, so its next ack prints one. Exits 0 on every path: this hook only ever costs tokens.
  */
 function sessionStart(args = []) {
-  const isAgy = flag(args, '--harness') === 'agy';
+  const harness = flag(args, '--harness') || 'codex';
+  const isAgy = harness === 'agy';
   try {
     const call = JSON.parse(readStdin() || '{}');
     const session = sessionOf(call);
+    const source = harness === 'grok'
+      ? ({ new: 'startup', load: 'resume' }[call.source] ||
+        (call.hook_event_name === 'PostCompact' || call.hookEventName === 'post_compact' ? 'compact' : call.source))
+      : call.source;
+    const pilotRoot = flag(args, '--codex-pilot-root');
+    const pilotApplies = pilotRoot && findRoot(call.cwd || process.cwd()) === pilotRoot
+      && (['startup', 'clear'].includes(call.source) || readNativeDelivery(session, { harness }));
+    if (session && (args.includes('--native-delivery') || args.includes('--codex-delivery') || pilotApplies)) {
+      startNativeDelivery(session, source, { harness });
+      console.log('{}');
+      return;
+    }
     if (session && ['compact', 'clear'].includes(call.source)) {
       forgetCapsuleDeliveries(session);
       voidSessionAck(session, call.source);
@@ -607,6 +684,30 @@ function sessionStart(args = []) {
     if (isAgy) console.log('{}');
   }
   process.exitCode = 0;
+}
+
+function nativeAckPost(args) {
+  try {
+    const call = JSON.parse(readStdin() || '{}');
+    const harness = flag(args, '--harness') || 'codex';
+    const input = call.tool_input || call.toolInput;
+    const command = input?.command || input?.cmd;
+    const event = call.hook_event_name || call.hookEventName;
+    let response = call.tool_response;
+    if (harness === 'claude') response = response?.stdout ?? response;
+    if (harness === 'grok') {
+      const result = call.toolResult ?? response;
+      response = !call.toolResultTruncated && result?.exit_code === 0 ? result.output_for_prompt : null;
+    }
+    if (['PostToolUse', 'post_tool_use'].includes(event) && !isSubagentPayload(call) && !call.subagentType &&
+        isAckCommand(command)) {
+      confirmNativeAcknowledgment({
+        session: sessionOf(call), toolUseId: call.tool_use_id || call.toolUseId, harness,
+        cwd: ackDirectory(command, call.cwd || call.workspaceRoot || process.cwd()), toolResponse: response,
+      });
+    }
+  } catch { /* an unconfirmed response never grants standing */ }
+  console.log('{}');
 }
 
 const AGENT_DOC_HEADING = '## Using this from an agent';
@@ -684,6 +785,7 @@ export default async function preflight(args = []) {
   if (first === 'gate') return gate(args.slice(1));
   if (first === 'remind') return remind(args);
   if (first === 'session-start') return sessionStart(args.slice(1));
+  if (first === 'codex-ack-post' || first === 'native-ack-post') return nativeAckPost(args.slice(1));
   if (first === 'install') return install(args.slice(1));
   if (first === 'mode') return mode(args.slice(1));
   if (first === 'coverage') return coverage(args.slice(1));
