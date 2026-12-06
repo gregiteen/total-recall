@@ -1,10 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import backfill from './backfill.mjs';
 import * as vaultBackfill from '../core/vault-backfill.mjs';
 
 describe('cli: backfill', () => {
+  let vaultDir;
   beforeEach(() => {
     vi.restoreAllMocks();
+    vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-backfill-spec-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(vaultDir, { recursive: true, force: true });
   });
 
   it('prints usage when --help or -h is passed', async () => {
@@ -17,8 +26,8 @@ describe('cli: backfill', () => {
 
   it('performs a dry-run analysis by default', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(vaultBackfill, 'analyzeVault').mockResolvedValue({
-      vaultDir: '/tmp/test-vault',
+    const analyzeSpy = vi.spyOn(vaultBackfill, 'analyzeVault').mockResolvedValue({
+      vaultDir,
       total: 10,
       valid: 8,
       invalid: 2,
@@ -31,7 +40,8 @@ describe('cli: backfill', () => {
       nodes: [],
     });
 
-    await backfill(['--vault', '/tmp/test-vault']);
+    await backfill(['--vault', vaultDir]);
+    expect(analyzeSpy).toHaveBeenCalledWith(vaultDir);
     expect(logSpy).toHaveBeenCalled();
     const output = logSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(output).toContain('Dry run');
@@ -40,7 +50,7 @@ describe('cli: backfill', () => {
   it('invokes backfillVault when --apply is passed', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const backfillSpy = vi.spyOn(vaultBackfill, 'backfillVault').mockResolvedValue({
-      vaultDir: '/tmp/test-vault',
+      vaultDir,
       total: 10,
       valid: 8,
       invalid: 2,
@@ -56,8 +66,8 @@ describe('cli: backfill', () => {
       failed: [],
     });
 
-    await backfill(['--apply', '--vault', '/tmp/test-vault']);
-    expect(backfillSpy).toHaveBeenCalled();
+    await backfill(['--apply', '--vault', vaultDir]);
+    expect(backfillSpy).toHaveBeenCalledWith(vaultDir, { snapshot: true, limit: Infinity });
     const output = logSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(output).toContain('Backfilling');
     expect(output).toContain('snap-123');
