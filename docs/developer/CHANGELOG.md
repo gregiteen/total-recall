@@ -1,3 +1,7 @@
+## 3.52.23 — 2026-12-05
+
+- Install native incremental acknowledgments for interactive Codex. The gate waits for Codex to confirm every part. It reuses unchanged rules, adds safe extensions in order, and requests full delivery after native compaction. A revised or removed rule requires a fresh session. Review the new hooks in Codex with `/hooks`.
+
 ## 3.52.22 — 2026-12-04
 
 - Follow the recorded Git source for default plugins in manual and automatic updates. Automatic Git replacements pass the Security scan first. Stage replacements before switching the installed copy, keep the previous source tree, and refuse to replace linked or locally modified installs. Bundled refresh and record reconciliation preserve Git-owned defaults.

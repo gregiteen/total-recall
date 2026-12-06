@@ -95,6 +95,17 @@ Every IDE and agent reads specific memory instruction files at startup. Total Re
 ---
 
 ### 5. OpenAI Codex
+
+Total Recall installs the Codex preflight hooks during `total-recall init`.
+On an existing installation, run `total-recall preflight install --harness codex`
+to add the native acknowledgment hooks. Review the Total Recall entries in Codex
+with `/hooks`, trust them, and start a fresh session.
+
+Read each part of the acknowledgment before continuing. Use
+`total-recall tr-preflight --ack --continue` when the output requests another part.
+The gate waits for Codex to confirm the final part. Unchanged rules can carry
+forward in the same session. After compaction, acknowledge again to refresh the
+rules. When a rule has been revised or removed, start a fresh session.
 - **Connection Command**:
   ```bash
   npx total-recall connect codex

@@ -149,8 +149,10 @@ export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) 
 }
 
 /** Run this package's own CLI, so `ack` uses exactly the semantics every caller gets. */
-function runSelf(args, cwd) {
-  const env = args[0] === 'context' ? { ...process.env, TR_CONTEXT_RECEIPT: '1' } : process.env;
+function runSelf(args, cwd, { includeInstructionDelivery } = {}) {
+  const env = args[0] === 'context'
+    ? { ...process.env, TR_CONTEXT_RECEIPT: '1', TR_CONTEXT_INSTRUCTION_DELIVERY: includeInstructionDelivery ? '1' : '' }
+    : process.env;
   const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8', timeout: SELF_RUN_TIMEOUT_MS, maxBuffer: Infinity });
   return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', code: r.status, timedOut: r.error?.code === 'ETIMEDOUT' };
 }
@@ -172,20 +174,22 @@ const timedOutProblem = (command) => `total-recall ${command} timed out after ${
  * differ from the ones the last note was about.
  * `run` is injectable so the specs need no child process.
  */
-export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf, now = Date.now(), home = os.homedir(), session = null }) {
+export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf,
+  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
-  const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root);
+  const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root,
+    ...(prepareDelivery ? [{ includeInstructionDelivery: true }] : []));
   if (context.timedOut) return { ok: false, problems: [timedOutProblem('context')] };
   if (!context.ok || !/^ready:true(?:\s|$)/.test(context.out)) {
     return { ok: false, problems: ['total-recall context did not return ready:true',
       `context exit=${context.code ?? '?'}`] };
   }
   const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
-  let taskSkills = [], heldSkills = {};
+  let taskSkills = [], heldSkills = {}, instructionDelivery;
   if (marker) {
     try {
-      ({ taskSkills, heldSkills } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      ({ taskSkills, heldSkills, instructionDelivery } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
       if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
     } catch (error) {
       return { ok: false, problems: [error.message] };
@@ -216,6 +220,15 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
     ...(taskSkills.length && { task_skills: taskSkills }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
+  if (prepareDelivery) {
+    if (!instructionDelivery || !rulesHash) return { ok: false, problems: ['The acknowledgement is missing its compiled instruction manifest'] };
+    const delivery = planDelivery(instructionDelivery, hashes);
+    if (delivery.mode === 'replace' || !delivery.receipt) {
+      return { ok: false, problems: ['The current rules require a fresh Codex session. Acknowledge again there before working.'] };
+    }
+    receipt.capsule = delivery.mode;
+    return { ok: true, problems: [], receipt, delivery, heldSkills, ...(notes.length && { notes }) };
+  }
   // A sandboxed tool may not be able to write to the home folder, and that must not lock it out.
   const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 }));
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
@@ -240,8 +253,10 @@ const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`calle
  * A hook is told the session and the command it starts is not, so the gate leaves a note for a
  * bare `ack` or `context` to take. Harness-neutral: any harness whose hook sends a session id works.
  */
-export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(callerPath(root, verb, home), (target) => fs.writeFileSync(target, JSON.stringify({ session, command, at: now }), { mode: 0o600 }));
+export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now(), codexCall } = {}) {
+  writeBookkeeping(callerPath(root, verb, home), (target) => fs.writeFileSync(target, JSON.stringify({
+    session, command, at: now, ...(codexCall && { codexCall }),
+  }), { mode: 0o600 }));
 }
 
 /**
@@ -249,14 +264,14 @@ export function noteCaller(root, session, verb, command, { home = os.homedir(), 
  * command is left alone and answers null, and null means the capsule gets printed, so every doubt
  * costs tokens and never a skipped capsule.
  */
-export function takeCaller(root, verb, { task = '', home = os.homedir(), now = Date.now() } = {}) {
+export function takeCaller(root, verb, { task = '', home = os.homedir(), now = Date.now(), details = false } = {}) {
   const file = callerPath(root, verb, home);
   for (const target of [file, fallbackFile(file)]) {
     let note;
     try { note = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { continue; }
     if (now - note.at > CALLER_WINDOW_MS || !String(note.command).includes(task)) continue;
     try { fs.rmSync(target); } catch { /* it expires by itself */ }
-    return note.session;
+    return details ? note : note.session;
   }
   return null;
 }
@@ -419,7 +434,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt|codex-delivery)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }

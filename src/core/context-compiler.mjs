@@ -70,7 +70,7 @@ export async function compileContext({
   query = '', vaultDir, derivedDir, budget = {}, consumer = 'api',
   momentumSlugs = [], actions = [], projectRoot = process.cwd(), semantic = true,
   nodes, contributions = [], versionInputs = '', includeKnowledge = true, indexScopes,
-  knowledgeOptions = {}, skillSelection, globalScope = false,
+  knowledgeOptions = {}, skillSelection, globalScope = false, includeInstructionDelivery = false,
 } = {}) {
   const startTime = Date.now();
   const b = { ...DEFAULT_BUDGET, ...budget };
@@ -131,8 +131,21 @@ export async function compileContext({
   }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
   const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...contributions], {
-    total: b.total, allowRequiredOverflow: true,
+    total: b.total, allowRequiredOverflow: true, includeSections: includeInstructionDelivery,
   });
+  if (includeInstructionDelivery) {
+    const sourceHashes = new Map(rules.map(node => [`${node._layer || 'project'}:${node.slug}`, conciseSourceHash(node)]));
+    result.instructionDelivery = {
+      scope: JSON.stringify([path.resolve(projectRoot), globalScope]),
+      instructions: result.sections.required.filter(({ text }) => text.trim()).map(({ id, text }) => ({
+        id,
+        text: text.trim(),
+        revision: crypto.createHash('sha256').update(JSON.stringify([id, text.trim(), sourceHashes.get(id)])).digest('hex'),
+      })),
+      supporting: result.sections.supporting,
+    };
+    delete result.sections;
+  }
   const concise = rules.filter(node => currentConciseReview(node)?.verdict === 'verified').length;
   const count = required.length + contributions.filter(item => item.required && item.text).length;
   result.counts = { rules: count, concise, full: count - concise, referenced: 0 };
@@ -165,6 +178,36 @@ export async function compileContext({
   // DECAY-01: a capsule is a real use of the rules and memories it carries.
   recordCapsuleAccess(derivedDir, rules, knowledge.contributions);
   return result;
+}
+
+/**
+ * A native host supplies retained only after confirming that exact receipt in its active
+ * model context. This plans delivery without issuing an acknowledgment or changing gate state.
+ * Replace requires a clean trusted context. Sending the replacement into old history is unsafe.
+ */
+export function planInstructionDelivery(current, { session, generation, retained } = {}) {
+  const { scope, instructions, supporting } = current;
+  const revisions = instructions.map(({ id, revision }) => ({ id, revision }));
+  const unique = new Set(revisions.map(({ id }) => id));
+  const receipt = session && generation && unique.size === revisions.length
+    ? { session, generation, scope, instructions: revisions }
+    : null;
+  const delivery = (mode, entries) => ({
+    mode, text: entries.map(entry => entry.text).join('\n\n---\n\n'), supporting, receipt,
+  });
+
+  if (!retained) return delivery('full', instructions);
+  if (!receipt || session !== retained.session || generation !== retained.generation || scope !== retained.scope ||
+      !Array.isArray(retained.instructions)) return delivery('replace', instructions);
+
+  const prior = retained.instructions;
+  // A prefix preserves the exact instruction order the compiler would deliver in a fresh context.
+  if (prior.some((entry, index) => !entry || entry.id !== revisions[index]?.id || entry.revision !== revisions[index]?.revision)) {
+    return delivery('replace', instructions);
+  }
+
+  const additions = instructions.slice(prior.length);
+  return delivery(additions.length ? 'append' : 'reuse', additions);
 }
 
 /**
