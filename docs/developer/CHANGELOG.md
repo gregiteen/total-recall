@@ -1,6 +1,6 @@
 ## 3.52.23 — 2026-12-05
 
-- Install native incremental acknowledgments for interactive Codex. The gate waits for Codex to confirm every part. It reuses unchanged rules, adds safe extensions in order, and requests full delivery after native compaction. A revised or removed rule requires a fresh session. Review the new hooks in Codex with `/hooks`.
+- Install native incremental acknowledgments for interactive Codex and migrate the scoped pilot hooks to the installed CLI. Unchanged rules carry forward and safe additions append in order. After compaction or a rule revision or removal, acknowledge again in the same session. The complete current acknowledgment supersedes earlier copies. The gate waits for Codex to confirm every part and checks the receipt for that session. Review and trust the installed hooks in Codex with `/hooks`.
 
 ## 3.52.22 — 2026-12-04
 
