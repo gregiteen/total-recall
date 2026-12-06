@@ -92,10 +92,9 @@ export function readReceipt(root, home = os.homedir()) {
  * @returns {{ ok: boolean, problems: string[], receipt: object|null, ageMs: number|null }}
  * `problems` read the same as the original command so existing guidance still fits.
  */
-export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir() } = {}) {
+export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir(), receipt = readReceipt(root, home) } = {}) {
   const { hashes, missing } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`), receipt: null, ageMs: null };
-  const receipt = readReceipt(root, home);
   if (!receipt) return { ok: false, problems: ['no preflight receipt for this repository'], receipt: null, ageMs: null };
   const problems = [];
   const ageMs = now - Date.parse(receipt.at || 0);
@@ -224,7 +223,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     if (!instructionDelivery || !rulesHash) return { ok: false, problems: ['The acknowledgement is missing its compiled instruction manifest'] };
     const delivery = planDelivery(instructionDelivery, hashes);
     if (delivery.mode === 'replace' || !delivery.receipt) {
-      return { ok: false, problems: ['The current rules require a fresh Codex session. Acknowledge again there before working.'] };
+      return { ok: false, problems: ['The current rules could not be prepared for verified delivery. Run --ack again in this session.'] };
     }
     receipt.capsule = delivery.mode;
     return { ok: true, problems: [], receipt, delivery, heldSkills, ...(notes.length && { notes }) };
@@ -253,9 +252,9 @@ const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`calle
  * A hook is told the session and the command it starts is not, so the gate leaves a note for a
  * bare `ack` or `context` to take. Harness-neutral: any harness whose hook sends a session id works.
  */
-export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now(), codexCall } = {}) {
+export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now(), codexCall, codexNative } = {}) {
   writeBookkeeping(callerPath(root, verb, home), (target) => fs.writeFileSync(target, JSON.stringify({
-    session, command, at: now, ...(codexCall && { codexCall }),
+    session, command, at: now, ...(codexCall && { codexCall }), ...(codexNative && { codexNative }),
   }), { mode: 0o600 }));
 }
 

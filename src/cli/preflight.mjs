@@ -11,7 +11,7 @@ import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGat
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
-import { beginCodexAcknowledgment, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, requireFreshCodexSession, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
+import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -80,7 +80,9 @@ function printFailure(problems) {
 function check(args) {
   const root = findRoot();
   // The gate names the session that is asking. Run by hand, this directory's receipt decides.
-  const result = checkAgentReceipt(root, takeCaller(root, 'check'), { maxAgeMs: envMaxAgeMs() });
+  const caller = takeCaller(root, 'check', { details: true });
+  const validate = caller?.codexNative ? checkCodexReceipt : checkAgentReceipt;
+  const result = validate(root, caller?.session, { maxAgeMs: envMaxAgeMs() });
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: result.ok, problems: result.problems, root, task: result.receipt?.task ?? null, ageMs: result.ageMs, fix: result.ok ? null : ACK_COMMAND }));
     if (!result.ok) process.exitCode = 1;
@@ -124,7 +126,7 @@ async function ack(args) {
   const codexState = codexCall ? readCodexDelivery(caller.session) : null;
   if (args[1] === '--continue') {
     const block = codexCall && continueCodexAcknowledgment({ ...codexCall, session: caller.session });
-    if (!block) return printFailure(['There is no verified Codex acknowledgment to continue. Start a fresh session and acknowledge again.']);
+    if (!block) return printFailure(['There is no verified Codex acknowledgment to continue. Run --ack again in this session.']);
     if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block }));
     else console.log(block);
     return;
@@ -134,11 +136,8 @@ async function ack(args) {
   }
   const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
   const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session,
-    ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) => {
-      const delivery = planCodexAcknowledgment(plan, current, codexState, caller.session, skills);
-      if (delivery.mode === 'replace') requireFreshCodexSession(caller.session, codexCall);
-      return delivery;
-    } }) });
+    ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
+      planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
   const ok = result.ok && dependencies?.ok !== false;
@@ -490,16 +489,20 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const delegated = runByRouter || subagent;
   const own = session ? lastSessionAck(session) : null;
   const ownAck = own?.voided ? 0 : (own?.at || 0);
-  const codexState = harness === 'codex' && !delegated ? readCodexDelivery(session) : null;
-  const codexAckPending = Boolean(codexState && (!codexState.retained || codexState.pending || codexState.activeToolUseId));
-  const check = () => (delegated ? checkAnyReceipt(root, { maxAgeMs: limit }) : checkAgentReceipt(root, session, { maxAgeMs: limit }));
+  const codexNative = Boolean(harness === 'codex' && session && !delegated &&
+    (nativeToolUseId || readCodexDelivery(session)));
+  const check = () => {
+    if (delegated) return checkAnyReceipt(root, { maxAgeMs: limit });
+    const validate = codexNative ? checkCodexReceipt : checkAgentReceipt;
+    return validate(root, session, { maxAgeMs: limit });
+  };
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
   let layers;
   const decision = decide(call, {
     readablePaths,
     ownedCommands: () => declared.owned,
-    sessionAcknowledged: (result) => runByRouter || subagent || (!codexAckPending && sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs })),
+    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
     sessionLapsed: () => (own?.voided && own.voided !== 'codex-ack-pending' ? 'compacted' : Boolean(own)),
     // The user's new instruction is newer than what this session acknowledged for.
@@ -554,11 +557,11 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
       if (ackCommand || verb) {
         const ackRoot = findRoot(ackDirectory(call.command, call.cwd || process.cwd()));
-        const codexCall = ackCommand && codexState
+        const codexCall = ackCommand && codexNative
           ? beginCodexAcknowledgment(session, nativeToolUseId, { continuation: isAckContinuation(call.command) })
           : null;
         if (ackCommand && !codexCall) markSessionAck(ackRoot, session);
-        if (verb) noteCaller(ackRoot, session, verb, call.command, { codexCall });
+        if (verb) noteCaller(ackRoot, session, verb, call.command, { codexCall, codexNative });
       }
     }
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
@@ -602,8 +605,10 @@ function remind(args) {
     }
     const root = findRoot(call.cwd || process.cwd());
     const session = sessionOf(call);
-    const result = checkAgentReceipt(root, session, { maxAgeMs: envMaxAgeMs() });
     const subagent = isSubagentPayload(call);
+    const codexNative = session && flag(args, '--harness') === 'codex' && !subagent && !process.env.TR_META_HARNESS_RUN;
+    const validate = codexNative ? checkCodexReceipt : checkAgentReceipt;
+    const result = validate(root, session, { maxAgeMs: envMaxAgeMs() });
     // A background-job or session notification arrives through the prompt hook, but nobody typed it,
     // so it is not new work: it must not void the acknowledgement for the task still in progress.
     const harnessEvent = typeof call.prompt === 'string' && call.prompt.trim() !== '' && !isHumanPrompt(call.prompt);

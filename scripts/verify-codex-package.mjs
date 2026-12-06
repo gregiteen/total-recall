@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 // Run the installed package's own hooks in a disposable native Codex session.
 const tarball = process.argv[2];
 if (!tarball) throw new Error('Usage: node scripts/verify-codex-package.mjs <npm tarball>');
+const legacy = process.argv.includes('--expect-legacy-refusal');
 const archive = path.resolve(tarball);
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tr-codex-package-')));
 const home = path.join(root, 'home');
@@ -52,6 +53,17 @@ try {
     assert.equal(result.status, 0, result.error?.message || result.stderr + result.stdout);
     return result.stdout;
   };
+  const hookFile = path.join(codexHome, 'hooks.json');
+  const migrationMarker = 'Unrelated fixture callback';
+  if (!legacy) {
+    const pilot = path.join(root, 'codex-rule-delivery-hook.mjs');
+    await fs.writeFile(hookFile, JSON.stringify({ hooks: Object.fromEntries([
+      ['PreToolUse', 'gate'], ['SessionStart', 'session-start'], ['PostToolUse', 'codex-ack-post'],
+    ].map(([event, operation]) => [event, [{ hooks: [
+      { type: 'command', command: `node '${pilot}' '${project}' '${core}' '${operation}'` },
+      { type: 'command', command: `echo '${migrationMarker}'` },
+    ] }]])) }));
+  }
   run('npm', ['install', '--global', '--prefix', prefix, archive]);
   run(core, ['init', '--yes']);
   const version = run(core, ['--version']).trim();
@@ -64,6 +76,7 @@ try {
   await fs.mkdir(ssss, { recursive: true });
   await fs.writeFile(path.join(ssss, 'SKILL.md'), '# Test fixture SSSS skill\n');
   const packageRoot = path.resolve(path.dirname(await fs.realpath(core)), '..');
+  const { readCodexDelivery } = await import(pathToFileURL(path.join(packageRoot, 'src/core/codex-preflight-delivery.mjs')).href);
   const writer = pathToFileURL(path.join(packageRoot, 'src/core/validated-write.mjs')).href;
   const fixtureRules = (rules) => {
     run('node', ['--input-type=module', '-e', `
@@ -89,8 +102,14 @@ try {
     title: marker,
     body: marker + ' ' + 'Retain this project rule in the package verifier. '.repeat(14).trim(),
   }))]);
-  const hookFile = path.join(codexHome, 'hooks.json');
   const installedHooks = JSON.parse(await fs.readFile(hookFile, 'utf8')).hooks;
+  if (!legacy) {
+    for (const event of ['PreToolUse', 'SessionStart', 'PostToolUse']) {
+      const commands = installedHooks[event].flatMap(group => group.hooks.map(hook => hook.command));
+      assert(commands.some(command => command.includes(migrationMarker)));
+      assert(!commands.some(command => command.includes('codex-rule-delivery-hook.mjs')));
+    }
+  }
 
   server = http.createServer(async (req, res) => {
     try {
@@ -114,11 +133,14 @@ try {
       const tool = body.tools?.find(item => item.name === 'exec_command' || item.name === 'shell_command');
       const step = req.method === 'POST' && phase !== 'compaction' ? attempt++ : -1;
       const actions = 'read';
-      const ack = 'total-recall tr-preflight --ack --task "Check rule delivery" --action ' + actions + ' --rules-only';
-      const probe = 'touch ' + JSON.stringify(path.join(root, 'native-ack-gate-check.txt'));
+      const legacyRefusal = legacy && ['changed_rules', 'removed_rule'].includes(phase);
+      const ack = 'total-recall tr-preflight --ack --task "Check rule delivery" --action ' + actions +
+        ' --rules-only' + (legacyRefusal ? ' --json' : '');
+      const probe = 'touch ' + JSON.stringify(path.join(root, 'native-ack-gate-check.txt')) +
+        ' && printf "%s\\n" NATIVE_GATED_COMMAND_COMPLETED';
       const latestTool = Array.isArray(body.input) ? body.input.filter(item => item.type === 'function_call_output').at(-1) : null;
       let cmd = null;
-      if (step === 0 && !['before_ack', 'compacted_before_ack'].includes(phase)) cmd = ack;
+      if (step === 0 && !phase.endsWith('before_ack')) cmd = ack;
       else if (step > 0 && !probed && (continueAfterProbe || JSON.stringify(latestTool || '').includes('Continue reading with'))) {
         if (!triedEarly) {
           cmd = 'touch ' + JSON.stringify(path.join(root, 'before-final-ack.txt'));
@@ -234,15 +256,26 @@ try {
     const turnEvents = (await log()).slice(previousEvents);
     const decision = turnEvents.find(event => event.command?.includes('native-ack-gate-check'));
     assert.equal(decision?.decision, expectedDecision, JSON.stringify(turnEvents));
+    const calls = messages.slice(offset).filter(m => m.method === 'item/completed').map(m => m.params.item);
+    const gatedCall = calls.find(item => item.type === 'commandExecution' && item.command?.includes('native-ack-gate-check'));
+    if (expectedDecision === 'allow') {
+      assert.equal(gatedCall?.exitCode, 0, JSON.stringify(calls));
+      assert(gatedCall.aggregatedOutput.includes('NATIVE_GATED_COMMAND_COMPLETED'));
+    }
+    const acknowledgments = calls.filter(item => item.type === 'commandExecution' && item.command?.includes('tr-preflight --ack'));
+    const [acknowledgment] = acknowledgments;
+    const nativeCommand = item => item ? {
+      command: item.command, output: item.aggregatedOutput, exitCode: item.exitCode, status: item.status,
+    } : null;
     assert.equal(await fs.access(witness).then(() => true, () => false), expectedDecision === 'allow');
     const afterAck = wire.filter(entry => entry.phase === name && entry.method === 'POST').at(-1)?.text || '';
     const latest = wire.filter(entry => entry.phase === name).at(0)?.text || '';
     const addedParts = [...afterAck.matchAll(marker)].length - [...latest.matchAll(marker)].length;
+    let deliveredSha256;
+    let receipt;
+    let refusal;
     if (expectedMode) {
       assert.equal([...afterAck.matchAll(marker)].at(-1)?.[1], expectedMode, JSON.stringify(turnEvents));
-      for (const rule of [...markers, 'NATIVE_ACK_STABLE_ONE', 'NATIVE_ACK_STABLE_TWO', 'NATIVE_ACK_ADDED']) {
-        assert.equal(afterAck.includes(rule), markers.includes(rule) || expectedRules.includes(rule), name + ' ' + rule);
-      }
       if (expectedMode === 'reuse') {
         assert.equal(afterAck.split('NATIVE_ACK_STABLE_ONE').length, latest.split('NATIVE_ACK_STABLE_ONE').length);
         assert.equal(addedParts, 1);
@@ -261,28 +294,71 @@ try {
         const delivered = blocks.slice(-addedParts).map(match => match[2]).join('');
         assert(current.ready);
         assert(delivered.startsWith(current.context), 'The model request must include the complete compiled capsule');
+        deliveredSha256 = crypto.createHash('sha256').update(delivered).digest('hex');
+        for (const rule of [...markers, 'NATIVE_ACK_STABLE_ONE', 'NATIVE_ACK_STABLE_TWO', 'NATIVE_ACK_ADDED']) {
+          assert.equal(delivered.includes(rule), markers.includes(rule) || expectedRules.includes(rule), name + ' ' + rule);
+        }
+      }
+      if (!legacy) {
+        const state = readCodexDelivery(session, { home });
+        assert.equal(state?.retained?.session, session);
+        assert.equal(state.retained.generation, state.generation);
+        assert.equal(state.receipt?.repo, project);
+        assert.equal(state.receipt.task, 'Check rule delivery');
+        assert(!state.pending && !state.activeToolUseId);
+        const current = JSON.parse(run(core, ['context', 'Check rule delivery', '--action', 'read', '--rules-only', '--format', 'json']));
+        assert.equal(state.receipt.rules_hash, current.stats.rules_hash);
+        receipt = { ...state.receipt, session, generation: state.generation };
       }
     }
-    if (['changed_rules', 'removed_rule'].includes(name)) assert(afterAck.includes('require a fresh Codex session'));
+    if (['changed_rules', 'removed_rule'].includes(name)) {
+      assert.equal(acknowledgment?.exitCode, legacy ? 1 : 0, JSON.stringify(calls));
+      assert(afterAck.includes(legacy ? 'require a fresh Codex session' : 'supersedes every earlier Total Recall acknowledgment'));
+      if (legacy) {
+        refusal = JSON.parse(acknowledgment.aggregatedOutput.trimEnd().split('\n').at(-1));
+        assert.equal(refusal.ok, false);
+        assert.match(refusal.problems.join(' '), /require a fresh Codex session/);
+      }
+    }
     if (name === 'truncated_ack') assert(!afterAck.includes('TR-ACK-END'));
-    evidence.push({ case: name, mode: expectedMode, decision: expectedDecision, addedParts });
+    evidence.push({ case: name, session, turn: started.turn.id, mode: expectedMode, decision: expectedDecision,
+      gateRule: decision.rule, gateSession: decision.session, gatedExit: gatedCall?.exitCode ?? null,
+      gateDecision: decision, deniedBeforeFinal: turnEvents.find(event => event.command?.includes('before-final-ack')),
+      rejection: refusal, acknowledgments: acknowledgments.map(nativeCommand),
+      gatedCommand: nativeCommand(gatedCall), receipt, deliveredSha256, addedParts });
   };
   await turn('before_ack', null, 'deny');
   await turn('truncated_ack', null, 'deny');
-  session = await begin();
+  if (legacy) session = await begin();
   await turn('initial', 'full', 'allow', ['NATIVE_ACK_STABLE_ONE']);
   await turn('same_rules', 'reuse', 'allow', ['NATIVE_ACK_STABLE_ONE']);
+  if (!legacy) {
+    const existing = session;
+    session = await begin();
+    await turn('foreign_receipt_before_ack', null, 'deny');
+    session = existing;
+  }
   const added = { slug: 'zz-ack-added', title: 'Added fixture rule', body: 'NATIVE_ACK_ADDED', importance: 1 };
   fixtureRules([added]);
   await turn('added_rule', 'append', 'allow', ['NATIVE_ACK_STABLE_ONE', 'NATIVE_ACK_ADDED']);
   fixtureRules([{ ...stable, body: 'NATIVE_ACK_STABLE_TWO' }]);
-  await turn('changed_rules', null, 'deny');
-  session = await begin();
-  await turn('new_context', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO', 'NATIVE_ACK_ADDED']);
+  if (legacy) {
+    await turn('changed_rules', null, 'deny');
+    session = await begin();
+    await turn('new_context', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO', 'NATIVE_ACK_ADDED']);
+  } else {
+    await turn('revision_before_ack', null, 'deny');
+    await turn('changed_rules', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO', 'NATIVE_ACK_ADDED']);
+  }
   fixtureRules([{ ...added, status: 'archived' }]);
-  await turn('removed_rule', null, 'deny');
-  session = await begin();
-  await turn('after_removal', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO']);
+  if (legacy) {
+    await turn('removed_rule', null, 'deny');
+    session = await begin();
+    await turn('after_removal', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO']);
+  } else {
+    await turn('removal_before_ack', null, 'deny');
+    await turn('removed_rule', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO']);
+  }
   phase = 'compaction';
   const offset = messages.length;
   await rpc('thread/compact/start', { threadId: session });
@@ -290,8 +366,20 @@ try {
   assert(messages.slice(offset).some(m => m.params?.item?.type === 'contextCompaction'));
   await turn('compacted_before_ack', null, 'deny');
   await turn('compacted_after_ack', 'full', 'allow', ['NATIVE_ACK_STABLE_TWO']);
+  if (!legacy) {
+    const expectedSession = evidence.find(entry => entry.case === 'initial').session;
+    for (const name of ['truncated_ack', 'revision_before_ack', 'changed_rules', 'removal_before_ack', 'removed_rule', 'compacted_after_ack']) {
+      assert.equal(evidence.find(entry => entry.case === name).session, expectedSession, name);
+    }
+    assert.notEqual(evidence.find(entry => entry.case === 'foreign_receipt_before_ack').session, expectedSession);
+  }
+  const thread = (await rpc('thread/read', { threadId: session })).thread;
+  const transcriptSha256 = crypto.createHash('sha256').update(await fs.readFile(thread.path)).digest('hex');
   console.log(JSON.stringify({ version, archiveSha256: crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex'),
-    transport: 'loopback', nativeCompaction: true, installedPreflightHooks: required.length, cases: evidence }, null, 2));
+    transport: 'loopback', installedCli: await fs.realpath(core), legacyRefusal: legacy, transcript: { thread: thread.id, sha256: transcriptSha256 },
+    nativeCompaction: true, installedPreflightHooks: required.length,
+    trustedHooks: readback.filter(hook => preflightHooks.some(row => row.key === hook.key))
+      .map(({ eventName, command, trustStatus }) => ({ eventName, command, trustStatus })), cases: evidence }, null, 2));
 } catch (error) {
     console.error(JSON.stringify({ phase, error: error.message, evidence, events: (await fs.readFile(events, 'utf8').catch(() => '')).slice(-6000), stderr: diagnostics.join('').slice(-3500) }));
     throw error;

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedTaskSkills } from './task-skills.mjs';
 import {
-  forgetCapsuleDeliveries, lastPromptMs, markSessionAck, receiptPath, recordCapsuleDelivery,
+  checkReceipt, forgetCapsuleDeliveries, lastPromptMs, markSessionAck, receiptPath, recordCapsuleDelivery,
   recordSkillRuleDelivery, sessionKey, skillHashes, voidSessionAck,
 } from './preflight-receipt.mjs';
 import { fallbackFile, findRoot, stateDir, writeBookkeeping } from './preflight-stamps.mjs';
@@ -38,44 +38,43 @@ function storeDelivery(session, state, home) {
 /** Only an installed native lifecycle hook activates this path. */
 export function startCodexDelivery(session, source, { home = os.homedir() } = {}) {
   if (!session || !['startup', 'resume', 'fork', 'clear', 'compact'].includes(source)) return false;
-  const before = readCodexDelivery(session, { home });
-  // Resuming or forking may expose history this host has not confirmed. Start a clean
-  // session before changing its trusted instructions.
-  const requiresFresh = ['resume', 'fork'].includes(source)
-    || (source === 'compact' && Boolean(before?.requiresFresh || before?.pending));
-  const prior = source === 'compact' ? before?.pending?.retained || before?.retained || before?.beforeCompaction : undefined;
   forgetCapsuleDeliveries(session, { home });
   voidSessionAck(session, source, { home });
-  return Boolean(storeDelivery(session, { generation: crypto.randomUUID(), requiresFresh, beforeCompaction: prior }, home));
+  return Boolean(storeDelivery(session, {
+    generation: crypto.randomUUID(), refresh: source !== 'startup',
+  }, home));
 }
 
 export function planCodexAcknowledgment(plan, current, state, session, skills) {
   const host = { session, generation: state.generation };
-  const known = state.retained || state.beforeCompaction;
-  if (state.requiresFresh || (known && JSON.stringify(known.skills) !== JSON.stringify(skills))) {
-    return { mode: 'replace' };
-  }
-  if (state.beforeCompaction && plan(current, {
-    ...host, generation: known.generation, retained: known,
-  }).mode === 'replace') return { mode: 'replace' };
-  return plan(current, { ...host, retained: state.retained });
+  const retained = state.receipt ? state.retained : null;
+  const delivery = plan(current, { ...host, retained });
+  const refresh = state.refresh || state.requiresFresh || state.beforeCompaction ||
+    (!retained && state.retained) || delivery.mode === 'replace' ||
+    (retained && JSON.stringify(retained.skills) !== JSON.stringify(skills));
+  if (!refresh) return delivery;
+  const full = plan(current, host);
+  return { ...full, notice: 'This complete current acknowledgment supersedes every earlier Total Recall acknowledgment. Follow only the current rules and skills when all parts have been delivered.' };
 }
 
 export function beginCodexAcknowledgment(session, toolUseId, { continuation = false, home = os.homedir() } = {}) {
-  const state = readCodexDelivery(session, { home });
-  if (!state) return null;
+  const state = readCodexDelivery(session, { home }) || { generation: crypto.randomUUID(), refresh: true };
   voidSessionAck(session, 'codex-ack-pending', { home });
   const activeToolUseId = continuation && (!state.pending || state.pending.token) ? null : toolUseId || null;
-  const requiresFresh = state.requiresFresh || (!continuation && Boolean(state.pending));
-  const saved = storeDelivery(session, { ...state, requiresFresh, activeToolUseId }, home);
+  const next = continuation ? state : { ...state, refresh: state.refresh || Boolean(state.pending), pending: null };
+  const saved = storeDelivery(session, { ...next, activeToolUseId }, home);
   return { generation: state.generation, toolUseId: saved ? activeToolUseId : null };
 }
 
-export function requireFreshCodexSession(session, { generation, toolUseId }, { home = os.homedir() } = {}) {
+export function checkCodexReceipt(root, session, { home = os.homedir(), ...options } = {}) {
   const state = readCodexDelivery(session, { home });
-  if (state?.generation === generation && state.activeToolUseId === toolUseId) {
-    storeDelivery(session, { ...state, requiresFresh: true }, home);
+  const { retained, receipt } = state || {};
+  if (!receipt || !retained || state.activeToolUseId || state.pending ||
+      retained.session !== session || retained.generation !== state.generation ||
+      lastPromptMs(session, { home }) > Date.parse(receipt.at)) {
+    return { ok: false, receipt: null, problems: ['This Codex session has no fully delivered acknowledgment. Run --ack in this session.'] };
   }
+  return checkReceipt(receipt.repo || root, { home, ...options, receipt });
 }
 
 function splitBody(body) {
@@ -109,9 +108,9 @@ function stageChunk(session, state, pending, toolUseId, home) {
 
 export function stageCodexAcknowledgment({ session, generation, toolUseId, result }, { home = os.homedir() } = {}) {
   const state = readCodexDelivery(session, { home });
-  if (!state || state.generation !== generation || state.requiresFresh || !toolUseId || state.activeToolUseId !== toolUseId) return null;
+  if (!state || state.generation !== generation || !toolUseId || state.activeToolUseId !== toolUseId) return null;
   const { receipt, delivery, heldSkills } = result;
-  const body = [delivery.text, delivery.supporting].filter(Boolean).join('\n\n---\n\n');
+  const body = [delivery.text, delivery.supporting, delivery.notice].filter(Boolean).join('\n\n---\n\n');
   const pending = { chunks: splitBody(body), mode: delivery.mode, index: 0, receipt, heldSkills,
     retained: { ...delivery.receipt, skills: receipt.skills } };
   return stageChunk(session, state, pending, toolUseId, home);
@@ -120,7 +119,7 @@ export function stageCodexAcknowledgment({ session, generation, toolUseId, resul
 export function continueCodexAcknowledgment({ session, generation, toolUseId }, { home = os.homedir() } = {}) {
   const state = readCodexDelivery(session, { home });
   const pending = state?.pending;
-  if (!pending || pending.token || state.generation !== generation || state.requiresFresh ||
+  if (!pending || pending.token || state.generation !== generation ||
       !toolUseId || state.activeToolUseId !== toolUseId ||
       lastPromptMs(session, { home }) > Date.parse(pending.receipt.at)) return null;
   return stageChunk(session, state, pending, toolUseId, home);
@@ -169,7 +168,7 @@ export function confirmCodexAcknowledgment({ session, toolUseId, cwd, toolRespon
     rulesHash: receipt.rules_hash, skills: receipt.skills, task: receipt.task, taskSkills: receipt.task_skills,
   }, { home });
   if (Object.keys(heldSkills).length) recordSkillRuleDelivery(receipt.repo, session, heldSkills, { home });
-  if (!storeDelivery(session, { generation: state.generation, retained }, home)) return false;
+  if (!storeDelivery(session, { generation: state.generation, retained, receipt }, home)) return false;
   markSessionAck(receipt.repo, session, { home });
   return true;
 }

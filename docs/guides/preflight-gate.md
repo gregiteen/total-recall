@@ -122,3 +122,5 @@ OpenClaw blocks a call when a hook throws or times out, so its plugin holds the 
 `total-recall uninstall` takes the gate out of every harness, so no hook outlives Total Recall. Nothing else removes it.
 
 Some harnesses ask you to approve a new hook once. In Codex, open `/hooks`. Hermes asks on first use, unless `hooks_auto_accept` is set.
+
+When rules change, run `total-recall tr-preflight --ack` again in the same Codex session. The current acknowledgment supersedes earlier copies of the rules. If the acknowledgment has several parts, read each part with `total-recall tr-preflight --ack --continue`. The installed Codex hooks confirm delivery before the gate accepts the new receipt. Another session's receipt cannot grant access.
