@@ -94,14 +94,24 @@ function check(args) {
  * missing and builds it (2026-11-29: an agent began adding a prune command while
  * `system-monitor cleanup` already existed). Bounded so a slow embedding provider cannot stall the ack.
  */
-export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query } = {}) {
+export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query, projectRoot = process.cwd() } = {}) {
   if (!task || !task.trim()) return [];
   try {
     const search = query || (await import('../core/cli-semantic-index.mjs')).queryCliSemanticIndex;
     let timer;
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve([]), timeoutMs); });
-    const matches = await Promise.race([search(task, { limit, minScore: 0.25 }), timeout]).finally(() => clearTimeout(timer));
-    return (Array.isArray(matches) ? matches : []).map(m => ({ verb: m.verb, description: m.description, usage: m.usage }));
+    const matches = await Promise.race([search(task, { limit, minScore: 0.25, projectRoot, actionableOnly: true }), timeout]).finally(() => clearTimeout(timer));
+    return (Array.isArray(matches) ? matches : [])
+      .filter(match => match?.callable === true && typeof match.verb === 'string' && match.verb.trim())
+      .map(match => ({
+        verb: match.verb,
+        description: match.description,
+        usage: match.usage,
+        kind: match.kind ?? null,
+        state: match.state ?? null,
+        callable: match.callable,
+        scope: match.provenance?.scope ?? match.scope ?? null,
+      }));
   } catch { return []; }
 }
 
@@ -120,7 +130,7 @@ async function ack(args) {
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
   const ok = result.ok && dependencies?.ok !== false;
-  const commands = result.ok && !rulesOnly ? await taskCommands(task) : [];
+  const commands = result.ok && !rulesOnly ? await taskCommands(task, { projectRoot: root }) : [];
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
