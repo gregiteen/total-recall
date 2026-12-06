@@ -13,17 +13,22 @@ import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, 
 import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../core/task-skills.mjs';
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
-export function loadContextNodes(layer) {
-  const brains = getBothBrains();
+export function promptBrainScope(brains, repositoryRoot) {
+  return { ...brains, project: brains.project?.projectRoot === repositoryRoot ? brains.project : null };
+}
+
+export function loadContextNodes(layer, targetPath = process.cwd(), { strictRepoScope = false } = {}) {
+  const detectedBrains = getBothBrains(targetPath);
+  const brains = strictRepoScope ? promptBrainScope(detectedBrains, findRoot(targetPath)) : detectedBrains;
   const own = layer !== 'global' && brains.project && isBrainEnabled(brains.project.brainDir) ? brains.project.brainDir : null;
   const global = layer !== 'project' && brains.global && isBrainEnabled(brains.global.brainDir) ? brains.global.brainDir : null;
   if (!own && !global) throw new Error('No enabled brain in selected scope');
   const nodes = own ? mergeGlobalRuleNodes(getNodes(path.join(own, 'memory-vault')), global ? getNodes(path.join(global, 'memory-vault')) : []) :
     getNodes(path.join(global, 'memory-vault')).map(n => ({ ...n, _layer: 'global' }));
   // The repository is the brain's root, not this folder: a subfolder or a nested checkout has the same rules.
-  const root = brains.project?.projectRoot || findRoot();
+  const root = brains.project?.projectRoot || findRoot(targetPath);
   const checkout = existsSync(path.join(root, '.git'));
-  const projectRoot = brains.project?.projectRoot || (checkout ? root : process.cwd());
+  const projectRoot = brains.project?.projectRoot || (checkout ? root : targetPath);
   const globalScope = layer === 'global' || (!brains.project && !checkout);
   const skillsDir = path.dirname(own || global);
   return { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir: own || globalScope ? skillsDir : null,

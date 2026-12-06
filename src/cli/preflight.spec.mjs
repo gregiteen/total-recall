@@ -177,6 +177,15 @@ describe('total-recall preflight remind (prompt hooks never block the human)', (
     expect(JSON.parse(remind('{}', repo, ['--json']).out)).toEqual({ reminder: null });
     expect(JSON.parse(remind('{}', bare, ['--json']).out).reminder).toContain('TR-PREFLIGHT FAILED');
   });
+  it('injects prompt memory for the native UserPromptSubmit payload in plain and structured output', () => {
+    const input = JSON.stringify({ hookEventName: 'UserPromptSubmit', prompt: 'How should an unfamiliar question be handled?', cwd: repo });
+    const plain = remind(input, repo);
+    expect(plain.code).toBe(0);
+    expect(plain.out).toContain('## Prompt memory');
+    const structured = JSON.parse(remind(input, repo, ['--json']).out);
+    expect(structured.hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit' });
+    expect(structured.hookSpecificOutput.additionalContext).toContain('## Prompt memory');
+  });
 });
 
 describe('total-recall preflight check and the tr-preflight alias', () => {
