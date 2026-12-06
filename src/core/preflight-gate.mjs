@@ -135,6 +135,10 @@ export function isAckCommand(command) {
     && /total-recall(?:\.mjs)?[ \t]+(?:tr-preflight|preflight)[ \t]+(?:--ack|ack)(?:[ \t]|$)/.test(blankLiterals(String(command || '').trim()));
 }
 
+export function isAckContinuation(command) {
+  return /(?:--ack|\back)[ \t]+--continue(?:[ \t]|$)/.test(blankLiterals(String(command || '').trim()));
+}
+
 /** The command that hands an agent the capsule, when it runs alone so all of its output arrives. */
 export function capsuleVerb(command) {
   if (!isSatisfyingCommand(command)) return null;

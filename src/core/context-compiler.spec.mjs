@@ -2,8 +2,71 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
 vi.mock('./embeddings.mjs', async original => ({ ...await original(), getEmbedding: async () => { throw new Error('fixture provider unavailable'); } }));
-import { compileContext, previewContext, capsuleResponse } from './context-compiler.mjs';
+import { compileContext, planInstructionDelivery, previewContext, capsuleResponse } from './context-compiler.mjs';
 import { ruleFingerprint } from './context-policy.mjs';
+
+describe('verified native instruction delivery', () => {
+  const rule = { slug: 'stable', category: 'invariants', status: 'active', body: 'Keep the stable rule.' };
+  const editRule = { ...rule, slug: 'z-edit', body: 'Keep the edit rule.', tags: ['context:action:edit'] };
+  const host = { session: 'native-session', generation: 'native-generation' };
+  const compile = (nodes, actions = ['read'], projectRoot = '/project') => compileContext({
+    nodes, actions, projectRoot, includeKnowledge: false, includeInstructionDelivery: true,
+  });
+
+  it('reuses unchanged instructions across tasks and sends only newly applicable text', async () => {
+    const original = await compile([rule, editRule]);
+    const first = planInstructionDelivery(original.instructionDelivery, host);
+    expect(first).toMatchObject({ mode: 'full', text: original.context });
+
+    const next = await compile([rule, editRule]);
+    expect(planInstructionDelivery(next.instructionDelivery, { ...host, retained: first.receipt }))
+      .toMatchObject({ mode: 'reuse', text: '' });
+
+    const edit = await compile([rule, editRule], ['read', 'edit']);
+    const added = planInstructionDelivery(edit.instructionDelivery, { ...host, retained: first.receipt });
+    expect(added).toMatchObject({ mode: 'append', text: '## z-edit [z-edit]\n\nKeep the edit rule.' });
+    expect(added.receipt.instructions).toHaveLength(2);
+    expect(planInstructionDelivery(original.instructionDelivery, { ...host, retained: added.receipt }))
+      .toMatchObject({ mode: 'replace', text: original.context });
+  });
+
+  it('requires fresh trusted context for a changed revision, scope, or lost generation', async () => {
+    const original = await compile([rule]);
+    const { receipt } = planInstructionDelivery(original.instructionDelivery, host);
+    const changed = await compile([{ ...rule, body: 'Use the revised rule.' }]);
+    const newScope = await compile([rule], ['read'], '/another-project');
+    const retained = { ...host, retained: receipt };
+
+    expect(planInstructionDelivery(changed.instructionDelivery, retained))
+      .toMatchObject({ mode: 'replace', text: changed.context });
+    expect(planInstructionDelivery(newScope.instructionDelivery, retained).mode).toBe('replace');
+    expect(planInstructionDelivery(original.instructionDelivery, { ...retained, generation: 'after-compact' }).mode)
+      .toBe('replace');
+    expect(planInstructionDelivery(original.instructionDelivery, { ...retained, session: 'another-session' }).mode)
+      .toBe('replace');
+    expect(planInstructionDelivery(original.instructionDelivery).mode).toBe('full');
+  });
+
+  it('rebuilds when adding an earlier rule would change the order in retained context', async () => {
+    const original = await compile([rule]);
+    const { receipt } = planInstructionDelivery(original.instructionDelivery, host);
+    const revised = await compile([{ ...editRule, slug: 'a-edit' }, rule], ['read', 'edit']);
+    expect(planInstructionDelivery(revised.instructionDelivery, { ...host, retained: receipt }))
+      .toMatchObject({ mode: 'replace', text: revised.context });
+  });
+
+  it('delivers fresh supporting text independently of unchanged instructions', async () => {
+    const original = await compile([rule]);
+    const { receipt } = planInstructionDelivery(original.instructionDelivery, host);
+    const next = await compileContext({
+      nodes: [rule], actions: ['read'], projectRoot: '/project', includeKnowledge: false,
+      includeInstructionDelivery: true, contributions: [{ id: 'fresh-evidence', text: 'New task evidence.' }],
+    });
+    expect(planInstructionDelivery(next.instructionDelivery, { ...host, retained: receipt }))
+      .toMatchObject({ mode: 'reuse', text: '', supporting: 'New task evidence.' });
+  });
+});
+
 describe('context compiler required coverage', () => {
   it('keeps all required categories and reports a complete-render overflow', async () => {
     const nodes = ['invariants', 'preferences', 'anti-patterns'].map((category, i) => ({ slug: `n${i}`, category, status: 'active', body: 'constraint '.repeat(100), modality: 'must' }));
