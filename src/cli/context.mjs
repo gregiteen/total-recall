@@ -104,6 +104,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   })();
   let actions = [], budget = configuredBudget ?? 4000, format = 'text', includeKnowledge = true, debug = false;
   const receiptMetadata = process.env.TR_CONTEXT_RECEIPT === '1';
+  const includeInstructionDelivery = receiptMetadata && process.env.TR_CONTEXT_INSTRUCTION_DELIVERY === '1';
   for (let i = 1; i < remainingArgs.length; i++) {
     const flag = remainingArgs[i];
     if (flag === '--rules-only') { includeKnowledge = false; continue; }
@@ -119,7 +120,8 @@ Delivers each applicable rule as verified concise wording or its full original, 
   const derivedDir = derivedDirs[0];
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
-    derivedDir, indexScopes, contributions: legacyRuleContributions(legacySkillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection });
+    derivedDir, indexScopes, contributions: legacyRuleContributions(legacySkillsDir), versionInputs: surfaceInputsHash({ skillsDir }), skillSelection,
+    includeInstructionDelivery });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
@@ -135,7 +137,8 @@ Delivers each applicable rule as verified concise wording or its full original, 
   if (line) output = `${output}\n\n---\n\n${line}`;
   if (format === 'text' && receiptMetadata) {
     // Acknowledgement verifies these local source bindings and removes the private line before printing.
-    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills })).toString('base64url');
+    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills,
+      ...(includeInstructionDelivery && { instructionDelivery: result.instructionDelivery }) })).toString('base64url');
     output = output.replace('\n', `\nTASK-SKILL-RECEIPT: ${encoded}\n`);
   }
   console.log(output);
