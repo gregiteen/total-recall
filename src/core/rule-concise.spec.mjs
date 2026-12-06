@@ -10,6 +10,16 @@ import { listTasks } from './task-envelope.mjs';
 import { getNodes } from './vault-cache.mjs';
 import { writeNodeValidatedAsync } from './validated-write.mjs';
 
+vi.mock('./plugin-runtime.mjs', async importOriginal => {
+  const real = await importOriginal();
+  return { ...real, loadPluginModule: vi.fn((id, capability, options) => {
+    if (id === 'meta-harness' && capability === 'reasoning-runtime' && options?.activeRequired) {
+      throw new Error('Rule maintenance tests must provide an isolated reasoning owner');
+    }
+    return real.loadPluginModule(id, capability, options);
+  }) };
+});
+
 let brain;
 let vault;
 const source = {
@@ -35,6 +45,31 @@ async function seed(node = source) {
 }
 
 describe('verified concise rules', () => {
+  it('holds the same maintenance task while the reasoning owner is inactive and replays it after recovery', async () => {
+    await seed();
+    await import('./runtime.mjs');
+    const { loadPluginModule } = await import('./plugin-runtime.mjs');
+    const task = { slug: 'rule-concise-fixture', payload: { brainDir: brain } };
+    const now = () => Date.parse('2026-12-01T21:00:00Z');
+
+    loadPluginModule.mockRejectedValueOnce(Object.assign(new Error('Plugin meta-harness is inactive'), { code: 'PLUGIN_INACTIVE' }));
+    await expect(runQueuedConciseRules(task, { now })).resolves.toEqual({
+      success: false, error: 'Plugin meta-harness is inactive', retryAt: '2026-12-01T21:30:00.000Z',
+    });
+    expect(conciseCoverage(getNodes(vault))).toMatchObject({ pending: 1, verified: 0 });
+    expect(renderRule(getNodes(vault)[0])).toContain(source.body);
+
+    const reason = model();
+    loadPluginModule.mockResolvedValueOnce({ callIncludedPlanRuntime: reason });
+    loadPluginModule.mockResolvedValueOnce({ callIncludedPlanRuntime: reason });
+    await expect(runQueuedConciseRules(task, { now })).resolves.toMatchObject({ success: true });
+    expect(conciseCoverage(getNodes(vault))).toMatchObject({ pending: 0, verified: 1 });
+    expect(reason).toHaveBeenCalledTimes(2);
+    await seed({ ...source, body: source.body.replace('90', '120') });
+    loadPluginModule.mockRejectedValueOnce(new Error('Reasoning module failed to load'));
+    await expect(runQueuedConciseRules(task, { now })).rejects.toThrow('Reasoning module failed to load');
+  });
+
   it('uses the reasoning owner retry time without reporting an attempt failure', async () => {
     const run = vi.fn().mockRejectedValue(Object.assign(new Error('Included plan held'), {
       code: 'REASONING_DEFERRED', retryAfterMs: 120_000,

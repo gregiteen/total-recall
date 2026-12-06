@@ -48,7 +48,9 @@ describe('plugin host activation lifecycle', () => {
     expect(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).not.toContain('activation-demo');
     await expect(runPluginCommand(plugin, { subcommand: 'tick', cwd: root })).rejects.toThrow(/inactive/);
     // The runtime boundary denies execution before importing owner code.
-    await expect(loadPluginModule(plugin.id, 'example', { projectRoot: root, activeRequired: true })).rejects.toThrow(/inactive/);
+    await expect(loadPluginModule(plugin.id, 'example', { projectRoot: root, activeRequired: true })).rejects.toMatchObject({
+      code: 'PLUGIN_INACTIVE', message: 'Plugin activation-demo is inactive',
+    });
     const on = await runPluginCommand(plugin, { subcommand: 'on', cwd: root });
     expect(on.ok).toBe(true); expect(library().plugins.find(p => p.id === plugin.id).activation.state).toBe('active');
   });

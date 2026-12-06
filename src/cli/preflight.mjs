@@ -9,8 +9,9 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { beginCodexAcknowledgment, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, rewriteCodexAcknowledgment, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -116,11 +117,37 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: takeCaller(root, 'ack', { task }) });
+  const caller = takeCaller(root, 'ack', { task, details: true });
+  const codexCall = caller?.codexCall;
+  const codexState = codexCall ? readCodexDelivery(caller.session) : null;
+  if (args[1] === '--continue') {
+    const block = codexCall && continueCodexAcknowledgment({ ...codexCall, session: caller.session });
+    if (!block) return printFailure(['There is no verified Codex acknowledgment to continue. Start a fresh session and acknowledge again.']);
+    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block }));
+    else console.log(block);
+    return;
+  }
+  if (codexCall && (!codexCall.toolUseId || codexState?.generation !== codexCall.generation)) {
+    return printFailure(['Codex changed context before the acknowledgment. Run it again in the current session.']);
+  }
+  const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session,
+    ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
+      planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
   const ok = result.ok && dependencies?.ok !== false;
   const commands = result.ok && !rulesOnly ? await taskCommands(task) : [];
+  if (codexCall && ok) {
+    const block = stageCodexAcknowledgment({ ...codexCall, session: caller.session, result });
+    if (!block) return printFailure(['Codex could not stage the acknowledgment in the current context. Run it again.']);
+    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block, commands, dependencies }));
+    else {
+      printTaskCommands(commands);
+      console.log(block);
+    }
+    return;
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
@@ -131,7 +158,7 @@ async function ack(args) {
     const detail = dependencies.ok ? (dependencies.command?.join(' ') || dependencies.trigger) : dependencies.error;
     console.log(`  dependencies: ${dependencies.status} — ${detail}`);
     if (!dependencies.ok) {
-      console.error('✖ Dependency install failed. Repair dependencies before edit or test work. The instruction receipt is recorded.');
+      console.error('✖ Dependency install failed. Repair dependencies before edit or test work.');
       process.exitCode = 1;
     }
   }
@@ -195,7 +222,16 @@ async function gate(args) {
     if (!call || typeof call !== 'object' || Array.isArray(call)) return deny('gate-error', 'TR-PREFLIGHT gate input must be a JSON object.');
     const harness = flag(args, '--harness');
     if (harness) {
-      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) };
+      const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call),
+        loadedSkill: skillOfPayload(call), ...(harness === 'codex' && { nativeToolUseId: call.tool_use_id,
+          codexPilotRoot: flag(args, '--codex-pilot-root') }) };
+      const rewrite = answer => {
+        if (!answer?.codexCommand) return null;
+        return JSON.stringify({ hookSpecificOutput: {
+          hookEventName: 'PreToolUse', permissionDecision: 'allow',
+          updatedInput: { ...call.tool_input, command: answer.codexCommand },
+        } });
+      };
       const { adapters, failures } = await loadGateAdapters(typeof call.cwd === 'string' ? call.cwd : process.cwd());
       const adapter = adapters?.get?.(harness);
       if (!adapter) {
@@ -206,6 +242,8 @@ async function gate(args) {
         if (!native) return deny('gate-error', `${cause} The gate fails closed.`);
         const answer = evaluate(native, { harness, ...identity });
         if (answer.decision === 'allow') {
+          const output = rewrite(answer);
+          if (output) console.log(output);
           if (answer.warning) process.stderr.write(`${answer.warning}\n`);
           process.exitCode = 0;
           return;
@@ -214,7 +252,9 @@ async function gate(args) {
       }
       let last = null;
       const out = await adapter.run({ stdin: call, decideWith: (c) => (last = evaluate(c, { harness, ...identity, readablePaths: adapter.readablePaths })) });
-      if (out?.stdout) process.stdout.write(out.stdout);
+      const rewritten = out?.exitCode === 0 ? rewrite(last) : null;
+      if (rewritten) console.log(rewritten);
+      else if (out?.stdout) process.stdout.write(out.stdout);
       process.exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 2;
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
       return;
@@ -446,7 +486,7 @@ function evaluate(call, options = {}) {
   }
 }
 
-function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null } = {}) {
+function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, nativeToolUseId, codexPilotRoot } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
   const root = findRoot(call.cwd || process.cwd());
@@ -457,6 +497,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const delegated = runByRouter || subagent;
   const own = session ? lastSessionAck(session) : null;
   const ownAck = own?.voided ? 0 : (own?.at || 0);
+  const codexState = harness === 'codex' && !delegated && (!codexPilotRoot || root === codexPilotRoot)
+    ? readCodexDelivery(session) : null;
+  const codexAckPending = Boolean(codexState && (!codexState.retained || codexState.activeToolUseId));
   const check = () => (delegated ? checkAnyReceipt(root, { maxAgeMs: limit }) : checkAgentReceipt(root, session, { maxAgeMs: limit }));
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
@@ -464,9 +507,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const decision = decide(call, {
     readablePaths,
     ownedCommands: () => declared.owned,
-    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
+    sessionAcknowledged: (result) => runByRouter || subagent || (!codexAckPending && sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs })),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
-    sessionLapsed: () => (own?.voided ? 'compacted' : Boolean(ownAck)),
+    sessionLapsed: () => (own?.voided && own.voided !== 'codex-ack-pending' ? 'compacted' : Boolean(own)),
     // The user's new instruction is newer than what this session acknowledged for.
     // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
     promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
@@ -514,10 +557,18 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // The decision is made. Nothing after this line may change it, so keep all bookkeeping in this block.
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
-      if (session && isAckCommand(call.command)) markSessionAck(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
+      const ackCommand = session && isAckCommand(call.command);
       // A subagent shares its parent's session id and has not seen the parent's capsule.
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
-      if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);
+      if (ackCommand || verb) {
+        const ackRoot = findRoot(ackDirectory(call.command, call.cwd || process.cwd()));
+        const codexCall = ackCommand && codexState && (!codexPilotRoot || ackRoot === codexPilotRoot)
+          ? beginCodexAcknowledgment(session, nativeToolUseId, { continuation: isAckContinuation(call.command) })
+          : null;
+        if (codexCall && codexPilotRoot) decision.codexCommand = rewriteCodexAcknowledgment(call.command);
+        if (ackCommand && !codexCall) markSessionAck(ackRoot, session);
+        if (verb) noteCaller(ackRoot, session, verb, call.command, { codexCall });
+      }
     }
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
@@ -598,6 +649,14 @@ function sessionStart(args = []) {
   try {
     const call = JSON.parse(readStdin() || '{}');
     const session = sessionOf(call);
+    const pilotRoot = flag(args, '--codex-pilot-root');
+    const pilotApplies = pilotRoot && findRoot(call.cwd || process.cwd()) === pilotRoot
+      && (['startup', 'clear'].includes(call.source) || readCodexDelivery(session));
+    if (session && (args.includes('--codex-delivery') || pilotApplies)) {
+      startCodexDelivery(session, call.source);
+      console.log('{}');
+      return;
+    }
     if (session && ['compact', 'clear'].includes(call.source)) {
       forgetCapsuleDeliveries(session);
       voidSessionAck(session, call.source);
@@ -607,6 +666,21 @@ function sessionStart(args = []) {
     if (isAgy) console.log('{}');
   }
   process.exitCode = 0;
+}
+
+function codexAckPost() {
+  try {
+    const call = JSON.parse(readStdin() || '{}');
+    const command = call.tool_input?.command || call.tool_input?.cmd;
+    if (call.hook_event_name === 'PostToolUse' && !isSubagentPayload(call) &&
+        isAckCommand(command)) {
+      confirmCodexAcknowledgment({
+        session: sessionOf(call), toolUseId: call.tool_use_id,
+        cwd: ackDirectory(command, call.cwd || process.cwd()), toolResponse: call.tool_response,
+      });
+    }
+  } catch { /* an unconfirmed response never grants standing */ }
+  console.log('{}');
 }
 
 const AGENT_DOC_HEADING = '## Using this from an agent';
@@ -684,6 +758,7 @@ export default async function preflight(args = []) {
   if (first === 'gate') return gate(args.slice(1));
   if (first === 'remind') return remind(args);
   if (first === 'session-start') return sessionStart(args.slice(1));
+  if (first === 'codex-ack-post') return codexAckPost();
   if (first === 'install') return install(args.slice(1));
   if (first === 'mode') return mode(args.slice(1));
   if (first === 'coverage') return coverage(args.slice(1));

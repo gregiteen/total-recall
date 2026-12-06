@@ -136,7 +136,7 @@ export function routedRuleIndex(nodes, options = {}) {
 }
 
 /** Pack whole contributions; required text is never truncated. Overflow blocks action. */
-export function assembleContext(contributions, { total = 4000, allowRequiredOverflow = false } = {}) {
+export function assembleContext(contributions, { total = 4000, allowRequiredOverflow = false, includeSections = false } = {}) {
   if (!Number.isFinite(total) || total < 1) throw new Error('Context total must be a positive finite token estimate');
   const seen = new Set();
   contributions = contributions.filter(item => {
@@ -159,7 +159,9 @@ export function assembleContext(contributions, { total = 4000, allowRequiredOver
   const context = render(ordered);
   const evidenceText = render(evidence);
   const totalTokens = estimateTokens(context);
-  return { context, ...(evidenceText && { evidenceStart: context.length - evidenceText.length }), ready: allowRequiredOverflow || requiredTokens <= total, stats: {
+  return { context, ...(evidenceText && { evidenceStart: context.length - evidenceText.length }),
+    ...(includeSections && { sections: { required, supporting: render(ordered.filter(item => !item.required)) } }),
+    ready: allowRequiredOverflow || requiredTokens <= total, stats: {
     token_measurement: 'estimated_chars_divided_by_four', total_tokens: totalTokens,
     budget_used: totalTokens, budget_remaining: Math.max(0, total - totalTokens),
     required_tokens: requiredTokens, overflow_tokens: Math.max(0, requiredTokens - total),
