@@ -41,7 +41,7 @@ it('keeps an in-progress copy over a newer duplicate', () => {
 });
 
 it('expires stale pending items by TTL and keeps fresh and active ones', () => {
-  const result = plan([withAge(review(1), 30), withAge(review(2), 2), withAge({ ...review(3), status: 'in-progress' }, 99), withAge({ ...fix(1), execution_job: 'job-1' }, 500)]);
+  const result = plan([withAge(review(1), 30), withAge(review(2), 0.5), withAge({ ...review(3), status: 'in-progress' }, 99), withAge({ ...fix(1), execution_job: 'job-1' }, 500)]);
   expect(result.cancel).toEqual([{ slug: 'lesson-review-1', kind: 'lesson-review', reason: 'expired' }]);
 });
 

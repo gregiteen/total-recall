@@ -8,13 +8,13 @@
  * Active work (in-progress, dispatched, or waiting on a future retry) is never cancelled.
  * Pruning cancels a task with a reason; it never deletes the file.
  */
-import { listTasks, cancelTask, resolveQueueDir } from './task-envelope.mjs';
+import { listTasks, cancelTask, buildTaskEnvelope, persistEnvelope, resolveQueueDir } from './task-envelope.mjs';
 
 export const MANAGED_KINDS = Object.freeze(['skill-gap', 'lesson-review', 'lesson-fix', 'onboarding-interview']);
 const HOUR = 3_600_000;
 
 export const DEFAULT_QUEUE_POLICY = Object.freeze({
-  ttlHours: Object.freeze({ 'skill-gap': 72, 'lesson-review': 24, 'lesson-fix': 72, 'onboarding-interview': 24 }),
+  ttlHours: Object.freeze({ 'skill-gap': 72, 'lesson-review': 1, 'lesson-fix': 72, 'onboarding-interview': 24 }),
   maxPerKind: Object.freeze({ 'skill-gap': 25, 'lesson-review': 40, 'lesson-fix': 25, 'onboarding-interview': 5 }),
   warnAt: 100,
 });
@@ -31,6 +31,7 @@ function mergePolicy(policy = {}) {
 export function queueKind(task) {
   const marker = `${task.slug || ''} ${task.category || ''} ${task.executor || ''}`;
   if (/onboarding-interview/.test(marker)) return 'onboarding-interview';
+  if (task.executor === 'lesson-review-batch' || String(task.slug || '').startsWith('lesson-review-batch-')) return null;
   if (task.executor === 'lesson-review' || task.category === 'lesson-review') return 'lesson-review';
   if (task.executor === 'lesson-fix' || task.category === 'lesson-fix') return 'lesson-fix';
   if (task.executor === 'skill-manager' || String(task.slug || '').startsWith('skill-gap-')) return 'skill-gap';
@@ -118,22 +119,58 @@ export function queueHealth(queueDir, { policy } = {}) {
   };
 }
 
-/** Plan and, with apply, cancel the planned tasks. A failed cancel is reported, never hidden. */
+/** Plan and, with apply, cancel the planned tasks. Expired lesson reviews are automatically batched for review. */
 export async function pruneQueue(queueDir, { apply = false, now = Date.now(), policy } = {}) {
-  const plan = planQueuePrune(listTasks(queueDir, { status: 'pending' }), { now, policy });
+  const pending = listTasks(queueDir, { status: 'pending' });
+  const bySlug = new Map(pending.map(task => [task.slug, task]));
+  const plan = planQueuePrune(pending, { now, policy });
   const before = queueHealth(queueDir, { policy });
   const failures = [];
   let cancelled = 0;
+  const archivedLessons = [];
   if (apply) {
     for (const item of plan.cancel) {
       const result = await cancelTask(queueDir, item.slug, { expectedStatus: 'pending', reason: `Queue hygiene: ${item.reason}` });
-      if (result.success) cancelled++;
-      else failures.push({ slug: item.slug, error: result.error });
+      if (result.success) {
+        cancelled++;
+        if (item.kind === 'lesson-review' && (item.reason === 'expired' || item.reason === 'over-depth')) {
+          const orig = bySlug.get(item.slug);
+          archivedLessons.push({
+            slug: item.slug,
+            reason: item.reason,
+            intent: orig?.intent || item.slug,
+            sessionId: orig?.payload?.sessionId || null,
+            fromTurn: orig?.payload?.fromTurn ?? null,
+            toTurn: orig?.payload?.toTurn ?? null,
+          });
+        }
+      } else {
+        failures.push({ slug: item.slug, error: result.error });
+      }
     }
+  }
+  let batchTask = null;
+  if (apply && archivedLessons.length > 0) {
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+    batchTask = persistEnvelope(buildTaskEnvelope({
+      slug: `lesson-review-batch-${stamp}`,
+      intent: `Batch-review ${archivedLessons.length} archived/expired lesson review(s)`,
+      kind: 'maintenance',
+      executor: 'lesson-review',
+      category: 'lesson-review-batch',
+      priority: 75,
+      payload: {
+        batched: true,
+        count: archivedLessons.length,
+        archivedSlugs: archivedLessons.map(item => item.slug),
+        items: archivedLessons.slice(0, 50),
+      },
+    }), queueDir);
   }
   const counts = plan.cancel.reduce((sum, item) => ({ ...sum, [item.reason]: (sum[item.reason] || 0) + 1 }), {});
   return {
     queueDir, applied: apply, planned: plan.cancel.length, cancelled, counts, failures,
+    ...(batchTask ? { batchedLessonReview: { slug: batchTask.slug, count: archivedLessons.length } } : {}),
     before, after: apply ? queueHealth(queueDir, { policy }) : { ...before, pendingCount: plan.kept },
     ...(apply ? {} : { items: plan.cancel }),
   };
