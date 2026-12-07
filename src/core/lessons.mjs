@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { atomicWrite } from './vault.mjs';
-import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueDir } from './task-envelope.mjs';
+import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueDir, transitionTaskStatus } from './task-envelope.mjs';
 import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson-sessions.mjs';
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
-import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
+import { isInternalJobEnv, isInternalTranscript, isLessonsPaused, readLessonControl } from './internal-sessions.mjs';
 
 export const DEFAULT_LESSON_INTERVAL = 1;
 const INGEST_LESSON_INTERVAL = 10;
+export const DEFAULT_LESSON_QUEUE_MAX_AGE_HOURS = 1;
 export const LESSON_PAUSE_CANCELLATION = 'Automatic lesson work cancelled by lessons pause --cancel-pending';
+export const LESSON_STALE_EXPIRY_REASON = 'Expired stale pending lesson review (exceeded lessonQueueMaxAgeHours)';
 // Version of the turn count stored in each cursor. 2 counts only human prompts; 3 does so
 // in saved Claude sessions too.
 const TURN_COUNTER = 3;
@@ -141,8 +143,78 @@ export function lessonSnapshotGuard(brainDir, { orphanMs = LESSON_SNAPSHOT_ORPHA
     }
     const task = tasks.get(slug);
     if (!task) return now() - file.mtime >= orphanMs;
-    if (task.status === 'cancelled' && replayableCancellation(task)) return false;
+    if (task.status === 'cancelled' && (replayableCancellation(task) || (isExpiredLessonReview(task) && !task.audit_status))) return false;
     return !KEEP_FOR_STATUS.has(task.status);
+  };
+}
+
+export function isExpiredLessonReview(task) {
+  const isReview = task?.executor === 'lesson-review' || String(task?.slug || '').startsWith('lesson-review-');
+  return isReview && task?.status === 'cancelled'
+    && typeof task?.cancellation_reason === 'string'
+    && task.cancellation_reason.startsWith(LESSON_STALE_EXPIRY_REASON);
+}
+
+/** Resolve lessonQueueMaxAgeHours (default 1 hour) from brain config, global fallback, or explicit override. */
+export function resolveLessonQueueMaxAgeMs(brainDir, { maxAgeHours, globalBrainDir } = {}) {
+  let hours = maxAgeHours;
+  if (hours === undefined) {
+    const local = brainDir ? readLessonControl(brainDir).lessonQueueMaxAgeHours : undefined;
+    const global = local === undefined && globalBrainDir && path.resolve(globalBrainDir) !== path.resolve(brainDir || '')
+      ? readLessonControl(globalBrainDir).lessonQueueMaxAgeHours : undefined;
+    hours = local ?? global ?? DEFAULT_LESSON_QUEUE_MAX_AGE_HOURS;
+  }
+  const numeric = Number(hours);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    throw new Error('lessonQueueMaxAgeHours must be a positive number');
+  }
+  return numeric * 3_600_000;
+}
+
+function lessonTaskTimestampMs(task) {
+  for (const field of [task.audit_reopened_at, task.replayed_at, task.created_at, task.updated_at]) {
+    const parsed = Date.parse(field || '');
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (task._filepath) {
+    try { return fs.statSync(task._filepath).mtimeMs; } catch { /* ignore */ }
+  }
+  return NaN;
+}
+
+/** Expire and archive stale pending lesson-review tasks exceeding lessonQueueMaxAgeHours. */
+export async function expireStaleLessonReviews(brainDir, { now = Date.now(), maxAgeHours, globalBrainDir } = {}) {
+  if (!brainDir) throw new Error('Lesson expiry requires a brain directory');
+  const maxAgeMs = resolveLessonQueueMaxAgeMs(brainDir, { maxAgeHours, globalBrainDir });
+  const queueDir = resolveQueueDir(brainDir);
+  const pending = listTasks(queueDir, { status: 'pending' }).filter(task =>
+    task.status === 'pending' && (task.executor === 'lesson-review' || String(task.slug || '').startsWith('lesson-review-')));
+  const expired = [];
+  const failed = [];
+  let skipped = 0;
+  for (const task of pending) {
+    const createdMs = lessonTaskTimestampMs(task);
+    if (!Number.isFinite(createdMs) || now - createdMs < maxAgeMs) {
+      skipped++;
+      continue;
+    }
+    const ageHours = Number(((now - createdMs) / 3_600_000).toFixed(2));
+    const reason = `${LESSON_STALE_EXPIRY_REASON}: age ${ageHours}h >= ${maxAgeMs / 3_600_000}h`;
+    const outcome = await transitionTaskStatus(queueDir, task, 'cancelled', {
+      expectedStatus: 'pending',
+      cancellationReason: reason,
+      expiredAt: new Date(now).toISOString(),
+    });
+    if (outcome.success) expired.push(task.slug);
+    else failed.push({ slug: task.slug, error: outcome.error });
+  }
+  return {
+    brainDir,
+    maxAgeHours: maxAgeMs / 3_600_000,
+    checked: pending.length,
+    expired,
+    skipped,
+    failed,
   };
 }
 
