@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
+import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastPluginLibraryMs, lastSessionAck, markArrival, markPluginLibrary, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
 
 let root;
 let home;
@@ -485,5 +485,22 @@ describe('acknowledge on a busy machine', () => {
   it('keeps the exit status in the message for a context that failed without timing out', () => {
     const result = acknowledge({ root, home, task: 't', run: run({ context: { ok: false, out: '', err: 'boom', code: 2 } }) });
     expect(result.problems).toEqual(['total-recall context did not return ready:true', 'context exit=2']);
+  });
+});
+
+describe('plugin library session stamp (GATE-PLUGIN-LIBRARY-01)', () => {
+  it('tracks plugin library per session, supports no-session fallback, and clears only the compacted session', () => {
+    const now = 1_700_000_000_000;
+    expect(lastPluginLibraryMs(root, 's1', { home })).toBe(0);
+    markPluginLibrary(root, 's1', { home, now });
+    markPluginLibrary(root, 's2', { home, now: now + 100 });
+    markPluginLibrary(root, null, { home, now: now + 200 });
+    expect(lastPluginLibraryMs(root, 's1', { home })).toBe(now);
+    expect(lastPluginLibraryMs(root, 's2', { home })).toBe(now + 100);
+    expect(lastPluginLibraryMs(root, null, { home })).toBe(now + 200);
+    forgetCapsuleDeliveries('s1', { home });
+    expect(lastPluginLibraryMs(root, 's1', { home })).toBe(0);
+    expect(lastPluginLibraryMs(root, 's2', { home })).toBe(now + 100);
+    expect(lastPluginLibraryMs(root, null, { home })).toBe(now + 200);
   });
 });

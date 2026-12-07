@@ -32,6 +32,8 @@
  *   7. Rules routed to a skill (`routes_to_skills`) stay out of the task capsule. A session receives them
  *      with `total-recall context --skill <id>`. Until it has, `total-recall <id> ...` is denied, and so is
  *      every working tool once the session has read that skill's file. Help stays open.
+ *   8. `total-recall meta-harness orchestrate` is denied until the active session has run a plain
+ *      `total-recall plugin library` command, matching the SKILL.md build-brief requirement. Help stays open.
  *   The session the user is talking to is never asked to route its own work and never loses
  *   writes to a harness a router picked: the user chose it by talking to it. Routing applies
  *   when work is handed to another harness, which rule 6 steers through its owner's command.
@@ -547,6 +549,46 @@ export function skillCommands(command) {
   return names;
 }
 
+const HELP_FLAGS = new Set(['--help', '-h']);
+
+/**
+ * The argument lists of any Total Recall CLI invocations in a shell command, read through the
+ * shell-accurate command scanner so quoted prose never matches.
+ */
+function totalRecallSubcommands(command) {
+  const calls = [];
+  for (const { words } of shellCommands(command)) {
+    const unwrapped = unwrap(words);
+    if (!unwrapped.length) continue;
+    const bin = path.basename(unwrapped[0]).toLowerCase();
+    if (bin === 'total-recall') {
+      calls.push(unwrapped.slice(1));
+    } else if ((bin === 'node' || bin === 'nodejs') && /(?:^|\/)bin\/total-recall\.mjs$/.test(unwrapped[1] || '')) {
+      calls.push(unwrapped.slice(2));
+    }
+  }
+  return calls;
+}
+
+/** True when the shell command runs `total-recall meta-harness orchestrate` (excluding help). */
+export function isOrchestrateCommand(command) {
+  return totalRecallSubcommands(command).some((args) =>
+    args[0] === 'meta-harness' && args[1] === 'orchestrate' && !args.some((arg) => HELP_FLAGS.has(arg)));
+}
+
+/**
+ * True when the command is one plain `total-recall plugin library` invocation (not help, not
+ * filtered to a single plugin, and not piped or chained so the full inventory reaches the agent).
+ */
+export function isPluginLibraryCommand(command) {
+  if (!isPlainTotalRecall(command)) return false;
+  const calls = totalRecallSubcommands(command);
+  if (calls.length !== 1) return false;
+  const args = calls[0];
+  return (args[0] === 'plugin' || args[0] === 'plugins') && args[1] === 'library'
+    && !args.some((arg) => HELP_FLAGS.has(arg) || arg === '--plugin' || arg.startsWith('--plugin='));
+}
+
 const allow = (rule) => ({ decision: 'allow', rule });
 const deny = (rule, reason, fix = ACK_COMMAND) => ({ decision: 'deny', rule, reason, fix });
 
@@ -706,6 +748,14 @@ export function decide(call, deps) {
           + `${due.command ? `\`total-recall ${due.skill}\` commands stay` : 'This session loaded that skill, so working tools stay'} denied until it has. `
           + `Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${due.use}`, due.use);
       }
+    }
+    if (tool === 'shell' && isOrchestrateCommand(call.command) && deps.pluginLibrarySeen && !deps.pluginLibrarySeen()) {
+      const use = 'total-recall plugin library';
+      return deny(
+        'plugin-library',
+        `TR-PREFLIGHT gate: \`total-recall meta-harness orchestrate\` is denied until this session inspects installed plugins. Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${use}`,
+        use,
+      );
     }
     if (tool === 'shell') {
       const owner = findOwnedCommand(call.command, deps.ownedCommands ? deps.ownedCommands() : []);

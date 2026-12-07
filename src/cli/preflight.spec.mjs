@@ -1078,3 +1078,84 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     expect(gate(MESH).code).toBe(0);
   });
 });
+
+describe('the gate requires plugin library before meta-harness orchestrate (GATE-PLUGIN-LIBRARY-01)', () => {
+  let home;
+  let tmp;
+  let repo;
+  const made = [];
+  const env = (extra = {}) => ({ ...process.env, HOME: home, AGENT_DIR: '', _TR_TEST_AGENT_DIR: '', TR_PREFLIGHT_MAX_AGE_MIN: '', TMPDIR: tmp, TR_META_HARNESS_RUN: '', ...extra });
+  const gate = (call, extra) => {
+    const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { cwd: repo, input: JSON.stringify({ cwd: repo, ...call }), encoding: 'utf8', env: env(extra) });
+    return { code: r.status, answer: JSON.parse(r.stdout.trim().split('\n').pop()), err: r.stderr };
+  };
+  const ready = (args) => (args[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa rules_hash:bb', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 });
+  const folder = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); made.push(dir); return dir; };
+  const enter = (session) => {
+    expect(gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "spec" --action read', session_id: session }).code).toBe(0);
+    expect(acknowledge({ root: repo, task: 'spec', home, session, run: ready }).ok).toBe(true);
+  };
+  const ORCH = { tool: 'shell', command: 'total-recall meta-harness orchestrate "build feature" --execute --json' };
+
+  beforeAll(() => {
+    home = folder('tr-pf-pl-home-');
+    tmp = folder('tr-pf-pl-tmp-');
+    const dir = folder('tr-pf-pl-repo-');
+    for (const base of [home, dir]) for (const rel of SKILLS) { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `${base} ${rel}`); }
+    repo = findRoot(dir);
+  });
+  afterAll(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('denies meta-harness orchestrate until the session runs total-recall plugin library, and isolates sessions', () => {
+    enter('planner');
+    const denied = gate({ ...ORCH, session_id: 'planner' });
+    expect(denied.code).toBe(2);
+    expect(denied.answer).toMatchObject({ decision: 'deny', rule: 'plugin-library', fix: 'total-recall plugin library' });
+    expect(denied.answer.reason).toContain('total-recall plugin library');
+    expect(denied.err).toContain('total-recall plugin library');
+
+    // Chaining plugin library with orchestrate must still deny and must not record plugin library.
+    const chained = gate({ tool: 'shell', command: 'total-recall plugin library && total-recall meta-harness orchestrate "x"', session_id: 'planner' });
+    expect(chained.code).toBe(2);
+    expect(chained.answer.rule).toBe('plugin-library');
+
+    // Help and non-orchestrate commands stay open.
+    expect(gate({ tool: 'shell', command: 'total-recall meta-harness orchestrate --help', session_id: 'planner' }).code).toBe(0);
+    expect(gate({ tool: 'shell', command: 'total-recall meta-harness status', session_id: 'planner' }).code).toBe(0);
+
+    // Running plain plugin library unlocks orchestrate for this session only.
+    expect(gate({ tool: 'shell', command: 'total-recall plugin library --json', session_id: 'planner' }).code).toBe(0);
+    expect(gate({ ...ORCH, session_id: 'planner' }).code).toBe(0);
+
+    // Another session must inspect plugin library for itself.
+    enter('other-planner');
+    expect(gate({ ...ORCH, session_id: 'other-planner' }).answer.rule).toBe('plugin-library');
+  });
+
+  it('forgets plugin library on compaction so the compacted session must run it again', () => {
+    enter('compact-planner');
+    expect(gate({ tool: 'shell', command: 'total-recall plugin library', session_id: 'compact-planner' }).code).toBe(0);
+    expect(gate({ ...ORCH, session_id: 'compact-planner' }).code).toBe(0);
+    spawnSync(process.execPath, [BIN, 'preflight', 'session-start'], { cwd: repo, input: JSON.stringify({ session_id: 'compact-planner', source: 'compact', cwd: repo }), encoding: 'utf8', env: env() });
+    enter('compact-planner');
+    expect(gate({ ...ORCH, session_id: 'compact-planner' }).answer.rule).toBe('plugin-library');
+  });
+
+  it('does not block when no stamp can be kept anywhere', () => {
+    const lockedHome = folder('tr-pf-pl-locked-home-');
+    const lockedTmp = folder('tr-pf-pl-locked-tmp-');
+    for (const rel of SKILLS) { const f = path.join(lockedHome, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `shared ${rel}`); }
+    expect(acknowledge({ root: repo, task: 'spec', home: lockedHome, run: ready }).ok).toBe(true);
+    const stateFolder = path.join(lockedHome, '.agent', 'tr-preflight');
+    fs.chmodSync(stateFolder, 0o500);
+    fs.chmodSync(lockedTmp, 0o500);
+    try {
+      const answer = gate({ ...ORCH, session_id: 'readonly' }, { HOME: lockedHome, TMPDIR: lockedTmp });
+      expect(answer.code).toBe(0);
+      expect(answer.answer.decision).toBe('allow');
+    } finally {
+      fs.chmodSync(stateFolder, 0o700);
+      fs.chmodSync(lockedTmp, 0o700);
+    }
+  });
+});

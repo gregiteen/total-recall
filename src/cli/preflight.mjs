@@ -9,8 +9,8 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isCheckCommand, isPluginLibraryCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastPluginLibraryMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPluginLibrary, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -498,6 +498,8 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       if (!skill || !canKeepStamps()) return null;
       return { skill, count: index[skill].count, command: Boolean(named), use: `total-recall context --skill ${skill}` };
     },
+    // Delegated work answers to whoever started it; if no stamp can be kept, the check cannot be recorded so it is not required.
+    pluginLibrarySeen: () => delegated || !canKeepStamps() || (Date.now() - lastPluginLibraryMs(root, session) < CAPSULE_REFRESH_MS),
     mode: (kind, plugin) => {
       layers ??= readGateLayers({ globalBrainDir: globalBrainDirFor(), root });
       return resolveGateMode(layers, kind, plugin);
@@ -515,6 +517,7 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
       if (session && isAckCommand(call.command)) markSessionAck(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
+      if (isPluginLibraryCommand(call.command)) markPluginLibrary(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session);
       // A subagent shares its parent's session id and has not seen the parent's capsule.
       const verb = session && !subagent ? (isCheckCommand(call.command) ? 'check' : capsuleVerb(call.command)) : null;
       if (verb) noteCaller(findRoot(ackDirectory(call.command, call.cwd || process.cwd())), session, verb, call.command);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ackDirectory, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
+import { ackDirectory, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isOrchestrateCommand, isPlainTotalRecall, isPluginLibraryCommand, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
 
 describe('compact in the gate', () => {
   it('is open when plain and closed when chained or piped', () => {
@@ -470,5 +470,70 @@ describe('skill rules are delivered before the skill is used (R-RB10)', () => {
   });
   it('asks for nothing without a receipt first, so the acknowledgement stays the first fix', () => {
     expect(decide({ tool: 'edit', cwd: '/repo' }, { ...noReceipt, skillRules: () => ({ skill: 'mesh', count: 1, command: false, use }) }).rule).toBe('receipt');
+  });
+});
+
+describe('meta-harness orchestrate requires total-recall plugin library (GATE-PLUGIN-LIBRARY-01)', () => {
+  it('recognizes meta-harness orchestrate invocations and ignores help and quoted prose', () => {
+    for (const command of [
+      'total-recall meta-harness orchestrate "build feature" --execute --json',
+      'npx total-recall meta-harness orchestrate "build feature"',
+      'node bin/total-recall.mjs meta-harness orchestrate "build feature"',
+      'cd /repo && total-recall meta-harness orchestrate "build feature"',
+      'total-recall plugin library && total-recall meta-harness orchestrate "build feature"',
+    ]) {
+      expect(isOrchestrateCommand(command), command).toBe(true);
+    }
+    for (const command of [
+      'total-recall meta-harness orchestrate --help',
+      'total-recall meta-harness orchestrate -h',
+      'total-recall meta-harness status',
+      'echo "total-recall meta-harness orchestrate"',
+      'total-recall recall "meta-harness orchestrate" --local',
+      'total-recall flag "tr-preflight gate allowed total-recall meta-harness orchestrate"',
+    ]) {
+      expect(isOrchestrateCommand(command), command).toBe(false);
+    }
+  });
+
+  it('recognizes only plain, unfiltered, non-help plugin library commands', () => {
+    for (const command of [
+      'total-recall plugin library',
+      'total-recall plugin library --json',
+      'total-recall plugins library',
+      'cd /repo && total-recall plugin library --json',
+      'npx total-recall plugin library',
+      'node bin/total-recall.mjs plugin library',
+    ]) {
+      expect(isPluginLibraryCommand(command), command).toBe(true);
+    }
+    for (const command of [
+      'total-recall plugin library --help',
+      'total-recall plugin library -h',
+      'total-recall plugin library --plugin auth',
+      'total-recall plugin library --plugin=auth',
+      'total-recall plugin library | head -20',
+      'total-recall plugin library && total-recall meta-harness orchestrate "x"',
+      'total-recall plugin list',
+      'echo "total-recall plugin library"',
+    ]) {
+      expect(isPluginLibraryCommand(command), command).toBe(false);
+    }
+  });
+
+  it('denies meta-harness orchestrate until pluginLibrarySeen is true, carrying the command in reason', () => {
+    const command = 'total-recall meta-harness orchestrate "build feature" --execute --json';
+    const denied = decide({ tool: 'shell', command, cwd: '/repo' }, fresh({ pluginLibrarySeen: () => false }));
+    expect(denied).toMatchObject({ decision: 'deny', rule: 'plugin-library', fix: 'total-recall plugin library' });
+    expect(denied.reason).toContain('total-recall plugin library');
+    expect(decide({ tool: 'shell', command, cwd: '/repo' }, fresh({ pluginLibrarySeen: () => true })).decision).toBe('allow');
+  });
+
+  it('keeps help, other meta-harness commands, and receipt-first ordering intact', () => {
+    const unseen = fresh({ pluginLibrarySeen: () => false });
+    expect(decide({ tool: 'shell', command: 'total-recall meta-harness orchestrate --help', cwd: '/repo' }, unseen).decision).toBe('allow');
+    expect(decide({ tool: 'shell', command: 'total-recall meta-harness status', cwd: '/repo' }, unseen).decision).toBe('allow');
+    expect(decide({ tool: 'shell', command: 'total-recall plugin library', cwd: '/repo' }, unseen).decision).toBe('allow');
+    expect(decide({ tool: 'shell', command: 'total-recall meta-harness orchestrate "x"', cwd: '/repo' }, { ...noReceipt, pluginLibrarySeen: () => false }).rule).toBe('receipt');
   });
 });

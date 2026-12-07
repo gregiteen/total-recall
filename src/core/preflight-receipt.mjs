@@ -283,7 +283,7 @@ export function forgetCapsuleDeliveries(session, { home = os.homedir() } = {}) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
-      if (!/^(capsule|arrival|skillrules)-/.test(name) || !name.endsWith(suffix)) continue;
+      if (!/^(capsule|arrival|skillrules|plugin-library)-/.test(name) || !name.endsWith(suffix)) continue;
       try { fs.rmSync(path.join(dir, name)); } catch { /* the capsule's own time limit still applies */ }
     }
   }
@@ -335,6 +335,20 @@ export function markArrival(root, session, { home = os.homedir(), now = Date.now
 
 export function lastArrivalMs(root, session, { home = os.homedir() } = {}) {
   return readStamp(arrivalPath(root, session, home));
+}
+
+const pluginLibraryPath = (root, session, home) => path.join(
+  stateDir(home),
+  session ? `plugin-library-${sessionKey(session)}.stamp` : scoped('plugin-library', root),
+);
+
+/** This session (or directory, when no session id exists) ran `total-recall plugin library`. */
+export function markPluginLibrary(root, session, { home = os.homedir(), now = Date.now() } = {}) {
+  return writeStamp(pluginLibraryPath(root, session, home), now);
+}
+
+export function lastPluginLibraryMs(root, session, { home = os.homedir() } = {}) {
+  return readStamp(pluginLibraryPath(root, session, home));
 }
 
 /** A session id is whatever the harness sends, so it is hashed before it names a file. */
@@ -419,7 +433,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt|plugin-library)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|plugin-library-[0-9a-f]+|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
