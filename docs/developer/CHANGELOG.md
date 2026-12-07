@@ -1,3 +1,7 @@
+## 3.52.23 — 2026-12-06
+
+- Check route ownership before returning `503` when a loaded plugin router source file changes. Traverse nested sub-routers (both pathless and prefixed) and path-scoped middleware while ignoring pathless middleware, so stale upstream routers pass unrelated requests to downstream plugin routers.
+
 ## 3.52.22 — 2026-12-04
 
 - Follow the recorded Git source for default plugins in manual and automatic updates. Automatic Git replacements pass the Security scan first. Stage replacements before switching the installed copy, keep the previous source tree, and refuse to replace linked or locally modified installs. Bundled refresh and record reconciliation preserve Git-owned defaults.

@@ -152,6 +152,49 @@ const ROUTER_FAILED = Symbol('router-failed');
 const declaresRouter = (plugin, relative) => !!plugin?.valid && (plugin.manifest.runtime?.routers || []).includes(relative);
 
 /**
+ * Determine whether an Express router stack owns `requestPath`, descending into
+ * nested sub-routers (both pathless `router.use(subRouter)` and prefixed
+ * `router.use('/prefix', subRouter)`) and recognizing path-scoped middleware
+ * while ignoring pathless middleware (`router.use(fn)`).
+ */
+function stackOwnsPath(stack, requestPath, visited = new Set()) {
+  if (!Array.isArray(stack) || !requestPath || visited.has(stack)) return false;
+  visited.add(stack);
+  try {
+    for (const layer of stack) {
+      if (!layer || typeof layer.match !== 'function') continue;
+      if (layer.route) {
+        if (layer.match(requestPath)) return true;
+        continue;
+      }
+      if (!layer.match(requestPath)) continue;
+      const layerPath = typeof layer.path === 'string' ? layer.path : '';
+      let subPath = requestPath;
+      if (layerPath.length > 0) {
+        if (layerPath !== requestPath.substring(0, layerPath.length)) continue;
+        const nextChar = requestPath[layerPath.length];
+        if (layerPath[layerPath.length - 1] !== '/' && nextChar && nextChar !== '/') continue;
+        subPath = requestPath.slice(layerPath.length);
+        if (subPath[0] !== '/') subPath = `/${subPath}`;
+      }
+      const nestedStack = Array.isArray(layer.handle?.stack)
+        ? layer.handle.stack
+        : (Array.isArray(layer.handle?.router?.stack) ? layer.handle.router.stack : null);
+      if (nestedStack) {
+        if (stackOwnsPath(nestedStack, subPath, visited)) return true;
+        continue;
+      }
+      if (!layer.slash && (typeof layer.handle !== 'function' || layer.handle.length <= 3)) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    visited.delete(stack);
+  }
+}
+
+/**
  * One guarded Express middleware per declared plugin router. Only an enabled
  * plugin that currently declares this exact router is imported (at start when
  * already enabled, otherwise on its first enabled request); a failing plugin
@@ -172,10 +215,19 @@ function createGuardedRouter({ plugin, relative, projectRoot, locator, activatio
     } catch { return null; }
   };
   const guarded = function router(req, res, next) {
-    const ownsPath = () => module?.default.stack?.some(layer => layer.route && layer.match(req.path));
+    const ownsPath = () => {
+      const requestPath = typeof req.path === 'string'
+        ? req.path
+        : (typeof req.url === 'string' ? req.url.split('?')[0] : '');
+      return stackOwnsPath(module?.default?.stack, requestPath);
+    };
     const deny = () => (ownsPath() ? res.status(503).json({ error: `Plugin ${plugin.id} is unavailable or inactive` }) : next());
-    const run = (current) => {
-      if (source && statStamp(source.file) !== source.stamp) return res.status(503).json({ error: `Plugin ${plugin.id} router source changed; restart to load it` });
+    const run = () => {
+      if (source && statStamp(source.file) !== source.stamp) {
+        return ownsPath()
+          ? res.status(503).json({ error: `Plugin ${plugin.id} router source changed; restart to load it` })
+          : next();
+      }
       return module.default(req, res, next);
     };
     const current = resolve();
