@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bytesHash, FileSystemVfs } from '@ssss/cli/vfs';
+import { createKernel } from '@ssss/cli/kernel';
+import { FileIdempotencyStore } from '@ssss/cli/idempotency';
 import { PluginStateStore, executePluginState } from './plugin-state-store.mjs';
 
 const roots = [];
@@ -189,6 +191,28 @@ describe('native plugin SSSS state', () => {
     try { await executePluginState({ file, plugin: 'auth', action: 'append', value: { id: 1 } }); }
     finally { spy.mockRestore(); }
     expect(fs.readdirSync(directory)).not.toContain(entry);
+  });
+  it('commits ledger appends cleanly when @ssss/cli kernel omits recover() and idempotency store omits prune()', async () => {
+    const file = fixture();
+    const legacyKernel = options => {
+      const { execute, registry, validator } = createKernel(options);
+      return { execute, registry, validator };
+    };
+    const legacyIdempotency = dir => {
+      const store = new FileIdempotencyStore(dir);
+      return { get: (...args) => store.get(...args), put: (...args) => store.put(...args) };
+    };
+    const spy = vi.spyOn(crypto, 'randomInt').mockReturnValue(0);
+    try {
+      const result = await executePluginState(
+        { file, plugin: 'auth', action: 'append', value: { actor: 'diag', action: 'runtime_read' } },
+        { createKernel: legacyKernel, createIdempotencyStore: legacyIdempotency }
+      );
+      expect(result.receipt.success).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(new PluginStateStore(file, 'auth').read([])).toEqual([{ actor: 'diag', action: 'runtime_read' }]);
   });
   it('rejects root and document symlinks, invalid owners and unowned guards', () => {
     const file = fixture(), root = path.dirname(file), outside = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-outside-')); roots.push(outside);

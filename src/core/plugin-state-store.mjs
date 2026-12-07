@@ -116,7 +116,7 @@ function readCurrent(root, relative, plugin) {
 }
 
 /** Asynchronous native kernel entry. This is not exposed as a public server route. */
-export async function executePluginState(request) {
+export async function executePluginState(request, runtime = {}) {
   const { file, plugin, action, value, values, expectedVersion, idempotencyKey = crypto.randomUUID() } = request;
   const { root, relative } = location(file, plugin);
   safeRoot(root, true);
@@ -156,7 +156,7 @@ export async function executePluginState(request) {
   }
   }
   try {
-    const durableKeys = new FileIdempotencyStore(path.join(root, '.idempotency'));
+    const durableKeys = (runtime.createIdempotencyStore || (dir => new FileIdempotencyStore(dir)))(path.join(root, '.idempotency'));
     const leases = new FileLeaseStore(path.join(root, '.leases'));
     const rows = action === 'append' ? (values ?? [value]) : null;
     if (rows && (!Array.isArray(rows) || rows.length === 0)) throw new Error('Plugin ledger append requires at least one row');
@@ -164,14 +164,15 @@ export async function executePluginState(request) {
     if (!Number.isInteger(segmentLimit) || segmentLimit < 1) throw new Error('Invalid plugin ledger segment size');
     // Hashed against the first segment, so a retry that crosses a rollover still replays.
     const intentHash = crypto.createHash('sha256').update(JSON.stringify({ path: relative, action, value: rows ?? value, expectedVersion, format: request.format })).digest('hex');
-    const kernel = createKernel({ validator, vfs: new FileSystemVfs(root),
+    const kernel = (runtime.createKernel || createKernel)({ validator, vfs: new FileSystemVfs(root),
       eventStore: new JsonlEventStore(path.join(root, '.events')),
       idempotencyStore: { get: (...args) => durableKeys.get(...args),
         put: (workspace, key, entry) => durableKeys.put(workspace, key, { ...entry, intent_hash: intentHash }) },
       leaseStore: leases });
     // Resolve interrupted writes before reading current state. A dry run does
     // not recover a pending commit, so preview alone cannot unblock the store.
-    await kernel.recover();
+    // Older @ssss/cli kernels (<0.14) have no intent journal or recover().
+    if (typeof kernel.recover === 'function') await kernel.recover();
     const replay = await durableKeys.get(plugin, idempotencyKey);
     if (replay) {
       if (replay.intent_hash !== intentHash) throw new Error('Plugin state idempotency conflict');
@@ -211,7 +212,7 @@ export async function executePluginState(request) {
       if (!result.success) throw new Error(`SSSS mutation rejected: ${result.error?.code}: ${result.error?.message}`);
     } finally { await leases.release({ ...leaseInput, lease_id: lease.lease_id }); }
     // The store's own prune counter never advances in a one-shot worker.
-    if (crypto.randomInt(IDEMPOTENCY_PRUNE_ONE_IN) === 0) durableKeys.prune();
+    if (typeof durableKeys.prune === 'function' && crypto.randomInt(IDEMPOTENCY_PRUNE_ONE_IN) === 0) durableKeys.prune();
     return { version: documentVersion(root, target), receipt: result };
   } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 }
