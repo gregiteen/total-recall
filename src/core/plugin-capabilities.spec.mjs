@@ -68,6 +68,29 @@ describe('installed capability ingestion', () => {
     const actions = await queryCliSemanticIndex('records', { harvest: () => caps, minScore: 0, limit: 100, actionableOnly: true });
     expect(actions.length).toBeGreaterThan(0); expect(actions.every(c => c.callable)).toBe(true);
   });
+  it('keeps SSSS reference exports discoverable while actionable routing selects its validate command', async () => {
+    const p = fixture();
+    p.id = 'ssss';
+    p.scope = 'global';
+    p.manifest.id = 'ssss';
+    p.manifest.description = 'SSSS document tools';
+    p.manifest.cli.command = 'ssss';
+    p.manifest.cli.subcommands.push({ name: 'validate', description: 'Validate an SSSS document', effect: 'read', output: 'json', args: [] });
+    p.manifest.capability = { entry: 'cli.mjs', exports: ['validateDocument', 'runConformance'], description: 'Validate an SSSS document or run conformance' };
+    const caps = pluginCapabilities(p, active).map(c => ({ ...c, category: 'plugin', verb: c.usage || c.id, hash: hashVerb(c) }));
+    const options = { derivedDir: temp(), harvest: () => caps, minScore: 0, limit: 100 };
+
+    const help = await queryCliSemanticIndex('validate an SSSS document', options);
+    expect(help.find(c => c.kind === 'export' && c.name === 'validateDocument')).toMatchObject({
+      verb: 'plugin:ssss:export:validateDocument', callable: false, state: 'unsupported', provenance: { scope: 'global' },
+    });
+
+    const actions = await queryCliSemanticIndex('validate an SSSS document', { ...options, actionableOnly: true });
+    expect(actions.find(c => c.kind === 'cli' && c.name === 'validate')).toMatchObject({
+      verb: 'total-recall ssss validate', callable: true, state: 'callable', provenance: { scope: 'global' },
+    });
+    expect(actions.some(c => c.kind === 'export')).toBe(false);
+  });
   it('redacts credential suffix fields but keeps benign routing values', () => {
     const out = sanitizeDeclaration({ client_secret: 'a', API_KEY_TOKEN: 'b', clientSecret: 'c', token_env: 'GH_TOKEN', max_tokens: 100, auth: { refresh_token: 'd' },
       env: { NODE_ENV: 'production', PORT: '3000', DB_PASSWORD: 'e', GH_TOKEN: '${GH_TOKEN}' }, headers: { Accept: 'application/json', Authorization: 'Bearer f' },
