@@ -6,13 +6,12 @@ import { parseArgs } from 'node:util';
 import { registeredPathState, registeredRepositories } from './_registry.mjs';
 import { failure, gitText, helpOnly, invocation, output, tr } from './_support.mjs';
 import { disposablePatterns, protectedIgnoredPaths } from './_worktree-ignored.mjs';
-import { checkoutContext, HOUR_MS, inspectTree, listWorktrees, processSnapshot, within } from './_worktree-inspection.mjs';
+import { checkoutContext, gitOperationMarkers, HOUR_MS, inspectTree, listWorktrees, processSnapshot, within } from './_worktree-inspection.mjs';
 import { defaultBranch } from './unmerged.mjs';
+import { worktreePlacement, worktreeRoot } from './worktree-root.mjs';
 
 const ALERT_AGE = 7 * 24 * HOUR_MS;
 const GIT_OPERATION_AGE = 24 * HOUR_MS;
-const IN_PROGRESS = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD',
-  'BISECT_START', 'rebase-apply', 'rebase-merge', 'sequencer', 'index.lock'];
 
 function exists(file) {
   try { lstatSync(file); return true; }
@@ -51,10 +50,7 @@ function stashEntries(local) {
 
 function operationReasons(gitDir, inUse, now) {
   const current = [], stale = [];
-  for (const name of IN_PROGRESS) {
-    let mtimeMs;
-    try { ({ mtimeMs } = lstatSync(path.join(gitDir, name))); }
-    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+  for (const { name, mtimeMs } of gitOperationMarkers(gitDir)) {
     const markers = inUse === false && now - mtimeMs >= GIT_OPERATION_AGE ? stale : current;
     markers.push(name);
   }
@@ -127,7 +123,7 @@ function checkedRemoval(initial, options) {
   const trees = listWorktrees(local);
   const tree = trees.slice(1).find(entry => entry.path === initial.path);
   if (!tree) return { ...initial, action: 'kept', reasons: ['linked registration changed during sweep'] };
-  const latest = classify(tree, { ...options, otherTrees: trees, processes: processSnapshot() });
+  const latest = classify(tree, { ...options, otherTrees: trees, processes: processSnapshot({ openFiles: options.openFiles }) });
   if (latest.action !== initial.action || tree.head !== initial.head || tree.branch !== initial.branch) {
     return { ...latest, action: 'kept', reasons: latest.action === 'kept' ? latest.reasons : ['worktree changed during sweep'] };
   }
@@ -171,10 +167,11 @@ function sweepRepository(local, trees, settings) {
       if (settings.apply && row.action !== 'kept') row = checkedRemoval(row, options);
       if (row.error) report.errors.push(`${row.path}: ${row.error}`);
       if (row.errors?.length) report.errors.push(`${row.path}: ${row.errors.join(', ')}`);
-      report.worktrees.push(row);
+      report.worktrees.push({ ...row, ...worktreePlacement(settings.worktreeRoot, row.path) });
     } catch {
       report.errors.push(`${tree.path}: could not verify worktree safety`);
-      report.worktrees.push({ ...tree, action: 'kept', reasons: ['could not verify worktree safety'] });
+      report.worktrees.push({ ...tree, ...worktreePlacement(settings.worktreeRoot, tree.path),
+        action: 'kept', reasons: ['could not verify worktree safety'] });
     }
   }
   return report;
@@ -191,7 +188,7 @@ function freeBytes(directory) {
   } catch { return null; }
 }
 
-function livePluginTargets(ctx) {
+export function livePluginTargets(ctx) {
   const dir = path.join(brainDir(ctx), 'plugins');
   let entries;
   try {
@@ -216,7 +213,8 @@ export function sweepWorktrees(ctx, { apply = false, idleHours = 6, now = Date.n
   const registeredPaths = directories.map(file => {
     try { return realpathSync(file); } catch { return file; }
   });
-  const settings = { apply, now, idleMs: idleHours * HOUR_MS, processes: processSnapshot(),
+  const { root } = worktreeRoot(ctx);
+  const settings = { apply, now, idleMs: idleHours * HOUR_MS, processes: processSnapshot(), worktreeRoot: root,
     registeredPaths, pluginPaths: livePluginTargets(ctx) };
   const freeBeforeBytes = freeBytes(brainDir(ctx));
   for (const directory of directories) {
@@ -236,7 +234,7 @@ export function sweepWorktrees(ctx, { apply = false, idleHours = 6, now = Date.n
   }
   return { ok: errors.length === 0 && repositories.every(repo => !repo.errors.length), host: os.hostname(),
     observedAt: new Date(now).toISOString(), apply, idleHours, freeBeforeBytes, freeAfterBytes: freeBytes(brainDir(ctx)),
-    repositories, errors };
+    worktreeRoot: root, repositories, errors };
 }
 
 export function staleWorktrees(report, now) {
@@ -273,7 +271,7 @@ function describe(report) {
     ...report.errors.map(error => error.error),
     ...report.repositories.flatMap(repo => [
       ...repo.errors.map(error => `${repo.path}: ${error}`),
-      ...repo.worktrees.map(tree => `${tree.action} ${tree.path} (${tree.branch ?? 'detached HEAD'}): ${tree.reasons.join(', ')}${describeStashes(tree)}`),
+      ...repo.worktrees.map(tree => `${tree.action} ${tree.path} (${tree.branch ?? 'detached HEAD'}, ${tree.placement}): ${tree.reasons.join(', ')}${describeStashes(tree)}`),
     ]),
     ...(report.reportPath ? [`Report: ${report.reportPath}`] : []),
   ].join('\n');
@@ -319,6 +317,24 @@ export const operations = {
 
 function ancestry(local, tip, base) {
   return local.git(['merge-base', '--is-ancestor', tip, base]).status;
+}
+
+export function removeLandedWorktree(ctx, directory) {
+  const trees = listWorktrees(ctx);
+  const tree = trees.slice(1).find(entry => entry.path === directory);
+  if (!tree) throw new Error('Target is not a registered linked worktree of this repository');
+  const local = checkoutContext(ctx, trees[0].path);
+  const ref = defaultBranch(local)?.refs.find(item => item.startsWith('refs/heads/'));
+  const result = { ok: true, path: directory, removed: false };
+  if (!ref) return { ...result, reason: 'cannot verify the local default branch' };
+  const options = { local, otherTrees: trees, refs: [ref], stashes: stashEntries(local), idleMs: null,
+    now: Date.now(), processes: processSnapshot({ openFiles: true }), openFiles: true,
+    registeredPaths: registeredRepositories(ctx).directories, pluginPaths: livePluginTargets(ctx) };
+  const row = classify(tree, options);
+  if (row.action !== 'would-remove') return { ...result, reason: row.reasons.join(', ') };
+  const removed = checkedRemoval(row, options);
+  if (removed.error) throw new Error(removed.error);
+  return removed.action === 'removed' ? { ...result, removed: true } : { ...result, reason: removed.reasons.join(', ') };
 }
 
 let landing;

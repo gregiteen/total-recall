@@ -1,18 +1,68 @@
 /** SSSS-backed queue for capacity holds and orchestration recovery. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { configDir } from './paths.mjs';
 import { destinationDispatchRequest, PRIORITIES, readOnlyDispatch } from './dispatch-request.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { heldForCapacity } from './capacity.mjs';
-import { decisionAuthDiagnostic, isDecisionUnavailable } from './routing-decision.mjs';
+import { decisionAuthDiagnostic, isDecisionUnavailable, NO_ADMITTED_MODEL } from './routing-decision.mjs';
 import { decisionAuthRecoveryPreview, inspectDecisionAuthParent, safeDecisionPlanningReplay } from './decision-auth-recovery.mjs';
 import { classifyFailure } from './failure-classification.mjs';
-import { exactJob, jobSuccessors } from './jobs.mjs';
+import { exactJob, isProjectManagerTrackingTitle, jobDisplay, jobSuccessors, repoLabel, summarizeTaskTitle, validJobId } from './jobs.mjs';
 import { readProgress } from './worker.mjs';
-import { lessonQueueMaxAgeMs, readMetaharnessConfiguration } from './configuration.mjs';
+import { lessonQueueMaxAgeMs, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
+
+// Quota and capacity holds wait in the durable queue and retry automatically. Every other failure is bounded.
+const CAPACITY_KINDS = new Set(['quota', 'included-usage-exhausted', 'shared-capacity', 'circuit-breaker', 'host-capacity', 'billing-policy']);
+export const isQuotaOrCapacityFailure = kind => CAPACITY_KINDS.has(kind);
+
+/** Delay before the next retry after the given number of consecutive non-quota failures. */
+export function retryBackoffMs(failures, { baseMs, maxMs }) {
+  return Math.min(maxMs, baseMs * 2 ** Math.min(30, Math.max(0, failures - 1)));
+}
+
+function hasSavedWork(job, result) {
+  return Boolean(result.branch || result.pendingLanding || job.replay?.checkpoint?.outcomes?.some(outcome =>
+    outcome.branch || outcome.pendingLanding || outcome.continuation));
+}
+
+/**
+ * Apply the retry cap to the next state of a job. A non-quota failure that would wait again is delayed by an
+ * exponential backoff, and one that reaches the cap, or would already fail, is terminal with its exact cause.
+ * Terminal jobs with saved work keep their replay and need review; others fail cleanly.
+ */
+export function applyRetryCap(next, prior, result, policy, now) {
+  const kind = result.failureKind || 'unknown';
+  if (result.ok || result.cancelled || isQuotaOrCapacityFailure(kind)) {
+    return { ...next, failureCount: 0, nextRetryAt: null };
+  }
+  const failureCount = (prior.failureCount || 0) + 1;
+  if (next.status === 'waiting' && failureCount < policy.maxAttempts) {
+    return { ...next, failureCount, nextRetryAt: new Date(now + retryBackoffMs(failureCount, policy)).toISOString() };
+  }
+  if (next.status !== 'waiting' && next.status !== 'failed') return next;
+  const error = result.error || prior.lastError || 'no error was reported';
+  const saved = hasSavedWork(prior, result);
+  const capped = next.status === 'waiting';
+  const cause = capped ? `${error} (stopped after ${failureCount} consecutive non-quota failures)` : error;
+  return { ...next, status: 'failed', ownerPid: null, failureCount, nextRetryAt: null, needsReview: saved,
+    hostCapacityPending: false, lastError: cause, replay: saved ? prior.replay : null,
+    terminalFailure: { kind, error: cause, capped, at: new Date(now).toISOString() } };
+}
+
+/** Tell the owning agent through operator-alerts, whose responder investigates a failure alert. */
+export async function notifyTerminalFailure(job, notify) {
+  const { kind, error } = job.terminalFailure;
+  try {
+    notify ??= (await import('./alerts.mjs')).notifyAlert;
+    await notify({ title: `Metaharness job stopped: ${kind}`, severity: 'high', failure: true,
+      eventId: `meta-harness-retry-terminal-${job.id}`,
+      message: `Job ${job.id} (${job.task.slice(0, 80)}) in ${job.workspace} stopped with ${kind}: ${error}` +
+        `${job.needsReview ? ' Its saved work needs review.' : ''}` });
+  } catch { /* the recorded terminalFailure remains the durable evidence */ }
+}
 
 async function queueStore(file = 'usage-queue.json') {
   const { PluginStateStore } = await import('./ssss-store.mjs');
@@ -29,23 +79,40 @@ function readRows(store) {
 }
 
 async function mutateQueue(change, file, shouldWrite = () => true) {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
     const store = await queueStore(file);
     const jobs = readRows(store);
     const result = change(jobs);
     if (!shouldWrite(result)) return result;
     try { store.write(jobs); return result; }
     catch (error) {
-      if (!error.message.includes('version conflict') || attempt === 11) throw error;
+      if (!error.message.includes('version conflict') || attempt === 29) throw error;
       // Stagger competing retry owners before reading the next committed version.
-      await delay(40 * (attempt + 1) + Math.floor(Math.random() * 80));
+      await delay(30 * Math.min(attempt + 1, 8) + Math.floor(Math.random() * 100));
     }
   }
 }
 
+function queuedJobDisplay({ task, title, threadTitle, workspace, replay }) {
+  const savedThread = replay?.checkpoint;
+  return jobDisplay({ title, repo: repoLabel(workspace), operation: 'Queued job', explicitTitle: Boolean(title) }, {
+    task, threadTitle: threadTitle || (savedThread?.threadId && savedThread.plan?.title),
+  });
+}
+
+export async function includedJobDisplay(id) {
+  if (!validJobId(id)) return null;
+  const job = readRows(await queueStore()).find(row => row.id === id);
+  if (job) return queuedJobDisplay(job);
+  const receipt = exactJob(id);
+  return receipt?.record.title ? jobDisplay(receipt.record, {
+    threadTitle: receipt.result?.threadId && receipt.result.title,
+  }) : null;
+}
+
 function publicJob({ replay, task, ...job }) {
   return { ...job, ...(job.status === 'cancelled' ? { needsReview: false } : {}),
-    task: task.slice(0, 160), canRetry: mayRetry({ ...job, replay }) };
+    ...queuedJobDisplay({ ...job, task, replay }), task: task.slice(0, 160), canRetry: mayRetry({ ...job, replay }) };
 }
 
 export function retryableDecisionOutcome(outcome) {
@@ -60,11 +127,24 @@ export function canInspectContinuation(outcome) {
     attempt.branch?.startsWith('meta-harness/') && attempt.workspace === outcome.cwd);
 }
 
+function legacyModelAdmissionOutcome(outcome) {
+  return outcome.ok === false && outcome.failureKind === 'not-ready' && outcome.error === NO_ADMITTED_MODEL &&
+    !outcome.branch && !outcome.commit && !outcome.continuation && !outcome.pendingLanding;
+}
+
+function hasLegacyModelAdmissionHold(job) {
+  const checkpoint = job.replay?.checkpoint;
+  return job.reason === 'not-ready' && job.replay?.kind === 'orchestrate' && checkpoint?.plan &&
+    Array.isArray(checkpoint.inFlight) && !checkpoint.inFlight.length &&
+    checkpoint.outcomes?.some(legacyModelAdmissionOutcome) &&
+    checkpoint.outcomes.every(outcome => outcome.skipped || legacyModelAdmissionOutcome(outcome));
+}
+
 function hasOwnedRecovery(job) {
   if (job.replay?.kind !== 'orchestrate' || job.replay.checkpoint?.inFlight?.length) return false;
   // The retained checkpoint must prove what was affected before an existing job may be replayed.
   if (['maxBudgetUsd', 'maxTokens', 'maxTurns'].some(key => job.replay.controls?.[key] !== undefined)) return false;
-  return job.replay.checkpoint?.outcomes?.some(outcome => canInspectContinuation(outcome) ||
+  return hasLegacyModelAdmissionHold(job) || job.replay.checkpoint?.outcomes?.some(outcome => canInspectContinuation(outcome) ||
     (job.lesson && (retryableDecisionOutcome(outcome) || (outcome.failureKind === 'goal' && outcome.branch))));
 }
 
@@ -92,6 +172,8 @@ function expiredLessonResult(job) {
 }
 
 export async function startOrchestrationJob(id, task, workspace, controls) {
+  const receipt = exactJob(id)?.record;
+  const title = receipt?.explicitTitle ? receipt.title : undefined;
   return mutateQueue(jobs => {
     const prior = jobs.find(job => job.id === id);
     const replay = { kind: 'orchestrate', controls, checkpoint: { phase: 'planning' } };
@@ -100,10 +182,11 @@ export async function startOrchestrationJob(id, task, workspace, controls) {
           prior.replay?.kind !== 'host-command' || prior.replay.operation !== 'orchestrate') {
         throw new Error('Orchestration job already exists.');
       }
-      Object.assign(prior, { role: 'Orchestrator', replay });
+      Object.assign(prior, { role: 'Orchestrator', replay, ...(title ? { title } : {}) });
       return;
     }
     jobs.push({ id, task, workspace, role: 'Orchestrator', status: 'running', attempts: 0,
+      ...(title ? { title } : {}),
       ...(controls.lesson ? { lesson: controls.lesson } : {}),
       ...(PRIORITIES.includes(controls.priority) ? { priority: controls.priority } : {}),
       ownerPid: process.pid, queuedAt: new Date().toISOString(),
@@ -111,11 +194,12 @@ export async function startOrchestrationJob(id, task, workspace, controls) {
   });
 }
 
-export async function holdHostJob({ id, task, workspace, replay, lesson, priority }, capacity) {
+export async function holdHostJob({ id, task, title, workspace, replay, lesson, priority }, capacity) {
   const outcome = heldForCapacity(id, capacity);
   return mutateQueue(jobs => {
     if (jobs.some(job => job.id === id)) throw new Error('The held job already exists.');
     jobs.push({ id, task, workspace, role: replay.kind === 'orchestrate' ? 'Orchestrator' : 'Capacity',
+      ...(title ? { title: summarizeTaskTitle(title, { explicit: true }) } : {}),
       status: 'waiting', attempts: 0, needsReview: false, queuedAt: new Date().toISOString(),
       reason: outcome.failureKind, lastError: outcome.message, hostCapacity: capacity, replay,
       ...(lesson ? { lesson } : {}), ...(PRIORITIES.includes(priority) ? { priority } : {}) });
@@ -169,11 +253,15 @@ export async function checkpointOrchestrationJob(id, checkpoint) {
   }));
 }
 
-export async function finishOrchestrationJob(id, result) {
-  return mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
+export async function finishOrchestrationJob(id, result, { notify, now = Date.now() } = {}) {
+  const policy = retryPolicy(await readMetaharnessConfiguration());
+  const updated = await mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
     if (job.status !== 'running' || job.ownerPid !== process.pid) throw new Error('Orchestration lost its claim.');
-    const settled = result.ok || result.cancelled || (job.lesson && result.recoverable !== true);
-    return { ...job, ownerPid: null,
+    const refusedPeer = job.replay?.controls?.placementWorkspace && ['peer-admission', 'placement-workspace'].includes(result.failureKind);
+    const settled = result.ok || result.cancelled || refusedPeer || (job.lesson && result.recoverable !== true);
+    const threadTitle = isProjectManagerTrackingTitle(job.title) && result.threadId && result.title;
+    return applyRetryCap({ ...job, ownerPid: null,
+      ...(threadTitle ? { threadTitle: summarizeTaskTitle(threadTitle, { explicit: true }) } : {}),
       status: result.cancelled ? 'cancelled' : result.ok ? 'completed' : settled ? 'failed' : 'waiting',
       reason: result.failureKind || null, lastError: result.error || null, resetsAt: result.resetsAt || null,
       decisionAuth: decisionAuthDiagnostic(result.decisionAuth) ||
@@ -181,8 +269,10 @@ export async function finishOrchestrationJob(id, result) {
       decisionStateHash: /^[a-f0-9]{64}$/.test(result.stateHash) ? result.stateHash : null,
       needsReview: !settled && result.recoverable !== true,
       finishedAt: new Date().toISOString(), subtasks: result.subtasks || [],
-      replay: settled ? null : job.replay };
+      replay: settled ? null : job.replay }, job, result, policy, now);
   })));
+  if (updated.terminalFailure?.at === new Date(now).toISOString()) await notifyTerminalFailure(updated, notify);
+  return updated;
 }
 
 export async function orchestrationJob(id) {
@@ -194,6 +284,7 @@ export function orchestrationResult(job) {
   return { ok: job.status === 'completed', job: job.id, mode: 'orchestrate',
     ...(job.status === 'waiting' ? { queued: true, queueId: job.id, needsReview: job.needsReview, resetsAt: job.resetsAt } : {}),
     ...(job.status === 'cancelled' ? { cancelled: true } : {}),
+    ...(job.reason === 'peer-admission' ? { launchPrevented: true } : {}),
     error: job.lastError || null, failureKind: job.reason || null, subtasks: job.subtasks || [],
     ...(job.lesson && job.status === 'completed' && job.subtasks?.[0]?.lessonOutcome ? { lessonOutcome: job.subtasks[0].lessonOutcome } : {}),
     ...(job.decisionAuth ? { decisionAuth: job.decisionAuth } : {}) };
@@ -205,13 +296,16 @@ function processIsAlive(pid) {
   catch (error) { return error.code !== 'ESRCH'; }
 }
 
-async function reconcileRetryJobs(jobs, now) {
-  const maxAgeMs = lessonQueueMaxAgeMs(await readMetaharnessConfiguration());
+async function reconcileRetryJobs(jobs, now, notify) {
+  const configuration = await readMetaharnessConfiguration();
+  const maxAgeMs = lessonQueueMaxAgeMs(configuration);
+  const policy = retryPolicy(configuration);
   const expired = job => waitingLessonExpired(job, now, maxAgeMs);
   const abandoned = job => job.status === 'running' && job.ownerPid != null && !processIsAlive(job.ownerPid);
   const recoverableHold = job => job.status === 'waiting' && job.needsReview && hasOwnedRecovery(job);
   if (!jobs.some(job => abandoned(job) || recoverableHold(job) || expired(job))) return jobs;
-  return mutateQueue(rows => {
+  const stopped = await mutateQueue(rows => {
+    const terminal = [];
     for (const job of rows.filter(recoverableHold)) job.needsReview = false;
     for (const job of rows.filter(abandoned)) {
       const checkpoint = job.replay?.checkpoint;
@@ -220,17 +314,21 @@ async function reconcileRetryJobs(jobs, now) {
         (checkpoint?.phase === 'executing' && (!Array.isArray(checkpoint.inFlight) ||
           checkpoint.inFlight.some(id => !closeouts.has(id))));
       const unsafeLessonReplay = job.lesson && executionUncertain;
-      updateJob(rows, job.id, current => ({ ...current, status: unsafeLessonReplay ? 'failed' : 'waiting', ownerPid: null, reason: 'lost',
+      const lastError = executionUncertain ? 'Worker execution was interrupted. Verify the saved attempt before replay.'
+        : 'The orchestration process stopped before completion.';
+      const lost = updateJob(rows, job.id, current => applyRetryCap({ ...current, status: unsafeLessonReplay ? 'failed' : 'waiting', ownerPid: null, reason: 'lost',
         needsReview: !job.lesson && executionUncertain, finishedAt: new Date(now).toISOString(),
-        ...(unsafeLessonReplay ? { replay: null } : {}),
-        lastError: executionUncertain ? 'Worker execution was interrupted. Verify the saved attempt before replay.'
-          : 'The orchestration process stopped before completion.' }));
+        ...(unsafeLessonReplay ? { replay: null } : {}), lastError },
+      current, { ok: false, failureKind: 'lost', error: lastError }, policy, now));
+      if (lost.terminalFailure?.at === new Date(now).toISOString()) terminal.push(lost);
     }
     for (const job of rows.filter(expired)) {
       updateJob(rows, job.id, current => expireWaitingLesson(current, now));
     }
-    return rows;
+    return { rows, terminal };
   });
+  for (const job of stopped.terminal) await notifyTerminalFailure(job, notify);
+  return stopped.rows;
 }
 
 function retryInProgress(job) {
@@ -271,6 +369,7 @@ export async function queueIncludedJob(request, result, { role, replay, launchPr
   const job = {
     id: randomUUID(), status: 'waiting', agent: request.agent, workspace, role: role || 'Dispatch',
     task: String(request.contextTask || request.prompt).slice(0, direct ? 160 : 65536),
+    ...(request.title ? { title: summarizeTaskTitle(request.title, { explicit: true }) } : {}),
     reason: result.failureKind === 'circuit-breaker' ? 'shared-capacity' : 'included-usage-exhausted',
     resetsAt: Number.isFinite(Date.parse(result.resetsAt)) ? result.resetsAt : null,
     queuedAt: new Date().toISOString(), attempts: 0,
@@ -373,15 +472,166 @@ export async function recoverLegacyQuota(id, { resetsAt, apply = false } = {}) {
   });
 }
 
+const lastAttempt = job => Math.max(Date.parse(job.startedAt) || 0, Date.parse(job.drainLaunchFailedAt) || 0);
+
+/** Deterministic drain comparator: priority tier first, then explicit operator queueRank, then attempt/queued age. */
+export function queueDrainOrder(a, b) {
+  const priDiff = retryPriority(a) - retryPriority(b);
+  if (priDiff !== 0) return priDiff;
+  const aRank = Number.isFinite(a.queueRank) ? a.queueRank : Infinity;
+  const bRank = Number.isFinite(b.queueRank) ? b.queueRank : Infinity;
+  if (aRank !== bRank) return aRank - bRank;
+  const attemptDiff = lastAttempt(a) - lastAttempt(b);
+  if (attemptDiff !== 0) return attemptDiff;
+  return (Date.parse(a.queuedAt) || 0) - (Date.parse(b.queuedAt) || 0);
+}
+
+/** Stable optimistic-concurrency revision over the queue's live waiting/running state. */
+export function queueRevision(jobs) {
+  const digest = jobs
+    .filter(job => job.status === 'waiting' || job.status === 'running')
+    .toSorted(queueDrainOrder)
+    .map(job => [job.id, job.status, PRIORITIES[retryPriority(job)], job.queueRank ?? null, job.attempts || 0, job.finishedAt || null]);
+  return createHash('sha256').update(JSON.stringify(digest)).digest('hex').slice(0, 16);
+}
+
+function queueError(status, message, extra = {}) {
+  return Object.assign(new Error(message), { status, ...extra });
+}
+
+function effectivePriorityName(job) {
+  return PRIORITIES[retryPriority(job)] || 'normal';
+}
+
+export function buildQueueSnapshot(jobs, { recentLimit = 20, active = [], observedAt = new Date().toISOString() } = {}) {
+  const runningFromQueue = jobs.filter(job => job.status === 'running').map(job => ({
+    ...publicJob(job),
+    priority: effectivePriorityName(job),
+  }));
+  const seenRunning = new Set(runningFromQueue.map(j => j.id));
+  const running = [
+    ...runningFromQueue,
+    ...(Array.isArray(active) ? active.filter(s => s?.job && !seenRunning.has(s.job)).map(s => ({
+      id: s.job,
+      title: s.title || s.job,
+      repo: s.repo || null,
+      harness: s.harness || null,
+      status: 'running',
+      startedAt: s.startedAt || null,
+      observedAt: s.observedAt || observedAt,
+      priority: 'normal',
+    })) : []),
+  ];
+  const waiting = jobs
+    .filter(job => job.status === 'waiting')
+    .toSorted(queueDrainOrder)
+    .map((job, index) => ({
+      ...publicJob(job),
+      priority: effectivePriorityName(job),
+      queueRank: Number.isFinite(job.queueRank) ? job.queueRank : index + 1,
+      position: index,
+      holdReason: job.reason || null,
+    }));
+  const recent = jobs
+    .filter(job => ['completed', 'failed', 'cancelled'].includes(job.status))
+    .toSorted((a, b) => (Date.parse(b.finishedAt || b.queuedAt) || 0) - (Date.parse(a.finishedAt || a.queuedAt) || 0))
+    .slice(0, recentLimit)
+    .map(job => ({ ...publicJob(job), priority: effectivePriorityName(job) }));
+  return {
+    ok: true,
+    observedAt,
+    revision: queueRevision(jobs),
+    priorities: [...PRIORITIES],
+    running,
+    waiting,
+    recent,
+  };
+}
+
+export async function readQueueSnapshot({ recentLimit = 20, active = [] } = {}) {
+  const jobs = readRows(await queueStore());
+  return buildQueueSnapshot(jobs, { recentLimit, active });
+}
+
+/**
+ * Atomically reorder a waiting job and/or update its priority tier with optional optimistic concurrency.
+ * Persists dense queueRank values so drain order honors the exact operator arrangement.
+ */
+export async function reorderIncludedJob(id, { targetIndex, beforeJobId, afterJobId, priority, expectedRevision } = {}) {
+  if (typeof id !== 'string' || !id.trim()) throw queueError(400, 'Choose a queued job ID.');
+  if (priority !== undefined && !PRIORITIES.includes(priority)) {
+    throw queueError(400, `Priority must be ${PRIORITIES.join(', ')}.`);
+  }
+  const hasPosition = targetIndex !== undefined || beforeJobId !== undefined || afterJobId !== undefined;
+  if (!hasPosition && priority === undefined) {
+    throw queueError(400, 'Supply target_index, before_job_id, after_job_id, or priority.');
+  }
+  if ([targetIndex !== undefined, beforeJobId !== undefined, afterJobId !== undefined].filter(Boolean).length > 1) {
+    throw queueError(400, 'Supply only one position target (target_index, before_job_id, or after_job_id).');
+  }
+  if (targetIndex !== undefined && (!Number.isInteger(targetIndex) || targetIndex < 0)) {
+    throw queueError(400, 'target_index must be a non-negative integer.');
+  }
+  if (beforeJobId === id || afterJobId === id) {
+    throw queueError(400, 'Cannot position a job relative to itself.');
+  }
+  return mutateQueue(jobs => {
+    const currentRev = queueRevision(jobs);
+    if (expectedRevision !== undefined && expectedRevision !== currentRev) {
+      throw queueError(409, 'Queue changed since last read; refresh and retry.', {
+        code: 'revision-conflict',
+        snapshot: buildQueueSnapshot(jobs),
+      });
+    }
+    const target = jobs.find(row => row.id === id);
+    if (!target) throw queueError(404, 'Included usage job was not found.');
+    if (target.status !== 'waiting') {
+      throw queueError(409, 'Only a waiting job can be reordered.', {
+        code: 'not-waiting',
+        snapshot: buildQueueSnapshot(jobs),
+      });
+    }
+    const waiting = jobs.filter(row => row.status === 'waiting').toSorted(queueDrainOrder);
+    const remaining = waiting.filter(row => row.id !== id);
+    if (priority !== undefined) target.priority = priority;
+    let insertAt;
+    if (beforeJobId !== undefined) {
+      const idx = remaining.findIndex(row => row.id === beforeJobId);
+      if (idx < 0) throw queueError(404, `Target job ${beforeJobId} is not waiting in the queue.`);
+      insertAt = idx;
+      if (priority === undefined) target.priority = effectivePriorityName(remaining[idx]);
+    } else if (afterJobId !== undefined) {
+      const idx = remaining.findIndex(row => row.id === afterJobId);
+      if (idx < 0) throw queueError(404, `Target job ${afterJobId} is not waiting in the queue.`);
+      insertAt = idx + 1;
+      if (priority === undefined) target.priority = effectivePriorityName(remaining[idx]);
+    } else if (targetIndex !== undefined) {
+      insertAt = Math.max(0, Math.min(targetIndex, remaining.length));
+      if (priority === undefined && remaining.length > 0) {
+        const neighbor = remaining[Math.min(insertAt, remaining.length - 1)];
+        target.priority = effectivePriorityName(neighbor);
+      }
+    } else {
+      // Priority-only change: place at the end of the target priority tier
+      const priRank = retryPriority(target);
+      const afterTier = remaining.findIndex(row => retryPriority(row) > priRank);
+      insertAt = afterTier < 0 ? remaining.length : afterTier;
+    }
+    remaining.splice(insertAt, 0, target);
+    const ordered = remaining.toSorted((a, b) => retryPriority(a) - retryPriority(b));
+    ordered.forEach((row, idx) => { row.queueRank = idx + 1; });
+    return { ok: true, job: publicJob(target), snapshot: buildQueueSnapshot(jobs) };
+  });
+}
+
 /** Recheck every settled replay against live admission; reset times never substitute for route admission. */
-export async function eligibleRetries(now = Date.now()) {
-  const jobs = await reconcileRetryJobs(readRows(await queueStore()), now);
+export async function eligibleRetries(now = Date.now(), { notify } = {}) {
+  const jobs = await reconcileRetryJobs(readRows(await queueStore()), now, notify);
   const busy = new Set(jobs.filter(job => retryInProgress(job) && !isolatedReplay(job)).map(retryWorkspace));
   const eligible = [];
-  const lastAttempt = job => Math.max(Date.parse(job.startedAt) || 0, Date.parse(job.drainLaunchFailedAt) || 0);
-  const order = (a, b) => retryPriority(a) - retryPriority(b) || lastAttempt(a) - lastAttempt(b);
-  for (const job of jobs.toSorted(order)) {
+  for (const job of jobs.toSorted(queueDrainOrder)) {
     if (!mayRetry(job) || Date.parse(job.finishedAt) > now - 5 * 60_000) continue;
+    if (Date.parse(job.nextRetryAt) > now) continue; // backing off after a non-quota failure
     if (!isolatedReplay(job)) {
       const workspace = retryWorkspace(job);
       if (busy.has(workspace)) continue;
@@ -418,6 +668,13 @@ export async function offloadedRetries(eligible, savedOffload) {
     (externalPlacement({ replay }) ||
      replay?.kind === 'host-command' && replay.operation === 'orchestrate' && savedOffload(replay.argv)))
     .map(job => job.id));
+}
+
+export async function meshOrchestrationRetries(eligible, portable) {
+  const ids = new Set(eligible);
+  return new Set(readRows(await queueStore()).filter(({ id, replay }) => ids.has(id) &&
+    replay?.kind === 'host-command' && replay.operation === 'orchestrate' &&
+    Array.isArray(replay.argv) && portable(replay.argv)).map(job => job.id));
 }
 
 /**
@@ -477,10 +734,12 @@ function updateJob(jobs, id, change) {
 }
 
 export async function cancelIncludedJob(id) {
-  return mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
+  const cancelled = await mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
     if (job.status !== 'waiting') throw new Error('Only a waiting job can be cancelled.');
     return cancelWaitingJob(job, Date.now());
   })));
+  (await import('./mesh-checkout.mjs')).discardUnusedMeshCheckout(id, cancelled.workspace);
+  return cancelled;
 }
 
 /** Reorder a waiting job. The drain reads priority on every pass, so the change takes effect at the next drain. */
@@ -489,6 +748,34 @@ export async function setIncludedJobPriority(id, priority) {
   return mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
     if (job.status !== 'waiting') throw new Error('Only a waiting job can be reprioritized.');
     return { ...job, priority };
+  })));
+}
+
+/** Authorize a fresh same-family review without replacing the job or its saved work. */
+export async function allowSameFamilyReview(id) {
+  if (process.env.TR_META_HARNESS_RUN) throw new Error('Only the operator may change the review policy.');
+  return mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
+    if (job.status !== 'waiting' || job.replay?.kind !== 'orchestrate') {
+      throw new Error('Choose a waiting orchestration job.');
+    }
+    const checkpoint = job.replay.checkpoint;
+    const refusedBeforeWork = job.reason === 'not-ready' && checkpoint?.plan &&
+      !checkpoint.inFlight?.length && checkpoint.outcomes?.some(outcome =>
+        outcome.failureKind === 'not-ready' && !outcome.ok && !outcome.branch && !outcome.continuation) &&
+      checkpoint.outcomes.every(outcome => !outcome.ok && !outcome.branch && !outcome.continuation && !outcome.pendingLanding);
+    return {
+      ...job,
+      needsReview: refusedBeforeWork ? false : job.needsReview,
+      replay: {
+        ...job.replay,
+        controls: { ...job.replay.controls, allowSameFamily: true },
+        ...(refusedBeforeWork ? { checkpoint: {
+          ...checkpoint,
+          outcomes: checkpoint.outcomes.map(outcome => outcome.failureKind === 'not-ready'
+            ? { ...outcome, recoverable: true } : outcome),
+        } } : {}),
+      },
+    };
   })));
 }
 
@@ -510,9 +797,11 @@ export async function addQueuedFollowUp(id, { type, text }) {
 
 /** Claim atomically before retry, so two callers cannot start the same job. */
 export async function retryIncludedJob(id, { dispatch, route, coordinate, orchestrate, resume,
-  replayHostCommand, replayHostDispatch, recoverDispatch, retryJobId, now = Date.now() } = {}) {
+  replayHostCommand, replayHostDispatch, recoverDispatch, retryJobId, notify, now = Date.now() } = {}) {
   const included = (await readIncludedPolicy()).enabled;
-  const maxAgeMs = lessonQueueMaxAgeMs(await readMetaharnessConfiguration());
+  const configuration = await readMetaharnessConfiguration();
+  const maxAgeMs = lessonQueueMaxAgeMs(configuration);
+  const policy = retryPolicy(configuration);
   const claimed = await mutateQueue(jobs => updateJob(jobs, id, job => {
     if (job.status !== 'waiting') throw new Error('Only a waiting job can be retried.');
     if (waitingLessonExpired(job, now, maxAgeMs)) return expireWaitingLesson(job, now);
@@ -530,7 +819,13 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
         throw new Error('The armed Decision Auth parent changed. Review its current checkpoint before retrying.');
       }
     }
-    return { ...job, status: 'running', needsReview: false, ownerPid: process.pid, attempts: job.attempts + 1, hostCapacityPending: false,
+    const checkpoint = job.replay.checkpoint;
+    const replay = hasLegacyModelAdmissionHold(job) ? {
+      ...job.replay,
+      checkpoint: { ...checkpoint, outcomes: checkpoint.outcomes.map(outcome => legacyModelAdmissionOutcome(outcome)
+        ? { ...outcome, launchPrevented: true, recoverable: true } : outcome) },
+    } : job.replay;
+    return { ...job, replay, status: 'running', needsReview: false, ownerPid: process.pid, attempts: job.attempts + 1, hostCapacityPending: false,
       ...(retryJobId ? { attemptJobId: retryJobId } : {}),
       startedAt: new Date(now).toISOString() };
   }));
@@ -583,7 +878,7 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
         ['host-dispatch', 'dispatch'].includes(claimed.replay.kind) && readOnlyDispatch(claimed.replay.request));
   const updated = await mutateQueue(jobs => updateJob(jobs, id, job => {
     if (job.status !== 'running') throw new Error('Included usage job lost its claim.');
-    return { ...job, ownerPid: null, status: result.cancelled ? 'cancelled' : result.ok ? 'completed' : held ? 'waiting' : 'failed',
+    return applyRetryCap({ ...job, ownerPid: null, status: result.cancelled ? 'cancelled' : result.ok ? 'completed' : held ? 'waiting' : 'failed',
       reason: result.failureKind === 'circuit-breaker' ? 'shared-capacity' : result.failureKind || null,
       resetsAt: held && Number.isFinite(Date.parse(result.resetsAt)) ? result.resetsAt : null,
       needsReview: job.needsReview || result.needsReview === true ||
@@ -598,7 +893,9 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
       replay: held ? job.replay : null, finishedAt: new Date().toISOString(),
       // No mesh node took the held dispatch and nothing launched: it stays exactly as a plain capacity hold.
       ...(result.failureKind === 'host-capacity' && result.launchPrevented
-        ? { attempts: job.attempts - 1, finishedAt: job.finishedAt, hostCapacity: result.capacity, hostCapacityPending: true } : {}) };
+        ? { attempts: job.attempts - 1, finishedAt: job.finishedAt, hostCapacity: result.capacity, hostCapacityPending: true } : {}) },
+    job, result, policy, now);
   }));
+  if (updated.terminalFailure?.at === new Date(now).toISOString()) await notifyTerminalFailure(updated, notify);
   return { ...result, job: publicJob(updated), ...(claimed.replay.kind === 'coordinate' ? { usageJob: publicJob(updated) } : {}) };
 }

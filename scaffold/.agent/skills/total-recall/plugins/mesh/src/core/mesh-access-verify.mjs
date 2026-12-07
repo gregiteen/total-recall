@@ -1,7 +1,7 @@
 /** Prove execution from every configured online machine; metadata is not access proof. */
 const quote=value=>"'"+String(value).replaceAll("'","'\\''")+"'";
 export async function verifyMeshAccess({allPairs=false,listNodes,exec}={}){
-  if(!listNodes || !exec){const mesh=await import('./mesh.mjs');listNodes ||= ()=>mesh.listEnrichedMeshNodes();exec ||= mesh.execMeshCommand;}
+  if(!listNodes || !exec){const mesh=await import('./mesh.mjs');if(!listNodes)await mesh.ensureMeshStatus();listNodes ||= ()=>mesh.listEnrichedMeshNodes();exec ||= mesh.execMeshCommand;}
   const nodes=listNodes();const machines=nodes.filter(node=>node.ip && node.access?.ssh_user);
   const self=nodes.find(node=>node.self);
   if(!self)throw new Error('Local mesh identity is unavailable');

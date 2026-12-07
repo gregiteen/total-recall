@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,39 +11,61 @@ import {
 import { logger } from './logger.mjs';
 import { STATUS_TIMEOUT_MS, resolveTailscaleBinary } from './tailscale-cli.mjs';
 import { buildSshArgs, resolveNodeAccess } from './mesh-access.mjs';
-import { port as configuredBrainPort, detectProjectBrain, globalBrainDir } from './config.mjs';
+import runtimeConfig from './config.mjs';
 
 const CACHE_MS = 2_000;
 
 let cachedStatus = null;
 let cachedAt = 0;
+let pendingStatusRead = null;
 
-function readMeshStatus() {
-  if (cachedStatus && Date.now() - cachedAt < CACHE_MS) return cachedStatus;
+export function refreshMeshStatus() {
+  if (pendingStatusRead) return pendingStatusRead;
   // The CLI is not on PATH for macOS GUI installs, where it lives inside the
   // app bundle — so resolve it the same way enrollment does.
-  const result = spawnSync(resolveTailscaleBinary(), ['status', '--json'], {
-    encoding: 'utf8',
-    timeout: STATUS_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  if (result.status !== 0 || !result.stdout) {
-    // Silence here is what made the failure indistinguishable from "no peers".
-    logger.info(
-      'mesh',
-      `Could not read mesh status: ${
-        result.error?.message || (result.stderr || '').trim().slice(0, 200) || 'no output'
-      }`,
-    );
-    return null;
-  }
-  try {
-    cachedStatus = JSON.parse(result.stdout);
-    cachedAt = Date.now();
-    return cachedStatus;
-  } catch {
-    return null;
-  }
+  pendingStatusRead = new Promise((resolve) => {
+    execFile(resolveTailscaleBinary(), ['status', '--json'], {
+      encoding: 'utf8', timeout: STATUS_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error || !stdout) {
+        // Keep the last complete observation; never block the caller while the
+        // Tailscale client is slow or unavailable.
+        logger.info('mesh', `Could not read mesh status: ${error?.message || (stderr || '').trim().slice(0, 200) || 'no output'}`);
+        resolve(cachedStatus);
+        return;
+      }
+      try {
+        cachedStatus = JSON.parse(stdout);
+        cachedAt = Date.now();
+        resolve(cachedStatus);
+      } catch {
+        logger.info('mesh', 'Could not read mesh status: invalid JSON response');
+        resolve(cachedStatus);
+      }
+    });
+  }).finally(() => { pendingStatusRead = null; });
+  return pendingStatusRead;
+}
+
+function readMeshStatus() {
+  if (!cachedStatus || Date.now() - cachedAt >= CACHE_MS) void refreshMeshStatus();
+  return cachedStatus;
+}
+
+/**
+ * Status that every synchronous getter can rely on.
+ *
+ * The synchronous getters only start a refresh and return what is cached, so
+ * in a fresh process — every CLI command and plugin operation — they saw
+ * nothing: the mesh read as unavailable and this machine as an offline,
+ * vault-only node, which sent an agent away believing its own host was down.
+ * Async callers await this first. It waits for a real read only when nothing
+ * has been read yet (or the cache was just cleared); a warm cache is returned
+ * at once and refreshed in the background, so long-running servers never block.
+ */
+export async function ensureMeshStatus() {
+  if (!cachedStatus) return refreshMeshStatus();
+  return readMeshStatus();
 }
 
 /**
@@ -85,6 +107,7 @@ export function meshNodeKey(hostname) {
 
 function normalizeNode(node, self = false) {
   return {
+    id: typeof node?.ID === 'string' && node.ID.trim() ? node.ID : null,
     hostname: normalizeHostname(node?.DNSName) || node?.HostName || null,
     // The name the machine reports for itself, which is what the control
     // server lists it under. It differs from the DNS name whenever the node was
@@ -102,6 +125,7 @@ function normalizeNode(node, self = false) {
 export function clearMeshStatusCache() {
   cachedStatus = null;
   cachedAt = 0;
+  pendingStatusRead = null;
 }
 
 export function isMeshAvailable() {
@@ -143,7 +167,7 @@ export function meshVaultRoot() {
   if (process.env.AGENT_DIR) {
     return path.join(process.env.AGENT_DIR, 'skills', 'total-recall', 'memory-vault');
   }
-  return path.join(globalBrainDir, 'memory-vault');
+  return path.join(runtimeConfig.globalBrainDir, 'memory-vault');
 }
 
 function readMeshNodeDocs(vaultRoot) {
@@ -231,6 +255,7 @@ function enrichPeerWithEntity(peer, ent, extra = {}) {
         ? ['mesh']
         : [];
   return {
+    id: peer.id ?? null,
     hostname: peer.hostname,
     os_hostname: peer.os_hostname || null,
     ip: peer.ip || ent?.ip || null,
@@ -466,6 +491,7 @@ async function fetchMeshRegistry(brainDir) {
 export async function resolveMeshNode(nameOrAddress, options = {}) {
   const wanted = String(nameOrAddress || '').trim();
   if (!wanted) throw meshNodeError('MESH_NODE_NOT_FOUND', 'A mesh node name or address is required.');
+  if (!options.nodes) await ensureMeshStatus();
   const nodes = options.nodes || listEnrichedMeshNodes(options.vaultRoot || meshVaultRoot());
 
   const local = matchMeshNode(wanted, nodes);
@@ -610,6 +636,7 @@ export async function setMeshNodeAccess(nameOrAddress, accessPatch, options = {}
  */
 export async function ensureMeshNodeEntities(options = {}) {
   const vaultRoot = options.vaultRoot || meshVaultRoot();
+  if (!options.peers) await ensureMeshStatus();
   const peers = options.peers || getMeshPeers({ includeSelf: true });
   const entities = options.entities || listMeshNodeEntities(vaultRoot);
   const write = options.write || ((host) => setMeshNodeAccess(host, {}, { vaultRoot }));
@@ -658,6 +685,7 @@ function localLoginUser() {
 }
 
 export async function patchOwnMeshNode(options = {}) {
+  await ensureMeshStatus();
   const self = getMeshSelf();
   if (!self?.hostname) {
     return { self: null, written: false, reason: 'mesh-unavailable' };
@@ -740,7 +768,7 @@ export async function patchOwnMeshNode(options = {}) {
     os: self.os,
     interfaces: interfacesSummary,
     lan_ip: lanIp,
-    brain_port: options.brainPort || configuredBrainPort,
+    brain_port: options.brainPort || runtimeConfig.port,
     transports: [...new Set(['mesh', ...(lanIp ? ['lan'] : [])])],
     io: ioProfile,
     capabilities,

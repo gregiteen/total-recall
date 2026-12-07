@@ -14,7 +14,7 @@ total-recall composable-cli status --json
 
 Read implemented operations and the current project and global command scope.
 
-[Local CLI screenshot](docs/projects/in-progress/COMPOSABLE_CLI_QUICKSTART/quickstart.png) · [Project tracker](docs/projects/in-progress/COMPOSABLE_CLI_QUICKSTART/COMPOSABLE_CLI_QUICKSTART_PROJECT_TRACKER.md)
+[Local CLI screenshot](docs/projects/archived/COMPOSABLE_CLI_QUICKSTART/quickstart.png) · [Archived project tracker](docs/projects/archived/COMPOSABLE_CLI_QUICKSTART/COMPOSABLE_CLI_QUICKSTART_PROJECT_TRACKER.md)
 
 ### Practical workflow
 
@@ -62,7 +62,7 @@ Project commands match the Git origin, then the `package.json` repository, then 
 
 Set the plugin's `homeNode` configuration to the home node ID. Registrations on other nodes remain locally available and carry `released: false`.
 
-Within each scope the plugin resolves local store entries first, followed by released entries and legacy folders. Core dispatch and compiled catalogs require the core adoption tracked in the [command store project](docs/projects/in-progress/COMPOSABLE_CLI_COMMAND_STORE/COMPOSABLE_CLI_COMMAND_STORE_PROJECT_TRACKER.md). Keep legacy commands available through that rollout.
+Within each scope the plugin resolves local store entries first, followed by released entries and legacy folders. The [master project](docs/projects/in-progress/TR_PLUGIN_COMPOSABLE_CLI_MASTER/TR_PLUGIN_COMPOSABLE_CLI_MASTER_PROJECT_TRACKER.md) tracks core dispatch, catalog refresh and fleet migration. Keep legacy commands available through that rollout.
 
 - `total-recall command migrate --dry-run` previews legacy imports. Run `migrate` to import and report conflicts. After core adoption, `--remove-legacy` can remove eligible folders once the store resolves every source with a matching hash.
 - `total-recall command rekey [--from <previous-identity>] [--json]` moves local registrations from the current brain ID and path to the active project identity and records each move in history. Use `--from` for an additional prior identity. Conflicts leave both entries intact.
@@ -83,7 +83,7 @@ Existing test files cover: CRUD operations, shadow detection, risk gate, native-
 
 ## Current readiness
 
-The [Composable CLI tracker](docs/projects/in-progress/COMPOSABLE_CLI_CARD/COMPOSABLE_CLI_CARD_PROJECT_TRACKER.md) holds the current backend and card work. The earlier [extraction project](docs/projects/archived/COMPOSABLE_CLI_PLUGIN/COMPOSABLE_CLI_PLUGIN_PROJECT_TRACKER.md) is historical. The current rollback code recomputes the restored source digest. Test discovery, promotion registration, scope/effects and native state still require end-to-end verification.
+The [Composable CLI project index](docs/projects/README.md) lists the active master and its archives. The current rollback code recomputes the restored source digest. The master tracks installed lifecycle, scope and effect verification, and CmdSmith Home acceptance.
 
 ## Install in Total Recall
 

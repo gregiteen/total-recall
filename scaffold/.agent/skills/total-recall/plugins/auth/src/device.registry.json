@@ -10,8 +10,8 @@
       "portability": "tenant_private",
       "filename_convention": "system/devices/<id>.md, where <id> is the kebab-case device ID.",
       "required_fields": ["type", "title", "description", "timestamp", "id", "kind", "platform", "key_id", "paired_at", "status"],
-      "optional_fields": ["last_seen", "scopes", "revoked_at"],
-      "immutable_fields": ["id", "paired_at"],
+      "optional_fields": ["last_seen", "scopes", "revoked_at", "profile_principal"],
+      "immutable_fields": ["id", "paired_at", "profile_principal"],
       "enums": {
         "kind": ["phone", "tablet", "desktop", "display", "watch"],
         "status": ["active", "revoked"]

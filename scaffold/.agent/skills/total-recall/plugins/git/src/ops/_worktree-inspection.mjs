@@ -54,11 +54,15 @@ export function within(parent, child) {
 }
 
 /** Capture paths only for matching. Process arguments may contain credentials. */
-export function processSnapshot() {
+export function processSnapshot({ openFiles = false } = {}) {
   const options = { encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024 };
-  const ps = spawnSync('ps', ['-ww', '-axo', 'command='], options);
+  const ps = spawnSync('ps', ['-ww', '-axo', 'pid=,command='], options);
   if (ps.status !== 0) return null;
-  const commands = ps.stdout.split('\n').map(comparable);
+  const own = new Set([process.pid, process.ppid]);
+  const commands = ps.stdout.split('\n').flatMap(line => {
+    const row = /^\s*(\d+)\s+(.*)$/.exec(line);
+    return row && !own.has(Number(row[1])) ? [comparable(row[2])] : [];
+  });
   let workingDirectories;
   if (process.platform === 'linux') {
     workingDirectories = [];
@@ -76,8 +80,8 @@ export function processSnapshot() {
       }
     } catch { workingDirectories = null; }
   }
-  if (!workingDirectories) {
-    const lsof = spawnSync('lsof', ['-nP', '-d', 'cwd', '-F0n'], options);
+  if (!workingDirectories || openFiles) {
+    const lsof = spawnSync('lsof', ['-nP', ...(openFiles ? [] : ['-d', 'cwd']), '-F0n'], options);
     if (lsof.status !== 0 || !lsof.stdout) return null;
     workingDirectories = lsof.stdout.split('\0').flatMap(field => field.startsWith('n/') ? [field.slice(1)] : []);
     if (!workingDirectories.length) return null;
@@ -85,7 +89,7 @@ export function processSnapshot() {
   return { commands, workingDirectories: [...workingDirectories.map(canonical), canonical(process.cwd())] };
 }
 
-function useOf(directory, processes) {
+export function useOf(directory, processes) {
   if (!processes) return null;
   const paths = [...new Set([directory, canonical(directory)])];
   return paths.some(file => {
@@ -103,6 +107,25 @@ function useOf(directory, processes) {
       }
       return false;
     });
+  });
+}
+
+export function linkedGitDirectory(tree, owner) {
+  const work = checkoutContext(owner, tree.path);
+  const top = canonical(gitText(work, ['rev-parse', '--show-toplevel']).replace(/\n$/, ''));
+  const actual = canonical(gitText(work, ['rev-parse', '--absolute-git-dir']).replace(/\n$/, ''));
+  const common = canonical(gitText(owner, ['rev-parse', '--path-format=absolute', '--git-common-dir']).replace(/\n$/, ''));
+  if (top !== canonical(tree.path) || !within(path.join(common, 'worktrees'), actual)) {
+    throw new Error('Path no longer points to the linked checkout');
+  }
+  return actual;
+}
+
+export function gitOperationMarkers(gitDir) {
+  return ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD',
+    'BISECT_START', 'rebase-apply', 'rebase-merge', 'sequencer', 'index.lock', 'HEAD.lock'].flatMap(name => {
+    try { return [{ name, mtimeMs: lstatSync(path.join(gitDir, name)).mtimeMs }]; }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   });
 }
 
@@ -184,12 +207,7 @@ export function inspectTree(tree, local, base, processes, { ignored = false, det
   }
   const work = checkoutContext(local, tree.path);
   const status = measure('cannot read worktree status', () => {
-    const top = gitText(work, ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
-    const actual = gitText(work, ['rev-parse', '--absolute-git-dir']).replace(/\n$/, '');
-    const common = gitText(local, ['rev-parse', '--path-format=absolute', '--git-common-dir']).replace(/\n$/, '');
-    if (canonical(top) !== canonical(tree.path) || !within(path.join(canonical(common), 'worktrees'), canonical(actual))) {
-      throw new Error('Path no longer points to the linked checkout');
-    }
+    linkedGitDirectory(tree, local);
     return statusEntries(gitText(work, ['-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z',
       '--untracked-files=all', '--ignore-submodules=none', ...(ignored ? ['--ignored=matching'] : [])]));
   });

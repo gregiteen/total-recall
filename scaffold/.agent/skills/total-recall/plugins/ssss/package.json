@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-ssss",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
   "description": "Canonical SSSS distribution, scaffolding and validation for Total Recall installations.",

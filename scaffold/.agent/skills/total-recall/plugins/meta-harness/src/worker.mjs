@@ -77,7 +77,7 @@ export async function readClaudeMaxOrganization(cwd, { probe = runProcess, env =
 }
 
 /** SDK initialization lists the active account's resolved models without submitting a turn. */
-export async function readClaudeAccountModels({ cwd = process.cwd(), admission, settingSources, probe = runProcess, env = process.env } = {}) {
+export async function readClaudeAccountModels({ cwd = process.cwd(), admission, settingSources, exactModel, probe = runProcess, env = process.env } = {}) {
   const source = 'Claude Code account model list (SDK initialization)';
   const url = 'https://code.claude.com/docs/en/agent-sdk/typescript#modelinfo';
   const attemptedAt = new Date().toISOString();
@@ -91,7 +91,8 @@ export async function readClaudeAccountModels({ cwd = process.cwd(), admission, 
   const requestId = randomUUID();
   const input = JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'initialize' } }) + '\n';
   const args = ['--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
-    '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--settings', JSON.stringify({ ...settings, disableAllHooks: true }),
+    '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--settings',
+    JSON.stringify({ ...(exactModel ? exactClaudeSettings(settings, exactModel) : settings), disableAllHooks: true }),
     ...claudeSettingArgs(settingSources)];
   let result;
   try { result = await probe(binary, args, { cwd, env: { ...harnessEnvironment(env), ...credentialEnv }, input, timeoutMs: 15_000 }); }
@@ -101,13 +102,54 @@ export async function readClaudeAccountModels({ cwd = process.cwd(), admission, 
     let response;
     try { ({ response } = JSON.parse(line)); } catch { continue; }
     if (response?.request_id !== requestId || response.subtype !== 'success' || !Array.isArray(response.response?.models)) continue;
-    const ids = [...new Set(response.response.models
+    const available = response.response.models
       .filter(row => row && !(admission && /requires? (?:extra usage|usage credits)/i.test(String(row.description))))
-      .map(row => row.resolvedModel).filter(id => typeof id === 'string' && id && !modelRefusal('claude', id)))];
-    if (ids.length) return { ids, count: ids.length, source, url, attemptedAt, fetchedAt: new Date().toISOString(),
+      .filter(row => typeof row.resolvedModel === 'string' && row.resolvedModel && !modelRefusal('claude', row.resolvedModel));
+    const ids = [...new Set(available.map(row => row.resolvedModel))];
+    const efforts = Object.fromEntries(available.filter(row => Array.isArray(row.supportedEffortLevels))
+      .map(row => [row.resolvedModel, row.supportedEffortLevels.filter(level => typeof level === 'string')]));
+    if (ids.length) return { ids, efforts, count: ids.length, source, url, attemptedAt, fetchedAt: new Date().toISOString(),
       clientVersion: response.response.claude_code_version ?? null, ok: true };
   }
   return failed('Claude Code did not verify exact account model IDs');
+}
+
+function exactClaudeSettings(settings, model) {
+  return { ...settings, availableModels: [model], fallbackModel: [], switchModelsOnFlag: false };
+}
+
+/** Minimal single-turn probe under a bound included Claude credential to detect quota recovery. */
+export async function probeClaudeIncludedTurn({ cwd = process.cwd(), admission, probe = runProcess, env = process.env, timeoutMs = 20_000 } = {}) {
+  const binary = findBinary('claude', env);
+  if (!binary) return { ok: false, failureKind: 'admission-unavailable', error: 'Claude Code executable is unavailable.' };
+  const token = admission?.claudeToken;
+  const settings = token ? JSON.parse(CLAUDE_TOKEN_ARGS[1])
+    : admission?.claudePlan ? JSON.parse(CLAUDE_PLAN_ARGS[1]) : {};
+  const credentialEnv = token ? claudeTokenEnv(token) : admission?.key ? claudeIncludedEnv(admission.key) : {};
+  if (!token && !admission?.claudePlan && !admission?.key) {
+    return { ok: false, failureKind: 'billing-policy', error: 'No bound Claude included credential is available to probe.' };
+  }
+  const args = ['--print', '--output-format', 'json', '--max-turns', '1', '--no-session-persistence',
+    '--tools', '', '--strict-mcp-config', '--settings', JSON.stringify({ ...settings, disableAllHooks: true }), '-p'];
+  let result;
+  try {
+    result = await probe(binary, args, { cwd, env: { ...harnessEnvironment(env), ...credentialEnv }, input: 'Reply OK', timeoutMs });
+  } catch (error) {
+    return { ok: false, failureKind: 'admission-unavailable', error: error.message || 'Claude quota probe failed.' };
+  }
+  const observedAt = new Date().toISOString();
+  let parsed = null;
+  try { parsed = JSON.parse(String(result.stdout || '').trim()); } catch { /* non-JSON output */ }
+  const combined = [parsed?.result, parsed?.error, result.stderr, result.stdout, result.reason].filter(Boolean).join('\n').trim();
+  if (!result.reason && result.exitCode === 0 && parsed?.is_error !== true) {
+    return { ok: true, observedAt };
+  }
+  const classified = classifyFailure(combined || `Claude probe exited ${result.exitCode ?? 'unknown'}`);
+  if (classified.failureKind === 'quota') {
+    return { ok: false, failureKind: 'quota', error: combined.slice(0, 300) || 'Claude has reached an included usage limit.', resetsAt: classified.resetsAt || null, observedAt };
+  }
+  return { ok: false, failureKind: classified.failureKind === 'auth' ? 'auth' : 'admission-unavailable',
+    error: combined.slice(0, 300) || `Claude probe failed (${result.reason || `exit ${result.exitCode}`}).`, observedAt };
 }
 
 /** The harness or node could not start the work. This says nothing about the quality of the harness. */
@@ -120,7 +162,7 @@ export function notReady(message) {
 export const ADAPTERS = [
   { id: 'claude', name: 'Claude Code', binary: 'claude', args: ['--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '-p'], input: 'stdin', auth: ['auth', 'status'], docs: 'https://code.claude.com/docs/en/headless' },
   { id: 'codex', name: 'Codex', binary: 'codex', args: ['exec', '--sandbox', 'workspace-write', '--json', '-'], input: 'stdin', auth: ['login', 'status'], docs: 'https://developers.openai.com/codex/noninteractive' },
-  { id: 'agy', name: 'Antigravity', binary: 'agy', args: ['--mode', 'accept-edits', '--sandbox', '--output-format', 'json', '-p'], input: 'argument', docs: 'https://antigravity.google/docs/cli/reference' },
+  { id: 'agy', name: 'Antigravity', binary: 'agy', args: ['--mode', 'auto', '--sandbox', '--output-format', 'stream-json', '-p'], input: 'argument', docs: 'https://antigravity.google/docs/cli/reference' },
   { id: 'cursor', name: 'Cursor', binary: 'cursor-agent', args: ['--print', '--output-format', 'json'], input: 'argument', auth: ['status'], docs: 'https://docs.cursor.com/en/cli/reference/parameters' },
   { id: 'dsh', name: 'DSH', binary: 'dsh', args: ['--profile', 'headless', '--json', '-'], input: 'stdin', credentials: { OPENROUTER_API_KEY: ['OPENROUTER_API_KEY'] }, docs: 'https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/README.md' },
   { id: 'grok', name: 'Grok', binary: 'grok', args: ['--output-format', 'json', '-p'], input: 'argument', docs: 'https://docs.x.ai/build/cli/headless-scripting' },
@@ -292,7 +334,10 @@ export async function probeInstalledVersion(id, binary, {
 } = {}) {
   const versionEnv = harnessEnvironment(env);
   if (id === 'muse') versionEnv.MUSE_NO_AUTO_UPDATE = '1';
-  if (id === 'openhands') versionEnv.OPENHANDS_SUPPRESS_BANNER = '1';
+  if (id === 'openhands') {
+    versionEnv.OPENHANDS_SUPPRESS_BANNER = '1';
+    versionEnv.LITELLM_OFFLINE_MODE = 'true';
+  }
   const cwd = versionEnv.HOME || versionEnv.USERPROFILE || os.homedir();
   const read = async (limit) => {
     const result = await run(binary, ['--version'], { cwd, env: versionEnv, timeoutMs: limit });
@@ -630,7 +675,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const actions = request.permissions?.write ? 'read,edit,test' : 'read';
   const task = String(request.contextTask || request.prompt).slice(0, 2000);
   // A bounded reasoning turn gets all required rules and can recall task evidence on demand.
-  const rulesOnly = request.includedPlanOnly === true || request.internalReasoning === true;
+  const rulesOnly = (request.includedPlanOnly === true && !request.strictPlanner) || request.internalReasoning === true;
   const ruleArgs = rulesOnly ? ['--rules-only'] : [];
   const layerArgs = request.contextLayer === 'global' ? ['--global'] : [];
   const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs, ...layerArgs]));
@@ -887,6 +932,12 @@ async function dispatchAgentInWorkspace(request, adapter, { probe = runProcess, 
   if (agyPlan) args.unshift(...AGY_PLAN_ARGS);
   if (claudeToken) args.unshift(...CLAUDE_TOKEN_ARGS);
   else if (claudePlan) args.unshift(...CLAUDE_PLAN_ARGS);
+  if (adapter.id === 'claude' && request.strictPlanner) {
+    const index = args.indexOf('--settings');
+    const settings = JSON.stringify(exactClaudeSettings(index < 0 ? {} : JSON.parse(args[index + 1]), request.model));
+    if (index < 0) args.unshift('--settings', settings);
+    else args[index + 1] = settings;
+  }
   // acceptEdits denied every command a headless run cannot approve, including the preflight and tests (A-104).
   if (adapter.id === 'claude') args[args.indexOf('--permission-mode') + 1] = 'bypassPermissions';
   if (adapter.id === 'ollama') args.push(request.model ?? (env.TR_OLLAMA_MODEL || state.chatModels[0]));
@@ -903,13 +954,14 @@ async function dispatchAgentInWorkspace(request, adapter, { probe = runProcess, 
   const liveProgress = ownerProgress ? { event: frame => { progress.event(frame); ownerProgress.event(frame); } } : progress;
   const { runSession, sessionOptions } = await import('./session/run.mjs');
   const savedRequest = Object.fromEntries(['agent', 'model', 'allowedTools', 'permissions', 'allowUnknownAuth',
-    'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'questionTimeoutMs', 'effort', 'fallbackModel', 'internalReasoning', 'includedPlanOnly', 'timeoutMs'].filter(key => request[key] !== undefined).map(key => [key, request[key]]));
+    'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'questionTimeoutMs', 'effort', 'fallbackModel', 'internalReasoning', 'includedPlanOnly', 'strictPlanner', 'exactModel', 'timeoutMs'].filter(key => request[key] !== undefined).map(key => [key, request[key]]));
   if (savedRequest.resultSchema !== undefined) savedRequest.resultSchema = sessionOptions(request).resultSchema;
   const snapshot = JSON.stringify({ workspace: request.contextCwd || request.cwd, branch: request.branch, request: savedRequest });
   fs.writeFileSync(progressFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
   if (ownerProgress) fs.writeFileSync(ownerFile.replace('.events.jsonl', '.session.json'), snapshot, { mode: 0o600 });
   let parsed;
   const launchEnv = { ...harnessEnvironment(env), ...credentials, ...modelEnv, TR_META_HARNESS_RUN: '1' };
+  if (adapter.id === 'claude' && request.strictPlanner) launchEnv.CLAUDE_CODE_EFFORT_LEVEL = request.effort;
   // A plan run must have no key or project to fall back on.
   if (agyPlan) for (const name of AGY_PAID_ENV) delete launchEnv[name];
   if (account) {

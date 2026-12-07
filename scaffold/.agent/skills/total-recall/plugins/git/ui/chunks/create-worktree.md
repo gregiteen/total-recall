@@ -19,7 +19,7 @@ data: ["worktree-create:/ok", "worktree-create:/head", "worktree-create:/detache
 <section class="sentinel-create">
   <h2>Prepare an isolated checkout</h2>
   <ol>
-    <li>Choose a destination and a base ref.</li>
-    <li>Confirm the destination before creation, then verify the detached revision.</li>
+    <li>Choose a worktree name and base ref.</li>
+    <li>Confirm the name, then verify the detached revision and resulting path.</li>
   </ol>
 </section>

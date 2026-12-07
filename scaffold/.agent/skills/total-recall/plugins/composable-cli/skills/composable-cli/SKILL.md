@@ -40,6 +40,10 @@ The composable-cli plugin-state directory holds the shared store, including SSSS
 
 When another plugin calls into Composable CLI, the caller's state directory does not select the command store.
 
+### App CLIs
+
+An app's CLI is built with Composable CLI, never as a hand-rolled script. Declare it in the app's `plugin.json`: its commands, which are registered into this command store and listed in `CLAUDE.md`/`AGENTS.md`; `app_cli`, from which `total-recall app cli` generates the runtime CLI for the app's HTTP API; `tasks` for the cron schedules the daemon runs; and `ssss_schemas` for its categories. Every UI or API action has a matching CLI command.
+
 `total-recall composable-cli list --json` includes the source file for each match. `total-recall command list --json` returns one row per effective command with its shadowed scopes. Native command failures send diagnostics to stderr even when `--json` is set.
 
 The plugin checks local store entries, released entries, and legacy folders within each scope. Preview imports with `migrate --dry-run`. Keep legacy folders until Total Recall core dispatch and compiled catalogs support the store. `release` builds the local bundle and `sync` verifies its hashes before replacing the read-only copy for the selected node.

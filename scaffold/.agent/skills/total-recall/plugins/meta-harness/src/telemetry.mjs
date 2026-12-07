@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { codexHomes } from './paths.mjs';
 
 function recentSessionFiles(dir, depth = 3, limit = 5) {
@@ -264,4 +265,177 @@ export function readSessionUsageAnalytics({
   }
 
   return { observedAt: new Date(now).toISOString(), codex, claude, ...(rollingHour ? { rolling } : {}) };
+}
+
+/** Map an Antigravity model ID to its quota bucket reported by `agy usage`. */
+export function agyModelBucket(modelId) {
+  const name = String(modelId || '').trim().toLowerCase();
+  if (!name) return null;
+  if (name.startsWith('gemini') || name.startsWith('orchestrator')) return 'gemini';
+  if (name.startsWith('claude') || name.startsWith('gpt')) return 'claudeGpt';
+  return null;
+}
+
+/** Map an `agy usage --json` group object to its normalized bucket key. */
+export function agyGroupBucketKey(group) {
+  const name = String(group?.name || '').toLowerCase();
+  const ids = (Array.isArray(group?.buckets) ? group.buckets : []).map(b => String(b?.id || '').toLowerCase());
+  if (name.includes('gemini') || ids.some(id => id.startsWith('gemini'))) return 'gemini';
+  if (name.includes('claude') || name.includes('gpt') || name.includes('third') || ids.some(id => id.startsWith('3p'))) return 'claudeGpt';
+  return null;
+}
+
+/** Infer an Antigravity bucket from a provider quota error message when no model ID was recorded. */
+export function agyBucketFromText(text) {
+  const value = String(text || '');
+  if (!value) return null;
+  if (/third[- ]party quota|switch to gemini|claude.*quota|gpt.*quota|claude and gpt/i.test(value)) return 'claudeGpt';
+  if (/gemini(?:\s+models?)?\s+quota/i.test(value)) return 'gemini';
+  return null;
+}
+
+const AGY_TZ_OFFSETS = {
+  UTC: 'Z', GMT: 'Z',
+  EST: '-05:00', EDT: '-04:00',
+  CST: '-06:00', CDT: '-05:00',
+  MST: '-07:00', MDT: '-06:00',
+  PST: '-08:00', PDT: '-07:00',
+};
+
+function parseAgyResetTimestamp(raw) {
+  const text = String(raw || '').trim();
+  if (!text || text.startsWith('1969-') || text.startsWith('1970-01-01')) return null;
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([A-Z]{2,5}|[+-]\d{2}:?\d{2}))?$/);
+  if (match) {
+    const [, date, hm, sec = '00', tz] = match;
+    const offset = tz ? (AGY_TZ_OFFSETS[tz] || (tz.startsWith('+') || tz.startsWith('-') ? (tz.includes(':') ? tz : `${tz.slice(0, 3)}:${tz.slice(3)}`) : '')) : '';
+    const iso = `${date}T${hm}:${sec}${offset}`;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > 86400_000) return new Date(ms).toISOString();
+  }
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) && ms > 86400_000 ? new Date(ms).toISOString() : null;
+}
+
+function finalizeAgyBuckets(buckets, now) {
+  const entries = Object.values(buckets);
+  if (!entries.length) return null;
+  for (const b of entries) {
+    const fiveHourExhausted = b.fiveHourRemainingPercent === 0 && (!b.fiveHourResetsAt || Date.parse(b.fiveHourResetsAt) > now);
+    const weeklyExhausted = b.weeklyRemainingPercent === 0 && (!b.weeklyResetsAt || Date.parse(b.weeklyResetsAt) > now);
+    b.exhausted = fiveHourExhausted || weeklyExhausted;
+    const resetTimes = [
+      ...(fiveHourExhausted && b.fiveHourResetsAt ? [b.fiveHourResetsAt] : []),
+      ...(weeklyExhausted && b.weeklyResetsAt ? [b.weeklyResetsAt] : []),
+    ].sort();
+    b.resetsAt = resetTimes.at(-1) || null;
+  }
+  return { observedAt: new Date(now).toISOString(), source: 'agy-usage', buckets };
+}
+
+/** Parse live `agy usage --json` or `agy usage` CLI output into structured per-bucket 5-hour and weekly quota limits. */
+export function parseAgyUsage(output, { now = Date.now() } = {}) {
+  let json = null;
+  if (output && typeof output === 'object') {
+    json = output;
+  } else if (typeof output === 'string' && output.trim().startsWith('{')) {
+    try { json = JSON.parse(output.trim()); } catch { json = null; }
+  }
+  if (json) {
+    const groups = json?.command?.data?.groups;
+    if (json?.status === 'SUCCESS' && Array.isArray(groups) && groups.length) {
+      const buckets = {};
+      for (const group of groups) {
+        const key = agyGroupBucketKey(group);
+        if (!key) continue;
+        const label = group?.name || (key === 'gemini' ? 'Gemini Models' : 'Claude and GPT models');
+        buckets[key] ||= {
+          key, label,
+          fiveHourRemainingPercent: null, fiveHourUsedPercent: null, fiveHourResetsAt: null,
+          weeklyRemainingPercent: null, weeklyUsedPercent: null, weeklyResetsAt: null,
+          exhausted: false, resetsAt: null,
+        };
+        for (const item of Array.isArray(group?.buckets) ? group.buckets : []) {
+          if (typeof item?.remaining_fraction !== 'number' || !Number.isFinite(item.remaining_fraction)) continue;
+          const fraction = Math.max(0, Math.min(1, item.remaining_fraction));
+          const remaining = fraction <= 0 ? 0 : Math.max(1, Math.round(fraction * 100));
+          const used = 100 - remaining;
+          const resetsAt = parseAgyResetTimestamp(item.reset_time);
+          const windowId = String(item.window || item.id || '').toLowerCase();
+          if (windowId.includes('5h') || windowId.includes('five')) {
+            buckets[key].fiveHourRemainingPercent = remaining;
+            buckets[key].fiveHourUsedPercent = used;
+            buckets[key].fiveHourResetsAt = resetsAt;
+          } else if (windowId.includes('week')) {
+            buckets[key].weeklyRemainingPercent = remaining;
+            buckets[key].weeklyUsedPercent = used;
+            buckets[key].weeklyResetsAt = resetsAt;
+          }
+        }
+      }
+      return finalizeAgyBuckets(buckets, now);
+    }
+    return null;
+  }
+
+  const clean = String(output || '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\r/g, '\n');
+  const buckets = {};
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.replace(/^[^\w]+/, '').trim();
+    const match = line.match(/^(Gemini Models|Claude and GPT models)\s+(Weekly Limit Remaining|Five Hour Limit Remaining)\s+(\d+)%\s*(.*)$/i);
+    if (!match) continue;
+    const label = match[1].toLowerCase().startsWith('gemini') ? 'Gemini Models' : 'Claude and GPT models';
+    const key = label === 'Gemini Models' ? 'gemini' : 'claudeGpt';
+    const windowKind = match[2].toLowerCase().startsWith('weekly') ? 'weekly' : 'fiveHour';
+    const remaining = Math.max(0, Math.min(100, Number(match[3])));
+    const used = 100 - remaining;
+    const resetsAt = parseAgyResetTimestamp(match[4]);
+    buckets[key] ||= {
+      key, label,
+      fiveHourRemainingPercent: null, fiveHourUsedPercent: null, fiveHourResetsAt: null,
+      weeklyRemainingPercent: null, weeklyUsedPercent: null, weeklyResetsAt: null,
+      exhausted: false, resetsAt: null,
+    };
+    if (windowKind === 'fiveHour') {
+      buckets[key].fiveHourRemainingPercent = remaining;
+      buckets[key].fiveHourUsedPercent = used;
+      buckets[key].fiveHourResetsAt = resetsAt;
+    } else {
+      buckets[key].weeklyRemainingPercent = remaining;
+      buckets[key].weeklyUsedPercent = used;
+      buckets[key].weeklyResetsAt = resetsAt;
+    }
+  }
+  return finalizeAgyBuckets(buckets, now);
+}
+
+const AGY_PAID_ENV_KEYS = [
+  'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI',
+  'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS',
+];
+const AGY_USAGE_ARGS = ['--settings', JSON.stringify({ modelProvider: '', useG1Credits: false }), 'usage', '--json'];
+
+let agyUsageCache = null;
+
+export function clearAgyUsageCache() {
+  agyUsageCache = null;
+}
+
+/** Live `agy usage --json` probe with short in-memory TTL cache (never persisted to disk). */
+export function readAgyUsage({ execFn, binary = 'agy', timeoutMs = 10_000, now = Date.now(), ttlMs = 30_000, env = process.env } = {}) {
+  if (!execFn && ttlMs > 0 && agyUsageCache && now - agyUsageCache.at < ttlMs) return agyUsageCache.value;
+  try {
+    const cleanEnv = { ...env };
+    for (const key of AGY_PAID_ENV_KEYS) delete cleanEnv[key];
+    const out = execFn
+      ? execFn(binary, ['usage', '--json'], { timeout: timeoutMs, env: cleanEnv })
+      : execFileSync(binary, AGY_USAGE_ARGS, { stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, encoding: 'utf8', env: cleanEnv });
+    const parsed = parseAgyUsage(out, { now });
+    if (!execFn && ttlMs > 0) agyUsageCache = { at: now, value: parsed };
+    return parsed;
+  } catch {
+    return null;
+  }
 }

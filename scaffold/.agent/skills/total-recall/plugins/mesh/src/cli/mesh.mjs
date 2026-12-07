@@ -26,6 +26,7 @@ import {
   buildMeshSshPolicy,
 } from '../core/headscale-client.mjs';
 import {
+  ensureMeshStatus,
   isSelfNode,
   listEnrichedMeshNodes,
   meshVaultRoot,
@@ -45,6 +46,8 @@ import {
 const MAX_EXEC_TIMEOUT_SECONDS = 590;
 // `job --wait` polls inside the same 600 s runner budget.
 const MAX_JOB_WAIT_SECONDS = 570;
+// Commands that read live peers or this machine's own identity.
+const LIVE_STATUS_COMMANDS = new Set(['doctor', 'diagnostics', 'nodes', 'ssh', 'exec', 'job', 'access', 'leader', 'ping', 'latency']);
 
 /**
  * The command line the node's shell runs for `exec`. One argument is already a shell
@@ -225,6 +228,11 @@ export default async function meshCli(argv = []) {
   }
 
   try {
+    // Each command runs in a fresh process, where nothing has been read from the
+    // mesh client yet. Without this, every node looked offline and this machine
+    // looked like a stranger to itself.
+    if (LIVE_STATUS_COMMANDS.has(command)) await ensureMeshStatus();
+
     if (command === 'status') {
       const info = await describeHeadscaleAvailability(brainDir);
       console.log(JSON.stringify(info, null, 2));

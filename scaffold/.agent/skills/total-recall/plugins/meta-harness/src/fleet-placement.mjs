@@ -51,22 +51,33 @@ export const offloadBrief = task => [
   '', task,
 ].join('\n');
 
-async function workspaceProjectId(cwd) {
-  const { readRegisteredProjects } = await hostModule('brain-registry');
+export async function workspaceProjectId(cwd) {
+  const { readRegisteredProjects, isBrainEnabled } = await hostModule('brain-registry');
   const real = fs.realpathSync(cwd);
   const match = readRegisteredProjects().filter(row => row.path === real || row.path === cwd);
-  return match.length === 1 ? match[0].project_id : null;
+  return match.length === 1 && match[0].brainDir && isBrainEnabled(match[0].brainDir) ? match[0].project_id : null;
 }
+
+export function currentCapacity(capacity, now = Date.now()) {
+  const age = now - Date.parse(capacity?.loadObservedAt);
+  return capacity?.ok === true && Number.isFinite(age) && age >= -30_000 && age <= 120_000 &&
+    Number.isFinite(capacity.loadPerCore) && capacity.loadPerCore >= 0 &&
+    Number.isSafeInteger(capacity.runningManagedJobs) && capacity.runningManagedJobs >= 0;
+}
+
+export const admitsCapacity = capacity => currentCapacity(capacity) && capacity.verdict === 'admit' && capacity.saturated === false;
+export const compareCapacity = (a, b) => a.loadPerCore - b.loadPerCore || a.runningManagedJobs - b.runningManagedJobs;
 
 async function destinationCapacity(target, mesh) {
   return target.self ? (await import('./capacity.mjs')).readCapacityStatus()
     : readPeerMetaHarness(target, ['capacity-status'], { mesh });
 }
 
-async function destinationRoute(operation, task, { node, cwd, role }) {
-  if (node !== 'local') return forwardRemoteOperation(operation, task, { node, cwd, ...(role ? { role } : {}) });
+async function destinationRoute(operation, task, { node, cwd, role, excludeHarnesses }) {
+  const options = { node, cwd, role, excludeHarnesses };
+  if (node !== 'local') return forwardRemoteOperation(operation, task, options);
   const { routeTask } = await import('./router.mjs');
-  return routeTask(task, { cwd, node, permissions: { read: true, write: false }, ...(role ? { role } : {}) });
+  return routeTask(task, { ...options, permissions: { read: true, write: false } });
 }
 
 // The destination refused the request itself (invalid, forbidden, missing workspace, switched-off brain): nothing started.
@@ -122,10 +133,7 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
       let capacity;
       try { capacity = await readCapacity(target, mesh); }
       catch (error) { if (!request.allowBusy) throw error; }
-      const age = Date.now() - Date.parse(capacity?.loadObservedAt);
-      const measured = capacity?.ok === true && Number.isFinite(age) && age >= -30_000 && age <= 120_000 &&
-        Number.isFinite(capacity.loadPerCore) && capacity.loadPerCore >= 0 &&
-        Number.isSafeInteger(capacity.runningManagedJobs) && capacity.runningManagedJobs >= 0;
+      const measured = currentCapacity(capacity);
       const admitted = measured && capacity.verdict === 'admit' && capacity.saturated === false;
       if (!admitted && !request.allowBusy) {
         reports.push({ node: target.hostname, ...(measured
@@ -137,7 +145,8 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
       const brain = projectId ? `project:${projectId}` : 'global';
       const workspace = cwd || (await transport('workspace', projectId ? { projectId } : { brain }, id)).cwd;
       if (typeof workspace !== 'string' || !path.isAbsolute(workspace)) throw new Error('The destination has no verified workspace.');
-      return { node: id, cwd: workspace, admitted, capacity: measured ? capacity : null, ...(registryLookup ? { brain } : {}) };
+      return { node: id, cwd: workspace, admitted, capacity: measured ? capacity : null,
+        excludedHarnesses: new Set(), ...(registryLookup ? { brain } : {}) };
     } catch (error) {
       reports.push({ node: target.hostname, reason: error.message });
       return null;
@@ -155,7 +164,8 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
     const prompt = offloadBrief(task);
     let route;
     try {
-      route = await chooseRoute('route', prompt, { node: peer, cwd, ...(request.role ? { role: request.role } : {}) });
+      route = await chooseRoute('route', prompt, { node: peer, cwd, ...(request.role ? { role: request.role } : {}),
+        ...(candidate.excludedHarnesses.size ? { excludeHarnesses: [...candidate.excludedHarnesses] } : {}) });
     } catch (error) {
       reports.push({ node: peer, reason: error.message });
       continue;
@@ -198,10 +208,17 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
         for (const frame of batch.frames) {
           cursor = frame.data.seq;
           if (frame.type === 'result') {
-            const result = { ...frame.data.result, route, execution, capacity: candidate.capacity };
-            if (result.ok || result.queued || !retryableAdmission.has(result.failureKind)) return result;
+            let result = { ...frame.data.result, route, execution, capacity: candidate.capacity };
+            if (result.ok && result.model && result.model !== route.model && ['codex', 'claude'].includes(route.selected)) {
+              result = { ...result, ok: false, failureKind: 'model',
+                error: `The destination reported ${result.model} for selected model ${route.model}.` };
+            }
+            if (result.ok || result.queued || !retryableAdmission.has(result.failureKind)) {
+              return reports.length ? { ...result, reports } : result;
+            }
             reports.push({ node: peer, reason: result.error, remoteJob: peerJob.job_id });
             lastAdmissionFailure = result;
+            candidate.excludedHarnesses.add(route.selected);
             candidates.push(candidate);
             break follow;
           }

@@ -3,10 +3,11 @@ import { registeredPathState, registeredRepositories } from './_registry.mjs';
 import { failure, gitText, output, trJson } from './_support.mjs';
 import { checkoutContext, inspectTree, listWorktrees, processSnapshot } from './_worktree-inspection.mjs';
 import { defaultBranch, inspectUnmerged } from './unmerged.mjs';
+import { worktreePlacement, worktreeRoot } from './worktree-root.mjs';
 
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
 
-export function inspectRepository(directory, ctx, now = Date.now(), processes = processSnapshot()) {
+export function inspectRepository(directory, ctx, now = Date.now(), processes = processSnapshot(), root = worktreeRoot(ctx).root) {
   const local = checkoutContext(ctx, directory);
   const errors = [];
   const report = { path: directory, dirty: null, unpushed: null, behind: null, diverged: null,
@@ -40,7 +41,7 @@ export function inspectRepository(directory, ctx, now = Date.now(), processes = 
   try {
     const trees = listWorktrees(local).slice(1);
     const base = trees.length ? defaultBranch(local) : null;
-    report.worktrees = trees.map(tree => inspectTree(tree, local, base?.refs, processes));
+    report.worktrees = trees.map(tree => ({ ...inspectTree(tree, local, base?.refs, processes), ...worktreePlacement(root, tree.path) }));
     if (report.worktrees.some(tree => tree.errors.length) || (trees.length && (!base || !processes))) errors.push('worktree-inspection');
     report.abandonedWorktrees = report.worktrees.flatMap(tree => {
       if (tree.locked) return [];
@@ -79,6 +80,7 @@ function localReport(ctx, commit) {
   const repositories = [];
   const now = Date.now();
   const processes = commit ? null : processSnapshot();
+  const root = commit ? null : worktreeRoot(ctx).root;
   for (const directory of directories) {
     try {
       if (commit) {
@@ -89,20 +91,21 @@ function localReport(ctx, commit) {
         }
         repositories.push(containingCheckouts(directory, commit, ctx));
       } else {
-        const report = inspectRepository(directory, ctx, now, processes);
+        const report = inspectRepository(directory, ctx, now, processes, root);
         repositories.push(report);
         if (report.error || report.errors.length) errors.push({ path: directory, error: report.error || report.errors.join(', ') });
       }
     } catch { errors.push({ path: directory, error: 'Repository inspection failed' }); }
   }
-  return { node: os.hostname(), repositories, errors, observedAt: new Date().toISOString(), syncSource: 'local refs; no fetch' };
+  return { node: os.hostname(), repositories, errors, ...(root ? { worktreeRoot: root } : {}),
+    observedAt: new Date().toISOString(), syncSource: 'local refs; no fetch' };
 }
 
 function worktreeLines(repo) {
   return (repo.worktrees || []).map(tree => `    ${tree.path} (${tree.branch ?? 'detached HEAD'})` +
     ` unmerged=${tree.unmergedCommits ?? 'unknown'} uncommitted=${tree.uncommitted ?? 'unknown'}` +
     ` last-commit=${tree.lastCommitAt ?? 'unknown'} in-use=${tree.inUse ?? 'unknown'}` +
-    ` bytes=${tree.sizeBytes ?? 'unknown'} exists=${tree.exists ?? 'unknown'}`);
+    ` bytes=${tree.sizeBytes ?? 'unknown'} exists=${tree.exists ?? 'unknown'} placement=${tree.placement ?? 'unknown'}`);
 }
 
 function validNodeReport(node, commit) {

@@ -508,6 +508,12 @@ export async function run(argv = []) {
       if (rest.includes('--help') || rest.includes('-h') || rest[0] === 'help') {
         console.log('Usage: total-recall auth agent list [--json]');
         console.log('       total-recall auth agent login <agent> [--code <code>] [--code-file <path>] [--url-file <path>] [--json]');
+        console.log('       total-recall auth agent codex-login <status [--nodes]|adopt [--yes]|sync|refresh|homes|home-add <dir>|home-remove <dir>> [--json]');
+        break;
+      }
+      // The Codex ChatGPT login is a mesh credential (codex_auth_json); one implementation under both names.
+      if (rest[0] === 'codex-login') {
+        await handleSecret(rest, isJson);
         break;
       }
       const { loginAgent, AGENT_LOGIN_PROFILES } = await import('./src/agent-login.mjs');
@@ -572,6 +578,7 @@ export async function run(argv = []) {
       console.log('  secret   Inspect and manage Total Recall secrets store keys');
       console.log('  password set --stdin [--force-reset]   Set encrypted dashboard credential');
       console.log('  agent list|login <agent>   Sign in an agent CLI that authenticates on its own terminal');
+      console.log('  agent codex-login status|adopt|sync|refresh|homes   Codex ChatGPT login from mesh Auth (same as secret codex-login)');
       break;
     default:
       console.error(`Unknown subcommand: ${command}. Run 'total-recall auth --help' for guidance.`);

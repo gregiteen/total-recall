@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadOpenWikiConfig } from './config.mjs';
 import { hasWiki, readProjects } from './refresh.mjs';
-import { DEFAULT_JOB_TIMEOUT_MS, pendingJob, resolveRunner, startJob } from './jobs.mjs';
+import { DEFAULT_JOB_TIMEOUT_MS, pendingJob, startJob } from './jobs.mjs';
 import { execOnMeshNode, getMeshNodes } from './mesh-vaults.mjs';
 
 export async function generateWiki({
@@ -93,15 +93,14 @@ export async function generateWiki({
 
   const pending = pendingJob(resolvedTarget);
   if (pending) throw new Error(`A wiki job for ${repoName} is already running (${pending.job}); collect it with: total-recall openwiki refresh --repo ${repoName} --apply`);
-  const runner = resolveRunner();
   const config = loadOpenWikiConfig();
   const mode = force || !hasWiki(resolvedTarget) ? 'init' : 'update';
-  if (typeof onProgress === 'function') onProgress(`Starting a ${mode} job for ${repoName} on ${runner.agent} ${runner.model}...`);
-  const result = startJob({ name: repoName, root: resolvedTarget }, { mode, runner, timeoutMs: Number.isInteger(config.timeout_ms) ? config.timeout_ms : DEFAULT_JOB_TIMEOUT_MS });
+  if (typeof onProgress === 'function') onProgress(`Starting a ${mode} job for ${repoName}; Metaharness chooses the harness and model...`);
+  const result = startJob({ name: repoName, root: resolvedTarget }, { mode, timeoutMs: Number.isInteger(config.timeout_ms) ? config.timeout_ms : DEFAULT_JOB_TIMEOUT_MS });
   if (result.action !== 'dispatched') throw new Error(result.reason || `${repoName}: ${result.action}`);
   return {
     ok: true, repoName, targetPath: resolvedTarget, outputDir: outPath, mode,
-    job: result.job, log: result.log, agent: result.agent, model: result.model,
+    job: result.job, log: result.log,
     next: `total-recall openwiki refresh --repo ${repoName} --apply collects the job when it finishes`,
   };
 }

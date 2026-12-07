@@ -2,10 +2,10 @@
  * Wiki generation as Metaharness jobs.
  *
  * A wiki update takes longer than the 10 minutes a scheduled plugin task may run,
- * and OpenWiki owns neither a model nor a credential: the model comes from the
- * ai-models profile `openwiki/wiki`, and the work runs as a background
- * `meta-harness dispatch` on the harness's included usage. The scheduled run only
- * starts jobs and, on a later run, collects their results.
+ * and OpenWiki owns no model, harness or credential: each wiki job is a background
+ * `meta-harness route`, and Metaharness chooses the harness and the model on the
+ * included plans. The scheduled run only starts jobs and, on a later run,
+ * collects their results.
  *
  * A write job commits on its own branch. Its result reaches the checkout only
  * after it passes the checks in `collectJob`, and only as working-tree changes
@@ -16,13 +16,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { effectiveIgnores, ensureDefaultIgnores, hasWiki, isGitRepo, staleness } from './refresh.mjs';
 
-export const PROFILE = Object.freeze({ app: 'openwiki', use: 'wiki' });
 export const DEFAULT_JOB_TIMEOUT_MS = 30 * 60 * 1000;
 export const UPDATE_JOB_MAX_TOKENS = 3_000_000;
-const HARNESS_FOR_PROVIDER = Object.freeze({ openai: 'codex', anthropic: 'claude' });
 /** Files the plugin itself writes in openwiki/. A job never needs to change them, and the checks ignore them. */
 export const MARKER_FILES = Object.freeze(['.last-update.json', '.generation.json', '.refresh-started.json', '.refresh-attempt.json', '.run.json']);
-export const NO_PROFILE = `No ai-models profile ${PROFILE.app}/${PROFILE.use}. Set one: total-recall ai-models profile set --app ${PROFILE.app} --use ${PROFILE.use} --provider <openai|anthropic> --model <model> --verify`;
 
 const tr = (args, options = {}) => spawnSync('total-recall', args, { encoding: 'utf8', timeout: 120_000, ...options });
 const gitRun = (_command, args, options) => spawnSync('total-recall', ['git', ...args], options);
@@ -46,29 +43,6 @@ function writeMarker(root, name, value) {
 
 function parseJson(text) {
   try { return JSON.parse(String(text || '').trim()); } catch { return null; }
-}
-
-/**
- * The harness and model for wiki jobs: the profile's primary target, then each
- * fallback, taking the first one `ai-models validate` accepts for its harness.
- */
-export function resolveRunner({ run = tr } = {}) {
-  const got = run(['ai-models', 'profile', 'get', '--app', PROFILE.app, '--use', PROFILE.use, '--json']);
-  const body = parseJson(got.stdout);
-  if (!body?.ok || !body.profile?.primary) {
-    if (body?.error?.code === 'not_found' || /not.?found/i.test(String(body?.error?.message || got.stderr || ''))) throw new Error(NO_PROFILE);
-    throw new Error(`Could not read the ai-models profile ${PROFILE.app}/${PROFILE.use}: ${body?.error?.message || String(got.stderr || got.error?.message || `exit ${got.status}`).trim()}`);
-  }
-  const refused = [];
-  for (const target of [body.profile.primary, ...(body.profile.fallbacks || [])]) {
-    const agent = HARNESS_FOR_PROVIDER[target.provider];
-    if (!agent || !target.model) { refused.push(`${target.provider}:${target.model || '?'} has no coding harness`); continue; }
-    const check = run(['ai-models', 'validate', '--harness', agent, '--model', target.model, '--json']);
-    const verdict = parseJson(check.stdout);
-    if (check.status === 0 && verdict?.ok === true) return { agent, model: target.model, provider: target.provider };
-    refused.push(`${agent} ${target.model}: ${verdict?.reason || `validate exit ${check.status}`}`);
-  }
-  throw new Error(`No usable target in ai-models profile ${PROFILE.app}/${PROFILE.use}: ${refused.join('; ')}`);
 }
 
 /** The instructions a wiki job receives. Kept to what the checks in collectJob enforce, plus the page conventions. */
@@ -102,26 +76,27 @@ export function buildJobPrompt({ name, root, mode, generationCommit = null, head
 }
 
 /** Start one background wiki job and record it in openwiki/.refresh-started.json. */
-export function startJob(project, { mode, runner, timeoutMs = DEFAULT_JOB_TIMEOUT_MS, run = tr, git = gitRun, clock = Date.now } = {}) {
+export function startJob(project, { mode, timeoutMs = DEFAULT_JOB_TIMEOUT_MS, run = tr, git = gitRun, clock = Date.now } = {}) {
   if (!isGitRepo(project.root, { git })) return { ...project, action: 'skipped', reason: 'not a git repository' };
   const before = staleness(project.root, { git });
   if (!before.head) return { ...project, action: 'failed', reason: 'Cannot start a wiki job without a source commit' };
   const jobMode = mode || (hasWiki(project.root) ? 'update' : 'init');
   ensureDefaultIgnores(project.root);
   const prompt = buildJobPrompt({ name: project.name, root: project.root, mode: jobMode, generationCommit: before.generationCommit, head: before.head, ignores: effectiveIgnores(project.root) });
-  const request = { agent: runner.agent, model: runner.model, cwd: project.root, prompt, permissions: { read: true, write: true },
-    timeoutMs, questionTimeoutMs: 60_000, name: `openwiki ${jobMode} ${project.name}`,
-    ...(jobMode === 'update' ? { maxTokens: UPDATE_JOB_MAX_TOKENS } : {}) };
+  // Metaharness chooses the harness and the model; OpenWiki names neither
+  // (rule metaharness-chooses-harness-and-model).
+  const args = ['meta-harness', 'route', prompt, '--execute', '--background', '--cwd', project.root, '--timeout-ms', String(timeoutMs),
+    ...(jobMode === 'update' ? ['--max-tokens', String(UPDATE_JOB_MAX_TOKENS)] : []), '--json'];
   const startedAt = new Date(clock()).toISOString();
-  const launched = run(['meta-harness', 'dispatch', '--stdin', '--background', '--json'], { input: JSON.stringify(request) });
+  const launched = run(args);
   const body = parseJson(launched.stdout);
   if (launched.status !== 0 || !body?.ok || !body.job) {
     const reason = body?.error || String(launched.stderr || launched.error?.message || `exit ${launched.status}`).trim();
     return { ...project, action: 'failed', reason: `Metaharness did not start the job: ${reason}`, mode: jobMode };
   }
-  const record = { startedAt, sourceCommit: before.head, mode: jobMode, job: body.job, log: body.log, agent: runner.agent, model: runner.model };
+  const record = { startedAt, sourceCommit: before.head, mode: jobMode, job: body.job, log: body.log };
   writeMarker(project.root, '.refresh-started.json', record);
-  return { ...project, action: 'dispatched', mode: jobMode, job: body.job, log: body.log, agent: runner.agent, model: runner.model };
+  return { ...project, action: 'dispatched', mode: jobMode, job: body.job, log: body.log };
 }
 
 /** The recorded job of a project that has not been collected yet, or null. */
@@ -226,18 +201,25 @@ export function collectJob(project, { run = tr, git = gitRun, clock = Date.now, 
   if (status.state === 'running') return { ...project, action: 'running', job: record.job, mode: record.mode, reason: `job ${record.job} running since ${record.startedAt}` };
   const completedAt = new Date(clock()).toISOString();
   const result = status.result || {};
+  // A route result lists its attempts; Metaharness chose the harness and the model.
+  const attempts = Array.isArray(result.attempts) ? result.attempts : [];
+  const last = attempts.at(-1) || {};
+  const harness = result.harness || last.harness || record.agent || null;
+  const model = last.observedModel || last.model || record.model || null;
+  const prevented = result.launchPrevented || (attempts.length > 0 && attempts.every((a) => a.launchPrevented));
+  const failureKind = result.failureKind || last.failureKind || null;
   let action, reason = null, files = [];
   if (status.state === 'lost') {
     action = 'failed'; reason = status.reason;
-  } else if (!result.ok && result.launchPrevented) {
+  } else if (!result.ok && prevented) {
     // Metaharness refused before any agent ran (circuit breaker, quota). That is not an
     // attempt: it must not hold the wiki for the retry interval.
     action = 'not-started';
-    reason = `job ${record.job} not started${result.failureKind ? ` (${result.failureKind})` : ''}: ${String(result.error || 'refused at launch').slice(0, 300)}`;
+    reason = `job ${record.job} not started${failureKind ? ` (${failureKind})` : ''}: ${String(result.error || 'refused at launch').slice(0, 300)}`;
     if (result.queued && result.queueId) run(['meta-harness', 'usage-cancel', String(result.queueId), '--json']);
   } else if (!result.ok) {
     action = 'failed';
-    reason = `job ${record.job} failed${result.failureKind ? ` (${result.failureKind})` : ''}: ${String(result.error || result.response || 'no error reported').slice(0, 500)}`;
+    reason = `job ${record.job} failed${failureKind ? ` (${failureKind})` : ''}: ${String(result.error || result.response || 'no error reported').slice(0, 500)}`;
     // The nightly selection owns retries; a quota-queued copy would run unattended later.
     if (result.queued && result.queueId) {
       const cancelled = run(['meta-harness', 'usage-cancel', String(result.queueId), '--json']);
@@ -259,21 +241,25 @@ export function collectJob(project, { run = tr, git = gitRun, clock = Date.now, 
       reason = `${accepted.reason}; the job's pages stay on branch ${result.branch || result.commit}`;
     }
   }
-  const attempt = { startedAt: record.startedAt, completedAt, sourceCommit: record.sourceCommit, action, mode: record.mode, job: record.job, log: record.log, agent: record.agent, model: record.model, branch: result.branch || null, commit: result.commit || null, reason, files };
+  const attempt = { startedAt: record.startedAt, completedAt, sourceCommit: record.sourceCommit, action, mode: record.mode, job: record.job, log: record.log, harness, model, branch: result.branch || null, commit: result.commit || null, reason, files };
   writeMarker(project.root, '.refresh-attempt.json', attempt);
   writeMarker(project.root, '.refresh-started.json', { ...record, collectedAt: completedAt, ...(action === 'not-started' ? { notStarted: true } : {}) });
   const report = { ...project, action, reason, mode: record.mode, job: record.job, files: files.length };
   if (action === 'initialized' || action === 'refreshed') {
-    writeMarker(project.root, '.last-update.json', { updatedAt: completedAt, command: record.mode, gitHead: record.sourceCommit, model: record.model, status: 'complete' });
+    writeMarker(project.root, '.last-update.json', { updatedAt: completedAt, command: record.mode, gitHead: record.sourceCommit, harness, model, status: 'complete' });
     writeMarker(project.root, '.generation.json', { commit: record.sourceCommit, completedAt });
     fs.rmSync(path.join(project.root, 'openwiki', '.run.json'), { force: true });
-    if (result.branch) git('git', ['-C', project.root, 'branch', '-D', result.branch], { encoding: 'utf8' });
+    if (result.branch) {
+      git('git', ['-C', project.root, 'branch', '-D', result.branch], { encoding: 'utf8' });
+      // A routed job may have pushed its branch; its pages are now on the default branch.
+      git('git', ['-C', project.root, 'push', 'origin', '--delete', result.branch], { encoding: 'utf8' });
+    }
     report.generationCommit = record.sourceCommit;
     report.generationTime = completedAt;
     // Commit exactly the job's pages and the markers, so no checkout is left dirty
     // and nothing else in it is swept into the commit.
     try {
-      report.commit = commitWiki(project.root, files, `Refresh OpenWiki pages (${record.mode}, ${record.agent} ${record.model}, job ${record.job})`, { git });
+      report.commit = commitWiki(project.root, files, `Refresh OpenWiki pages (${record.mode}, ${[harness, model].filter(Boolean).join(' ') || 'Metaharness'}, job ${record.job})`, { git });
     } catch (error) {
       report.commitError = error.message;
       report.reason = `pages accepted but not committed: ${error.message}`;

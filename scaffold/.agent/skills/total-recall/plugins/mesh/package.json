@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-mesh",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "type": "module",
   "description": "Headscale and Tailscale SSH control-server mesh administration and node discovery",
   "scripts": {
@@ -19,6 +19,7 @@
     "README.md",
     "LICENSE",
     "ui/",
+    "registry/",
     "capability/",
     "src/",
     "!src/**/*.spec.mjs",

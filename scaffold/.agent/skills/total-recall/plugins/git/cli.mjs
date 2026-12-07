@@ -4,10 +4,11 @@ import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { removeLandedWorktree } from './src/ops/worktree-sweep.mjs';
 
 const GIT_TIMEOUT_MS = 15000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
-const VERBS = ['audit', 'diff', 'identity', 'worktree-list', 'worktree-create', 'worktree-remove'];
+const VERBS = ['audit', 'diff', 'identity', 'worktree-list', 'worktree-remove'];
 
 /**
  * Run git without throwing. Never trims stdout (porcelain rows begin with
@@ -223,7 +224,7 @@ Git's own help for a command: total-recall git help <command>.
 Plugin operations:
   audit | identity                               Repository state; commit identity and its history
   diff --json [--patch] [--cached] [--base <ref>]  The card's diff (plain diff is git's)
-  worktree-list | worktree-create <path> [--base <ref>] | worktree-remove <path> [--force]
+  worktree-list | worktree-remove <path> [--force | --if-landed]
 ${features ? features + '\n' : ''}  --help                                         This help; <operation> --help for one operation`;
 }
 
@@ -260,13 +261,8 @@ function worktreeOperation(action, values, target, cwd) {
     return { ok: true, worktrees: registered, current: root.ok ? root.stdout.replace(/\n$/, '') : null };
   }
   const targetPath = path.resolve(cwd, target);
-  if (action === 'worktree-create') {
-    const commit = resolveCommit(values.base ?? 'HEAD', cwd);
-    gitResult(['worktree', 'add', '--detach', '--', targetPath, commit], cwd);
-    return { ok: true, path: realpathSync(targetPath), head: commit, detached: true };
-  }
-
   const real = realpathSync(targetPath);
+  if (values['if-landed']) return removeLandedWorktree(context(cwd, false), real);
   const registered = worktrees(cwd);
   if (!registered.some(tree => tree.path === real)) throw new Error('Target is not a registered worktree of this repository');
   if (registered[0]?.path === real) throw new Error('Refusing to remove the main worktree');
@@ -371,7 +367,7 @@ export function isPassthrough(args, featureOps = []) {
   if (first === undefined) return false;
   if (featureOps.includes(first)) return false;
   if (first.startsWith('-')) return !['--json', '--help', '-h'].includes(first);
-  if (['audit', 'identity', 'worktree-list', 'worktree-create', 'worktree-remove'].includes(first)) return false;
+  if (['audit', 'identity', 'worktree-list', 'worktree-remove'].includes(first)) return false;
   if (first === 'diff') return !args.includes('--json') && !args.some(a => a === '--base' || a.startsWith('--base='));
   return true;
 }
@@ -446,14 +442,14 @@ export async function run(argv = []) {
   }
 
   const options = action === 'diff' ? { patch: { type: 'boolean' }, cached: { type: 'boolean' }, base: { type: 'string' } }
-    : action === 'worktree-create' ? { base: { type: 'string' } }
-    : action === 'worktree-remove' ? { force: { type: 'boolean' } }
+    : action === 'worktree-remove' ? { force: { type: 'boolean' }, 'if-landed': { type: 'boolean' } }
     : {};
-  const targetRequired = action === 'worktree-create' || action === 'worktree-remove';
+  const targetRequired = action === 'worktree-remove';
   let parsed;
   try {
     parsed = parseArgs({ args, options, allowPositionals: targetRequired });
     if (targetRequired && parsed.positionals.length !== 1) throw new Error('Supply exactly one worktree path');
+    if (parsed.values.force && parsed.values['if-landed']) throw new Error('Use either --force or --if-landed');
   } catch (error) {
     fail(error.message, 2);
     return;
@@ -473,7 +469,7 @@ export async function run(argv = []) {
         result = worktreeOperation(action, parsed.values, parsed.positionals[0], cwd);
         if (!isJson) {
           if (result.worktrees) for (const tree of result.worktrees) console.log(`${tree.path} ${tree.branch || tree.head || ''}`.trimEnd());
-          else console.log(`${result.removed ? 'Removed' : 'Created'} worktree ${result.path}`);
+          else console.log(result.removed ? `Removed worktree ${result.path}` : `Kept worktree ${result.path}: ${result.reason}`);
         }
       }
       if (isJson) console.log(JSON.stringify(result, null, 2));

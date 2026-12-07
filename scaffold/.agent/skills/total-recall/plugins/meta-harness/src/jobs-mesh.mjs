@@ -32,7 +32,7 @@ try {
 export const peerJobCommand = `exec node --input-type=module -e "await import('data:text/javascript;base64,${Buffer.from(launcher).toString('base64')}')"`;
 
 const nodePattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,252}$/;
-const qualifiedId = (peer, id) => `${Buffer.from(peer).toString('base64url')}.${id}`;
+export const meshJobId = (peer, id) => `${Buffer.from(peer).toString('base64url')}.${id}`;
 
 function parseId(id) {
   if (validJobId(id)) return { id, node: 'local' };
@@ -41,7 +41,7 @@ function parseId(id) {
     throw jobError(404, 'Job not found.');
   }
   const node = Buffer.from(encoded, 'base64url').toString();
-  if (!nodePattern.test(node) || qualifiedId(node, local) !== id || node === 'local') throw jobError(404, 'Job not found.');
+  if (!nodePattern.test(node) || meshJobId(node, local) !== id || node === 'local') throw jobError(404, 'Job not found.');
   return { id: local, node };
 }
 
@@ -73,7 +73,7 @@ async function forward({ mesh, hostname }, action, args) {
     throw jobError(status, report?.error || 'The selected mesh node’s jobs service could not be reached.');
   }
   const value = report.value;
-  const qualify = job => ({ ...job, job_id: qualifiedId(hostname, job.job_id), node: hostname });
+  const qualify = job => ({ ...job, job_id: meshJobId(hostname, job.job_id), node: hostname });
   if (action === 'list') return { ...value, jobs: value.jobs.map(qualify) };
   if (action === 'events') return { ...value, frames: value.frames.map(frame => ({ ...frame, data: qualify(frame.data) })),
     ...(value.snapshot ? { snapshot: qualify(value.snapshot) } : {}) };

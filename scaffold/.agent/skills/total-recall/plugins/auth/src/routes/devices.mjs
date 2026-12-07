@@ -29,10 +29,10 @@ export function createDevicesRouter({ brainDir, auth, logger }) {
     return res.status(503).json({ error: 'Device operation could not be completed' });
   };
 
-  router.post('/api/devices/pair/start', requireAuth, requireScope('keys:write'), dashboardSession, (_req, res) => {
+  router.post('/api/devices/pair/start', requireAuth, requireScope('keys:write'), dashboardSession, (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const attempt = pairing.start();
+      const attempt = pairing.start(req.auth.profile_principal);
       if (!attempt) return res.status(429).json({ error: 'Too many active pairing codes' });
       return res.json(attempt);
     } catch {
@@ -45,11 +45,12 @@ export function createDevicesRouter({ brainDir, auth, logger }) {
     const label = pairingDevice(req.body?.device);
     if (!label) return res.status(400).json({ error: 'A valid device name, kind and platform are required' });
     try {
-      if (!pairing.consume(req.body?.code)) return res.status(401).json({ error: 'Invalid or unavailable pairing code' });
+      const consumed = pairing.consume(req.body?.code);
+      if (!consumed) return res.status(401).json({ error: 'Invalid or unavailable pairing code' });
       const id = 'device-' + randomUUID();
-      const key = keys.issueDeviceKey(label.name, id);
+      const key = keys.issueDeviceKey(label.name, id, { profileBound: Boolean(consumed.profilePrincipal) });
       try {
-        await devices.create(id, label, key.id, key.created_at);
+        await devices.create(id, label, key.id, key.created_at, consumed.profilePrincipal);
       } catch {
         // The claim stays consumed. A failed enrollment must never disclose its token.
         keys.revokeKey(key.id);

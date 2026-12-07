@@ -4,8 +4,9 @@
  * Runs automated code reviews across integrated agent platforms (claude, codex, agy,
  * grok, dsh, hermes, etc.).
  *
- * Golden Rule: The Reviewer MUST belong to a distinct model family from the Author / Implementer
- * to eliminate self-confirmation bias.
+ * Reviews use a fresh read-only session. Same-family reviews are allowed by
+ * default (Greg's standing rule); pass `allowSameFamily: false` only when a
+ * caller explicitly requires a different model family.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -116,7 +117,12 @@ export function selectAdversarialReviewer(authorHarness, availablePool = [], opt
     return distinctFamilyCandidates[0];
   }
 
-  // Nobody independent is available when every remaining harness shares the author's family.
+  if (options.allowSameFamily !== false && availablePool.length > 0) {
+    const fallback = [...availablePool].sort((a, b) => (b.qualityScore || 8) - (a.qualityScore || 8));
+    return fallback[0];
+  }
+
+  // Nobody independent is available when cross-family is explicitly required.
   return null;
 }
 
@@ -220,10 +226,11 @@ async function executeLocalReview(options, selection) {
   const availableHarnesses = options.reviewer
     ? (options.availableHarnesses ?? [options.reviewer]).filter(id => id === options.reviewer)
     : options.availableHarnesses;
+  const allowSameFamily = options.allowSameFamily !== false;
   const reviewRouteOptions = {
     ...options, cwd, agent: undefined, availableHarnesses, role: 'Reviewer', permissions: { read: true, write: false },
     ...(options.reviewer ? { requiredHarness: options.reviewer } : {}),
-    includedUsageOnly: options.includedUsageOnly === true, independentFrom: author,
+    includedUsageOnly: options.includedUsageOnly === true, independentFrom: options.allowSameFamily === true ? null : author,
   };
   let route = await routeTask(task, {
     ...reviewRouteOptions,
@@ -235,11 +242,26 @@ async function executeLocalReview(options, selection) {
   selection.commit = snapshot.commit;
   let result, reviewer, independence;
   const exhaustedHarnesses = new Set();
+  let fallback = false;
   const resets = new Set();
   try {
     for (;;) {
       const available = route.ok ? { id: route.selected, name: route.selectedName, family: route.selectedFamily } : null;
       const excluded = route.excluded ?? [];
+      if (!available && !fallback && allowSameFamily && !options.reviewer && !['configuration', 'decision', 'model'].includes(route.failureKind) && result?.failureKind !== 'quota') {
+        // No distinct-family reviewer can run: review in a fresh read-only session instead of deadlocking.
+        // Prefer a model other than the author's (another agy bucket); otherwise reuse the same model.
+        fallback = true;
+        const fallbackOptions = { ...reviewRouteOptions, independentFrom: null,
+          excludeHarnesses: [...new Set([...(options.excludeHarnesses || []), ...exhaustedHarnesses])] };
+        const stageContext = { target: diffResult.target, stat: diffResult.stat ?? null, changedBytes: Buffer.byteLength(diffResult.diff),
+          evidence: options.evidence ?? null, fallback: 'fresh read-only session; no distinct-family reviewer is available' };
+        let next = options.authorModel && author
+          ? await routeTask(task, { ...fallbackOptions, excludeModels: [{ harness: author, model: options.authorModel }], stageContext })
+          : { ok: false };
+        if (!next.ok) next = await routeTask(task, { ...fallbackOptions, stageContext });
+        if (next.ok) { route = next; continue; }
+      }
       if (!available && ['configuration', 'decision', 'model'].includes(route.failureKind)) return { ok: false, target: diffResult.target, ...route };
       if (!available && result?.failureKind === 'quota') break;
       // A reviewer held only by its usage allowance reviews after the reset; the finished work waits.
@@ -250,8 +272,13 @@ async function executeLocalReview(options, selection) {
       reviewer = available;
       const authorFamily = ADAPTER_CATALOG[author]?.family || null;
       const reviewerFamily = ADAPTER_CATALOG[reviewer.id]?.family || reviewer.family || null;
-      if (author && (reviewer.id === author || (authorFamily && authorFamily === reviewerFamily))) throw new Error(`${reviewer.id} shares a model family with the author ${author}, so it cannot review this independently`);
-      independence = author ? 'verified' : 'unverified: the author was not named';
+      const sameFamily = author && (reviewer.id === author || (authorFamily && authorFamily === reviewerFamily));
+      if (sameFamily && !allowSameFamily) {
+        throw new Error(`${reviewer.id} shares a model family with the author ${author}, so it cannot review this independently`);
+      }
+      independence = fallback && (sameFamily || !author) ? 'fallback-fresh-read-only-session'
+        : sameFamily ? 'same-family-authorized'
+        : author ? 'verified' : 'unverified: the author was not named';
       selection.reviewer = reviewer.id;
       result = await dispatchWithReceipt({
         agent: reviewer.id, node: 'local', cwd: snapshot.directory, contextCwd: cwd, contextTask: task,

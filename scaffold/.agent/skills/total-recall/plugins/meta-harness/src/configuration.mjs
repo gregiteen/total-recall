@@ -51,6 +51,18 @@ export function lessonQueueMaxAgeMs(configuration) {
   return age;
 }
 
+/** Cap and exponential backoff for queued jobs that fail for a reason other than quota or capacity. */
+export function retryPolicy(configuration) {
+  const maxAttempts = Number(configuration.retryMaxAttempts);
+  const baseMs = Number(configuration.retryBackoffBaseMinutes) * 60_000;
+  const maxMs = Number(configuration.retryBackoffMaxMinutes) * 60_000;
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('Retry cap requires a positive whole number of attempts.');
+  if (!Number.isFinite(baseMs) || baseMs < 0 || !Number.isFinite(maxMs) || maxMs < baseMs) {
+    throw new Error('Retry backoff requires a non-negative base delay and a maximum no shorter than the base.');
+  }
+  return { maxAttempts, baseMs, maxMs };
+}
+
 export async function saveMetaharnessConfiguration(overrides) {
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new Error('Plugin settings require a JSON object.');
   const [{ plugin, readPluginRecord, patchPluginRecord }, { configurationValues }] = await Promise.all([
@@ -60,6 +72,7 @@ export async function saveMetaharnessConfiguration(overrides) {
   const values = configurationValues(manifest.configuration, { ...readPluginRecord(plugin)?.configuration, ...overrides });
   routingProfiles(values.routingProfiles);
   lessonQueueMaxAgeMs(values);
+  retryPolicy(values);
   if (!(values.maxLoadPerCore > 0) || !Number.isSafeInteger(values.maxManagedJobs) || values.maxManagedJobs < 1) {
     throw new Error('Host admission requires a positive load threshold and a positive managed-job limit.');
   }

@@ -37,7 +37,7 @@ try {
       else result = placed;
     } else {
       const replay = { kind: 'host-dispatch', request: dispatch, ...(selection ? { selection } : {}) };
-      result = { ...await holdHostJob({ id: details.id, task: dispatch.prompt, workspace: dispatch.cwd, replay, priority: dispatch.priority },
+      result = { ...await holdHostJob({ ...details, workspace: dispatch.cwd, replay, priority: dispatch.priority },
         reservation.capacity), job: details.id };
       recordHeldJob('dispatch', details, result);
     }

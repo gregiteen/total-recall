@@ -316,12 +316,13 @@ async function runPipeline(task, poolInfo, options) {
       const kept = (ok || cancelled || wip || closeout) && commit;
       updateThread(thread.id, { status: ok ? 'completed' : 'failed', branch: kept ? branch : null, commit, baseCommit,
         ...(hold.queued ? { summary: `Waiting for capacity (queue ${hold.queueId})` } : {}) });
-      const alert = cancelled || (options.retryId && hold.queued) ? null : await (options.notify || notifyAlert)({
+      const pipelineId = options.retryId || thread.id;
+      const alert = cancelled || hold.queued ? null : await (options.notify || notifyAlert)({
         title: ok ? 'Metaharness: pipeline passed' : 'Metaharness: pipeline failed',
-        message: ok ? `Pipeline ${thread.id} passed.` : `Pipeline ${thread.id}, ${failed?.role || 'coordination'}: ${failureKind}. ${hold.queued ? `Waiting for capacity (queue ${hold.queueId}). ` : ''}${error.replace(/\s+/g, ' ').slice(0, 300)}`,
+        message: ok ? `Pipeline ${pipelineId} passed.` : `Pipeline ${pipelineId}, ${failed?.role || 'coordination'}: ${failureKind}. ${error.replace(/\s+/g, ' ').slice(0, 300)}`,
         severity: ok ? 'info' : 'critical',
-        eventId: `meta-harness-pipeline-${thread.id}`,
-        failure: !ok && ['process', 'agent', 'not-ready'].includes(failureKind),
+        eventId: `meta-harness-pipeline-${pipelineId}-${ok ? 'passed' : 'failed'}`,
+        respond: false,
       });
       return { ...base, ...closeout, ok, executedLive, launchPrevented: !executedLive, ...(!ok && !cancelled ? { failureKind, error, failedStage: failed?.role || null } : {}), ...hold, ...cancelled,
         heterogeneousFamiliesVerified: ok && stage('Verifier').modelFamily !== author?.family,

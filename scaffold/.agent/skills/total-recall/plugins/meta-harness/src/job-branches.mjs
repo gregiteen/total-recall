@@ -48,11 +48,26 @@ export function listJobBranches(cwd) {
   return listed.split('\n').map(line => line.split('\0')).map(([ref, tip, worktree]) => ({ ref, branch: ref.slice('refs/heads/'.length), tip, worktree: worktree || null }));
 }
 
+const UNFINISHED_ATTEMPT_PREFIX = 'meta-harness: unfinished attempt';
+const DEFAULT_UNFINISHED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function unfinishedAttemptInfo(cwd, tip) {
+  const meta = text(cwd, ['show', '-s', '--format=%ct%x00%s', tip]);
+  if (!meta) return null;
+  const sep = meta.indexOf('\0');
+  if (sep < 0) return null;
+  const epochSeconds = Number(meta.slice(0, sep));
+  const subject = meta.slice(sep + 1).trim();
+  if (!Number.isFinite(epochSeconds) || !subject.toLowerCase().startsWith(UNFINISHED_ATTEMPT_PREFIX)) return null;
+  return { committedAtMs: epochSeconds * 1000, subject };
+}
+
 /**
  * Decide every `meta-harness/*` branch in one repository. With `apply`, delete the ones that hold nothing
- * the default branch or a later job branch lacks. A checked-out branch belongs to a running job.
+ * the default branch or a later job branch lacks, plus stale unchecked-out unfinished-attempt branches
+ * older than `unfinishedMaxAgeMs`. A checked-out branch belongs to a running job.
  */
-export function sweepJobBranches(cwd, { apply = true } = {}) {
+export function sweepJobBranches(cwd, { apply = true, now = Date.now(), unfinishedMaxAgeMs = DEFAULT_UNFINISHED_MAX_AGE_MS } = {}) {
   if (run(cwd, ['rev-parse', '--git-dir']).status !== 0) return { ok: true, deleted: [], kept: [], skipped: 'not a git repository' };
   if (apply) run(cwd, ['worktree', 'prune']);
   const targets = defaultRefs(cwd);
@@ -71,6 +86,12 @@ export function sweepJobBranches(cwd, { apply = true } = {}) {
     else {
       if (targets.some(target => run(cwd, ['merge-base', '--is-ancestor', item.tip, target]).status === 0)) reason = 'already in the default branch';
       else if (targets.some(target => patchLanded(cwd, item.tip, target))) reason = 'its changes are already in the default branch';
+      else {
+        const unfinished = unfinishedAttemptInfo(cwd, item.tip);
+        if (unfinished && now - unfinished.committedAtMs >= unfinishedMaxAgeMs) {
+          reason = 'stale unfinished attempt';
+        }
+      }
       decided.set(item.ref, reason ? { drop: reason } : { keep: 'holds work that has not landed' });
     }
   }

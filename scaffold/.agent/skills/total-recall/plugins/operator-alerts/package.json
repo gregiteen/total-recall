@@ -1,8 +1,8 @@
 {
   "name": "tr-plugin-operator-alerts",
-  "version": "1.1.6",
+  "version": "1.1.15",
   "type": "module",
-  "description": "Send operator alerts over desktop, email (SMTP2GO), SMS (Telnyx), webhook and issue-tracker alerts with dedupe, quiet hours and delivery evidence. Keys come from the secret store; recipients from config.",
+  "description": "Send operator alerts through desktop, email, SMS, Web Push, webhooks, and issue trackers with deduplication, quiet hours, and delivery evidence.",
   "scripts": {
     "test": "vitest run *.spec.mjs",
     "ssss": "ssss"
@@ -16,8 +16,18 @@
     "LICENSE",
     "auth-client.mjs",
     "notify-core.mjs",
+    "pressure-response.mjs",
+    "source-context.mjs",
+    "push-auth.mjs",
+    "push-cli.mjs",
+    "push-http.mjs",
+    "push-router.mjs",
+    "push-subscriptions.mjs",
+    "webpush.mjs",
     "responder.mjs",
     "responder-run.mjs",
+    "responder-reconcile.mjs",
+    "watch.mjs",
     "ssss-store.mjs",
     "ui/",
     "skills/"
@@ -26,7 +36,8 @@
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.14.8"
+    "@gregiteen/ssss-cli": "0.14.8",
+    "web-push": "4.0.0"
   },
   "overrides": {
     "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"

@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "security",
   "name": "Security Assessments",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Machine and device security assessments for macOS, Linux, Windows, Android, Chromebook, iPhone and iPad, with explicit measured and manual coverage.",
   "license": "MIT",
   "reuse": {
@@ -114,6 +114,12 @@
         "description": "Inspect local firewall, disk protection, effective SSH policy and listeners; --apply-permissions verifies local SSH permission repair",
         "timeout_ms": 120000,
         "effect": "write"
+      },
+      {
+        "name": "volume-probe",
+        "description": "Probe macOS volume mount metadata and directory access: [absolute path ...] [--json]",
+        "effect": "read",
+        "output": "json"
       },
       {
         "name": "network",

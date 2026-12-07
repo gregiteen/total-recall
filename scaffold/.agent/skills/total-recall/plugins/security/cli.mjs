@@ -18,6 +18,7 @@ import { assessDevice, platformInventory } from './src/devices.mjs';
 import { auditAndroid } from './src/android.mjs';
 import { scanSource } from "./src/scanner.mjs";
 import { websiteMiddleware } from './src/site-shield.mjs';
+import { volumeProbeCommand } from './src/volumes.mjs';
 
 const TOKEN_KEY = "SECURITY_MASTER_KEY";
 const CHALLENGE_KEY = "CHALLENGE_SECRET_KEY";
@@ -886,6 +887,7 @@ const IMPLEMENTED = {
     }
   },
   machine: machineCommand,
+  'volume-probe': volumeProbeCommand,
   platforms: async () => console.log(JSON.stringify(platformInventory(), null, 2)),
   device: deviceCommand,
   android: androidCommand,

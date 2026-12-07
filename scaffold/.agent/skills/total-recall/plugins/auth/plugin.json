@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "auth",
   "name": "Auth & Secrets",
-  "version": "1.3.10",
+  "version": "1.3.11",
   "description": "Encrypted credentials, repository bindings, dashboard sign-in and access across brains and machines.",
   "author": "Total Recall contributors",
   "license": "MIT",
@@ -297,6 +297,13 @@
       "schedule": "40 2 * * *",
       "command": "secret account-sync --remove-dead",
       "timeout_ms": 600000,
+      "placement": "per-node"
+    },
+    {
+      "intent": "Keep the Codex ChatGPT login (codex_auth_json) current: the leader refreshes it days before Codex would, every node writes it to its Codex homes and sends a newer local refresh back",
+      "schedule": "*/30 * * * *",
+      "command": "secret codex-login sync",
+      "timeout_ms": 120000,
       "placement": "per-node"
     },
     {

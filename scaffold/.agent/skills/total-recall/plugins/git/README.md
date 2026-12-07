@@ -13,7 +13,7 @@ total-recall git --help             # the plugin's operations
 total-recall git commit --help      # one plugin operation's help (-h is git's usage)
 ```
 
-The native Home opens with an audit and registered worktrees. It reads diff statistics on request and confirms the exact destination or target before a worktree change. Its [design](DESIGN.md) and SSSS blocks under `ui/chunks/` ship with the plugin.
+The native Home opens with an audit and registered worktrees. It reads diff statistics on request and confirms the worktree name or removal path before a change. Its [design](DESIGN.md) and SSSS blocks under `ui/chunks/` ship with the plugin.
 
 ## Quick start
 
@@ -90,6 +90,35 @@ The task `cli update --scheduled` runs daily on every node.
 total-recall git fleet --all-nodes    # repository status and every linked worktree
 total-recall git where <commit>       # machines and checkouts that contain a commit
 ```
+
+## Worktree location
+
+```sh
+total-recall git config --global totalrecall.worktreeRoot /absolute/path/to/.worktrees
+total-recall git worktree-root --json
+total-recall git worktree-create release-check --base main
+total-recall git worktree-relocate --json
+total-recall git worktree-relocate --apply --json
+```
+
+The Git plugin stores one root per node in global Git configuration. Without a
+setting it uses `~/.worktrees`. Named checkouts live under the root in
+`<repository>/<name>`. Raw `total-recall git worktree add` accepts only
+destinations inside the root. Fleet and sweep report placement for each linked
+worktree.
+
+Relocation defaults to preview. It uses Git's non-forced worktree move and
+preserves local edits, checkout branches and detached commits. It leaves
+worktrees with live processes, Git operations, or unverifiable safety in place.
+Use `worktree-remove <path> --if-landed` for conditional cleanup of a clean,
+idle checkout whose tip is reachable from the local default branch.
+
+Codex has a **Worktree root** preference in **Settings > Worktrees**. Claude
+Code supports a user-level `WorktreeCreate` hook for custom placement.
+In Claude Code's user settings, use `total-recall git worktree-claude-hook create`
+as the command for `WorktreeCreate` and `total-recall git worktree-claude-hook remove`
+for `WorktreeRemove`. Claude Code skips its own ignored-file copying for custom
+worktree hooks. Its subagent worktrees remain eligible for the Git sweep.
 
 ## Automatic worktree cleanup
 

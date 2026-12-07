@@ -7,6 +7,7 @@ import YAML from 'yaml';
 import { credentialOrigin } from './credential-origin.mjs';
 import { authLedger, authLedgerTail, appendAuthMetadata, appendAuthMetadataAsync } from './metadata-state.mjs';
 import { resolveSecretsPath, resolveAuditPath, resolveUsagePath, secretsPassword, readTrEnvFilePassword, isPlainJsonStore, loadSecretsSync, saveSecretsSync, loadSecrets, saveSecrets, validateSecretsBuffer, replaceSecretsBufferAtomic, ensureMeta, appendAudit, appendAuditAsync, META_KEY } from './secrets-gateway.mjs';
+import { AuthStoreError } from './store-failure.mjs';
 export * from './secrets-gateway.mjs';
 
 /**
@@ -243,9 +244,9 @@ export function buildSharedValueIndex(rows = []) {
  * List secret keys with rich metadata only (no values).
  * Annotates shared-value groups (same credential material under multiple keys/apps).
  */
-export async function listSecretsMeta(brainDir) {
+export async function listSecretsMeta(brainDir, { requireReady = false } = {}) {
   const { getProvider, providerForKeyName } = await import('./provider-catalog.mjs');
-  const secrets = ensureMeta(await loadSecrets(brainDir));
+  const secrets = ensureMeta(await loadSecrets(brainDir, { requireReady }));
   const meta = secrets[META_KEY].keys || {};
   const usageByKey = summarizeUsageByKey(brainDir, { days: 30 });
   const keys = Object.keys(secrets).filter((k) => k !== META_KEY);
@@ -597,16 +598,22 @@ export async function resolveSecretKey(brainDir, key, repo) {
  * Get a secret value (CLI only — do not inject into surfaces).
  */
 export async function getSecret(brainDir, key, opts = {}) {
-  const secrets = await loadSecrets(brainDir);
+  const secrets = await loadSecrets(brainDir, { requireReady: opts.requireReady === true });
   if (!(key in secrets) || key === META_KEY) {
     return { found: false, key };
   }
-  await appendAuditAsync(brainDir, {
-    action: opts.action || 'get',
-    key,
-    actor: opts.actor || 'cli',
-    project_id: opts.project_id || null,
-  });
+  try {
+    await appendAuditAsync(brainDir, {
+      action: opts.action || 'get',
+      key,
+      actor: opts.actor || 'cli',
+      project_id: opts.project_id || null,
+    });
+  } catch (error) {
+    if (!opts.requireReady) throw error;
+    const busy = error?.message === 'Plugin state mutation is busy; timed out waiting for the guard';
+    throw new AuthStoreError(busy ? 'auth_audit_busy' : 'auth_audit_unavailable');
+  }
   return { found: true, key, value: secrets[key] };
 }
 

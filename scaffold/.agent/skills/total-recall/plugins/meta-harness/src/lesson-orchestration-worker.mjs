@@ -10,7 +10,7 @@ const id = process.argv[2];
 if (!/^request-[a-f0-9]{32}$/.test(id || '')) throw new Error('A lesson job key is required.');
 const { cwd, goal, lesson } = JSON.parse(fs.readFileSync(0, 'utf8'));
 if (!/^[a-f0-9]{64}$/.test(lesson?.fingerprint || '')) throw new Error('A lesson request fingerprint is required.');
-const details = { id, title: 'Lesson Review follow-up', task: goal, cwd };
+const details = { id, task: goal, cwd };
 const controls = { cwd, lesson, includedPlanOnly: true, autoLand: false };
 let job, result, reservation;
 try {

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { normalizeModelName } from './model-catalog.mjs';
 import { computeEmpiricalScorecard } from '../capability/index.mjs';
 
+export const NO_ADMITTED_MODEL = 'No admitted harness has an exact runnable model for this task.';
+
 const authStages = {
   auth_store_uninitialized: ['store_read'],
   auth_store_unreadable: ['store_read'],
@@ -79,7 +81,7 @@ export function observedPerformance(entries, harness, model) {
  */
 export async function requestRoutingSelection(state, { requestDecision, decisionTimeout, policySelection } = {}) {
   const pairs = state.harnesses.flatMap(({ harness, eligibleModels }) => eligibleModels.map(({ id }) => ({ harness, model: id })));
-  if (!pairs.length) return { ok: false, failureKind: 'not-ready', error: 'No admitted harness has an exact runnable model for this task.' };
+  if (!pairs.length) return { ok: false, failureKind: 'not-ready', launchPrevented: true, error: NO_ADMITTED_MODEL };
   const choices = new Map(pairs.map((pair, index) => [`option_${index + 1}`, pair]));
   const questions = {
     selection: {

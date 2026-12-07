@@ -26,11 +26,11 @@ import { readReviews } from './src/reviews.mjs';
 import { executeCodeReview } from './src/review.mjs';
 import { stopOnTermination, finishCancellation } from './src/termination.mjs';
 import { cancellationResult, readProgressStatus } from './src/worker.mjs';
-import { startJob, recordHeldJob, newJobId, cancelJob, exactJob, resolveJob, jobForBranch, jobSuccessors, jobSummary } from './src/jobs.mjs';
-import { readCapacityStatus, readFleetCapacity, readManagedJobCount, reserveCapacity } from './src/capacity.mjs';
+import { startJob, recordHeldJob, newJobId, cancelJob, exactJob, isProjectManagerTrackingTitle, resolveJob, jobForBranch, jobSuccessors, jobSummary } from './src/jobs.mjs';
+import { heldForCapacity, readCapacityStatus, readFleetCapacity, readManagedJobCount, reserveCapacity } from './src/capacity.mjs';
 import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
-import { placementOptions } from './src/fleet-placement.mjs';
+import { placementOptions, workspaceProjectId } from './src/fleet-placement.mjs';
 import { continueJob } from './src/session-jobs.mjs';
 
 import { chatTarget, setChatDefault } from './src/chat.mjs';
@@ -43,7 +43,7 @@ VALUE_FLAGS.push('--configuration');
 VALUE_FLAGS.push('--ids', '--fingerprint', '--resets-at');
 VALUE_FLAGS.push('--peer-workspaces', '--sandbox-workspace');
 VALUE_FLAGS.push('--root', '--repo', '--missing', '--land');
-VALUE_FLAGS.push('--priority', '--role');
+VALUE_FLAGS.push('--priority', '--role', '--exclude-harnesses');
 const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
 VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
 const BOOLEAN_VALUES = ['true', 'false'];
@@ -92,7 +92,7 @@ function taskMode(args) {
   return { executes, detached: executes && flagOn(args, '--background') };
 }
 
-function replayArguments(args, workspace) {
+export function replayArguments(args, workspace) {
   const saved = [...args];
   const cwdIndex = saved.indexOf('--cwd');
   if (cwdIndex >= 0) saved[cwdIndex + 1] = workspace;
@@ -100,7 +100,15 @@ function replayArguments(args, workspace) {
   return saved;
 }
 
-export async function run(argv = [], { backgroundJobId } = {}) {
+export function portableOrchestration(args) {
+  if (args[0] !== 'orchestrate') return false;
+  const { has, value } = parseArguments(args);
+  return has('--execute') && !has('--background') && value('--node') === undefined &&
+    !['--read-only', '--peer-workspaces', '--sandbox-workspace', '--planner-model', '--planner-effort', '--gate', '--help', '-h']
+      .some(flag => args.includes(flag));
+}
+
+export async function run(argv = [], { backgroundJobId, placementAdmission } = {}) {
   // MCP owns stdin/stdout for its whole lifetime. The CLI result wrapper must stay out of that stream.
   if (argv[3] === 'mcp' && !argv.includes('--help') && !argv.includes('-h')) {
     try { await runOperation(argv); }
@@ -145,7 +153,7 @@ export async function run(argv = [], { backgroundJobId } = {}) {
     return;
   }
   stopOnTermination();
-  let job, result, reservation, preparedDispatch, details;
+  let job, result, reservation, preparedDispatch, details, fleetCapacity;
   placeReadOnlyRetry = false;
   const previousJob = process.env.TR_METAHARNESS_JOB;
   try {
@@ -162,13 +170,18 @@ export async function run(argv = [], { backgroundJobId } = {}) {
       const parentJob = ['resume', 'fork', 'usage-retry'].includes(operation) ? positional[0] : undefined;
       details = { id: backgroundJobId || newJobId(), title: preparedDispatch?.title || value('--title'), task, cwd, parentJob,
         ...(operation === 'orchestrate' ? { priority: priorityOption(value) } : preparedDispatch?.priority ? { priority: preparedDispatch.priority } : {}) };
+      const retryQueue = operation === 'usage-retry' ? await import('./src/usage-queue.mjs') : null;
+      if (retryQueue) {
+        const display = await retryQueue.includedJobDisplay(parentJob);
+        Object.assign(details, { task: undefined, title: display?.title || 'Retry queued job', repo: display?.repo ?? null });
+      }
       const local = isLocalExecutionNode(preparedDispatch?.node || value('--node') || 'local');
       const offloaded = operation === 'orchestrate' && placementOptions({ value, has, controls: orchestrationOptions(value, has) }) ||
-        operation === 'usage-retry' && (await (await import('./src/usage-queue.mjs')).offloadedRetries([parentJob], savedOffload)).has(parentJob);
+        retryQueue && (await retryQueue.offloadedRetries([parentJob], savedOffload)).has(parentJob);
       if (task && !offloaded && (operation === 'orchestrate' || operation === 'usage-retry' ||
           local && (PLAN_OPERATIONS.includes(operation) || operation === 'dispatch'))) {
-        const retryQueue = operation === 'usage-retry' ? await import('./src/usage-queue.mjs') : null;
         const offloadRetry = retryQueue && (await retryQueue.offloadableRetries([parentJob])).has(parentJob);
+        const meshRetry = retryQueue && (await retryQueue.meshOrchestrationRetries([parentJob], portableOrchestration)).has(parentJob);
         const readOnly = preparedDispatch ? readOnlyDispatch(preparedDispatch)
           : Boolean(retryQueue && !offloadRetry && (await retryQueue.readOnlyRetries([parentJob])).has(parentJob));
         reservation = await reserveCapacity(details.id, { readOnly });
@@ -176,6 +189,12 @@ export async function run(argv = [], { backgroundJobId } = {}) {
         // A held read-only dispatch retries by offering itself to an admitting mesh node (AH-08).
         if (queue && offloadRetry) {
           placeReadOnlyRetry = true;
+        } else if (queue && placementAdmission) {
+          result = { ok: false, failureKind: 'host-capacity', launchPrevented: true, capacity: reservation.capacity,
+            error: `The destination capacity is held (${reservation.capacity.reasons.join(', ')}).` };
+          job = startJob(operation, { ...details, observerOnly: true });
+        } else if (queue && (meshRetry || portableOrchestration(args) && await registeredPlacementWorkspace(cwd))) {
+          fleetCapacity = true;
         } else if (queue) {
           const replay = preparedDispatch ? { kind: 'host-dispatch', request: preparedDispatch }
             : { kind: 'host-command', operation, argv: replayArguments(args, cwd) };
@@ -187,11 +206,31 @@ export async function run(argv = [], { backgroundJobId } = {}) {
         }
       }
       if (!result) {
-        job = startJob(operation, { ...details, observerOnly: Boolean(offloaded || placeReadOnlyRetry) });
+        job = startJob(operation, { ...details, observerOnly: Boolean(offloaded || placeReadOnlyRetry || fleetCapacity) });
         process.env.TR_METAHARNESS_JOB = job.job;
+        if (placementAdmission) {
+          try {
+            const workspace = placementAdmission.repository
+              ? await (await import('./src/mesh-checkout.mjs')).provisionMeshCheckout(details.id, placementAdmission)
+              : (await (await import('./src/jobs-service.mjs')).verifyPlacementWorkspace(placementAdmission)).cwd;
+            if (workspace !== cwd) throw new Error('The destination checkout moved before launch.');
+          } catch (error) {
+            result = { ok: false, failureKind: 'peer-admission', launchPrevented: true, error: error.message };
+          }
+        }
       }
     }
-    if (!result) result = await runOperation(argv, { background: Boolean(backgroundJobId), preparedDispatch });
+    if (!result && fleetCapacity && operation === 'orchestrate') {
+      result = await tryOrchestrationPlacement(args, details.cwd, details.id, {
+        hold: capacity => import('./src/usage-queue.mjs').then(queue => queue.holdHostJob({
+          ...details, workspace: details.cwd, replay: { kind: 'host-command', operation, argv: replayArguments(args, details.cwd) },
+        }, capacity)),
+        runLocal: () => runOperation(argv),
+      });
+    }
+    if (!result) result = await runOperation(argv, {
+      background: Boolean(backgroundJobId), preparedDispatch, fleetCapacity, placementWorkspace: placementAdmission ? details.cwd : undefined,
+    });
   }
   catch (error) {
     const message = String(error?.message || error);
@@ -212,6 +251,9 @@ export async function run(argv = [], { backgroundJobId } = {}) {
           result.execution = { ...result.execution, remoteJob: result.job };
         }
         result = { ...result, job: job.job };
+        if (placementAdmission?.repository && result.launchPrevented && !result.queued) {
+          (await import('./src/mesh-checkout.mjs')).discardUnusedMeshCheckout(job.job, details.cwd);
+        }
       }
       job?.finish(result);
       if (result.held && !backgroundJobId) process.exitCode = 75;
@@ -299,6 +341,24 @@ async function offloadRetry(request, options) {
   finally { await reservation.release(); }
 }
 
+async function registeredPlacementWorkspace(cwd) {
+  try { return Boolean(await workspaceProjectId(cwd)); }
+  catch { return false; }
+}
+
+async function tryOrchestrationPlacement(args, cwd, id, { hold, runLocal }) {
+  const { placeMeshOrchestration } = await import('./src/mesh-orchestration.mjs');
+  const placed = await placeMeshOrchestration(args, cwd);
+  if (!placed.fallbackSafe) return placed;
+  const reservation = await reserveCapacity(process.env.TR_METAHARNESS_JOB);
+  if (!reservation.release) {
+    const outcome = hold ? await hold(reservation.capacity) : heldForCapacity(id, reservation.capacity);
+    return { ...outcome, placementReports: placed.reports };
+  }
+  try { return await runLocal(); }
+  finally { await reservation.release(); }
+}
+
 function timeoutOption(value) {
   const raw = value('--timeout-ms');
   if (raw === undefined) return {};
@@ -322,7 +382,7 @@ function readDispatchBody(args) {
   return JSON.parse(input);
 }
 
-async function runOperation(argv, { background = false, preparedDispatch, originalJobId } = {}) {
+async function runOperation(argv, { background = false, preparedDispatch, originalJobId, fleetCapacity, placementWorkspace } = {}) {
   const args = argv.slice(3); const operation = args[0] || 'status';
   const { positional, value, has } = parseArguments(args);
   const remoteTimeout = () => timeoutOption(value);
@@ -437,11 +497,11 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   else if (operation === 'active-sessions') {
     const { activeSessions, redactSecrets } = await import('./src/jobs.mjs');
     const { listIncludedJobs } = await import('./src/usage-queue.mjs');
-    result = activeSessions();
-    const orchestration = new Map((await listIncludedJobs()).filter(job => job.role === 'Orchestrator').map(job => [job.id, job]));
+    const queuedJobs = new Map((await listIncludedJobs()).map(job => [job.id, job]));
+    result = activeSessions({ queuedJobs });
     result.recent = result.recent.map(row => {
-      const job = orchestration.get(row.job);
-      return job ? { ...row, status: job.status === 'waiting' ? 'queued' : job.status,
+      const job = queuedJobs.get(row.job);
+      return job?.role === 'Orchestrator' ? { ...row, status: job.status === 'waiting' ? 'queued' : job.status,
         canResume: job.status === 'waiting' && job.canRetry,
         error: job.lastError ? redactSecrets(job.lastError).replace(/\s+/g, ' ').slice(0, 140) : null } : row;
     });
@@ -506,26 +566,42 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     result = { ok: true, original: original.id, sessionId: status?.session_id || null,
       successors: jobSuccessors(original.id, original.record.startedAt, status?.session_id) };
   }
-  else if (['usage-queue', 'usage-retry', 'usage-recover', 'usage-cancel', 'usage-priority', 'usage-reconcile', 'usage-drain',
+  else if (['usage-queue', 'usage-retry', 'usage-recover', 'usage-cancel', 'usage-priority', 'usage-reorder', 'usage-allow-same-family', 'usage-reconcile', 'usage-drain',
     'usage-auth-preview', 'usage-auth-rearm'].includes(operation)) {
     const queue = await import('./src/usage-queue.mjs');
     if (operation === 'usage-queue') result = { ok: true, jobs: await queue.listIncludedJobs() };
+    else if (operation === 'usage-allow-same-family') {
+      if (positional.length !== 1 || args.slice(1).some(arg => arg.startsWith('--') && arg !== '--json')) {
+        throw new Error('Use usage-allow-same-family <job> [--json].');
+      }
+      result = { ok: true, job: await queue.allowSameFamilyReview(positional[0]) };
+    }
     else if (operation === 'usage-drain') {
+      let wallReprobe = null;
+      try {
+        const { reprobeQuotaWalls } = await import('./src/included-usage.mjs');
+        wallReprobe = await reprobeQuotaWalls();
+      } catch (error) {
+        wallReprobe = { ok: false, error: error.message, probed: {}, cleared: [], stillWalled: [] };
+      }
+      const reprobeSummary = wallReprobe && (Object.keys(wallReprobe.probed || {}).length || wallReprobe.ok === false)
+        ? { wallReprobe } : {};
       const eligible = await queue.drainableJobs(await queue.eligibleRetries());
-      if (!eligible.length) result = { ok: true, status: 'idle' };
+      if (!eligible.length) result = { ok: true, status: 'idle', ...reprobeSummary };
       else {
         const capacity = await readCapacityStatus();
         const localHold = capacity.verdict !== 'admit';
         const breaker = !localHold && evaluateRunawayBreakers().tripped;
         const offloaded = await queue.offloadedRetries(eligible, savedOffload);
+        const mesh = await queue.meshOrchestrationRetries(eligible, portableOrchestration);
         const readOnly = await queue.readOnlyRetries(eligible);
         let readOnlySlots = Math.max(0, (capacity.limits?.maxManagedJobs ?? 1) - await queue.runningReadOnlyRetries());
-        if (localHold) await queue.holdHostDrain(eligible.filter(id => !offloaded.has(id) && !readOnly.has(id)), capacity);
+        if (localHold) await queue.holdHostDrain(eligible.filter(id => !offloaded.has(id) && !mesh.has(id) && !readOnly.has(id)), capacity);
         const started = [];
         const failures = [];
         let blocked;
         for (const next of eligible) {
-          if (!offloaded.has(next) && !readOnly.has(next) && (localHold || breaker || blocked)) continue;
+          if (!offloaded.has(next) && !readOnly.has(next) && (breaker || !mesh.has(next) && (localHold || blocked))) continue;
           if (readOnly.has(next) && readOnlySlots <= 0) continue;
           try {
             const attempt = await detachRun([...argv.slice(0, 3), 'usage-retry', next, '--background', '--json']);
@@ -542,6 +618,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
         }
         result = { ok: failures.length === 0, status: started.length ? 'started' : failures.length ? 'failed'
           : localHold || blocked ? 'held' : breaker ? 'in-progress' : 'idle', started,
+          ...reprobeSummary,
           ...(failures.length ? { failures } : {}),
           ...(localHold || blocked ? { capacity: blocked || capacity } : {}), ...(breaker ? { reason: 'shared-capacity' } : {}) };
       }
@@ -560,9 +637,25 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       if (!priority) throw new Error('usage-priority requires --priority');
       result = { ok: true, job: await queue.setIncludedJobPriority(positional[0], priority) };
     }
+    else if (operation === 'usage-reorder') {
+      const rawIndex = value('--index');
+      const targetIndex = rawIndex !== undefined ? Number(rawIndex) : undefined;
+      result = await queue.reorderIncludedJob(positional[0], {
+        targetIndex,
+        beforeJobId: value('--before'),
+        afterJobId: value('--after'),
+        priority: value('--priority'),
+        expectedRevision: value('--expected-revision'),
+      });
+    }
     else result = await queue.retryIncludedJob(positional[0], {
       retryJobId: process.env.TR_METAHARNESS_JOB,
-      replayHostCommand: (saved, options) => runOperation([...argv.slice(0, 3), ...saved], options),
+      replayHostCommand: (saved, options) => {
+        const runLocal = () => runOperation([...argv.slice(0, 3), ...saved], options);
+        if (!fleetCapacity || !portableOrchestration(saved)) return runLocal();
+        const cwd = path.resolve(parseArguments(saved).value('--cwd') || process.cwd());
+        return tryOrchestrationPlacement(saved, cwd, options.originalJobId, { runLocal });
+      },
       replayHostDispatch: (request, options) => placeReadOnlyRetry ? offloadRetry(request, options) : runDispatch(request, { ...options, jobId: process.env.TR_METAHARNESS_JOB }),
     });
     if (!result.ok) process.exitCode = 1;
@@ -574,6 +667,12 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const options = { ...controls(), jev: has('--jev'), preferLocal: has('--prefer-local'), preferFrontier: has('--prefer-frontier'), node: value('--node'), cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout() };
     const agent = value('--agent');
     if (agent !== undefined) options.agent = agent;
+    const exclusions = value('--exclude-harnesses');
+    if (exclusions !== undefined) {
+      const excludeHarnesses = exclusions.split(',');
+      if (excludeHarnesses.some(id => !/^[a-z][a-z0-9-]{0,63}$/.test(id))) throw new Error('Invalid excluded harness IDs.');
+      options.excludeHarnesses = excludeHarnesses;
+    }
     // --role repair limits a System Monitor repair to Claude Opus or Codex gpt-6.2-sol.
     const role = value('--role');
     if (role !== undefined) options.role = role;
@@ -602,6 +701,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const options = {
       ...orchestrationOptions(value, has),
       orchestrationId: originalJobId || process.env.TR_METAHARNESS_JOB,
+      ...(placementWorkspace ? { placementWorkspace } : {}),
     };
     const placement = placementOptions({ value, has, controls: options });
     const { orchestrateGoal } = await import('./src/orchestrator.mjs');
@@ -651,7 +751,9 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   }
   else if (operation === 'reviews') result = { ok: true, reviews: readReviews() };
   else if (operation === 'review') {
-    result = await executeCodeReview({ target: positional[0] || null, reviewer: value('--reviewer'), author: value('--author'), threadId: value('--thread'), staged: has('--staged'), node: value('--node') || 'local', cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...remoteTimeout() });
+    result = await executeCodeReview({ target: positional[0] || null, reviewer: value('--reviewer'), author: value('--author'),
+      threadId: value('--thread'), staged: has('--staged'), node: value('--node') || 'local', cwd: value('--cwd'),
+      allowUnknownAuth: has('--allow-unknown-auth'), allowSameFamily: has('--allow-same-family'), ...remoteTimeout() });
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'learn') {
@@ -875,8 +977,12 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       file = path.join(jobs, newest.name);
     }
     const { readProgress } = await import('./src/worker.mjs');
-    result = { ok: true, file, job: jobSummary(path.basename(file, '.events.jsonl')), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
-    const { hostAdmissionJob, hostAdmissionResult } = await import('./src/usage-queue.mjs');
+    const id = path.basename(file, '.events.jsonl');
+    const { hostAdmissionJob, hostAdmissionResult, includedJobDisplay } = await import('./src/usage-queue.mjs');
+    const receipt = exactJob(id)?.record;
+    const queued = isProjectManagerTrackingTitle(receipt?.title) || receipt?.operation === 'usage-retry'
+      ? await includedJobDisplay(receipt.parentJob || id) : null;
+    result = { ok: true, file, job: jobSummary(id, { queued }), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
     const hostJob = await hostAdmissionJob(result.job.id);
     if (hostJob) {
       const state = { waiting: 'queued', completed: 'finished' }[hostJob.status] || hostJob.status;

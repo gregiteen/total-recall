@@ -81,10 +81,39 @@ async function streamEvents(req, res, transport, pollMs) {
   }
 }
 
-export function createJobsRouter({ Router, requireAuth, requireScope, transport = createJobTransport(), pollMs = 1000 }) {
+export function createJobsRouter({ Router, requireAuth, requireScope, transport = createJobTransport(), pollMs = 1000, queueApi = null, emitQueueEvent = null }) {
   const router = Router();
   const read = requireScope('jobs:read');
   const write = requireScope('jobs:write');
+  const loadQueueApi = async () => {
+    if (queueApi) return queueApi;
+    const [{ readQueueSnapshot, reorderIncludedJob }, { activeSessions }] = await Promise.all([
+      import('./usage-queue.mjs'),
+      import('./jobs.mjs'),
+    ]);
+    return {
+      readQueueSnapshot: async () => {
+        let active = [];
+        try { active = activeSessions().sessions || []; } catch { active = []; }
+        return readQueueSnapshot({ active });
+      },
+      reorderIncludedJob,
+    };
+  };
+  const notifyQueueEvent = async payload => {
+    if (typeof emitQueueEvent === 'function') {
+      try { await emitQueueEvent(payload); } catch { /* non-fatal */ }
+      return;
+    }
+    try {
+      const { hostPackageRoot } = await import('./executor.mjs');
+      const { pathToFileURL } = await import('node:url');
+      const pathMod = await import('node:path');
+      const bus = await import(pathToFileURL(pathMod.default.join(hostPackageRoot(), 'src/server/event-bus.mjs')).href);
+      if (typeof bus?.emitEvent === 'function') bus.emitEvent('jobs', payload);
+      else if (typeof bus?.publishEvent === 'function') bus.publishEvent('jobs', payload);
+    } catch { /* host event bus optional in standalone tests */ }
+  };
   const handle = fn => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try { await fn(req, res); }
@@ -92,9 +121,29 @@ export function createJobsRouter({ Router, requireAuth, requireScope, transport 
       if (res.destroyed) return;
       if (res.headersSent) return res.end();
       const status = [400, 403, 404, 409, 503].includes(error.status) ? error.status : 500;
-      return res.status(status).json({ error: status === 500 ? 'The jobs service could not complete the request.' : error.message });
+      const body = { error: status === 500 ? 'The jobs service could not complete the request.' : error.message };
+      if (status === 409 && error.snapshot) body.snapshot = error.snapshot;
+      if (error.code) body.code = error.code;
+      return res.status(status).json(body);
     }
   };
+  router.get('/api/meta-harness/queue', requireAuth, read, handle(async (_req, res) => {
+    const api = await loadQueueApi();
+    res.json(await api.readQueueSnapshot());
+  }));
+  router.post('/api/meta-harness/queue/reorder', requireAuth, write, handle(async (req, res) => {
+    const body = jobBody(req.body, ['job_id', 'target_index', 'before_job_id', 'after_job_id', 'priority', 'expected_revision']);
+    const api = await loadQueueApi();
+    const result = await api.reorderIncludedJob(body.job_id, {
+      targetIndex: body.target_index,
+      beforeJobId: body.before_job_id,
+      afterJobId: body.after_job_id,
+      priority: body.priority,
+      expectedRevision: body.expected_revision,
+    });
+    await notifyQueueEvent({ type: 'queue-reordered', job_id: body.job_id, revision: result.snapshot?.revision || null });
+    res.json(result);
+  }));
   router.post(jobs, requireAuth, write, handle(async (req, res) => {
     const { node, ...body } = jobBody(req.body, ['prompt', 'node', 'brain', 'agent', 'model', 'cwd']);
     const value = await transport('create', body, node);

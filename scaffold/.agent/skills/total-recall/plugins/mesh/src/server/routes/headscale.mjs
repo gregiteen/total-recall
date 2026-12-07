@@ -1,6 +1,6 @@
 import express from 'express';
 import { requireAuth, requireScope } from '../auth.mjs';
-import { BRAIN_DIR } from './_shared.mjs';
+import { getBrainDir } from './_shared.mjs';
 import { logger } from '../../core/logger.mjs';
 import {
   headscaleFetch,
@@ -14,7 +14,7 @@ router.use('/api/headscale', requireAuth);
 
 router.get('/api/headscale/node', requireScope('config:read'), async (req, res) => {
   try {
-    const data = await headscaleFetch('/api/v1/node', {}, BRAIN_DIR);
+    const data = await headscaleFetch('/api/v1/node', {}, getBrainDir());
     res.json(data);
   } catch (err) {
     logger.error('headscale', `GET /node failed: ${err.message}`);
@@ -28,7 +28,7 @@ router.delete('/api/headscale/node/:id', requireScope('config:write'), async (re
     const data = await headscaleFetch(
       `/api/v1/node/${req.params.id}`,
       { method: 'DELETE' },
-      BRAIN_DIR,
+      getBrainDir(),
     );
     res.json(data);
   } catch (err) {
@@ -43,7 +43,7 @@ router.get('/api/headscale/preauthkey', requireScope('config:read'), async (req,
     const data = await headscaleFetch(
       `/api/v1/preauthkey${user ? `?user=${encodeURIComponent(user)}` : ''}`,
       {},
-      BRAIN_DIR,
+      getBrainDir(),
     );
     res.json(data);
   } catch (err) {
@@ -60,7 +60,7 @@ router.post('/api/headscale/preauthkey', requireScope('config:write'), async (re
         method: 'POST',
         body: JSON.stringify(req.body),
       },
-      BRAIN_DIR,
+      getBrainDir(),
     );
     res.json(data);
   } catch (err) {
@@ -71,7 +71,7 @@ router.post('/api/headscale/preauthkey', requireScope('config:write'), async (re
 
 router.get('/api/headscale/user', requireScope('config:read'), async (req, res) => {
   try {
-    const data = await headscaleFetch('/api/v1/user', {}, BRAIN_DIR);
+    const data = await headscaleFetch('/api/v1/user', {}, getBrainDir());
     res.json(data);
   } catch (err) {
     logger.error('headscale', `GET /user failed: ${err.message}`);
@@ -84,7 +84,7 @@ router.get('/api/headscale/user', requireScope('config:read'), async (req, res) 
 // server to run with `policy.mode: database`.
 router.get('/api/headscale/policy', requireScope('config:read'), async (req, res) => {
   try {
-    res.json(await getHeadscalePolicy(BRAIN_DIR));
+    res.json(await getHeadscalePolicy(getBrainDir()));
   } catch (err) {
     logger.error('headscale', `GET /policy failed: ${err.message}`);
     // A file-mode server is a configuration problem the caller can fix, so it
@@ -101,7 +101,7 @@ router.put('/api/headscale/policy', requireScope('config:write'), async (req, re
       res.status(400).json({ error: 'A `policy` field is required' });
       return;
     }
-    res.json(await setHeadscalePolicy(policy, BRAIN_DIR));
+    res.json(await setHeadscalePolicy(policy, getBrainDir()));
   } catch (err) {
     logger.error('headscale', `PUT /policy failed: ${err.message}`);
     const status = err.code === 'POLICY_MODE_FILE' ? 409 : 500;

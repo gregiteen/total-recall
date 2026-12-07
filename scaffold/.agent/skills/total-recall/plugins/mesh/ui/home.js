@@ -185,14 +185,14 @@ export class MeshHome extends HTMLElement {
       h2 { font:600 clamp(1.5rem,5vw,2rem)/1.2 var(--typography-heading-font-family,Georgia,serif); }
       h3 { font-size:1rem; }
       header svg { width:1.1em; height:1.1em; vertical-align:middle; color:var(--color-accent,currentColor); }
-      button,input {
+      button,input,.remote-link {
         font:inherit; min-height:44px; color:inherit; background:var(--color-background,Canvas);
         border:1px solid var(--color-border,currentColor); border-radius:var(--radius-md,8px); padding:8px 12px;
       }
       button { cursor:pointer; text-align:left; }
       button:disabled { opacity:.65; cursor:wait; }
-      button:hover,nav button[aria-selected=true],.roster button[aria-pressed=true] { border-color:var(--color-accent,currentColor); }
-      button:focus-visible,input:focus-visible,summary:focus-visible { outline:2px solid var(--color-accent,currentColor); outline-offset:2px; }
+      button:hover,.remote-link:hover,nav button[aria-selected=true],.roster button[aria-pressed=true] { border-color:var(--color-accent,currentColor); }
+      button:focus-visible,input:focus-visible,summary:focus-visible,.remote-link:focus-visible { outline:2px solid var(--color-accent,currentColor); outline-offset:2px; }
       [data-tone=ok] { color:var(--color-ok,currentColor); }
       [data-tone=warn] { color:var(--color-warn,currentColor); }
       [data-tone=danger],.error { color:var(--color-danger,currentColor); }
@@ -206,7 +206,9 @@ export class MeshHome extends HTMLElement {
       .block { padding:14px; background:var(--color-surface,Canvas); border:1px solid var(--color-border,currentColor); border-radius:var(--radius-md,8px); margin-bottom:12px; overflow-wrap:anywhere; }
       .panes { display:grid; grid-template-columns:minmax(190px,.8fr) minmax(0,1.6fr); gap:12px; align-items:start; }
       .roster,.ladder { display:grid; gap:8px; }
+      .roster-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
       .roster button { display:grid; gap:3px; width:100%; }
+      .remote-link { display:flex; align-items:center; align-self:center; text-decoration:none; }
       .rung { display:grid; grid-template-columns:70px 1fr; gap:8px; border:1px dashed var(--color-border,currentColor); padding:10px; }
       .rung[data-state=passed] { border-style:solid; border-inline-start:4px solid var(--color-ok,currentColor); }
       .rung[data-state=failed] { border-style:double; border-inline-start:4px solid var(--color-danger,currentColor); }
@@ -264,7 +266,7 @@ export class MeshHome extends HTMLElement {
     const firstRun = status?.configured === false && ['no-headscale-api-key', 'no-control-url'].includes(status.control?.reason);
     body.replaceChildren(firstRun ? this.firstRun() : this.screen === 'machines' ? this.machines(nodes) : this.screen === 'flows' ? this.flows() : this.screen === 'placement' ? this.placement(nodes) : this.screen === 'boundary' ? this.boundary(nodes) : this.join());
     root.querySelector('#foot').textContent = this.lastAttempt ? `Last refresh attempted ${this.lastAttempt}. Hardware and access records retain their own dates.` : 'No observations yet.';
-    if (focusKey) [...root.querySelectorAll('button,input,summary')].find(element => element.getAttribute(focusKey[0]) === focusKey[1])?.focus({ preventScroll: true });
+    if (focusKey) [...root.querySelectorAll('button,input,summary,a')].find(element => element.getAttribute(focusKey[0]) === focusKey[1])?.focus({ preventScroll: true });
   }
   presenceFor(node) {
     const source = this.views.machines?.sources?.presence;
@@ -281,12 +283,34 @@ export class MeshHome extends HTMLElement {
     const live = nodes.filter(node => !node.vaultOnly).sort((a, b) => b.severity - a.severity || words(a.hostname).localeCompare(words(b.hostname)));
     const selected = live.find(node => node.ip === this.selected) || live[0];
     if (selected) this.selected = selected.ip;
-    const roster = this.el('div', { class: 'roster', 'aria-label': 'Machines' }, live.map(node => this.button('', () => { this.selected = node.ip; this.paint(); }, { 'aria-pressed': String(selected?.ip === node.ip), 'aria-label': `${words(node.hostname)}: ${node.label}` })));
-    [...roster.children].forEach((button, index) => button.append(this.el('strong', { text: words(live[index].hostname) }), this.el('span', { text: live[index].label, dataset: { tone: live[index].tone } }), this.el('small', { text: this.presenceFor(live[index]) })));
+    const roster = this.el('div', { class: 'roster', 'aria-label': 'Machines' }, live.map(node => {
+      const hostname = words(node.hostname);
+      const select = this.button('', () => { this.selected = node.ip; this.paint(); }, { 'aria-pressed': String(selected?.ip === node.ip), 'aria-label': `${hostname}: ${node.label}` });
+      select.append(this.el('strong', { text: hostname }), this.el('span', { text: node.label, dataset: { tone: node.tone } }), this.el('small', { text: this.presenceFor(node) }));
+      const remote = typeof node.id === 'string' && node.id.trim() ? this.el('a', {
+        class: 'remote-link', text: 'Remote', 'aria-label': `Remote for ${hostname}`,
+        href: `/remote/?${new URLSearchParams({ node: node.id })}`, target: '_top',
+        onclick: event => this.openRemote(event, hostname),
+      }) : null;
+      return this.el('div', { class: 'roster-row' }, select, remote);
+    }));
     const recorded = nodes.filter(node => node.vaultOnly);
     if (recorded.length) roster.append(this.el('details', { class: 'recorded' }, this.el('summary', { text: `${recorded.length} recorded-only record${recorded.length === 1 ? '' : 's'}` }), recorded.map(node => this.text(`${words(node.hostname)} · recorded ${words(node.last_heartbeat)}`, 'muted'))));
     const inventoryRead = Boolean(this.nodes || this.status);
     return this.el('div', { class: 'panes' }, this.section(`${inventoryRead ? live.length : DASH} members`, roster), selected ? this.machineDetail(selected) : this.section('Machines', this.text(inventoryRead ? 'No member machines returned.' : 'Machine inventory is unreadable.')));
+  }
+  // A sandboxed panel cannot navigate the dashboard. The host's handoff opens
+  // the page when present; without one the refusal is stated, never silent.
+  openRemote(event, hostname) {
+    const href = event.currentTarget.getAttribute('href');
+    const report = reason => { this.actionMessage = `Remote for ${hostname} did not open: ${reason} Address: ${href}`; this.paint(); };
+    if (typeof this.host?.navigate === 'function') {
+      event.preventDefault();
+      Promise.resolve().then(() => this.host.navigate(href)).catch(error => report(`${error?.message || 'the dashboard refused the request'}.`));
+    } else if (globalThis.origin === 'null') {
+      event.preventDefault();
+      report('this dashboard version offers panels no navigation.');
+    }
   }
   machineDetail(node) {
     const ping = this.pings[node.ip];

@@ -116,9 +116,16 @@ export async function continueJob(target, text, { fork = false, atTurn, dispatch
   try {
     provideDependencies(cwd, directory);
     const progressFile = recordedAttempt ? path.join(path.dirname(file), `resume-${randomUUID()}.events.jsonl`) : undefined;
+    // Antigravity binds each saved --conversation to its original Command Working Directory.
+    // Continuing in a newly created temp worktree must start a fresh agy session on the same
+    // saved branch so shell commands run inside `directory` instead of the deleted prior checkout.
+    const reuseSessionId = saved.request.agent === 'agy' ? undefined : sessionId;
+    const continuationPrompt = saved.request.agent === 'agy'
+      ? `Continuing saved branch ${branch} in a fresh isolated checkout (${directory}). Prior commits from the previous attempt are already on this branch.\n\n${text}`
+      : text;
     result = await dispatchWithReceipt({ ...saved.request, ...(lesson ? lessonWorkerTools(saved.request.agent) : {}),
-      sessionId, forkSession: fork && Boolean(job.result), atTurn, branch,
-      cwd: directory, contextCwd: cwd, contextTask: text, prompt: text, isolated: true,
+      ...(reuseSessionId ? { sessionId: reuseSessionId } : {}), forkSession: fork && Boolean(job.result), atTurn, branch,
+      cwd: directory, contextCwd: cwd, contextTask: text, prompt: continuationPrompt, isolated: true,
       ...(progressFile ? { progressFile } : {}),
       permissions: { read: true, write: true } }, { dispatchFn, role: fork ? 'Fork' : 'Resume', retryId,
       includedUsageOnly: lesson || saved.request.includedPlanOnly === true || includedUsageOnly });

@@ -5,6 +5,7 @@
 import { computeEmpiricalScorecard } from '../capability/index.mjs';
 import { receiptsFile } from './paths.mjs';
 import { classifyFailure } from './worker.mjs';
+import { agyBucketFromText, agyModelBucket } from './telemetry.mjs';
 
 async function store() {
   const { PluginStateStore } = await import('./ssss-store.mjs');
@@ -39,6 +40,7 @@ export async function recordRunReceipt(receipt = {}) {
     timestamp: new Date().toISOString(),
     harness: receipt.harness,
     model: receipt.model ?? null,
+    ...(receipt.bucket ? { bucket: receipt.bucket } : {}),
     ...(receipt.selection ? { selection: receipt.selection } : {}),
     exitCode: receipt.exitCode ?? null,
     finishedReason: receipt.finishedReason ?? null,
@@ -70,27 +72,90 @@ export const includedBillingReceipts = (entries = []) =>
 
 // The stored-wall refusal is not another observation of provider capacity.
 export const STORED_QUOTA_MESSAGE = 'This harness is waiting for included usage.';
-const QUOTA_RECHECK_MS = 30 * 60_000;
+export const QUOTA_RECHECK_MS = 30 * 60_000;
+export const REPORTED_WALL_REPROBE_MS = 60 * 60_000;
+
+const AGY_BUCKETS = ['gemini', 'claudeGpt'];
+
+function agyReceiptBucket(run) {
+  if (run?.harness !== 'agy') return null;
+  if (AGY_BUCKETS.includes(run.bucket)) return run.bucket;
+  return agyModelBucket(run.model) || agyBucketFromText(run.error) || null;
+}
+
+function buildWall(run, now, unknownResetMs) {
+  const observed = Date.parse(run.timestamp);
+  const until = run.resetsAt ? Date.parse(run.resetsAt) : observed + unknownResetMs;
+  if (until > now) {
+    return { until: new Date(until).toISOString(), resetReported: Boolean(run.resetsAt), observedAt: run.timestamp, message: run.error };
+  }
+  return null;
+}
+
+/** Per-bucket quota walls for Antigravity (`gemini` and `claudeGpt` tracked independently). */
+export function activeAgyBucketWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000) {
+  const latest = new Map();
+  for (const run of entries) {
+    if (run.harness !== 'agy') continue;
+    const isQuota = run.failureKind === 'quota' && run.error !== STORED_QUOTA_MESSAGE;
+    if (!run.success && !isQuota) continue;
+    const bucket = agyReceiptBucket(run);
+    if (bucket) {
+      latest.set(bucket, run);
+    } else if (run.success) {
+      // Unscoped QuotaProbe success clears all buckets only if it did not name specific availableBuckets.
+      const targets = Array.isArray(run.availableBuckets) && run.availableBuckets.length ? run.availableBuckets : AGY_BUCKETS;
+      for (const b of targets) latest.set(b, run);
+    } else {
+      for (const b of AGY_BUCKETS) latest.set(b, run);
+    }
+  }
+  const walls = {};
+  for (const [bucket, run] of latest) {
+    if (run.success) continue;
+    const wall = buildWall(run, now, unknownResetMs);
+    if (wall) walls[bucket] = wall;
+  }
+  return walls;
+}
 
 /** A harness is walled from its last quota failure until the reported reset, or until a later success proves it clear. */
 export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000) {
   const latest = new Map();
   for (const run of entries) {
+    if (run.harness === 'agy') {
+      // Bucket-scoped agy quota failures wall only their own bucket, never the whole agy harness.
+      const bucket = agyReceiptBucket(run);
+      if (run.success) latest.set('agy', run);
+      else if (run.failureKind === 'quota' && run.error !== STORED_QUOTA_MESSAGE && !bucket) latest.set('agy', run);
+      continue;
+    }
     if (run.success || (run.failureKind === 'quota' && run.error !== STORED_QUOTA_MESSAGE)) latest.set(run.harness, run);
   }
   const walls = {};
   for (const [harness, run] of latest) {
     if (run.success) continue;
-    const observed = Date.parse(run.timestamp);
-    const until = run.resetsAt ? Date.parse(run.resetsAt) : observed + unknownResetMs;
-    if (until > now) walls[harness] = { until: new Date(until).toISOString(), resetReported: Boolean(run.resetsAt), observedAt: run.timestamp, message: run.error };
+    const wall = buildWall(run, now, unknownResetMs);
+    if (wall) walls[harness] = wall;
+  }
+  if (!walls.agy) {
+    const bucketWalls = activeAgyBucketWalls(entries, now, unknownResetMs);
+    if (AGY_BUCKETS.every(b => Boolean(bucketWalls[b]))) {
+      const earliest = AGY_BUCKETS.map(b => bucketWalls[b]).sort((a, b) => Date.parse(a.until) - Date.parse(b.until))[0];
+      walls.agy = earliest;
+    }
   }
   return walls;
 }
 
+export function quotaWallRecheckMs(harness, wall) {
+  if (!wall) return Infinity;
+  if (harness === 'codex' || harness === 'agy' || !wall.resetReported) return QUOTA_RECHECK_MS;
+  return REPORTED_WALL_REPROBE_MS;
+}
+
 export function quotaWallCanRecheck(harness, wall, now = Date.now()) {
-  return Boolean(wall && (harness === 'codex' || !wall.resetReported) &&
-    Date.parse(wall.observedAt) <= now - QUOTA_RECHECK_MS);
+  return Boolean(wall && Date.parse(wall.observedAt) <= now - quotaWallRecheckMs(harness, wall));
 }
 
 export function proposalsFrom(scorecard, entries = []) {

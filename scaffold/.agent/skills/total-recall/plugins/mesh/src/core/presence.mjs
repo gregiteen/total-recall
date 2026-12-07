@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { getLocalPresence, resolveActiveDevice } from './mesh-activity.mjs';
-import { listEnrichedMeshNodes, meshVaultRoot, execMeshCommand, resolveMeshNode, isSelfNode } from './mesh.mjs';
+import { listEnrichedMeshNodes, meshVaultRoot, execMeshCommand, resolveMeshNode, isSelfNode, ensureMeshStatus } from './mesh.mjs';
 import { getMeshSyncAuthorization } from './mesh-auth.mjs';
 
 function validRecord(record, peer) {
@@ -8,6 +8,7 @@ function validRecord(record, peer) {
   return record && record.node_id === peer.hostname && record.mesh_ip === peer.ip && age >= -5000 && age <= 60000;
 }
 export async function getMeshPresence({ fetchImpl = fetch, includePeers = true } = {}) {
+  await ensureMeshStatus();
   const local = getLocalPresence();
   const peers = [];
   if (includePeers) {

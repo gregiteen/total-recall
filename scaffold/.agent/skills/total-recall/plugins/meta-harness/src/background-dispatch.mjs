@@ -92,6 +92,7 @@ function dispatchControlsForPeer(request) {
 }
 
 export function runDispatch(request, { jobId, selection, retryId } = {}) {
+  const exactModel = selection && request.offloaded === true ? request.model : undefined;
   const node = isLocalExecutionNode(request.node) ? 'local' : request.node;
   if (node === 'local') {
     // A read-only brief that names a missing file is refused before any agent starts.
@@ -111,5 +112,5 @@ export function runDispatch(request, { jobId, selection, retryId } = {}) {
   const { role, ...launch } = request;
   return dispatchWithReceipt({ ...launch, ...(progressFile ? { jobId, progressFile } : {}),
     ...(selection ? { contextCwd: selection.cwd, contextLayer: selection.layer } : {}) },
-  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), retryId });
+  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), exactModel, retryId });
 }

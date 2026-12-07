@@ -1,7 +1,7 @@
 ---
 name: mesh
 description: "Control-server mesh administration, Tailscale SSH, and peer node discovery."
-version: 0.3.6
+version: 0.3.9
 repo_scoped: false
 ---
 
@@ -25,15 +25,30 @@ total-recall mesh doctor  # Mesh doctor operation
 total-recall mesh ssh <node> [cmd]  # Terminal session on a node, no time limit when run from a terminal
 total-recall mesh exec <node> [--timeout <s>] <cmd>  # Scripted command: 60 s by default, up to 590 s
 total-recall mesh access  # Mesh access operation
+total-recall mesh access discover <node>  # Verify and record a working login for one enrolled node
 total-recall mesh ping  # Mesh ping operation
 total-recall mesh leader  # Read the elected leader and its server port
 total-recall mesh leader-pin  # Change the pinned leader address and optional server port
 total-recall mesh enroll  # Mesh enroll operation
 ```
 
+## Access between machines
+
+By default, an agent on any enrolled machine reaches every other enrolled machine through Total Recall auth and mesh. Access narrows only where the operator has set an explicit limit, and a limit must hold the same way through the CLI, the API and dispatch: never enforce it on one path and leave another open. `total-recall mesh access verify --all-pairs` proves execution from each configured machine to every other.
+
+Mesh node records live in the machine's global brain by default, not in the brain of the repository a command runs in, so every repository on the machine reads the same record of how to reach a node. `--global` or `--project` selects a brain explicitly.
+
 ## Terminal sessions
 
 `ssh` is declared `interactive`. Run from a terminal (stdin and stdout on a TTY), Total Recall attaches it to that terminal with no runner timeout: window resizes and Ctrl-C reach ssh. A command given from a terminal gets a remote terminal (`ssh -t`), so `total-recall mesh ssh <node> 'claude setup-token'` can prompt. Piped or scripted, `ssh` runs under the runner timeout like any other command; use `exec` for scripted work.
+
+## Mesh records and the remote roster
+
+`mesh nodes --json` reports `id` from the live mesh client. Remote in the Machines roster opens `/remote/` for that stable ID. Recorded-only entries and nodes missing an ID offer no Remote link. The link calls the dashboard's `host.navigate` handoff when the host provides one. In a sandboxed panel with no handoff, the click reports that Remote did not open and shows the address.
+
+`mesh access discover <node>` records a login after SSH verifies it. A failed probe returns a nonzero exit status. An unanswered SSH connection leaves the login unverified.
+
+The package ships `registry/extensions/mesh.json` and `registry/ssss-registry.lock.json`. The registry defines one type, `mesh:mesh_node`; stored documents carry `type: mesh_node`, which resolves to it. Every node document needs `type`, `title`, `description`, `timestamp` and `hostname`. Check a document with `total-recall ssss validate --file <doc> --extension registry/extensions/mesh.json`; `registry/examples/` holds valid and refused examples. Auth ships the `device:record` type; Mesh refuses it as unknown.
 
 ## Long remote commands
 

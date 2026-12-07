@@ -321,6 +321,18 @@ function printHelp() {
       --revoke-old        Also end the previous token at GitHub, once the new one is in place
     gh-login use-store    Give up this machine's own gh login and sign in from github_token.
                            Shows the plan unless --yes is given.
+    codex-login status    Compare each Codex home on this machine with codex_auth_json
+                           (fingerprints and dates, no values); --nodes asks every mesh node
+    codex-login adopt     Save this machine's Codex ChatGPT login as codex_auth_json for every
+                           machine that holds a grant. Shows the plan unless --yes is given.
+    codex-login sync      Leader: refresh the stored login when due. Every node: write it to
+                           each Codex home, sending a newer local refresh back to the leader.
+    codex-login refresh   Leader only: refresh the stored login now (--force) or when due
+    codex-login accept    Leader side of a write: take a newer login of the same account
+                           from stdin (--force replaces a different one)
+    codex-login homes     List the Codex homes this machine keeps signed in
+    codex-login home-add <dir> | home-remove <dir>
+                           Also keep another account's Codex home signed in
     rotation-status       Rotation coverage for every key in the vault
       --json              Machine-readable output
     browser-logout        Delete TR's persistent browser profile (all sessions)
@@ -441,6 +453,7 @@ function parseArgs(args) {
       'provider-keys',
       'revoke',
       'gh-login',
+      'codex-login',
       'rm',
       'generate',
       'account-sync',
@@ -671,6 +684,12 @@ function parseArgs(args) {
       case '--yes':
         out.yes = true;
         break;
+      case '--force':
+        out.force = true;
+        break;
+      case '--nodes':
+        out.nodes = true;
+        break;
       case '--revoke-old':
         out.revokeOld = true;
         break;
@@ -752,7 +771,7 @@ function parseArgs(args) {
           out.keys.push(a);
         } else if (!a.startsWith('--') && !out.key) out.key = a;
         else if (!a.startsWith('--') && !out.value) out.value = a;
-        else if (a.startsWith('--') && ['revoke', 'gh-login'].includes(out.command)) out.unknownOption = a;
+        else if (a.startsWith('--') && ['revoke', 'gh-login', 'codex-login'].includes(out.command)) out.unknownOption = a;
     }
     i++;
   }
@@ -1811,6 +1830,12 @@ export default async function secretCli(argv) {
     if (opts.command === 'gh-login') {
       const { runGhLogin } = await import('./cli-gh-login.mjs');
       if ((await runGhLogin(brainDir, opts)) !== 0) await exitAfterFlush(1);
+      return;
+    }
+
+    if (opts.command === 'codex-login') {
+      const { runCodexLogin } = await import('./cli-codex-login.mjs');
+      if ((await runCodexLogin(brainDir, opts)) !== 0) await exitAfterFlush(1);
       return;
     }
 

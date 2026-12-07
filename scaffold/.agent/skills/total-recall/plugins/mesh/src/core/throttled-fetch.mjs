@@ -1,3 +1,12 @@
 import { importHostModule } from '../host-runtime.mjs';
 const hostModule = await importHostModule('src/core/throttled-fetch.mjs');
-export const { loadFirewallPolicy, blockDomain, unblockDomain, getAuditLog, throttledFetch, safeFetch, getGateStats, resetGateStats, resetGateStateForTests, setFirewallReady } = hostModule;
+export const loadFirewallPolicy = (...args) => hostModule.loadFirewallPolicy(...args);
+export const blockDomain = (...args) => hostModule.blockDomain(...args);
+export const unblockDomain = (...args) => hostModule.unblockDomain(...args);
+export const getAuditLog = (...args) => hostModule.getAuditLog(...args);
+export const throttledFetch = (...args) => hostModule.throttledFetch(...args);
+export const safeFetch = (...args) => hostModule.safeFetch(...args);
+export const getGateStats = (...args) => hostModule.getGateStats(...args);
+export const resetGateStats = (...args) => hostModule.resetGateStats(...args);
+export const resetGateStateForTests = (...args) => hostModule.resetGateStateForTests(...args);
+export const setFirewallReady = (...args) => hostModule.setFirewallReady(...args);

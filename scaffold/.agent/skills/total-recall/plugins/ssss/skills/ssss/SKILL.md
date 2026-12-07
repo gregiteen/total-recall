@@ -25,6 +25,10 @@ total-recall ssss scaffold  # Create a complete canonical SSSS project
 total-recall ssss conformance  # Run the canonical reference engine conformance suite
 ```
 
+## Carrying an SSSS release
+
+Installations receive SSSS only through this plugin. A new SSSS release is not propagated until the plugin carries that version and `total-recall ssss repair` has restored each brain's SSSS scaffold, on every node. Until then every root still pinned to the old version fails validation against the canonical package, so a version that is only on npm is not released. The SSSS repository's release procedure does both steps (its `verify-publish.mjs` runs `propagate-release.mjs <version>`); confirm with `total-recall ssss status` that each installation reads the released version.
+
 ## Owned Raw Commands
 
 This plugin owns: `npx\s+(--yes\s+)?@gregiteen/ssss-cli\s+new\b`.

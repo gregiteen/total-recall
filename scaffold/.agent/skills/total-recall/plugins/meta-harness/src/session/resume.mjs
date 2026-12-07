@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 // Match the one-shot adapters in worker.mjs. Callers can supply their prepared
 // args (model, permissions and provider settings), without the prompt operand.
 const COMMANDS = {
-  agy: ['--mode', 'accept-edits', '--sandbox', '--output-format', 'json', '-p'],
+  agy: ['--mode', 'auto', '--sandbox', '--output-format', 'stream-json', '-p'],
   cursor: ['--print', '--output-format', 'json'],
   dsh: ['--profile', 'headless', '--json', '-'],
   grok: ['--output-format', 'json', '-p'],
@@ -151,6 +151,8 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     setSession(value.session_id || value.sessionId || value.conversation_id || value.conversationId ||
       (value.type === 'session' ? value.id : null) || agentMeta?.sessionId);
     const type = value.type;
+    const event = value.event;
+    const stepUpdate = event === 'step_update' && value.step_update && typeof value.step_update === 'object' ? value.step_update : null;
     const message = value.message;
     // dsh reports a turn end as a status phase and starts tools with tool_call.
     const dshPhase = id === 'dsh' && type === 'status' ? value.phase : null;
@@ -158,6 +160,21 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     if (['tool_use', 'tool_execution_start'].includes(type)) emit({ kind: 'step-start', text: value.name || value.toolName || 'Tool started' });
     if (type === 'tool_call' && id === 'dsh') emit({ kind: 'step-start', text: value.tool || value.name || 'Tool started' });
     if (['tool_result', 'tool_execution_end'].includes(type)) emit({ kind: 'step-end', text: value.name || value.toolName || 'Tool finished' });
+    if (stepUpdate) {
+      setSession(stepUpdate.conversation_id || stepUpdate.conversationId);
+      const stepType = stepUpdate.step_type || stepUpdate.stepType || '';
+      if (stepType && !['user_input', 'agent_response'].includes(stepType)) {
+        if (stepUpdate.state === 'ACTIVE') emit({ kind: 'step-start', text: stepUpdate.tool_name || stepType });
+        else if (stepUpdate.state === 'DONE') emit({ kind: 'step-end', text: stepUpdate.tool_name || stepType });
+      }
+      if (typeof stepUpdate.text_delta === 'string' && stepUpdate.text_delta) {
+        emit({ kind: 'message', text: stepUpdate.text_delta });
+      }
+      if (stepUpdate.state === 'ERROR' || stepUpdate.error) {
+        run.error = String(errorText(stepUpdate.error) || stepUpdate.message || 'Agent step failed');
+        emit({ kind: 'error', text: run.error });
+      }
+    }
     const text = type === 'text' ? value.text : type === 'message_update' ? value.assistantMessageEvent?.delta
       : type === 'message_end' && message?.role === 'assistant' ? textOf(message.content) : null;
     if (text) emit({ kind: 'message', text });
@@ -165,7 +182,7 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
     if (dshPhase === 'turn_end') { run.turns += 1; emit({ kind: 'step-end', text: 'Turn finished' }); }
     if (!agyPrint && typeof value.num_turns === 'number') run.turns = Math.max(run.turns, value.num_turns);
     const error = errorText(value.error) || (value.is_error ? value.result : null);
-    if (error || type === 'error') { run.error = String(error || value.message || 'Agent failed'); emit({ kind: 'error', text: run.error }); }
+    if (error || type === 'error' || event === 'error') { run.error = String(error || value.message || 'Agent failed'); emit({ kind: 'error', text: run.error }); }
     if (value.structured_output !== undefined) run.structured = value.structured_output;
 
     // Pi usage is cumulative within a message; agent_end repeats completed
@@ -192,8 +209,11 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
         run.stepUsage = sumUsage(run.stepUsage, usageOf(value.usage));
         usage = run.stepUsage;
       }
-    } else if (value.usage || value.tokens || value.total_cost_usd !== undefined || agentMeta?.usage) {
-      usage = usageOf(value.usage || value.tokens || agentMeta?.usage);
+    } else if (stepUpdate?.usage) {
+      usage = usageOf(stepUpdate.usage);
+      usage.costUsd = number(stepUpdate.usage.cost_usd, stepUpdate.usage.costUsd, usage.costUsd);
+    } else if (value.usage || value.tokens || value.total_cost_usd !== undefined || agentMeta?.usage || value.result?.usage) {
+      usage = usageOf(value.usage || value.tokens || agentMeta?.usage || value.result?.usage);
       usage.costUsd = number(value.total_cost_usd, value.costUsd, usage.costUsd);
     }
     if (usage && Object.values(usage).some(n => n !== null)) {
@@ -297,6 +317,19 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
         (last?.messages?.some(m => ['error', 'aborted'].includes(m.stopReason)) ? 'Agent turn failed' : null) ||
         (clineResult && clineResult.finishReason !== 'completed' ? `Cline run ended: ${clineResult.finishReason || 'unknown'}` : null);
       let response = last?.result ?? last?.response ?? last?.text;
+      if (agyPrint && (typeof response !== 'string' || !response.trim())) {
+        const resultFrame = frames.findLast(f => (f.type === 'result' || f.event === 'result') &&
+          typeof (f.result ?? f.response ?? f.text ?? f.result?.response ?? f.result?.text) === 'string');
+        const textFrames = frames.filter(f => f.type === 'text' && typeof f.text === 'string').map(f => f.text);
+        const stepDeltas = frames
+          .filter(f => f.event === 'step_update' && f.step_update?.step_type === 'agent_response' && typeof f.step_update?.text_delta === 'string')
+          .map(f => f.step_update.text_delta);
+        const msgFrames = frames.filter(f => (f.type === 'assistant' || f.type === 'message' || f.type === 'message_end') &&
+          (typeof f.text === 'string' || f.message?.role === 'assistant')).map(f => typeof f.text === 'string' ? f.text : textOf(f.message?.content)).filter(Boolean);
+        response = resultFrame ? (resultFrame.result?.response ?? resultFrame.result?.text ?? resultFrame.result ?? resultFrame.response ?? resultFrame.text)
+          : stepDeltas.length ? stepDeltas.join('')
+          : textFrames.length ? textFrames.join('') : msgFrames.length ? msgFrames.join('\n') : response;
+      }
       if (id === 'cline' && !harness?.custom) response = clineResult?.text;
       // The installed OpenHands CLI mixes SDK events with display text. It writes
       // this marker after conversation.run() returns, even when stdout is piped.

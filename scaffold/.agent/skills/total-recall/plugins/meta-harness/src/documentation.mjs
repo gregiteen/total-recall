@@ -14,17 +14,17 @@ export const DOC_SOURCES = [
   { id: 'codex', index: 'https://developers.openai.com/codex/llms.txt', prefix: 'https://learn.chatgpt.com/docs/', catalog:true },
   { id: 'agy', index: 'https://antigravity.google/docs/cli/reference', prefix: 'https://antigravity.google/docs/' },
   // cursor.com/docs and cursor.com/docs/llms.txt answer 308 to the Agents Window documentation on docs.grok.com (checked 2026-12-01).
-  { id: 'cursor', index: 'https://docs.grok.com/build/agents-window/llms.txt', prefix: 'https://docs.grok.com/build/agents-window/', catalog:true },
+  { id: 'cursor', index: 'https://docs.grok.com/build/agents-window/llms.txt', prefix: 'https://docs.grok.com/build/agents-window/', catalog:true, markdownExport:true },
   { id: 'dsh', repo: 'deepseek-ai/deepseek-harness', branch: 'master', directories: ['docs/', 'apps/cli/', 'packages/boot/'], index: 'https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/master/apps/cli/README.md' },
   // xAI moved its documentation: docs.x.ai answers 301 to docs.grok.com (checked 2026-12-01).
-  { id: 'grok', index: 'https://docs.grok.com/llms.txt', prefix: 'https://docs.grok.com/build/', catalog:true },
+  { id: 'grok', index: 'https://docs.grok.com/llms.txt', prefix: 'https://docs.grok.com/build/', catalog:true, markdownExport:true },
   { id: 'muse', index: 'https://dev.meta.ai/docs/muse-code', prefix: 'https://dev.meta.ai/docs/muse-code' },
   { id: 'pi', repo: 'badlogic/pi-mono', branch: 'main', directories: ['packages/coding-agent/docs/'], index: 'https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/README.md' },
   { id: 'hermes', repo: 'NousResearch/hermes-agent', branch: 'main', directories: ['website/docs/'], index: 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/docs/reference/cli-commands.md' },
   { id: 'devin', index: 'https://docs.devin.ai/llms.txt', prefix: 'https://docs.devin.ai/', catalog:true },
   { id: 'windsurf', index: 'https://docs.windsurf.com/llms.txt', prefix: 'https://docs.windsurf.com/', catalog:true },
   { id: 'cline', index: 'https://docs.cline.bot/llms.txt', prefix: 'https://docs.cline.bot/', catalog:true },
-  { id: 'openclaw', index: 'https://docs.openclaw.ai/llms.txt', prefix: 'https://docs.openclaw.ai/', catalog:true },
+  { id: 'openclaw', index: 'https://docs.openclaw.ai/llms.txt', prefix: 'https://docs.openclaw.ai/', catalog:true, markdownAliases:true },
   { id: 'aider', index: 'https://aider.chat/docs/', prefix: 'https://aider.chat/docs/' },
   { id: 'goose', index: 'https://goose-docs.ai/llms.txt', prefix: 'https://goose-docs.ai/', catalog:true },
   { id: 'openhands', index: 'https://docs.openhands.dev/llms.txt', prefix: 'https://docs.openhands.dev/', catalog:true },
@@ -69,20 +69,24 @@ export function documentationStatus({ directory = documentationDirectory(), agen
   });
   return { ok:agents.every(row=>row.fresh), directory, agents };
 }
-async function download(url, fetchImpl, declaredOrigin) {
+async function download(url, fetchImpl, declaredOrigin, accept = '*/*') {
   const allowed = new Set(['code.claude.com','claude.com','platform.claude.com','docs.anthropic.com','anthropic.com','developers.openai.com','openai.com','help.openai.com','learn.chatgpt.com','chatgpt.com','antigravity.google','cursor.com','docs.x.ai','docs.grok.com','dev.meta.ai','docs.devin.ai','docs.windsurf.com','windsurf.com','docs.cline.bot','docs.openclaw.ai','aider.chat','docs.replit.com','docs.lovable.dev','docs.ollama.com','goose-docs.ai','block.github.io','docs.openhands.dev','raw.githubusercontent.com','api.github.com']);
   let target = new URL(url);
   if (declaredOrigin) allowed.add(declaredOrigin);
   for(let redirects=0;redirects<5;redirects++) {
     if(target.protocol!=='https:' || target.username || target.password || !allowed.has(target.hostname)) throw new Error(`Unapproved official documentation origin: ${target.hostname}`);
-    const response=await fetchImpl(target,{redirect:'manual',signal:AbortSignal.timeout(20000),headers:{'User-Agent':'Total-Recall-Metaharness-Docs','Accept':'*/*'}});
+    const response=await fetchImpl(target,{redirect:'manual',signal:AbortSignal.timeout(20000),headers:{'User-Agent':'Total-Recall-Metaharness-Docs','Accept':accept}});
     if(response.status>=300 && response.status<400){target=new URL(response.headers.get('location'),target);continue;}
     // Some entries advertise Markdown exports which no longer exist while the
     // same official HTML document remains available. Fetch that representation.
     if(response.status===404 && ['cursor.com','docs.x.ai','docs.grok.com'].includes(target.hostname) && target.pathname.endsWith('.md')){target.pathname=target.pathname.slice(0,-3);continue;}
     if(!response.ok)throw new Error(`Documentation HTTP ${response.status}: ${target.origin}${target.pathname}`);
     const chunks=[];let size=0;
-    for await(const chunk of response.body){size+=chunk.byteLength;if(size>8*1024*1024){throw new Error('Documentation page exceeds download budget');}chunks.push(chunk);}
+    for await(const chunk of response.body){
+      size+=chunk.byteLength;
+      if(size>8*1024*1024)throw Object.assign(new Error('Documentation page exceeds download budget'),{code:'DOC_DOWNLOAD_LIMIT'});
+      chunks.push(chunk);
+    }
     const bytes=Buffer.concat(chunks);
     const text=new TextDecoder().decode(bytes);
     if(text.trim().length<40)throw new Error('Empty documentation response');
@@ -104,6 +108,23 @@ function markdownExport(url) {
   if(!/\.[a-z0-9]+$/i.test(target.pathname.split('/').pop()))target.pathname+='.md';
   return target.href;
 }
+
+function pageIdentity(source, url) {
+  return source.markdownAliases ? url.replace(/\.md$/i, '') : url;
+}
+
+async function downloadPage(source, url, fetchImpl) {
+  try {
+    const accept = source.markdownAliases && url !== source.index ? 'text/markdown' : undefined;
+    return await download(url, fetchImpl, source.origin, accept);
+  } catch (error) {
+    if (!source.markdownExport || error.code !== 'DOC_DOWNLOAD_LIMIT') throw error;
+    const alternate = markdownExport(url);
+    if (alternate === url) throw error;
+    return download(alternate, fetchImpl, source.origin);
+  }
+}
+
 async function gitDocumentationPaths(source) {
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'meta-harness-doc-tree-'));
   const options = {
@@ -129,9 +150,15 @@ export async function refreshDocumentation({ directory = documentationDirectory(
   if(!sources.length)throw new Error('Unknown documentation adapter');
   const reports=[];
   for(const source of sources) {
-    const previous=metadata(directory,source.id), pages=[], queue=[source.index], seen=new Set(), queued=new Set(queue), errors=[], discovered=new Set(), skipped=[];
+    const previous=metadata(directory,source.id), pages=[], queue=[source.index], seen=new Set(), queued=new Set([pageIdentity(source,source.index)]), errors=[], discovered=new Set(), skipped=[];
     // `found` marks a link taken from HTML navigation. The vendor's catalog, the index and the repository tree are authoritative; a link found by scraping is not.
-    const enqueue=(url,found=false)=>{if(!queued.has(url)){queued.add(url);queue.push(url);if(found)discovered.add(url);}};
+    const enqueue=(url,found=false)=>{
+      const identity=pageIdentity(source,url);
+      if(queued.has(identity))return;
+      queued.add(identity);
+      queue.push(url);
+      if(found)discovered.add(url);
+    };
     let treeSource;
     try {
       if(source.repo) {
@@ -159,7 +186,7 @@ export async function refreshDocumentation({ directory = documentationDirectory(
         const batch=[];
         while(queue.length && batch.length<4){const url=queue.shift();if(!seen.has(url)){seen.add(url);batch.push(url);}}
         if(seen.size>maxPages)throw new Error('Official documentation exceeds configured page budget');
-        const downloads=await Promise.allSettled(batch.map(async url=>({url,text:await download(url,fetchImpl,source.origin)})));
+        const downloads=await Promise.allSettled(batch.map(async url=>({url,text:await downloadPage(source,url,fetchImpl)})));
         for(let index=0;index<downloads.length;index++) {
           const result=downloads[index];
           if(result.status==='rejected'){
@@ -224,10 +251,11 @@ export async function maintainDocumentation(options={}) {
 }
 
 export function readDocumentation({agent,url,directory=documentationDirectory()}) {
-  sourcesFor(agent);
+  const [source]=sourcesFor(agent);
   const index=metadata(directory,agent);
   if(!url)return {agent,pages:index?.pages?.map(page=>({url:page.url,sha256:page.sha256,bytes:page.bytes})) || []};
-  const page=index?.pages?.find(page=>page.url===url);
+  const page=index?.pages?.find(page=>page.url===url) ??
+    index?.pages?.find(page=>pageIdentity(source,page.url)===pageIdentity(source,url));
   if(!page)throw new Error('Official document is not cached');
   const content=fs.readFileSync(pageFile(directory,agent,page.file),'utf8');
   if(hash(content)!==page.sha256)throw new Error('Cached documentation integrity mismatch');

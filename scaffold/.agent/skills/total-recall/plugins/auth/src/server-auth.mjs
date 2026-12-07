@@ -7,6 +7,13 @@ import { createDeviceStore } from './devices.mjs';
 import { createSessionCredentials, BCRYPT_COST } from './session-credentials.mjs';
 
 export { BCRYPT_COST };
+function dashboardPrincipal(claims) {
+  if (claims.auth_type === 'google_oauth2' && typeof claims.google_sub === 'string' && claims.google_sub) {
+    return 'google:' + crypto.createHash('sha256').update(claims.google_sub).digest('hex');
+  }
+  if (claims.user === 'admin' && (!claims.auth_type || claims.auth_type === 'passkey')) return 'local:dashboard';
+}
+
 export function createServerAuth({ brainDir, authBrainDir = brainDir, nodeEnv, watchdog, findValidKeyByToken, keyHasAnyScope, recordKeyUsage, recordKeyOutcome, logger }) {
 const CONFIG_FILE = path.join(brainDir, 'config', 'security.yml');
 const devices = createDeviceStore(brainDir);
@@ -297,23 +304,22 @@ async function requireAuth(req, res, next) {
     // Check dynamic keys store first
     let key = findValidKeyByToken(token);
     if (key) {
-      let verifiedDeviceId;
+      let verifiedDevice;
       if (key.device_id) {
         const { id, device_id: deviceId } = key;
         try {
-          const active = await devices.seen(deviceId, id);
-          key = active && findValidKeyByToken(token);
+          verifiedDevice = await devices.seen(deviceId, id);
+          key = verifiedDevice && findValidKeyByToken(token);
           if (key?.device_id !== deviceId || key.id !== id) {
             return res.status(401).json({ error: 'Invalid device key' });
           }
-          verifiedDeviceId = deviceId;
         } catch {
           logger.error('auth', 'Device authentication state is unavailable');
           return res.status(503).json({ error: 'Device authentication state is unavailable' });
         }
       }
       const recorded = recordKeyUsage(token, { method: req.method, path: req.path });
-      if (verifiedDeviceId && !recorded) return res.status(401).json({ error: 'Invalid device key' });
+      if (verifiedDevice && !recorded) return res.status(401).json({ error: 'Invalid device key' });
       if (recordKeyOutcome && typeof res.once === 'function') res.once('finish', () => {
         try { recordKeyOutcome(key.id, { method: req.method, path: req.path, status: res.statusCode }); }
         catch { logger.error('auth', 'PAT request outcome could not be recorded', { key_id: key.id }); }
@@ -323,7 +329,8 @@ async function requireAuth(req, res, next) {
         key_id: key.id,
         key_name: key.name,
         id: key.id,
-        ...(verifiedDeviceId ? { device_id: verifiedDeviceId } : {}),
+        ...(verifiedDevice ? { device_id: verifiedDevice.id } : {}),
+        ...(verifiedDevice?.profile_principal ? { profile_principal: verifiedDevice.profile_principal } : {}),
         role: key.role || null,
         expires_at: key.expires_at,
         scopes: key.scopes || []
@@ -338,8 +345,9 @@ async function requireAuth(req, res, next) {
   const sessionToken = req.cookies?.session;
   if (sessionToken) {
     try {
-      credentials.verifyToken('dashboard', sessionToken);
-      req.auth = { type: 'dashboard_session', scopes: ['*'] };
+      const claims = credentials.verifyToken('dashboard', sessionToken);
+      const principal = dashboardPrincipal(claims);
+      req.auth = { type: 'dashboard_session', scopes: ['*'], ...(principal ? { profile_principal: principal } : {}) };
       return next();
     } catch (err) {
       return res.status(401).json({ error: 'Invalid or expired session' });

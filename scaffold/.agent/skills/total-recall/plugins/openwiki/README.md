@@ -36,7 +36,7 @@ Open **OpenWiki** from the dashboard's Plugins folder to search workspace passag
 
 ## How wikis are written
 
-Pages are written by background Metaharness jobs on included Claude/Codex usage, on the model from the ai-models profile `openwiki/wiki`. OpenWiki keeps no model, provider or credential. `refresh --apply` and the nightly `auto-refresh` collect finished jobs and start one per stale wiki; accepted pages are committed on their own, leaving any other uncommitted work as it was. See the [skill](skills/openwiki/SKILL.md) for the acceptance rules.
+Pages are written by background Metaharness jobs on included Claude/Codex usage, and Metaharness chooses the harness and model. OpenWiki keeps no model, harness, provider or credential. `refresh --apply` and the nightly `auto-refresh` collect finished jobs and start one per stale wiki; accepted pages are committed on their own, leaving any other uncommitted work as it was. See the [skill](skills/openwiki/SKILL.md) for the acceptance rules.
 
 ## Use it two ways
 
@@ -50,7 +50,7 @@ total-recall plugin vendor https://github.com/gregiteen/tr-plugin-openwiki.git
 
 This copies the reduced capability and package metadata into `bricks/openwiki` and records it in `tr-bricks.json`. The [brick contract](capability/BRICK.md) covers local hub discovery, inspection, bootstrap and planning helpers. The full host CLI, wiki jobs, ingestion, UI and scheduled tasks are part of the installed plugin. See the [owner tracker](docs/projects/in-progress/OPENWIKI_RADICAL_UTILITY/OPENWIKI_RADICAL_UTILITY_PROJECT_TRACKER.md) for outstanding runtime and CLI acceptance.
 
-**Use it directly with Total Recall (for your own machines and workflow).** Install it with `total-recall plugin install https://github.com/gregiteen/tr-plugin-openwiki.git` and run `total-recall openwiki`. Choose its job model with `total-recall ai-models profile set --app openwiki --use wiki ...` and manage its skills with `total-recall skill`.
+**Use it directly with Total Recall (for your own machines and workflow).** Install it with `total-recall plugin install https://github.com/gregiteen/tr-plugin-openwiki.git` and run `total-recall openwiki`. Manage its skills with `total-recall skill`.
 
 ## Using this from an agent
 

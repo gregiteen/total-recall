@@ -7,8 +7,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { configDir } from './paths.mjs';
-import { agentEnvironment, CODEX_PLAN_ARGS, findBinary, OPENROUTER_AGENTS, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted } from './worker.mjs';
-import { activeQuotaWalls, includedBillingReceipts, quotaWallCanRecheck, readReceipts, STORED_QUOTA_MESSAGE } from './learner.mjs';
+import { agentEnvironment, AGY_PAID_ENV, AGY_PLAN_ARGS, CODEX_PLAN_ARGS, findBinary, OPENROUTER_AGENTS, probeClaudeIncludedTurn, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted, runProcess } from './worker.mjs';
+import { activeAgyBucketWalls, activeQuotaWalls, includedBillingReceipts, quotaWallCanRecheck, quotaWallRecheckMs, readReceipts, recordRunReceipt, STORED_QUOTA_MESSAGE } from './learner.mjs';
+import { agyModelBucket, parseAgyUsage } from './telemetry.mjs';
 import { retryStoreBusyAsync, storeBusy } from './store-busy.mjs';
 
 export const INCLUDED_AGENTS = ['claude', 'codex', 'agy'];
@@ -243,15 +244,30 @@ export async function bindAgyPlan({ problems = agyPlanProblems, find = findBinar
   return includedUsageStatus();
 }
 
-export async function includedUsageStatus({ probe = false } = {}) {
+export async function includedUsageStatus({ probe = false, cwd = process.cwd(), codex = readCodexAllowance,
+  agy = readAgyAllowance, claude = readClaudeAllowance, receipts = readReceipts, record = recordRunReceipt,
+  now = Date.now(), probeStore } = {}) {
   const policy = await readIncludedPolicy();
-  const claude = policy.claude ? { organization: policy.claude.organization, verifiedAt: policy.claude.verifiedAt,
-    expiresAt: policy.claude.expiresAt, current: claudeProofCurrent(policy) } : null;
+  const claudeInfo = policy.claude ? { organization: policy.claude.organization, verifiedAt: policy.claude.verifiedAt,
+    expiresAt: policy.claude.expiresAt, current: claudeProofCurrent(policy, now) } : null;
   const claudeToken = policy.claudeToken ? { keyName: policy.claudeToken.keyName, organization: policy.claudeToken.organization,
     verifiedAt: policy.claudeToken.verifiedAt } : null;
-  return { ok: true, policyVersion: VERSION, enabled: policy.enabled, claude, claudePlan: policy.claudePlan ?? null, claudeToken,
+  let probed = {};
+  if (probe) {
+    const codexResult = await codex(cwd);
+    const agyResult = policy.agy ? await agy(cwd) : null;
+    const preloaded = { codex: codexResult, ...(agyResult ? { agy: agyResult } : {}) };
+    const wallReprobe = await reprobeQuotaWalls({ cwd, force: true, now, policy, receipts, record, codex, agy, claude, preloaded, probeStore });
+    probed = {
+      codex: codexResult,
+      ...(agyResult ? { agyProbe: agyResult } : {}),
+      ...(wallReprobe.probed.claude ? { claudeProbe: wallReprobe.probed.claude } : {}),
+      wallReprobe,
+    };
+  }
+  return { ok: true, policyVersion: VERSION, enabled: policy.enabled, claude: claudeInfo, claudePlan: policy.claudePlan ?? null, claudeToken,
     openRouter: allowedOpenRouterBinding('dsh', policy.openRouter?.dsh) ? { dsh: policy.openRouter.dsh } : {}, agy: policy.agy ?? null,
-    ...(probe ? { codex: await readCodexAllowance(process.cwd()) } : {}) };
+    ...probed };
 }
 
 /** Use only the documented account reads on stdio. No turn/start is sent. */
@@ -340,11 +356,240 @@ export async function readCodexAllowance(cwd, { query = queryCodexAccount } = {}
   return evaluateCodexAllowance(report || {});
 }
 
+/** Zero-token Antigravity quota read using personal-plan settings and no paid API env. */
+export async function queryAgyUsage(cwd, { env = process.env, probe = runProcess, timeoutMs = 15000 } = {}) {
+  const binary = findBinary('agy', env);
+  if (!binary) throw new Error('Antigravity CLI is unavailable.');
+  const cleanEnv = agentEnvironment(env);
+  for (const key of AGY_PAID_ENV) delete cleanEnv[key];
+  const result = await probe(binary, [...AGY_PLAN_ARGS, 'usage', '--json'], { cwd, env: cleanEnv, timeoutMs });
+  if (result.reason || result.exitCode !== 0) {
+    const detail = [result.stderr, result.stdout, result.reason].filter(Boolean).join(' ').trim();
+    throw new Error(detail.slice(0, 300) || `Antigravity usage read exited ${result.exitCode}.`);
+  }
+  try { return JSON.parse(String(result.stdout || '').trim()); }
+  catch { throw new Error('Antigravity returned invalid usage JSON.'); }
+}
+
+export function evaluateAgyAllowance(report, now = Date.now(), { model } = {}) {
+  const groups = report?.command?.data?.groups;
+  if (report?.status !== 'SUCCESS' || !Array.isArray(groups) || !groups.length) {
+    return { ok: false, failureKind: 'admission-unavailable', error: 'Antigravity did not report current quota groups.' };
+  }
+  const observedAt = new Date(now).toISOString();
+  const parsedGroups = groups.map(group => {
+    const buckets = (Array.isArray(group?.buckets) ? group.buckets : [])
+      .filter(bucket => typeof bucket?.remaining_fraction === 'number' && Number.isFinite(bucket.remaining_fraction))
+      .map(bucket => {
+        const remainingFraction = Math.max(0, Math.min(1, bucket.remaining_fraction));
+        const usedPercent = Math.round((1 - remainingFraction) * 100);
+        const resetMs = Date.parse(bucket.reset_time || '');
+        return {
+          id: bucket.id || null,
+          window: bucket.window || null,
+          remainingFraction,
+          usedPercent,
+          resetsAt: Number.isFinite(resetMs) && resetMs > 0 ? new Date(resetMs).toISOString() : null,
+        };
+      });
+    return {
+      name: group?.name || null,
+      available: buckets.length > 0 && buckets.every(bucket => bucket.remainingFraction > 0),
+      buckets,
+    };
+  });
+  const allBuckets = parsedGroups.flatMap(group => group.buckets);
+  if (!allBuckets.length) {
+    return { ok: false, failureKind: 'admission-unavailable', error: 'Antigravity reported no quota buckets.' };
+  }
+  const parsedBuckets = parseAgyUsage(report, { now })?.buckets || {};
+  const availableBucketKeys = Object.values(parsedBuckets).filter(b => !b.exhausted).map(b => b.key);
+  const exhaustedBucketKeys = Object.values(parsedBuckets).filter(b => b.exhausted).map(b => b.key);
+  const requestedBucketKey = model ? agyModelBucket(model) : null;
+  if (requestedBucketKey && parsedBuckets[requestedBucketKey]) {
+    const target = parsedBuckets[requestedBucketKey];
+    if (target.exhausted) {
+      return {
+        ok: false,
+        plan: AGY_PLAN,
+        usagePercent: 100,
+        observedAt,
+        groups: parsedGroups,
+        buckets: parsedBuckets,
+        bucket: requestedBucketKey,
+        availableBuckets: availableBucketKeys,
+        exhaustedBuckets: exhaustedBucketKeys,
+        failureKind: 'quota',
+        error: `Antigravity ${target.label} quota is exhausted${target.resetsAt ? ` until ${target.resetsAt}` : ''}.`,
+        resetsAt: target.resetsAt || null,
+      };
+    }
+    const usagePercent = Math.max(target.fiveHourUsedPercent ?? 0, target.weeklyUsedPercent ?? 0);
+    return {
+      ok: true,
+      plan: AGY_PLAN,
+      usagePercent,
+      observedAt,
+      groups: parsedGroups,
+      buckets: parsedBuckets,
+      bucket: requestedBucketKey,
+      availableBuckets: availableBucketKeys,
+      exhaustedBuckets: exhaustedBucketKeys,
+    };
+  }
+  const availableGroups = parsedGroups.filter(group => group.available);
+  if (availableGroups.length) {
+    const usagePercent = Math.max(...availableGroups.flatMap(group => group.buckets.map(bucket => bucket.usedPercent)));
+    return {
+      ok: true,
+      plan: AGY_PLAN,
+      usagePercent,
+      observedAt,
+      groups: parsedGroups,
+      buckets: parsedBuckets,
+      availableBuckets: availableBucketKeys,
+      exhaustedBuckets: exhaustedBucketKeys,
+    };
+  }
+  const exhaustedResets = allBuckets
+    .filter(bucket => bucket.remainingFraction <= 0 && bucket.resetsAt && Date.parse(bucket.resetsAt) > now)
+    .map(bucket => Date.parse(bucket.resetsAt));
+  return {
+    ok: false,
+    plan: AGY_PLAN,
+    usagePercent: 100,
+    observedAt,
+    groups: parsedGroups,
+    buckets: parsedBuckets,
+    availableBuckets: availableBucketKeys,
+    exhaustedBuckets: exhaustedBucketKeys,
+    failureKind: 'quota',
+    error: 'Antigravity has reached an included usage limit.',
+    resetsAt: exhaustedResets.length ? new Date(Math.min(...exhaustedResets)).toISOString() : null,
+  };
+}
+
+export async function readAgyAllowance(cwd, { query = queryAgyUsage, problems = agyPlanProblems, now = Date.now(), model } = {}) {
+  const found = problems();
+  if (found.length) return { ok: false, failureKind: 'billing-policy', error: found[0] };
+  let report;
+  try { report = await query(cwd); }
+  catch (error) { return { ok: false, failureKind: 'admission-unavailable', error: error.message }; }
+  return evaluateAgyAllowance(report || {}, now, { model });
+}
+
+export async function readClaudeAllowance(cwd, policy, { readKey = authKey, readToken = authClaudeToken,
+  probe = probeClaudeIncludedTurn, retry } = {}) {
+  let admission;
+  if (claudeTokenCurrent(policy)) {
+    try {
+      const token = await retryStoreBusyAsync(() => readToken(policy.claudeToken.keyName), retry);
+      if (sha256(token) !== policy.claudeToken.fingerprint) {
+        return { ok: false, failureKind: 'auth', error: `${policy.claudeToken.keyName} changed in Total Recall Auth; bind it again with included-bind-claude-token.` };
+      }
+      admission = { claudeToken: token };
+    } catch (error) {
+      return { ok: false, failureKind: admissionFailure(error), error: error.message };
+    }
+  } else if (policy.claudePlan) {
+    admission = { claudePlan: policy.claudePlan.organization };
+  } else if (claudeProofCurrent(policy)) {
+    try {
+      const key = await retryStoreBusyAsync(() => readKey(policy.claude.keyName), retry);
+      if (sha256(key) !== policy.claude.fingerprint) {
+        return { ok: false, failureKind: 'auth', error: 'The Claude key changed; verify the new key against the Max grant.' };
+      }
+      admission = { key };
+    } catch (error) {
+      return { ok: false, failureKind: admissionFailure(error), error: error.message };
+    }
+  } else {
+    return { ok: false, failureKind: 'billing-policy', error: 'Store a Claude subscription token (claude setup-token) in Total Recall Auth and bind it with included-bind-claude-token.' };
+  }
+  return probe({ cwd, admission });
+}
+
+async function probeStateStore() {
+  const { PluginStateStore } = await import('./ssss-store.mjs');
+  return new PluginStateStore(path.join(configDir(), 'quota-probe-state.json'), 'meta-harness');
+}
+
+/**
+ * Periodically re-probe quota-walled included harnesses (agy, claude, codex) so subscription upgrades
+ * or quota renewals clear stale walls automatically without manual learn --void.
+ */
+export async function reprobeQuotaWalls({ cwd = process.cwd(), force = false, now = Date.now(), policy,
+  receipts = readReceipts, record = recordRunReceipt, codex = readCodexAllowance, agy = readAgyAllowance,
+  claude = readClaudeAllowance, preloaded = {}, probeStore } = {}) {
+  policy ??= await readIncludedPolicy();
+  if (!policy.enabled) return { ok: true, probed: {}, cleared: [], stillWalled: [] };
+  const walls = activeQuotaWalls(includedBillingReceipts(await receipts()), now);
+  const walledHarnesses = INCLUDED_AGENTS.filter(harness => Boolean(walls[harness]));
+  if (!walledHarnesses.length) return { ok: true, probed: {}, cleared: [], stillWalled: [] };
+  const stateStore = probeStore ?? await probeStateStore();
+  const state = stateStore.read({});
+  const nextState = { ...state };
+  let stateChanged = false;
+  const probed = {};
+  const cleared = [];
+  const stillWalled = [];
+
+  for (const harness of walledHarnesses) {
+    const wall = walls[harness];
+    const lastAttemptMs = Math.max(Date.parse(wall.observedAt) || 0, Date.parse(state[harness]?.attemptedAt) || 0);
+    const recheckMs = quotaWallRecheckMs(harness, wall);
+    if (!force && lastAttemptMs > now - recheckMs) {
+      probed[harness] = { skipped: true, reason: 'within-recheck-window', until: wall.until, observedAt: wall.observedAt };
+      continue;
+    }
+    if (harness === 'agy' && !policy.agy) {
+      probed[harness] = { skipped: true, reason: 'unbound' };
+      continue;
+    }
+    if (harness === 'claude' && !claudeTokenCurrent(policy) && !policy.claudePlan && !claudeProofCurrent(policy, now)) {
+      probed[harness] = { skipped: true, reason: 'unbound' };
+      continue;
+    }
+    let check;
+    if (preloaded[harness]) check = preloaded[harness];
+    else if (harness === 'codex') check = await codex(cwd);
+    else if (harness === 'agy') check = await agy(cwd);
+    else check = await claude(cwd, policy);
+
+    nextState[harness] = { attemptedAt: new Date(now).toISOString(), ok: check.ok === true, failureKind: check.failureKind || null };
+    stateChanged = true;
+
+    if (check.ok) {
+      await record({
+        harness, role: 'QuotaProbe', task: 'Periodic quota wall recovery probe',
+        success: true, billingMode: 'included',
+      });
+      cleared.push(harness);
+      probed[harness] = { ...check, cleared: true };
+    } else if (check.failureKind === 'quota') {
+      await record({
+        harness, role: 'QuotaProbe', task: 'Periodic quota wall recovery probe',
+        success: false, failureKind: 'quota', billingMode: 'included',
+        error: check.error || 'Harness is still at its included usage limit.',
+        resetsAt: check.resetsAt || (wall.resetReported ? wall.until : null),
+      });
+      stillWalled.push(harness);
+      probed[harness] = { ...check, cleared: false };
+    } else {
+      probed[harness] = { ...check, cleared: false };
+    }
+  }
+  if (stateChanged) {
+    try { stateStore.write(nextState); } catch { /* cooldown state is best-effort */ }
+  }
+  return { ok: true, probed, cleared, stillWalled };
+}
+
 /** A busy state guard says nothing about the credential, so it is never an authentication failure. */
 const admissionFailure = error => (storeBusy(error) ? 'admission-unavailable' : 'auth');
 
 export async function includedAdmission(agent, cwd, policy, { readKey = authKey, readToken = authClaudeToken, codex = readCodexAllowance,
-  receipts = readReceipts, agy = agyPlanProblems, retry } = {}) {
+  agyAllowance = readAgyAllowance, receipts = readReceipts, agy = agyPlanProblems, model, retry } = {}) {
   if (!INCLUDED_AGENTS.includes(agent)) return { ok: false, failureKind: 'billing-policy', error: 'This harness is outside the included usage policy.' };
   if (agent === 'agy' && !policy.agy) {
     return { ok: false, failureKind: 'billing-policy', error: 'Antigravity is not bound to a Google plan on this node; the operator binds it with: total-recall meta-harness included-bind-agy' };
@@ -352,7 +597,8 @@ export async function includedAdmission(agent, cwd, policy, { readKey = authKey,
   if (agent === 'claude' && !claudeTokenCurrent(policy) && !policy.claudePlan && !claudeProofCurrent(policy)) {
     return { ok: false, failureKind: 'billing-policy', error: 'Store a Claude subscription token (claude setup-token) in Total Recall Auth and bind it with included-bind-claude-token.' };
   }
-  const wall = activeQuotaWalls(includedBillingReceipts(await receipts()))[agent];
+  const billingReceipts = includedBillingReceipts(await receipts());
+  const wall = activeQuotaWalls(billingReceipts)[agent];
   if (wall && !quotaWallCanRecheck(agent, wall)) {
     return { ok: false, failureKind: 'quota', error: STORED_QUOTA_MESSAGE, fromWall: true, resetsAt: wall.resetReported ? wall.until : null };
   }
@@ -360,7 +606,25 @@ export async function includedAdmission(agent, cwd, policy, { readKey = authKey,
   if (agent === 'agy') {
     // Checked on every run: the saved settings can change after the binding.
     const problems = agy();
-    return problems.length ? { ok: false, failureKind: 'billing-policy', error: problems[0] } : { ok: true, agy: { plan: policy.agy.plan } };
+    if (problems.length) return { ok: false, failureKind: 'billing-policy', error: problems[0] };
+    const bucketKey = model ? agyModelBucket(model) : null;
+    const bucketWall = bucketKey ? activeAgyBucketWalls(billingReceipts)[bucketKey] : null;
+    if (bucketWall && !quotaWallCanRecheck('agy', bucketWall)) {
+      return {
+        ok: false, failureKind: 'quota', bucket: bucketKey,
+        error: STORED_QUOTA_MESSAGE, fromWall: true,
+        resetsAt: bucketWall.resetReported ? bucketWall.until : null,
+      };
+    }
+    if ((wall || bucketWall || bucketKey) && agyAllowance) {
+      const check = await agyAllowance(cwd, { model });
+      if (!check.ok) {
+        if (check.failureKind === 'quota' || check.failureKind === 'billing-policy' || wall || bucketWall) return check;
+      } else if (check.buckets) {
+        return { ok: true, agy: { plan: policy.agy.plan }, buckets: check.buckets, usagePercent: check.usagePercent, observedAt: check.observedAt };
+      }
+    }
+    return { ok: true, agy: { plan: policy.agy.plan } };
   }
   // The token in Total Recall Auth comes first: it works on every node without a per-machine login.
   if (claudeTokenCurrent(policy)) {

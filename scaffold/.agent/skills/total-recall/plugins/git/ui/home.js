@@ -94,7 +94,7 @@ class GitHome extends HTMLElement {
         <ul id="worktrees"></ul>
         <div id="create" hidden>
           <div class="fields">
-            <label>New worktree path<input id="path" required></label>
+            <label>New worktree name<input id="worktree-name" required></label>
             <label>Base ref<input id="base" placeholder="HEAD"></label>
           </div>
           <button type="button" id="plan-create">Review detached worktree</button>
@@ -217,7 +217,7 @@ class GitHome extends HTMLElement {
 
     field('refresh').addEventListener('click', () => void refresh());
     field('plan-create').addEventListener('click', () => {
-      const target = field('path').value;
+      const target = field('worktree-name').value.trim();
       if (!target.trim()) return;
       const base = field('base').value.trim() || 'HEAD';
       ask('worktree-create', ['--base', base, '--', target], target, base);
@@ -238,9 +238,9 @@ class GitHome extends HTMLElement {
       try {
         const result = await run(command, args);
         if (result?.ok !== true) throw new Error('Git did not confirm the requested worktree change.');
-        set('action-status', result.removed ? 'Linked worktree removed.' : 'Detached worktree created.');
+        set('action-status', result.removed ? 'Linked worktree removed.' : `Detached worktree created at ${result.path}.`);
         if (command === 'worktree-create') {
-          field('path').value = '';
+          field('worktree-name').value = '';
           field('base').value = '';
         }
       } catch (error) { set('action-status', commandError(error)); }

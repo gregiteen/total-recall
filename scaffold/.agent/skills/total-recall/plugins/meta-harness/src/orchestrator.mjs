@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { dispatchWithReceipt } from './dispatch.mjs';
 import { executeRoutedTask } from './cascade.mjs';
@@ -37,6 +38,18 @@ const NO_COMPLETED_RESULT = 'Agent returned no completed result.';
 const LIMIT_FIELDS = ['maxBudgetUsd', 'maxTokens', 'maxTurns'];
 const MAX_SUBTASKS = 12;
 const MAX_LANDING_REVIEWS = 5;
+
+const SELF_REPO_ROOT = (() => {
+  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  try { return fs.realpathSync(dir); } catch { return dir; }
+})();
+
+export function isMetaharnessSelfRepo(candidateCwd) {
+  if (!candidateCwd) return false;
+  let resolved = path.resolve(candidateCwd);
+  try { resolved = fs.realpathSync(resolved); } catch { /* keep path.resolve */ }
+  return resolved === SELF_REPO_ROOT || resolved.startsWith(`${SELF_REPO_ROOT}${path.sep}`);
+}
 
 async function selectMeteredRecovery(request, excluded) {
   const policy = await readIncludedPolicy();
@@ -305,6 +318,7 @@ export async function recoverSubtask(subtask, failedResult, {
         jobId,
         `Continue from the saved session and finish "${subtask.title}". Verify all tests pass before completing.`,
         { ...(recordedAttempt ? { recordedAttempt, gate: routeOptions.gate, gateOptions: routeOptions.gateOptions } : {}),
+          ...(routeOptions.allowSameFamily ? { allowSameFamily: true } : {}),
           ...(routeOptions.timeoutMs ? { deadlineMs: routeOptions.timeoutMs } : {}) },
       );
       if (resumed?.ok) {
@@ -377,6 +391,17 @@ function buildPlannerPrompt(goal, cwd) {
  * 3. Runs event-driven recovery on failed subtasks and optional safe branch landing.
  */
 export async function orchestrateGoal(goal, options = {}) {
+  const targetCwd = path.resolve(options.cwd || process.cwd());
+  if (options.execute === true && options.allowSelfRepo !== true && !options.dispatchFn && !options.routeFn && isMetaharnessSelfRepo(targetCwd)) {
+    return {
+      ok: false,
+      mode: 'orchestrate',
+      failureKind: 'self-repo',
+      launchPrevented: true,
+      recoverable: false,
+      error: `Metaharness refuses to orchestrate tasks targeting its own repository (${SELF_REPO_ROOT}).`,
+    };
+  }
   const id = options.orchestrationId;
   if (!id || options.execute !== true) return runOrchestration(goal, options);
   if (!options.retry) {
@@ -384,6 +409,7 @@ export async function orchestrateGoal(goal, options = {}) {
     await startOrchestrationJob(id, goal, path.resolve(cwd || process.cwd()), {
       ...sessionOptions(options), node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator,
       ...(placement ? { placement } : {}),
+      ...(options.placementWorkspace ? { placementWorkspace: options.placementWorkspace } : {}),
       ...(options.lesson ? { lesson: options.lesson, includedPlanOnly: true, autoLand: false } : {}),
     });
   }
@@ -393,11 +419,19 @@ export async function orchestrateGoal(goal, options = {}) {
   } catch (error) {
     result = { ok: false, mode: 'orchestrate', failureKind: 'execution', error: error.message };
   }
+  if (options.placementWorkspace && result.launchPrevented && !result.plannerLaunched &&
+      ['auth', 'quota', 'decision', 'not-ready', 'billing-policy', 'model'].includes(result.failureKind) &&
+      !result.subtasks?.length && !options.checkpoint?.plan) {
+    result = { ...result, failureKind: 'peer-admission', admissionFailure: result.failureKind, recoverable: false };
+  }
   result = { ...result, ...cancellationResult(), job: id };
   // Explicit caps survive planner failover only when the checkpoint proves their remaining amount.
   if (LIMIT_FIELDS.some(key => options[key] !== undefined) && !result.launchPrevented && result.limitStateVerified !== true) result.recoverable = false;
   const recovery = await finishOrchestrationJob(id, result);
-  if (recovery.status !== 'waiting') return result;
+  if (recovery.status !== 'waiting') {
+    if (options.placementWorkspace) (await import('./mesh-checkout.mjs')).discardUnusedMeshCheckout(id, options.placementWorkspace);
+    return result;
+  }
   // A hold is not a failure: the same job resumes from the usage queue after the reset.
   const held = !recovery.needsReview;
   return { ...result, queued: true, queueId: id, needsReview: recovery.needsReview,
@@ -591,6 +625,14 @@ async function runOrchestration(goal, options, save = async () => {}) {
     };
   }
 
+  if (options.placementWorkspace && plan.subtasks.some(subtask => {
+    const root = runWorktreeGit(subtask.cwd, ['rev-parse', '--show-toplevel']);
+    return root.status !== 0 || root.stdout.trim() !== options.placementWorkspace;
+  })) {
+    return { ok: false, failureKind: 'placement-workspace', launchPrevented: true, recoverable: false,
+      error: 'The plan requires a checkout outside the admitted peer workspace.' };
+  }
+
   if (!threadId) {
     try {
       threadId = createThread({ title: plan.title, platform: 'meta-harness', branch: null }).id;
@@ -651,6 +693,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
         allowUnknownAuth: options.allowUnknownAuth === true,
         availableHarnesses: options.availableHarnesses, role: 'Subtask Implementer',
         requireIndependentVerifier: options.allowSameFamily !== true,
+        allowSameFamily: options.allowSameFamily === true,
         stageContext: { parentGoal: goal, title: subtask.title, dependencies: subtask.dependsOn },
       };
 
@@ -671,6 +714,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
             evidence: { goalCheck: saved.goalCheck ?? null, gate: saved.gate ?? null }, dispatchFn: options.dispatchFn,
             ...(waitingReview.publishedCommit ? { publishedCommit: waitingReview.publishedCommit } : {}),
             allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
+            allowSameFamily: options.allowSameFamily === true,
             retryId: options.orchestrationId });
           runResult = { ...closeout, branch: waitingReview.branch, commit: waitingReview.commit,
             baseCommit: waitingReview.baseCommit, harness: waitingReview.author, gate: closeout.gate ?? saved.gate, goalCheck: saved.goalCheck };
@@ -697,6 +741,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
             runResult = await resumeFn(options.orchestrationId, withFollowUps(message, options.followUps), {
               recordedAttempt: savedAttempt, gate: routeOpts.gate, gateOptions: routeOpts.gateOptions,
               dispatchFn: options.dispatchFn, ...(options.lesson ? { lesson: true } : {}),
+              allowSameFamily: routeOpts.allowSameFamily,
               ...(routeOpts.timeoutMs ? { deadlineMs: routeOpts.timeoutMs } : {}),
             });
           } catch (error) {
@@ -856,7 +901,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
         ...((options.orchestrationId || threadId) ? {
           eventId: `meta-harness-orchestration-${options.orchestrationId || threadId}`,
         } : {}),
-        failure: true,
+        respond: false,
         message: failed.map(f => `${f.title}: ${f.error}`).join('\n').slice(0, 600),
       });
     } catch { /* alert delivery is best-effort */ }

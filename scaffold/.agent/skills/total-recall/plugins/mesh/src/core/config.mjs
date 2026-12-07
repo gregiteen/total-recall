@@ -1,4 +1,24 @@
 import { importHostModule } from '../host-runtime.mjs';
+
+// Keep the host namespace live until a caller actually needs a setting. In a
+// circular ESM startup import, reading namespace bindings here can hit the
+// temporal dead zone before Total Recall finishes initializing its config.
 const hostModule = await importHostModule('src/core/config.mjs');
-export const { brainDir, globalAgentDir, globalBrainDir, detectProjectBrain, getActiveBrains, resolveBrainLayer, agentDir, cliAgent, cliModel, cliTimeout, googleApiKey, openAiApiKey, openRouterApiKey, embedModel, searxngBaseUrl, braveApiKey, braveSearchApiKey, exaApiKey, githubToken, serperApiKey, tavilyApiKey, dailySearchLimit, researchCooldownMs, nodeEnv, port, host, display, totalRecallToken, trBrain, trPat, xdgConfigHome, remoteVaultSync } = hostModule;
-export default hostModule.default;
+const runtimeKeys = new Set(['brainDir', 'globalBrainDir', 'port']);
+
+const runtimeConfig = new Proxy(Object.create(null), {
+  get(_target, key) {
+    return typeof key === 'string' && runtimeKeys.has(key) ? hostModule[key] : undefined;
+  },
+  has(_target, key) {
+    return runtimeKeys.has(key);
+  },
+  ownKeys() {
+    return [...runtimeKeys];
+  },
+  getOwnPropertyDescriptor(_target, key) {
+    return runtimeKeys.has(key) ? { enumerable: true, configurable: true } : undefined;
+  },
+});
+
+export default runtimeConfig;

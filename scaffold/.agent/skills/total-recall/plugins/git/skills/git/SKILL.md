@@ -1,7 +1,7 @@
 ---
 name: git
 description: "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change."
-version: 2.4.1
+version: 2.5.0
 repo_scoped: false
 ---
 
@@ -26,6 +26,9 @@ total-recall git auth  # Sign-in: status (live check, no secret shown), map <hos
 total-recall git cli  # Git CLI metadata (version, path, install source, upstream, release notes); --all-nodes for the mesh; cli update updates git through its installer
 total-recall git undo  # Restore refs, index and files from the snapshot taken before a destructive git command; --list shows snapshots
 total-recall git fleet  # Repository status and every linked worktree; --all-nodes for the mesh
+total-recall git worktree-root --json  # Node-local worktree location
+total-recall git worktree-create <name> --base <ref>  # Create under the node root
+total-recall git worktree-relocate --json  # Preview safe moves; use --apply to move eligible checkouts
 total-recall git worktree-sweep --json  # Fetch origin and preview cleanup. Pass --apply to remove eligible worktrees.
 total-recall git unmerged  # Branches with commits not in the default branch, worktrees with uncommitted changes and detached worktrees holding commits on no branch; --registered for every registered repository
 total-recall git where  # Machines and checkouts that contain a commit
@@ -52,6 +55,11 @@ and the name or path when available. The scan still returns valid results and
 exits 1. With `--json`, look in each fleet or where node's `errors` array or in
 registered unmerged's `registryErrors`. Mesh scans retain usable partial peer
 reports.
+
+Set an absolute folder with `total-recall git config --global totalrecall.worktreeRoot <path>`.
+The default is `~/.worktrees`. Managed checkouts use `<root>/<repository>/<name>`.
+The plugin guards direct Git worktree additions against destinations outside the
+root. Fleet and sweep report whether each linked checkout is inside it.
 
 `git fleet` reports each linked worktree's branch, commits outside the locally
 known default branch, changed-file count, last commit, process use, allocated

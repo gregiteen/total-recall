@@ -19,6 +19,8 @@ const directory = 'system/devices';
 const devicePath = id => directory + '/' + id + '.md';
 const expiryMs = 120_000;
 const maxPendingCodes = 32;
+const profilePrincipal = value => typeof value === 'string' &&
+  /^(?:local:dashboard|google:[a-f0-9]{64})$/.test(value) ? value : undefined;
 
 function cleanLabel(value, maxLength) {
   if (typeof value !== 'string' || value.length > maxLength || /[\u0000-\u001f\u007f]/u.test(value) || containsAccessToken(value)) return null;
@@ -49,13 +51,14 @@ export function createPairingCodes(brainDir) {
     }
   }
 
-  function start() {
+  function start(principal) {
     const code = randomBytes(32).toString('base64url');
     let expiresAt;
     const saved = change((active, now) => {
       if (active.length >= maxPendingCodes) return null;
       expiresAt = now + expiryMs;
-      return [...active, { digest: digest(code), expiresAt }];
+      const owner = profilePrincipal(principal);
+      return [...active, { digest: digest(code), expiresAt, ...(owner ? { profile_principal: owner } : {}) }];
     });
     return saved ? { code, expires_at: new Date(expiresAt).toISOString() } : null;
   }
@@ -63,10 +66,12 @@ export function createPairingCodes(brainDir) {
   function consume(code) {
     if (typeof code !== 'string' || !codePattern.test(code)) return false;
     const hash = digest(code);
-    return change(active => {
-      const remaining = active.filter(entry => entry.digest !== hash);
-      return remaining.length < active.length ? remaining : null;
+    let consumed;
+    const removed = change(active => {
+      consumed = active.find(entry => entry.digest === hash);
+      return consumed ? active.filter(entry => entry !== consumed) : null;
     });
+    return removed && { profilePrincipal: profilePrincipal(consumed.profile_principal) };
   }
 
   return { start, consume };
@@ -87,7 +92,10 @@ export function createDeviceStore(brainDir) {
     const { data } = parseDocument(entry.bytes.toString('utf8'));
     if (data.type !== deviceType || data.id !== id) throw new Error('Device record identity mismatch');
     const { name = data.title, kind, platform, key_id, paired_at, last_seen, status, revoked_at } = data;
-    return { device: { id, name, kind, platform, key_id, paired_at, last_seen, status, revoked_at }, hash: entry.hash };
+    return {
+      device: { id, name, kind, platform, key_id, paired_at, last_seen, status, revoked_at },
+      principal: profilePrincipal(data.profile_principal), hash: entry.hash,
+    };
   }
 
   async function write(envelope) {
@@ -95,7 +103,8 @@ export function createDeviceStore(brainDir) {
     return executePluginDocument({ ...options, envelope });
   }
 
-  async function create(id, label, keyId, pairedAt) {
+  async function create(id, label, keyId, pairedAt, principal) {
+    const owner = profilePrincipal(principal);
     const content = serializeDocument({
       type: deviceType,
       title: label.name,
@@ -107,6 +116,7 @@ export function createDeviceStore(brainDir) {
       paired_at: pairedAt,
       last_seen: pairedAt,
       status: 'active',
+      ...(owner ? { profile_principal: owner } : {}),
     }, '');
     await write({ type: 'operation', path: devicePath(id), expected_before_hash: null, content });
   }
@@ -129,10 +139,10 @@ export function createDeviceStore(brainDir) {
       const current = await read(id);
       if (!current || current.device.key_id !== keyId || current.device.status !== 'active') return false;
       const patches = changes(current.device);
-      if (!patches) return true;
+      if (!patches) return current;
       try {
         await write({ type: 'patch', path: devicePath(id), expected_before_hash: current.hash, patches });
-        return true;
+        return current;
       } catch (error) {
         const conflict = error.message === 'Lease conflict.' || error.message.startsWith('SSSS document rejected: version_conflict:');
         if (!conflict || attempt >= 3) throw error;
@@ -141,17 +151,18 @@ export function createDeviceStore(brainDir) {
     }
   }
 
-  function markRevoked(id, keyId) {
-    return update(id, keyId, () => ({ status: 'revoked', revoked_at: new Date().toISOString() }));
+  async function markRevoked(id, keyId) {
+    return Boolean(await update(id, keyId, () => ({ status: 'revoked', revoked_at: new Date().toISOString() })));
   }
 
-  function seen(id, keyId) {
+  async function seen(id, keyId) {
     const now = Date.now();
-    return update(id, keyId, device => {
+    const current = await update(id, keyId, device => {
       const elapsed = now - Date.parse(device.last_seen);
       if (elapsed <= 0 || (elapsed < 60_000 && device.last_seen !== device.paired_at)) return null;
       return { last_seen: new Date(now).toISOString() };
     });
+    return current && { id: current.device.id, profile_principal: current.principal };
   }
 
   return { create, read, list, markRevoked, seen };

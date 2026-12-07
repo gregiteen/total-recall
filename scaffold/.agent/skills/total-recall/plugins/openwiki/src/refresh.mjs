@@ -24,7 +24,11 @@ import { loadOpenWikiConfig } from './config.mjs';
 const RETENTION_NOTE = 'pages are a projection, not canonical memory';
 const DEFAULT_LOCK_MS = 6 * 60 * 60 * 1000;
 
-const gitRun = (_command, args, options) => spawnSync('total-recall', ['git', ...args], options);
+// Read-only probes only (rev-parse, log, rev-list). They run plain git: each
+// `total-recall git` call starts the whole CLI (~1 s), and a due check issues
+// several of them per repository, which pushed the nightly run past its timeout.
+// Writes stay on `total-recall git` in src/jobs.mjs.
+const gitRun = (_command, args, options) => spawnSync('git', args, options);
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }

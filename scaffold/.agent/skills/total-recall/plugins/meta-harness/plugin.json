@@ -1,13 +1,16 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.49",
+  "version": "0.5.63",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
       { "name": "maxLoadPerCore", "label": "Maximum one-minute load per core", "type": "number", "default": 0.85 },
       { "name": "maxManagedJobs", "label": "Maximum active managed jobs", "type": "number", "default": 4 },
       { "name": "lessonQueueMaxAgeHours", "label": "Maximum Lesson queue age in hours", "type": "number", "default": 6 },
+      { "name": "retryMaxAttempts", "label": "Maximum consecutive non-quota failures before a queued job stops retrying", "type": "number", "default": 5 },
+      { "name": "retryBackoffBaseMinutes", "label": "First retry delay after a non-quota failure, in minutes (doubles each failure)", "type": "number", "default": 5 },
+      { "name": "retryBackoffMaxMinutes", "label": "Longest retry delay after a non-quota failure, in minutes", "type": "number", "default": 120 },
       { "name": "routingProfiles", "label": "Ordered routing profiles (JSON)", "type": "string" },
       { "name": "cloudroomWorkspace", "label": "Cloudroom workspace for automatic read-only placement", "type": "string" },
       { "name": "openRouterManagementCredential", "label": "OpenRouter management credential name in Auth", "type": "string" }
@@ -772,7 +775,7 @@
       },
       {
         "name": "included-status",
-        "description": "Read included usage policy and optionally check Codex allowance without a turn",
+        "description": "Read included usage policy and optionally probe live allowances and quota-walled harnesses",
         "effect": "read",
         "output": "json",
         "args": [
@@ -780,7 +783,7 @@
             "name": "probe",
             "flag": "--probe",
             "type": "boolean",
-            "label": "Read live Codex allowance"
+            "label": "Probe live Codex/Antigravity allowances and clear recovered quota walls"
           }
         ]
       },
@@ -997,6 +1000,21 @@
         "timeout_ms": 600000
       },
       {
+        "name": "usage-allow-same-family",
+        "description": "Authorize a separate same-family reviewer for one waiting orchestration",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Waiting orchestration ID",
+            "required": true,
+            "positional": true
+          }
+        ]
+      },
+      {
         "name": "usage-cancel",
         "description": "Cancel a waiting included usage job",
         "effect": "write",
@@ -1030,6 +1048,51 @@
             "type": "string",
             "label": "critical, high, normal or background",
             "required": true
+          }
+        ]
+      },
+      {
+        "name": "usage-reorder",
+        "description": "Reorder a waiting job in the queue and optionally update its priority tier with optimistic concurrency",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Queued job ID",
+            "required": true,
+            "positional": true
+          },
+          {
+            "name": "before",
+            "flag": "--before",
+            "type": "string",
+            "label": "Place before waiting job ID"
+          },
+          {
+            "name": "after",
+            "flag": "--after",
+            "type": "string",
+            "label": "Place after waiting job ID"
+          },
+          {
+            "name": "index",
+            "flag": "--index",
+            "type": "number",
+            "label": "Zero-based target waiting index"
+          },
+          {
+            "name": "priority",
+            "flag": "--priority",
+            "type": "string",
+            "label": "mission, critical, high, normal or background"
+          },
+          {
+            "name": "expectedRevision",
+            "flag": "--expected-revision",
+            "type": "string",
+            "label": "Expected queue revision for optimistic concurrency"
           }
         ]
       },
@@ -1345,6 +1408,12 @@
             "flag": "--node",
             "type": "string",
             "label": "Selected mesh node"
+          },
+          {
+            "name": "excludeHarnesses",
+            "flag": "--exclude-harnesses",
+            "type": "string",
+            "label": "Comma-separated harness IDs excluded from this selection"
           },
           {
             "name": "allowUnknownAuth",
@@ -1832,7 +1901,7 @@
       },
       {
         "name": "review",
-        "description": "Execute automated adversarial cross-model code review on Git diffs, PR branches, or staged changes",
+        "description": "Execute automated adversarial code review on Git diffs, PR branches, or staged changes",
         "effect": "write",
         "output": "json",
         "args": [
@@ -1859,6 +1928,12 @@
             "flag": "--author",
             "type": "string",
             "label": "Harness that wrote the code, excluded with its model family"
+          },
+          {
+            "name": "allowSameFamily",
+            "flag": "--allow-same-family",
+            "type": "boolean",
+            "label": "Allow an operator-approved fresh same-family review"
           },
           {
             "name": "thread",
@@ -1947,7 +2022,7 @@
   "tasks": [
     {
       "intent": "Keep official agent documentation and Total Recall integrations current",
-      "schedule": "*/15 * * * *",
+      "schedule": "0 */6 * * *",
       "command": "maintenance",
       "placement": "selected-node",
       "timeout_ms": 600000
@@ -1961,14 +2036,14 @@
     },
     {
       "intent": "Keep each installed agent harness on its own latest release",
-      "schedule": "30 3 * * *",
+      "schedule": "30 3 * * 0",
       "command": "maintenance --harnesses",
       "placement": "selected-node",
       "timeout_ms": 600000
     },
     {
       "intent": "Report quota walls and measured usage to the operator",
-      "schedule": "*/5 * * * *",
+      "schedule": "*/15 * * * *",
       "command": "alerts check",
       "placement": "selected-node",
       "timeout_ms": 120000

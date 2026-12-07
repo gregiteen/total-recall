@@ -1,7 +1,7 @@
 ---
 name: automations
 description: "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh."
-version: 1.4.8
+version: 1.4.9
 repo_scoped: false
 ---
 
@@ -18,8 +18,9 @@ Use the `automations` Total Recall plugin (`total-recall automations`) instead o
 ```bash
 total-recall automations --help
 total-recall automations list  # List automations and source coverage across known nodes
+total-recall automations activity --node <mesh-node>  # Read managed jobs, recent outcomes and schedules without loading queue history
 total-recall automations status  # Report observed automation states and source coverage
-total-recall automations list --source agent-platforms  # Read managed MetaHarness process states across reachable peers
+total-recall automations list --source agent-platforms  # Read managed lifecycle, retry-queue and process states across reachable peers
 total-recall automations show  # Inspect one automation by its stable id
 total-recall automations dream  # Run dream, including decay, for every brain on this node
 total-recall automations cancel  # Cancel one pending local durable task through its owner
@@ -28,9 +29,11 @@ total-recall automations run <command-or-binding-id>
 total-recall automations unschedule <command-or-binding-id>
 ```
 
-Register reusable procedures through `total-recall composable-cli create`. Bind
-the registered command from its workspace, and use `automations show` to check
-the execution receipt. To run an existing manifest task manually, invoke its
+Do not create a plugin for a single automation. When an existing plugin can own
+the work, handle the automation through that plugin. Register reusable
+procedures through `total-recall composable-cli create`. Bind the registered
+command from its workspace, and use `automations show` to check the execution
+receipt. To run an existing manifest task manually, invoke its
 owning plugin's CLI and the task's declared `command` arguments.
 
 A failed composed command reports its exit code, signal or runner error.
@@ -52,6 +55,12 @@ code and the redacted failure details.
 
 `dream --all-brains --scheduled` advances the saved nightly cycle in bounded
 slices. Completed brains are checkpointed and each failed brain gets one retry.
+
+Use `activity` for Home refreshes. It exposes source coverage, current jobs,
+recent managed outcomes and scheduler receipts. Use the full `list` and
+`show` commands to inspect durable queue rows and older schedule outcomes.
+The retry parent remains a queue record. The worker has its own exact job
+receipt. Coverage stays partial when an older peer cannot return a source.
 
 ## Owned Raw Commands
 

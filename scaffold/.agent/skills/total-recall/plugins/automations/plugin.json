@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "automations",
   "name": "Automations",
-  "version": "1.4.9",
+  "version": "1.4.10",
   "description": "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh.",
   "author": "Total Recall",
   "license": "MIT",
@@ -46,6 +46,14 @@
         "args": []
       },
       {
+        "name": "activity",
+        "description": "Read current managed jobs, recent outcomes and schedules for Mesh Home",
+        "timeout_ms": 10000,
+        "effect": "read",
+        "output": "json",
+        "args": []
+      },
+      {
         "name": "status",
         "description": "Report observed automation states and source coverage",
         "timeout_ms": 60000,
@@ -72,14 +80,6 @@
         "name": "dream",
         "description": "Run dream, including decay, for every brain on this node",
         "timeout_ms": 600000,
-        "effect": "write",
-        "output": "json",
-        "args": []
-      },
-      {
-        "name": "queue",
-        "description": "Prune the durable task queue: dedupe by key, expire stale tasks, bound each kind (prune --dry-run|--apply)",
-        "timeout_ms": 120000,
         "effect": "write",
         "output": "json",
         "args": []
@@ -150,12 +150,6 @@
       "intent": "Dream every brain on this node",
       "schedule": "0,10,20,30,40,50 3-6 * * *",
       "command": "dream --all-brains --scheduled",
-      "placement": "per-node"
-    },
-    {
-      "intent": "Prune the durable task queue on this node",
-      "schedule": "*/10 * * * *",
-      "command": "queue prune --apply",
       "placement": "per-node"
     }
   ],

@@ -122,7 +122,18 @@ function loadConfig() {
       problems.push(`${where}: needs "cmd" (array) or kind:"grep-forbid"`);
     }
     if (c.tier !== undefined && !normalizeTier(c.tier)) problems.push(`${where}: unknown tier "${c.tier}"`);
+    if (c.stallSeconds !== undefined && !(Number.isInteger(c.stallSeconds) && c.stallSeconds >= 1)) problems.push(`${where}: stallSeconds must be an integer of at least 1`);
   });
+  if (cfg.stallSeconds !== undefined && !(Number.isInteger(cfg.stallSeconds) && cfg.stallSeconds >= 1)) problems.push('stallSeconds must be an integer of at least 1');
+  const m = cfg.monitor;
+  if (m !== undefined) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) problems.push('monitor must be an object');
+    else {
+      if (m.maxLoadPerCore !== undefined && !(typeof m.maxLoadPerCore === 'number' && m.maxLoadPerCore >= 0)) problems.push('monitor.maxLoadPerCore must be a number of at least 0');
+      if (m.overloadSeconds !== undefined && !(Number.isInteger(m.overloadSeconds) && m.overloadSeconds >= 0)) problems.push('monitor.overloadSeconds must be an integer of at least 0');
+      if (m.sampleSeconds !== undefined && !(Number.isInteger(m.sampleSeconds) && m.sampleSeconds >= 1)) problems.push('monitor.sampleSeconds must be an integer of at least 1');
+    }
+  }
   if (problems.length) fail(`config.json is invalid:\n   - ${problems.join('\n   - ')}`);
   return { config: cfg, configDigest: createHash('sha256').update(contents).digest('hex') };
 }
@@ -142,6 +153,15 @@ const REPORT_TXT = path.join(REPORT_DIR, 'latest.txt');
 const LOCK_PATH = path.join(SKILL_DIR, '.check.lock');
 const GLOBAL_LOCK_PATH = path.join(os.homedir(), '.agent', 'skills', 'code-quality', '.global-check.lock');
 const STALE_AFTER_MS = (config.lock?.staleAfterMinutes ?? 45) * 60_000;
+// The runner monitors every gate itself, so a full suite needs no operator watching it: a gate that prints nothing for
+// the stall window, or that keeps the host above the overload limit for the sustained window, is stopped and reported.
+const MONITOR = {
+  stallSeconds: config.stallSeconds ?? 300,
+  maxLoadPerCore: config.monitor?.maxLoadPerCore ?? 2,
+  overloadSeconds: config.monitor?.overloadSeconds ?? 120,
+  sampleSeconds: config.monitor?.sampleSeconds ?? 10,
+};
+const loadPerCore = () => os.loadavg()[0] / Math.max(1, os.cpus().length);
 
 // ─── Locking (fail-closed) ────────────────────────────────────────────────────
 
@@ -619,6 +639,9 @@ function runCheck(check) {
     const started = Date.now();
     let output = '';
     let timedOut = false;
+    let stalled = false;
+    let overloaded = false;
+    let peakLoadPerCore = 0;
 
     const child = spawn(cmd, args, {
       cwd,
@@ -635,18 +658,53 @@ function runCheck(check) {
     });
     currentChild = child;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stop = () => {
       killCurrentChild('SIGTERM');
       setTimeout(() => killCurrentChild('SIGKILL'), 5000).unref();
+    };
+    const stopped = () => timedOut || stalled || overloaded;
+    const timer = setTimeout(() => {
+      if (stopped()) return;
+      timedOut = true;
+      stop();
     }, timeoutMs);
     timer.unref();
 
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { output += d.toString(); });
+    const stallMs = (check.stallSeconds ?? MONITOR.stallSeconds) * 1000;
+    let stallTimer = null;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        if (stopped()) return;
+        stalled = true;
+        console.error(`     [code-quality] ${check.id}: no output for ${stallMs / 1000}s; stopping it as stalled.`);
+        stop();
+      }, stallMs);
+      stallTimer.unref();
+    };
+    armStall();
+
+    let overloadSince = null;
+    const sampler = setInterval(() => {
+      if (stopped()) return;
+      const load = loadPerCore();
+      peakLoadPerCore = Math.max(peakLoadPerCore, load);
+      if (load <= MONITOR.maxLoadPerCore) { overloadSince = null; return; }
+      overloadSince ??= Date.now();
+      if (Date.now() - overloadSince >= MONITOR.overloadSeconds * 1000) {
+        overloaded = true;
+        console.error(`     [code-quality] ${check.id}: host load ${load.toFixed(2)} per core stayed above ${MONITOR.maxLoadPerCore} for ${MONITOR.overloadSeconds}s; stopping it as overloaded.`);
+        stop();
+      }
+    }, MONITOR.sampleSeconds * 1000);
+    sampler.unref();
+    const clearMonitor = () => { clearTimeout(timer); clearTimeout(stallTimer); clearInterval(sampler); };
+
+    child.stdout.on('data', (d) => { output += d.toString(); armStall(); });
+    child.stderr.on('data', (d) => { output += d.toString(); armStall(); });
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      clearMonitor();
       currentChild = null;
       resolve({
         id: check.id, ok: false, spawnError: err.message, durationMs: Date.now() - started,
@@ -655,10 +713,10 @@ function runCheck(check) {
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      clearMonitor();
       currentChild = null;
       const findings = parseOutput(output, check.parser, check.id);
-      if (code !== 0 && findings.length === 0 && !timedOut) {
+      if (code !== 0 && findings.length === 0 && !stopped()) {
         // The tool failed but printed nothing the parser recognizes. Surface it
         // as a finding so the report names it; `opaque` keeps exit code 2.
         findings.push({
@@ -670,9 +728,12 @@ function runCheck(check) {
       }
       resolve({
         id: check.id,
-        ok: code === 0 && !timedOut,
+        ok: code === 0 && !stopped(),
         exitCode: code,
         timedOut,
+        stalled,
+        overloaded,
+        peakLoadPerCore: Math.round(peakLoadPerCore * 100) / 100,
         durationMs: Date.now() - started,
         findings,
         raw: output.slice(-200_000)
@@ -734,6 +795,7 @@ async function main() {
   }
   acquireLock(LOCK_PATH, 'repo');
   heldLocks.push(LOCK_PATH);
+  const managedLoad = await registerManagedLoad();
 
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
@@ -760,6 +822,8 @@ async function main() {
     const hard = r.findings.length - soft;
     const note = r.spawnError ? `spawn failed: ${r.spawnError}`
       : r.timedOut ? 'TIMED OUT'
+      : r.stalled ? 'STALLED (stopped by the monitor)'
+      : r.overloaded ? 'OVERLOADED HOST (stopped by the monitor)'
       : `${hard} error(s)${soft ? `, ${soft} warning(s)` : ''}, exit ${r.exitCode}`;
     console.error(`     ${r.ok && !hard ? '' : ' '} ${note} (${(r.durationMs / 1000).toFixed(1)}s)`);
     results.push(r);
@@ -786,8 +850,9 @@ async function main() {
     cleanSource: cleanAtStart && testedHead === gitHead() && cleanSource(),
     sourceFileCount: sources.length,
     dependencies,
+    monitor: { stallSeconds: MONITOR.stallSeconds, maxLoadPerCore: MONITOR.maxLoadPerCore, overloadSeconds: MONITOR.overloadSeconds, sampleSeconds: MONITOR.sampleSeconds },
     checks: results.map(({ raw, findings: _f, ...meta }) => meta),
-    infrastructureFailure: dependencies.action === 'failed' || results.some((r) => r.spawnError || r.timedOut),
+    infrastructureFailure: dependencies.action === 'failed' || results.some((r) => r.spawnError || r.timedOut || r.stalled || r.overloaded),
     totalFindings: findings.length,
     findings
   };
@@ -816,7 +881,7 @@ async function main() {
   // being a gate. So warnings/infos are reported but do not fail the run on
   // their own — a non-zero exit from the tool still does.
   const opaqueFailure = results.some(
-    (r) => !r.ok && !r.spawnError && !r.timedOut && r.findings.every((f) => f.opaque)
+    (r) => !r.ok && !r.spawnError && !r.timedOut && !r.stalled && !r.overloaded && r.findings.every((f) => f.opaque)
   );
   const toolFailed = results.some((r) => !r.ok);
   const blocking = findings.filter((f) => f.severity !== 'warning' && f.severity !== 'info');
@@ -826,6 +891,9 @@ async function main() {
     configuration: configDigest, cleanSource: report.cleanSource,
     ran: report.checks.length, skipped: report.skippedChecks.length, blocking: blocking.length,
     failedGates: results.filter(result => !result.ok).map(result => result.id).filter(id => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(id)),
+    stoppedGates: results.filter(result => result.stalled || result.overloaded)
+      .map(result => ({ id: result.id, reason: result.stalled ? 'stalled' : 'overloaded' }))
+      .filter(row => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(row.id)),
   };
   try {
     (await gateRunStore(REPORT_DIR)).append(receipt, { idempotencyKey: report.runId });
@@ -833,8 +901,28 @@ async function main() {
   } catch {
     console.error(JSON.stringify({ subsystem: 'code-quality', level: 'warn', message: 'Gate run receipt could not be recorded', runId: report.runId }));
   }
+  try { await managedLoad?.release(); }
+  catch { /* The reservation also ends when this process exits. */ }
   releaseLocks();
   process.exit(exitCode);
+}
+
+/**
+ * A gate run is heavy work on this host. Register it with Metaharness admission so it counts as a managed job while it
+ * runs and Metaharness admits fewer agent jobs. The reservation names this process, so it ends when the run exits.
+ */
+async function registerManagedLoad() {
+  try {
+    const runtime = pathToFileURL(path.join(hostRoot(), 'src/core/plugin-runtime.mjs'));
+    const { loadPluginModule } = await import(runtime.href);
+    const capacity = await loadPluginModule('meta-harness', 'capacity', { projectRoot: REPO_ROOT });
+    if (typeof capacity.registerExternalLoad !== 'function') throw new Error('Metaharness has no external load registration.');
+    const id = `code-quality-${path.basename(REPO_ROOT).replace(/[^a-zA-Z0-9._-]/g, '-')}-${process.pid}`.slice(0, 160);
+    return await capacity.registerExternalLoad(id, { pid: process.pid });
+  } catch (error) {
+    console.error(` [code-quality] Metaharness admission does not count this run: ${error.message}`);
+    return null;
+  }
 }
 
 function cleanSource() {

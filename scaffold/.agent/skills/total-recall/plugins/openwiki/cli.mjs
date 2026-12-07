@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runBootstrapCommand } from './src/bootstrap.mjs';
 import { describeRetention, hasWiki, isDue, readProjects, staleness } from './src/refresh.mjs';
-import { DEFAULT_JOB_TIMEOUT_MS, breakerHeadroom, collectJob, resolveRunner, startJob } from './src/jobs.mjs';
+import { DEFAULT_JOB_TIMEOUT_MS, breakerHeadroom, collectJob, startJob } from './src/jobs.mjs';
 
 const DEFAULT_REPO_CONCURRENCY = 2;
 import { loadOpenWikiConfig, setOpenWikiConfigValue, resetOpenWikiConfig, resolveConfigPath, setExcludedRoots, ALLOWED_CONFIG_KEYS } from './src/config.mjs';
@@ -31,7 +31,7 @@ import { refreshDiagnostics } from './src/refresh-diagnostics.mjs';
  */
 export async function refreshCommand(args, {
   read = readProjects, dueFor = isDue, collect = collectJob, start = startJob,
-  resolve = resolveRunner, configFor = loadOpenWikiConfig, budget = breakerHeadroom,
+  configFor = loadOpenWikiConfig, budget = breakerHeadroom,
 } = {}) {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: total-recall openwiki refresh [--repo <name>] [--apply [--concurrency <n>]] [--force] [--diagnostics [--slot <local-minute>]] [--json]');
@@ -129,38 +129,30 @@ export async function refreshCommand(args, {
       10
     ) || DEFAULT_REPO_CONCURRENCY);
     let slots = Math.max(0, concurrency - running);
-    let runner = null;
     // Start no job the Metaharness circuit breaker would refuse: it is open, or the
     // hour's background token budget cannot cover another wiki job.
     const headroom = due.length && slots ? budget() : null;
     const budgetReason = headroom && headroom.slots < slots ? headroom.reason : null;
     if (headroom) slots = Math.min(slots, headroom.slots);
-    if (due.length && slots) {
-      try { runner = resolve(); } catch (error) { runError = error.message; }
-    }
     const config = configFor();
     const timeoutMs = Number.isInteger(config.timeout_ms) ? config.timeout_ms : DEFAULT_JOB_TIMEOUT_MS;
     let started = 0;
     for (const entry of due) {
       const index = reports.findIndex((r) => r.root === entry.root);
-      if (!runner) {
-        reports[index] = { ...reports[index], action: 'deferred', reason: runError || budgetReason || `waiting for a free job slot (${running} of ${concurrency} running)` };
-        continue;
-      }
       if (started >= slots) {
         reports[index] = { ...reports[index], action: 'deferred', reason: budgetReason || `waiting for a free job slot (${concurrency} running)` };
         continue;
       }
       let result;
       try {
-        result = start({ name: entry.name, root: entry.root }, { mode: entry.mode, runner, timeoutMs });
+        result = start({ name: entry.name, root: entry.root }, { mode: entry.mode, timeoutMs });
       } catch (error) {
         result = { action: 'failed', reason: error.message };
       }
       if (result.action === 'dispatched') started += 1;
       reports[index] = { ...reports[index], ...result };
       if (!json) {
-        console.log(`  ${result.action === 'dispatched' ? '▶' : '✖'} ${entry.name.padEnd(28)} ${result.action}${result.job ? ` job ${result.job} (${result.agent} ${result.model})` : ''}${result.reason ? ` — ${result.reason}` : ''}`);
+        console.log(`  ${result.action === 'dispatched' ? '▶' : '✖'} ${entry.name.padEnd(28)} ${result.action}${result.job ? ` job ${result.job} (Metaharness chooses the harness)` : ''}${result.reason ? ` — ${result.reason}` : ''}`);
       }
     }
     const deferred = reports.filter((r) => r.action === 'deferred').length;
@@ -424,7 +416,7 @@ async function generateCommand(args) {
     } else if (res.dryRun) {
       console.log(`\n${res.message}\n`);
     } else {
-      console.log(`\n✔ Started ${res.mode} job ${res.job} for ${res.repoName} on ${res.agent} ${res.model}`);
+      console.log(`\n✔ Started ${res.mode} job ${res.job} for ${res.repoName} (Metaharness chooses the harness and model)`);
       console.log(`  Log: ${res.log}`);
       console.log(`  Then: ${res.next}\n`);
     }
@@ -451,8 +443,8 @@ async function ingestCommand(args) {
 }
 
 /**
- * OpenWiki's own settings: the wiki job timeout and the exclusion list. The model
- * is the ai-models profile openwiki/wiki.
+ * OpenWiki's own settings: the wiki job timeout and the exclusion list.
+ * Metaharness chooses each wiki job's harness and model.
  */
 async function configCommand(args) {
   const json = args.includes('--json');
@@ -469,7 +461,7 @@ async function configCommand(args) {
         console.log(`\nOpenWiki Configuration (${configPath}):`);
         console.log(`  Job timeout (ms): ${config.timeout_ms}`);
         console.log(`  Excluded roots  : ${(config.exclude || []).length}`);
-        console.log('  Model           : ai-models profile openwiki/wiki (total-recall ai-models profile get --app openwiki --use wiki)\n');
+        console.log('  Harness, model  : chosen by Metaharness for each wiki job\n');
       }
       return;
     }
@@ -531,7 +523,7 @@ async function loadScheduleCore() {
  * task_nodes['auto-refresh'] in this plugin's record; with none, the task stays idle.
  * Pick the node that holds the repository checkouts.
  */
-export async function scheduleCommand(args = [], { core = null, runner = resolveRunner } = {}) {
+export async function scheduleCommand(args = [], { core = null } = {}) {
   const json = args.includes('--json');
   const usage = 'Usage: total-recall openwiki schedule [--task auto-refresh] [--node <mesh hostname>|--node self|--off] [--json]';
   try {
@@ -558,14 +550,12 @@ export async function scheduleCommand(args = [], { core = null, runner = resolve
       else delete taskNodes[taskName];
       await owner.patchPluginRecord(plugin, { task_nodes: taskNodes });
     }
-    let selected = null, runnerError = null;
-    try { selected = runner(); } catch (error) { runnerError = error.message; }
-    const payload = { ok: true, task: taskName, schedule: task?.schedule || null, placement: task?.placement || null, node,
-      agent: selected?.agent || null, model: selected?.model || null, ...(runnerError ? { runnerError } : {}), ready: Boolean(node && selected) };
+    // Metaharness chooses each wiki job's harness and model; nothing here pins one.
+    const payload = { ok: true, task: taskName, schedule: task?.schedule || null, placement: task?.placement || null, node, ready: Boolean(node) };
     if (json) console.log(JSON.stringify(payload, null, 2));
     else {
       console.log(`OpenWiki nightly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
-      console.log(`  Wiki jobs: ${selected ? `${selected.agent} ${selected.model}` : runnerError}`);
+      console.log('  Wiki jobs: meta-harness route (Metaharness chooses the harness and model)');
     }
   } catch (err) {
     if (json) console.log(JSON.stringify({ ok: false, error: err.message }));
@@ -662,7 +652,7 @@ export async function run(argv = process.argv) {
     const status = {
       plugin: "openwiki",
       implemented: Object.keys(IMPLEMENTED),
-      generation: 'Metaharness background jobs; model from the ai-models profile openwiki/wiki',
+      generation: 'Metaharness background jobs; Metaharness chooses the harness and model',
     };
     if (json) console.log(JSON.stringify(status, null, 2));
     else {
@@ -706,8 +696,8 @@ export async function run(argv = process.argv) {
     auto-refresh [--repo <name>] [--force] [--json]
                               Automated daemon trigger to regenerate stale pages across repositories
     config [show|get <key>|set <key> <value>|reset] [--json]
-                              Configure the wiki job timeout (the model is the ai-models
-                              profile openwiki/wiki)
+                              Show or set the wiki job timeout; Metaharness chooses
+                              the harness and model
     schedule [--node <node>|--off] [--json]
                               Choose the node that runs the nightly refresh
 `);

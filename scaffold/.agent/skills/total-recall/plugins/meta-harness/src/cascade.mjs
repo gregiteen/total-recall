@@ -219,6 +219,7 @@ export async function executeRoutedTask(task, options = {}) {
         evidence: reviewEvidence(options.jobId || process.env.TR_METAHARNESS_JOB, attempt), superseded,
         dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer,
         allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
+        allowSameFamily: options.allowSameFamily === true,
         autoLand: options.autoLand, includedUsageOnly: options.includedPlanOnly === true || selection.requiresIncludedUsage === true, retryId: options.retryId });
       Object.assign(attempt, { ok: closeout.ok, review: closeout.review, failureKind: closeout.failureKind, error: closeout.error,
         ...(closeout.needsLanding ? { needsLanding: true } : {}) });
@@ -246,18 +247,23 @@ export async function executeRoutedTask(task, options = {}) {
       stageContext: { ...options.stageContext, previousAttempt: { harness, model: model ?? null, diagnostic, failureKind: attempt.failureKind ?? null } },
     });
     if (!selection.selected) selectionFailure = selection;
-    else alerts.push(await notifyAlert({ title: 'Metaharness: escalating', message: `${previous} failed on "${task.slice(0, 60)}"; escalating to ${selection.selected}.`, severity: 'warning' }));
+    else if (!options.orchestration) {
+      alerts.push(await notifyAlert({ title: 'Metaharness: escalating', message: `${previous} failed on "${task.slice(0, 60)}"; escalating to ${selection.selected}.`, severity: 'warning' }));
+    }
   }
   const lastAttempt = attempts.at(-1);
   const walls = attempts.filter(prior => prior.failureKind === 'quota');
-  if (lastAttempt?.failureKind === 'quota' || (selectionFailure && (selectionFailure.deferred || walls.length))) {
+  const couldNotStart = attempts.every(prior => prior.launchPrevented);
+  if (lastAttempt?.failureKind === 'quota' || (couldNotStart && selectionFailure && (selectionFailure.deferred || walls.length))) {
     const resets = [...walls.map(prior => prior.resetsAt), selectionFailure?.deferred?.resetsAt].filter(value => Number.isFinite(Date.parse(value))).sort();
     // Only the last attempt's own saved session can be continued by the caller.
     return holdForUsage(resets[0], walls.at(-1)?.harness || selectionFailure?.deferred?.harness || lastAttempt.harness,
       lastAttempt.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {});
   }
-  const error = selectionFailure?.error || lastAttempt?.error || lastAttempt?.gate?.summary || 'No attempt passed.';
-  const failureKind = selectionFailure?.failureKind || lastAttempt?.failureKind || (lastAttempt?.gate?.passed === false ? 'gate' : undefined);
+  const terminalSelectionFailure = selectionFailure?.failureKind !== 'not-ready' ? selectionFailure : null;
+  const error = terminalSelectionFailure?.error || lastAttempt?.error || lastAttempt?.gate?.summary || selectionFailure?.error || 'No attempt passed.';
+  const failureKind = terminalSelectionFailure?.failureKind || lastAttempt?.failureKind ||
+    (lastAttempt?.gate?.passed === false ? 'gate' : selectionFailure?.failureKind);
   return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, baseCommit,
     ...(failureKind ? { failureKind } : {}), ...(selectionFailure ? { selectionFailure } : {}),
     ...(lastAttempt?.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {}) };

@@ -13,6 +13,6 @@ data: ["status:/generation"]
 
 <section>
   <h2>Wiki generation status</h2>
-  <p>Wiki pages are written by background Metaharness jobs on the model from the ai-models profile <code>openwiki/wiki</code>.</p>
+  <p>Wiki pages are written by background Metaharness jobs; Metaharness chooses the harness and model.</p>
   <p>Use <code>total-recall openwiki status --json</code> to inspect the complete record.</p>
 </section>

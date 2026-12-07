@@ -116,15 +116,30 @@ export async function npmRelease(directory, { name, version }, commit, { publish
       fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5 });
     }
   }
+  await release('propagate', directory);
   await release('verify', directory);
   const after = readRegistry(await registry());
   if (after?.version !== version || after.gitHead !== commit) throw new Error(`Registry version ${spec} did not verify at commit ${commit}.`);
-  return { package: name, version, commit, verified: true };
+  return { package: name, version, commit, propagated: true, verified: true };
+}
+
+const GROUPED_RELEASE_CONFIG = 'metaharness.pendingGroupedRelease';
+
+async function defaultSiblingJobs(cwd, excludeJobId) {
+  try {
+    const { listActiveManagedSessions } = await import('./jobs.mjs');
+    if (typeof listActiveManagedSessions !== 'function') return [];
+    const active = listActiveManagedSessions() || [];
+    const targetRepo = path.basename(path.resolve(cwd));
+    return active.filter(s => s && s.job !== excludeJobId && (s.repo === targetRepo || s.workspace === cwd));
+  } catch {
+    return [];
+  }
 }
 
 export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId, verifyCandidate,
   dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, reviewFn, superseded = [], autoLand = true,
-  publishedCommit, releaseFn = npmRelease }) {
+  publishedCommit, releaseFn = npmRelease, deployFn, siblingJobsFn = defaultSiblingJobs }) {
   let directory, review, landing, gate, release;
   let phase = 'landing';
   const approve = async target => {
@@ -227,10 +242,28 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
       checkedGit(cwd, ['merge-base', '--is-ancestor', candidate, published.commit], 'Verifying the reviewed commit on the remote');
     }
     landing = { remote: REMOTE, branch: target.ref.slice('refs/heads/'.length), commit: candidate, verified: true, alreadyLanded: existing };
-    if (pkg && (!existing || publishedCommit)) {
-      phase = 'release';
-      release = await releaseFn(directory, pkg, candidate, { publish: true });
-      if (release?.verified !== true) throw new Error('The package release did not verify.');
+    const pendingGrouped = runWorktreeGit(cwd, ['config', '--local', '--get', GROUPED_RELEASE_CONFIG]).stdout?.trim() || null;
+    const needsRelease = Boolean(pkg && (!existing || publishedCommit || pendingGrouped));
+    const needsDeploy = Boolean(deployFn && (!existing || pendingGrouped));
+    let deployment;
+    if (needsRelease || needsDeploy) {
+      const siblings = await siblingJobsFn(cwd, retryId || branch);
+      if (Array.isArray(siblings) && siblings.length > 0) {
+        checkedGit(cwd, ['config', '--local', GROUPED_RELEASE_CONFIG, candidate], 'Recording deferred grouped release');
+        release = { grouped: true, deferred: true, reason: 'in-progress-sibling-jobs', activeSiblings: siblings.length, commit: candidate };
+      } else {
+        if (needsRelease) {
+          phase = 'release';
+          release = await releaseFn(directory, pkg, candidate, { publish: true });
+          if (release?.verified !== true) throw new Error('The package release did not verify.');
+        }
+        if (needsDeploy) {
+          phase = 'deploy';
+          deployment = await deployFn(directory, candidate, { grouped: Boolean(pendingGrouped) });
+          if (deployment?.ok === false) throw new Error(deployment.error || 'Automatic deployment failed.');
+        }
+        if (pendingGrouped) runWorktreeGit(cwd, ['config', '--local', '--unset', GROUPED_RELEASE_CONFIG]);
+      }
     }
     phase = 'cleanup';
     removeWorktree(cwd, directory);
@@ -239,8 +272,8 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
     directory = null;
     for (const prior of superseded) await removeJobBranch(cwd, prior.branch, prior.commit, { protectedRef: target.ref });
     await removeJobBranch(cwd, branch, commit, { protectedRef: target.ref });
-    if (release || retainedRelease) runWorktreeGit(cwd, ['config', '--local', '--unset', releaseConfig]);
-    return { ok: true, review, ...(gate ? { gate } : {}), ...(release ? { release } : {}),
+    if ((release && !release.deferred) || retainedRelease) runWorktreeGit(cwd, ['config', '--local', '--unset', releaseConfig]);
+    return { ok: true, review, ...(gate ? { gate } : {}), ...(release ? { release } : {}), ...(deployment ? { deployment } : {}),
       landing: { ...landing, branchDeleted: true }, push: { pushed: !existing, ...landing } };
   } catch (error) {
     return { ok: false, failureKind: phase, needsLanding: !landing || phase === 'release', error: error.message, review,

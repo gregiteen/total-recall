@@ -12,7 +12,9 @@ import { redactCredentialDiagnostics } from './diagnostics.mjs';
 
 const exec = promisify(execFile);
 export const SOURCES = Object.freeze(['plugin-tasks', 'task-queue', 'research-queue', 'daemon', 'workflows', 'composed-commands', 'operating-system', 'agent-platforms']);
-export function inventorySources(source) {
+const ACTIVITY_SOURCES = Object.freeze(['agent-platforms', 'daemon', 'plugin-tasks']);
+export function inventorySources(source, activity = false) {
+  if (activity && source === undefined) return ACTIVITY_SOURCES;
   if (source === undefined) return SOURCES;
   if (!SOURCES.includes(source)) throw new Error('Unknown source');
   return [source];
@@ -37,35 +39,97 @@ const canCancelPending = async (tasks, queueDir) =>
   && typeof tasks.supportsPendingTaskCancellation === 'function'
   && await tasks.supportsPendingTaskCancellation(queueDir) === true;
 
-const processStates = new Set(['starting', 'running', 'stopped', 'completed', 'failed', 'cancelled']);
+const processStates = new Set(['starting', 'running', 'stalled', 'queued', 'stopped', 'completed', 'failed', 'cancelled']);
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+
+export function managedJobRecord(ctx, id, row, { lifecycle, role } = {}) {
+  if (typeof id !== 'string' || !id) return;
+  const state = processStates.has(row.status) ? row.status : 'unknown';
+  const harness = /^[a-z][a-z0-9-]{0,63}$/.test(row.harness) ? row.harness : null;
+  const ended = date(row.finishedAt || row.endedAt);
+  return automation(ctx, 'agent-platforms', id, {
+    name: lifecycle ? text(row.title) || 'Managed job' : `Managed ${harness || 'agent'} process`,
+    origin: lifecycle ? 'meta-harness:lifecycle' : 'meta-harness:process-manager',
+    trigger: { kind: row.operation === 'usage-retry' ? 'queue' : 'manual', summary: row.operation === 'usage-retry' ? 'Usage retry worker' : 'Managed job' },
+    harness, state, started_at: date(row.startedAt), observed_at: date(row.observedAt),
+    ...(lifecycle ? { owner_ref: { job: id, repo: text(row.repo), operation: text(row.operation), role: role ||
+      (row.operation === 'usage-retry' ? 'retry-worker' : row.operation === 'orchestrate' ? 'orchestration' : 'worker') },
+    ...(row.verifiedActive ? { owner_control: { cancel: true } } :
+      row.canResume && ['failed', 'cancelled'].includes(state) ? { owner_control: { resume: true } } : {}) } : {}),
+    last_run: ended ? { at: ended, state, exit_code: Number.isInteger(row.exitCode) ? row.exitCode : null,
+      ...(row.error ? { error: redactCredentialDiagnostics(text(row.error)) } : {}) } : null,
+  });
+}
 
 async function managedAgentProcesses(ctx, load) {
   const { getPlugin } = await load('plugin-loader');
   const plugin = getPlugin('meta-harness', ctx.projectRoot);
-  if (!plugin?.manifest?.runtime?.modules?.['process-manager']) {
-    return { status: 'unsupported', records: [], error: 'MetaHarness managed process inventory is unavailable' };
+  const modules = plugin?.manifest?.runtime?.modules;
+  if (!modules?.['process-manager'] && !modules?.['background-dispatch']) {
+    return { status: 'unsupported', records: [], error: 'Managed job inventory is unavailable' };
   }
   const { pluginActivation } = await load('plugin-state');
   if (!pluginActivation(plugin, { projectRoot: ctx.projectRoot }).enabled) {
     return { status: 'disabled', records: [] };
   }
   const { loadPluginModule } = await load('plugin-runtime');
-  const { listAgents } = await loadPluginModule('meta-harness', 'process-manager', {
-    projectRoot: ctx.projectRoot, activeRequired: true,
-  });
-  const records = (await listAgents()).filter(record => !record.remote).map(record => {
-    const state = processStates.has(record.status) ? record.status : 'unknown';
-    const harness = /^[a-z][a-z0-9-]{0,63}$/.test(record.harness) ? record.harness : 'unknown';
-    const ended = date(record.endedAt);
-    return automation(ctx, 'agent-platforms', record.id, {
-      name: `MetaHarness ${harness} process`, origin: 'meta-harness:process-manager',
-      trigger: { kind: 'manual', summary: 'Managed agent process' },
-      harness, state, started_at: date(record.startedAt),
-      last_run: ended ? { at: ended, state, exit_code: Number.isInteger(record.exitCode) ? record.exitCode : null } : null,
-    });
-  });
-  return { status: 'partial', records, error: 'Includes managed MetaHarness processes. Other agent activity is not reported by this source.' };
+  const ownerModule = name => loadPluginModule('meta-harness', name, { projectRoot: ctx.projectRoot, activeRequired: true });
+  const records = new Map();
+  const covered = [];
+  const missing = [];
+  const put = (id, row, lifecycle, role) => {
+    const record = managedJobRecord(ctx, id, row, { lifecycle, role });
+    if (record) records.set(id, record);
+  };
+  try {
+    if (!modules['process-manager']) throw new Error();
+    const { listAgents } = await ownerModule('process-manager');
+    for (const record of await listAgents()) if (!record.remote) put(record.id, record, false);
+    covered.push('managed processes');
+  } catch { missing.push('Process Manager'); }
+  try {
+    if (!modules['background-dispatch']) throw new Error();
+    const { activeSessions, exactJob, recentJobs, redactSecrets } = await ownerModule('background-dispatch');
+    const snapshot = activeSessions({ recentLimit: 0 });
+    if (!snapshot?.ok || !Array.isArray(snapshot.sessions)) throw new Error();
+    const activeIds = new Set();
+    for (const row of snapshot.sessions) {
+      const receipt = exactJob(row.job);
+      if (!receipt) continue;
+      if (receipt.result) {
+        put(row.job, { ...row, status: receipt.result.cancelled ? 'cancelled' : receipt.result.ok ? 'completed' : receipt.result.queued ? 'queued' : 'failed',
+          error: redactSecrets(receipt.result.error || '') }, true);
+        continue;
+      }
+      activeIds.add(row.job);
+      put(row.job, { ...row, verifiedActive: true }, true);
+    }
+    for (const row of recentJobs({ activeIds })) put(row.job, row, true);
+    covered.push('managed lifecycle');
+  } catch { missing.push('managed lifecycle'); }
+  if (plugin.manifest.cli?.subcommands?.some(command => command.name === 'usage-queue' && command.effect === 'read')) {
+    try {
+      const { runPluginCommand } = await load('plugin-runner');
+      const response = await runPluginCommand(plugin, { subcommand: 'usage-queue', args: ['--json'],
+        cwd: ctx.projectRoot, projectRoot: ctx.projectRoot, timeoutMs: 3000, maxOutputBytes: 4 * 1024 * 1024 });
+      const report = response.ok && !response.truncated && JSON.parse(response.stdout ?? response.output);
+      if (!report?.ok || !Array.isArray(report.jobs)) throw new Error();
+      for (const job of report.jobs) {
+        const existing = records.get(job.id);
+        // The queue's running state records a claim. Only the lifecycle source
+        // can identify a live worker or confirm that a claimed orchestration ran.
+        if (!existing && !['waiting', 'running'].includes(job.status)) continue;
+        if (existing && job.status === 'running') continue;
+        const state = { waiting: 'queued', running: 'queued' }[job.status] || job.status;
+        put(job.id, { title: existing?.name || (job.role === 'Orchestrator' ? 'Orchestration retry' : 'Usage retry'),
+          operation: job.role === 'Orchestrator' ? 'orchestrate' : 'usage-queue', status: state,
+          startedAt: job.startedAt, finishedAt: job.finishedAt, harness: job.agent }, true, 'retry-parent');
+      }
+      covered.push('retry queue');
+    } catch { missing.push('retry parents'); }
+  } else if (modules['background-dispatch']) missing.push('retry parents');
+  return { status: covered.length ? 'partial' : 'error', records: [...records.values()], sources: covered,
+    error: `Other agent activity is outside this source.${missing.length ? ` Unavailable: ${missing.join(', ')}.` : ''}` };
 }
 export function automation(ctx, source, key, data) {
   return { id: recordId(ctx.node_id, source, key), node_id: ctx.node_id, source,
@@ -182,8 +246,21 @@ export async function sourceAdapters(ctx) {
   return {
     'plugin-tasks': async () => {
       const store = await load('plugin-store');
-      const plugins = store.listInstalledPlugins(ctx.projectRoot).map(plugin => ({ ...plugin }));
-      if (plugins.some(plugin => plugin.tasks?.some(task => task.placement === 'selected-node'))) {
+      let plugins;
+      if (ctx.activity) {
+        // A dashboard read needs manifests and scheduler receipts. The full
+        // plugin inventory also hashes the bytes of every installed plugin.
+        const [{ discoverPlugins }, { pluginActivation }] = await Promise.all([load('plugin-loader'), load('plugin-state')]);
+        plugins = discoverPlugins(ctx.projectRoot).filter(plugin => plugin.manifest?.tasks?.length).map(plugin => {
+          const record = store.readPluginRecord(plugin);
+          return { id: plugin.id, name: plugin.manifest.name, valid: plugin.valid,
+            activation: pluginActivation(plugin, { projectRoot: ctx.projectRoot }),
+            task_nodes: record?.task_nodes || {}, task_outcomes: record?.task_outcomes || {}, tasks: plugin.manifest.tasks.map(task => ({
+              ...task, last_run: record?.task_runs?.[task.command] ?? null,
+            })) };
+        });
+      } else plugins = store.listInstalledPlugins(ctx.projectRoot).map(plugin => ({ ...plugin }));
+      if (!ctx.activity && plugins.some(plugin => plugin.tasks?.some(task => task.placement === 'selected-node'))) {
         const loader = await load('plugin-loader');
         const discovered = new Map(loader.discoverPlugins(ctx.projectRoot).map(plugin => [plugin.id, plugin]));
         for (const plugin of plugins) {
@@ -192,15 +269,34 @@ export async function sourceAdapters(ctx) {
           if (source) plugin.task_nodes = store.readPluginRecord(source)?.task_nodes || {};
         }
       }
-      const automationOwner = plugins.find(plugin => plugin.id === 'automations');
-      const bindings = automationOwner ? readBindings(ctx.home) : [];
+      let automationOwner = plugins.find(plugin => plugin.id === 'automations');
+      const bindings = automationOwner || ctx.activity ? readBindings(ctx.home) : [];
       if (bindings.length) {
         const storeOwner = (await load('plugin-loader')).getPlugin('automations', ctx.projectRoot);
-        const lastSlots = storeOwner ? store.readPluginRecord(storeOwner)?.task_runs || {} : {};
-        automationOwner.tasks = [...(automationOwner.tasks || []), ...asTasks(bindings)
-          .map(task => ({ ...task, last_run: lastSlots[task.command] ?? null }))];
+        if (storeOwner) {
+          if (!automationOwner) {
+            automationOwner = { id: 'automations', name: storeOwner.manifest.name, valid: storeOwner.valid, tasks: [] };
+            plugins.push(automationOwner);
+          }
+          const lastSlots = store.readPluginRecord(storeOwner)?.task_runs || {};
+          automationOwner.tasks = [...(automationOwner.tasks || []), ...asTasks(bindings)
+            .map(task => ({ ...task, last_run: lastSlots[task.command] ?? null }))];
+        }
       }
       const records = scheduledTasks(plugins, ctx);
+      if (ctx.activity) {
+        const byPlugin = new Map(plugins.map(plugin => [plugin.id, plugin]));
+        let historical = false;
+        for (const record of records) {
+          const receipt = byPlugin.get(record.plugin_id)?.task_outcomes?.[record.command];
+          if (receipt?.node_id === ctx.node_id) {
+            record.last_run = receipt.latest ?? null;
+            if (receipt.handled?.slot === record.last_handled_slot) record.last_handled_outcome = receipt.handled;
+          } else if (record.last_handled_slot) historical = true;
+        }
+        return { records, status: historical ? 'partial' : 'ok',
+          ...(historical ? { error: 'Older schedule outcomes are available in the full inventory.' } : {}) };
+      }
       const events = await load('ssss-operation-service');
       const payloads = [];
       for (const brain of ctx.brains) for (const event of await events.listVfsEvents({ vaultRoot: path.join(brain.brainDir, 'memory-vault') })) {
@@ -236,6 +332,11 @@ export async function sourceAdapters(ctx) {
         const canCancel = await canCancelPending(tasks, queueDir);
         return tasks.listTasks(queueDir, { status: 'all' }).map((task) => {
           const record = automation(ctx, 'task-queue', `${brain.layer}:${task.slug}`, { name: text(task.intent || task.slug), origin: `task:${brain.layer}:${task.slug}`, trigger: { kind: 'queue', summary: 'Queued work' }, enabled: !['completed', 'cancelled'].includes(task.status), state: task.status, owner_ref: { layer: brain.layer, slug: task.slug }, last_run: task.completed_at || task.failed_at ? { at: task.completed_at || task.failed_at, state: task.status, exit_code: null } : null });
+          if (['lesson-review', 'lesson-fix'].includes(task.executor)) {
+            record.execution = { executor: task.executor, job_id: task.execution_job || null,
+              retry_at: date(task.retry_at), retry_count: task.retry_count ?? 0,
+              last_error: task.last_error ? redactCredentialDiagnostics(text(task.last_error)) : null };
+          }
           if (canCancel && task.status === 'pending') record.actions = [{ command: 'cancel', label: 'Cancel task', args: [record.id], effect: 'write' }];
           return record;
         });
@@ -261,11 +362,13 @@ export async function sourceAdapters(ctx) {
     },
     daemon: async () => {
       const [health, update] = await Promise.all([load('startup-health'), load('automatic-brain-updates')]);
+      const lessons = ctx.activity ? await load('internal-sessions') : null;
       return ctx.brains.flatMap(brain => {
         const observation = health.observeDaemon(brain.brainDir), running = observation.status === 'running';
         const maintenance = update.automaticUpdateStatus(brain.brainDir);
         return [automation(ctx, 'daemon', `${brain.layer}:daemon`, { name: `${brain.layer} background worker`, origin: `daemon:${brain.layer}`, trigger: { kind: 'queue', summary: 'Durable queue and maintenance loop' }, state: observation.status, runner_available: running, enabled: null }),
           automation(ctx, 'daemon', `${brain.layer}:package-updates`, { name: `${brain.layer} package maintenance`, origin: `automatic-brain-updates:${brain.layer}`, trigger: { kind: 'interval', summary: `Every ${maintenance.intervalMs / 60000} minutes; failed checks retry` }, enabled: maintenance.enabled, state: maintenance.enabled ? 'configured' : 'disabled', runner_available: running, last_run: maintenance.last ? { at: maintenance.last.checkedAt ? new Date(maintenance.last.checkedAt).toISOString() : null, state: maintenance.last.failed ? 'failed' : 'success', exit_code: null } : null }),
+          ...(lessons ? [lessonReviewControl(lessons, ctx, brain)] : []),
           ...['vault-watch', 'source-watch', 'session-ingest', 'cli-surfaces', 'repo-sync', 'github-sync', 'obsidian-watch'].map(name => automation(ctx, 'daemon', `${brain.layer}:${name}`, { name: `${brain.layer} ${name}`, origin: `daemon:${brain.layer}:${name}`, trigger: { kind: name.includes('watch') ? 'file-change' : name === 'session-ingest' ? 'boot' : 'maintenance', summary: 'Daemon-managed; individual registration is not reported by owner' }, state: 'unknown', runner_available: running }))];
       });
     },
@@ -297,8 +400,19 @@ export async function sourceAdapters(ctx) {
   };
 }
 
+function lessonReviewControl(lessons, ctx, brain) {
+  const control = lessons.readLessonControl(brain.brainDir);
+  const heldUntil = lessons.lessonsHeldUntil(brain.brainDir);
+  const state = control.enabled === false ? 'disabled' : control.paused === true ? 'paused' : heldUntil ? 'held' : 'configured';
+  return automation(ctx, 'daemon', `${brain.layer}:lesson-review`, {
+    name: 'Lesson Review', origin: 'daemon:lesson-review', trigger: { kind: 'queue', summary: 'Durable Lesson Review queue' },
+    enabled: control.enabled !== false && control.paused !== true, state,
+    control: { layer: brain.layer, held_until: heldUntil, fix_holds: control.fixHoldPaths?.length || 0 },
+  });
+}
+
 export async function collectLocalAutomations(packageRoot, options = {}) {
-  const sources = inventorySources(options.source);
+  const sources = inventorySources(options.source, options.activity);
   const ctx = await createContext(packageRoot, options), checked_at = new Date().toISOString();
   let adapters = options.adapters || await sourceAdapters(ctx);
   const osInventory = adapters['operating-system'];
@@ -318,36 +432,25 @@ export async function collectLocalAutomations(packageRoot, options = {}) {
   return { node_id: ctx.node_id, ...await collectSources({ sources, adapters, checkedAt: checked_at }) };
 }
 
-/** Core owns the queue files and their hygiene rules; the plugin runs them for every local brain. */
-export async function pruneQueues(packageRoot, { apply = false, ...options } = {}) {
-  const ctx = await createContext(packageRoot, options);
-  const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
-  const hygiene = ctx.modules?.['queue-hygiene'] || await coreModule(packageRoot, 'queue-hygiene');
-  const brains = [];
-  for (const brain of ctx.brains) brains.push({ layer: brain.layer, ...await hygiene.pruneQueue(tasks.resolveQueueDir(brain.brainDir), { apply }) });
-  return { ok: brains.every(brain => !brain.failures.length), applied: apply, brains };
-}
-
-/** Pending count and depth warning across the local brains, from the core hygiene module. */
-export async function queueStatus(packageRoot, options = {}) {
-  const ctx = await createContext(packageRoot, options);
-  const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
-  const hygiene = ctx.modules?.['queue-hygiene'] || await coreModule(packageRoot, 'queue-hygiene');
-  const healths = ctx.brains.map(brain => hygiene.queueHealth(tasks.resolveQueueDir(brain.brainDir)));
-  return {
-    pendingCount: healths.reduce((sum, h) => sum + h.pendingCount, 0),
-    queueDepthThreshold: Math.min(...healths.map(h => h.queueDepthThreshold)),
-    queueDepthWarning: healths.some(h => h.queueDepthWarning),
-  };
-}
-
 export async function cancelAutomation(packageRoot, id, options = {}) {
   const ctx = await createContext(packageRoot, options);
   const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
+  const localIds = new Set([ctx.node_id]);
+  if (!options.node_id) {
+    try {
+      const { loadPluginModule } = await coreModule(packageRoot, 'plugin-runtime');
+      const mesh = await loadPluginModule('mesh', 'mesh', { activeRequired: true });
+      await mesh.ensureMeshStatus();
+      const self = mesh.getMeshSelf();
+      if (self?.ip || self?.hostname) localIds.add(self.ip || self.hostname);
+    } catch {
+      // Legacy hostname IDs are still valid while Mesh identity is unobserved.
+    }
+  }
   for (const brain of ctx.brains) {
     const queueDir = tasks.resolveQueueDir(brain.brainDir);
     const task = tasks.listTasks(queueDir, { status: 'all' })
-      .find((candidate) => recordId(ctx.node_id, 'task-queue', `${brain.layer}:${candidate.slug}`) === id);
+      .find(candidate => [...localIds].some(nodeId => recordId(nodeId, 'task-queue', `${brain.layer}:${candidate.slug}`) === id));
     if (!task) continue;
     if (task.status !== 'pending') throw new Error('Task is no longer pending');
     if (!await canCancelPending(tasks, queueDir)) throw new Error('This host cannot safely cancel a pending task');

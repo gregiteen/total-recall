@@ -16,6 +16,17 @@
     "remotePath": { "type": "string", "description": "PATH prefix to use on that node, e.g. /opt/homebrew/bin" },
     "globalLock": { "type": "boolean", "default": true, "description": "Take the machine-wide lock so only one check runs per host" },
     "timeoutSeconds": { "type": "integer", "minimum": 1, "description": "Default per-check timeout" },
+    "stallSeconds": { "type": "integer", "minimum": 1, "default": 300, "description": "Stop a gate that prints no output for this long and report it as stalled" },
+    "monitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Host-load watch while a gate runs",
+      "properties": {
+        "maxLoadPerCore": { "type": "number", "minimum": 0, "default": 2, "description": "One-minute load per core above which the host counts as overloaded" },
+        "overloadSeconds": { "type": "integer", "minimum": 0, "default": 120, "description": "Stop a gate once overload lasts this long, and report it as overloaded" },
+        "sampleSeconds": { "type": "integer", "minimum": 1, "default": 10, "description": "How often the load is sampled" }
+      }
+    },
     "memory": {
       "type": "object",
       "additionalProperties": false,
@@ -59,6 +70,7 @@
           "env": { "type": "object", "additionalProperties": { "type": "string" } },
           "parser": { "type": "string", "enum": ["tsc", "eslint-stylish", "eslint-compact", "biome", "flake8", "mypy", "black", "generic"] },
           "timeoutSeconds": { "type": "integer", "minimum": 1 },
+          "stallSeconds": { "type": "integer", "minimum": 1, "description": "Override the stall window for this gate" },
           "remoteHint": { "type": "string" },
           "extensions": { "type": "array", "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9]+$" } },
           "paths": { "type": "array", "items": { "type": "string" } },

@@ -22,6 +22,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
   let child, lines, started = false, closing = false, exited = false, initialized = false;
   let settled = false, stderr = '', response = '', closePromise, continuation, model = null;
   let nativeQuotaRetry = null;
+  let nativeAuthRefusal = false;
   let usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   let processCostUsd = 0;
   let resolveReady, rejectReady, resolveDone, resolveExit;
@@ -157,6 +158,8 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
         if (failure.failureKind === 'quota') {
           nativeQuotaRetry = { ...failure, resetsAt: failure.resetsAt || nativeQuotaRetry?.resetsAt || null };
         } else if (!frame.error) nativeQuotaRetry = null;
+        if (frame.error === 'oauth_org_not_allowed') nativeAuthRefusal = true;
+        else if (!frame.error) nativeAuthRefusal = false;
       }
       if (frame.type === 'assistant' && !parent && typeof frame.message?.model === 'string' && frame.message.model !== '<synthetic>') {
         model = frame.message.model;
@@ -210,7 +213,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       const nativeQuota = !ok && failure.failureKind !== 'limit' ? nativeQuotaRetry : null;
       const classifiedFailure = nativeQuota
         ? { ...nativeQuota, resetsAt: nativeQuota.resetsAt || failure.resetsAt }
-        : failure;
+        : nativeAuthRefusal && failure?.failureKind === 'agent' ? { failureKind: 'auth' } : failure;
       const result = { ok, response: frame.result ?? response, sessionId, usage: { ...usage },
         ...(options.trackTurns ? { turns: frame.num_turns || 1 } : {}),
         structured: frame.structured_output, error, failureKind: classifiedFailure?.failureKind ?? null,
@@ -224,6 +227,7 @@ export function createClaudeDriver({ harness, binary, args = [], cwd, env, job,
       emit('usage', { ...usage });
       response = '';
       nativeQuotaRetry = null;
+      nativeAuthRefusal = false;
       if (ok && backgroundTasks.size) {
         // A result can mean the agent yielded. Leave stdin open and let Claude
         // deliver the native completion and run its next turn in this process.

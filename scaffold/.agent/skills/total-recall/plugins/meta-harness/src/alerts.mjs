@@ -106,13 +106,15 @@ export const DEFAULT_BREAKER_LIMITS = Object.freeze({
   maxHourlyTokenBurn: 15_000_000,
 });
 
-export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false, failure = false } = {}) {
-  const recorded = recordTestAlert({ title, message, severity, eventId, dryRun, failure });
+export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false,
+  failure = false, respond } = {}) {
+  const recorded = recordTestAlert({ title, message, severity, eventId, dryRun, failure, respond });
   if (recorded) return recorded;
   const args = ['alerts', 'send', '--title', title, '--message', message, '--severity', SEVERITY[severity] || 'info', '--source', 'meta-harness', '--json'];
   if (eventId) args.push('--event-id', eventId);
   if (dryRun) args.push('--dry-run');
-  if (failure) args.push('--failure');
+  if (respond === false) args.push('--no-respond');
+  else if (failure) args.push('--failure');
   try {
     const output = execFileSync(process.env.TOTAL_RECALL_BIN || 'total-recall', args, { encoding: 'utf8', stdio: 'pipe', timeout: 15000 });
     const receipts = JSON.parse(output).map(({ channel, status }) => ({ channel, status }));
@@ -225,12 +227,39 @@ export async function enforceVelocityCircuitBreaker({ kind = 'dispatch', analyti
 /** Alert on quota walls, measured usage over threshold, and runaway velocity/token burn. */
 export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false, analytics } = {}) {
   const walls = activeQuotaWalls(await readReceipts());
-  const candidates = Object.entries(walls).map(([harness, wall]) => ({
-    title: `Metaharness: ${harness} is out of quota`,
-    message: `${wall.message || 'Quota wall observed.'} Routing avoids ${harness} until ${wall.until}.`,
-    severity: 'warning', eventId: `meta-harness-wall-${harness}-${wall.until}`,
-  }));
+  const candidates = Object.entries(walls)
+    .filter(([harness]) => !(harness === 'agy' && quotas.agy?.status === 'ready'))
+    .map(([harness, wall]) => ({
+      title: `Metaharness: ${harness} is out of quota`,
+      message: `${wall.message || 'Quota wall observed.'} Routing avoids ${harness} until ${wall.until}.`,
+      severity: 'warning', eventId: `meta-harness-wall-${harness}-${wall.until}`,
+    }));
   for (const [id, quota] of Object.entries(quotas)) {
+    if (id === 'agy' && quota?.buckets) {
+      const bucketList = Object.values(quota.buckets);
+      const allExhausted = bucketList.length > 0 && bucketList.every(b => b.exhausted);
+      if (allExhausted && !walls.agy) {
+        const resetsAt = quota.resetsAt || bucketList.map(b => b.resetsAt).filter(Boolean).sort()[0] || 'reset';
+        candidates.push({
+          title: 'Metaharness: agy is out of quota',
+          message: `All Antigravity model buckets are exhausted. Routing avoids agy until ${resetsAt}.`,
+          severity: 'warning', eventId: `meta-harness-wall-agy-${resetsAt}`,
+        });
+      } else {
+        for (const bucket of bucketList) {
+          if (bucket.exhausted) continue;
+          const used = Math.max(bucket.fiveHourUsedPercent ?? 0, bucket.weeklyUsedPercent ?? 0);
+          if (used > threshold) {
+            candidates.push({
+              title: `Metaharness: agy (${bucket.label}) is at ${used}%`,
+              message: `Measured usage on agy ${bucket.label} is above ${threshold}%.`,
+              severity: 'warning', eventId: `meta-harness-usage-agy-${bucket.key}-${new Date().toISOString().slice(0, 10)}`,
+            });
+          }
+        }
+      }
+      continue;
+    }
     if (typeof quota?.usagePercent === 'number' && quota.usagePercent > threshold && quota.billingModel !== 'local') candidates.push({
       title: `Metaharness: ${id} is at ${quota.usagePercent}%`, message: `Measured usage on ${id} is above ${threshold}%.`,
       severity: 'warning', eventId: `meta-harness-usage-${id}-${new Date().toISOString().slice(0, 10)}`,

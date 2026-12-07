@@ -65,6 +65,7 @@ const KNOWN_SCOPES = [
   'devices:write',
   'config:read',
   'config:write',
+  'home-layout:write',
   'keys:read',
   'keys:write',
   'health:read'
@@ -207,9 +208,10 @@ function issueKey(nameOrOpts, options = {}) {
   return { ...key, token };
 }
 
-function issueDeviceKey(name, deviceId) {
+function issueDeviceKey(name, deviceId, { profileBound = false } = {}) {
   if (!deviceId) throw new Error('Device ID is required');
-  return issueKey(name, { scopes: DEVICE_KEY_SCOPES, deviceId });
+  const scopes = profileBound ? [...DEVICE_KEY_SCOPES, 'home-layout:write'] : DEVICE_KEY_SCOPES;
+  return issueKey(name, { scopes, deviceId });
 }
 
 function setDeviceConfigWrite(id, deviceId, enabled) {

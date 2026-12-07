@@ -28,6 +28,7 @@ Security plugin for Total Recall. Audit machines and mesh fleets, review network
 
 ```sh
 total-recall security machine --json
+total-recall security volume-probe --json
 total-recall security network --json
 total-recall security fleet --json
 total-recall security fleet --target <discovered-machine> --json
@@ -39,6 +40,8 @@ total-recall security probe --url https://authorized-site --json
 ```
 
 Machine checks support macOS, Linux and native Windows; Android has limited device-property collection. Windows/Android adapters are fixture-tested, with live hardware verification still outstanding. Reports distinguish passed, at-risk, review-required and incomplete, with timestamps, coverage and remediation. Missing tools/privileges, offline peers and unsupported platforms remain explicit. Listening addresses do not establish Internet reachability; firewall activation does not certify rules, and update-service configuration does not establish patch currency.
+
+On macOS, `volume-probe` reports mount metadata and tests directory access under the current CLI process. Pass absolute paths to restrict the probe. It opens each directory and reads one entry without printing filenames. A denied or unavailable directory produces exit status 1 and preserves the operating system error code. APFS roles distinguish a Time Machine backup volume from another volume on the same drive. The probe does not change mounts, filesystem permissions, or privacy settings.
 
 Fleet assessment requires the installed mesh plugin and an installed security plugin on each selected peer. Mesh supplies discovery and authenticated transport. It never installs software remotely or substitutes a local check for an unavailable peer. `secure-all` runs this assessment; it cannot declare an entire fleet secured after metadata edits.
 

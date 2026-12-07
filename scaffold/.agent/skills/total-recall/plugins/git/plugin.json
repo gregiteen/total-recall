@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "git",
   "name": "Git",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "description": "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change.",
   "author": "Total Recall",
   "license": "MIT",
@@ -283,14 +283,49 @@
         "effect": "read"
       },
       {
-        "name": "worktree-create",
-        "description": "Create a detached worktree at a specified path and base ref",
+        "name": "worktree-root",
+        "description": "Print the configured worktree root for the current node",
+        "effect": "read"
+      },
+      {
+        "name": "worktree-claude-hook",
+        "description": "Handle Claude Code worktree lifecycle hooks from JSON on stdin",
         "effect": "write",
+        "timeout_ms": 120000,
         "args": [
           {
-            "name": "path",
+            "name": "action",
             "type": "string",
-            "label": "Worktree path",
+            "label": "create or remove",
+            "required": true,
+            "positional": true
+          }
+        ]
+      },
+      {
+        "name": "worktree-relocate",
+        "description": "Preview or move idle linked worktrees into the node worktree root",
+        "effect": "write",
+        "timeout_ms": 600000,
+        "args": [
+          {
+            "name": "apply",
+            "flag": "--apply",
+            "type": "boolean",
+            "label": "Move eligible worktrees"
+          }
+        ]
+      },
+      {
+        "name": "worktree-create",
+        "description": "Create a named worktree under the node root and print its path",
+        "effect": "write",
+        "timeout_ms": 120000,
+        "args": [
+          {
+            "name": "name",
+            "type": "string",
+            "label": "Worktree name",
             "required": true,
             "positional": true
           },
@@ -299,6 +334,18 @@
             "flag": "--base",
             "type": "string",
             "label": "Base ref"
+          },
+          {
+            "name": "branch",
+            "flag": "--branch",
+            "type": "string",
+            "label": "New branch"
+          },
+          {
+            "name": "existingBranch",
+            "flag": "--existing-branch",
+            "type": "string",
+            "label": "Existing branch"
           }
         ]
       },
@@ -319,6 +366,12 @@
             "flag": "--force",
             "type": "boolean",
             "label": "Allow removal of dirty content"
+          },
+          {
+            "name": "ifLanded",
+            "flag": "--if-landed",
+            "type": "boolean",
+            "label": "Remove only if clean, idle and landed"
           }
         ]
       },

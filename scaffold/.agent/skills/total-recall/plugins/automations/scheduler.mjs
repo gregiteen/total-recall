@@ -31,7 +31,33 @@ export { parseCron, cronMatches } from './cron.mjs';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_CATCHUP_MINUTES = 24 * 60;
 const TAIL_BYTES = 2000;
+const DEFAULT_SATURATED_LOAD_PER_CORE = 1.5;
+const SATURATED_MIN_INTERVAL_MS = 15 * 60_000;
+const MAX_FAILURE_BACKOFF_MINUTES = 60;
 const pad = (n) => String(n).padStart(2, '0');
+
+const CRITICAL_TASKS = new Set([
+  'auth:*',
+  'system-monitor:cleanup --auto --json',
+  'meta-harness:usage-drain',
+  'operator-alerts:telegram-replies --json',
+  'operator-alerts:responder-reconcile --json',
+]);
+
+export function isCriticalTask(pluginId, command) {
+  return CRITICAL_TASKS.has(`${pluginId}:*`) || CRITICAL_TASKS.has(`${pluginId}:${command}`);
+}
+
+export function currentLoadPerCore() {
+  const cpus = Math.max(1, os.cpus()?.length || 1);
+  return (os.loadavg?.()[0] || 0) / cpus;
+}
+
+/** Capped exponential backoff in minutes after 2+ consecutive failures (5, 10, 20, 40, 60). */
+export function failureBackoffMinutes(failures) {
+  if (!Number.isInteger(failures) || failures < 2) return 0;
+  return Math.min(MAX_FAILURE_BACKOFF_MINUTES, 5 * (2 ** Math.min(failures - 2, 4)));
+}
 
 /** Core primitives the scheduler uses, loaded from the running Total Recall package. */
 export async function loadCore(packageRoot = process.env.TR_PACKAGE_ROOT) {
@@ -153,6 +179,9 @@ export async function runDuePluginTasks(options) {
   const alert = options.alert || ((info) => alertFailure(core, info));
   const selfNode = options.selfNode === undefined ? core.getMeshSelf() : options.selfNode;
   const hostname = selfNode?.hostname || os.hostname();
+  const loadPerCore = typeof options.loadPerCore === 'number' ? options.loadPerCore
+    : (options.respectLoad === true ? currentLoadPerCore() : 0);
+  const maxLoadPerCore = typeof options.maxLoadPerCore === 'number' ? options.maxLoadPerCore : DEFAULT_SATURATED_LOAD_PER_CORE;
   const results = [];
 
   for (const plugin of core.discoverPlugins(projectRoot)) {
@@ -163,6 +192,7 @@ export async function runDuePluginTasks(options) {
     if (!core.pluginExecutionEnabled(plugin, { projectRoot })) continue;
     const runs = { ...(record?.task_runs || {}) };
     const incidents = { ...(record?.task_incidents || {}) };
+    const outcomes = { ...(record?.task_outcomes || {}) };
     let changed = false;
 
     let tasks = plugin.manifest.tasks;
@@ -193,6 +223,28 @@ export async function runDuePluginTasks(options) {
       const slot = latestDueSlot(cron, last, now);
       if (!slot) continue;
 
+      const previousIncident = incidents[task.command];
+      // Consecutive-failure backoff: avoid hammering chronically broken tasks every slot.
+      if (options.enableBackoff !== false && previousIncident?.failures >= 2 && previousIncident?.lastFailedAt) {
+        const backoffMs = failureBackoffMinutes(previousIncident.failures) * 60_000;
+        const elapsedMs = now.getTime() - Date.parse(previousIncident.lastFailedAt);
+        if (Number.isFinite(elapsedMs) && elapsedMs < backoffMs) {
+          runs[task.command] = slot;
+          changed = true;
+          continue;
+        }
+      }
+
+      // Load-aware throttling: defer non-critical high-frequency tasks while host is saturated.
+      if (loadPerCore >= maxLoadPerCore && !isCriticalTask(plugin.id, task.command) && previous) {
+        const lastDate = slotToDate(previous);
+        if (lastDate && (now.getTime() - lastDate.getTime()) < SATURATED_MIN_INTERVAL_MS) {
+          runs[task.command] = slot;
+          changed = true;
+          continue;
+        }
+      }
+
       const { subcommand, args } = splitTaskCommand(task.command);
       const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
       const response = responseBody(result);
@@ -202,11 +254,11 @@ export async function runDuePluginTasks(options) {
       const inProgress = result.ok && ['in-progress', 'idle'].includes(declaredStatus);
       const ok = !result.timedOut && (result.ok || review);
       const exitCode = result.timedOut ? TASK_TIMEOUT_EXIT_CODE : result.exitCode;
-      const previousIncident = incidents[task.command];
       const incident = inProgress ? previousIncident : ok ? null : {
         firstSlot: previousIncident?.firstSlot || slot,
         failures: (previousIncident?.failures || 0) + 1,
         alerted: previousIncident?.alerted === true,
+        lastFailedAt: now.toISOString(),
       };
       if (incident) incidents[task.command] = incident;
       else delete incidents[task.command];
@@ -221,6 +273,15 @@ export async function runDuePluginTasks(options) {
       if (inProgress) entry.outcome = declaredStatus;
       if (attempts > 1) entry.attempts = attempts;
       results.push(entry);
+
+      const state = result.timedOut ? 'failed' : inProgress ? declaredStatus : review ? 'review' : ok ? 'success' : 'failed';
+      const handled = { at: new Date().toISOString(), slot, state, exit_code: exitCode };
+      const nodeId = selfNode?.ip || hostname;
+      const previousOutcome = outcomes[task.command]?.node_id === nodeId ? outcomes[task.command] : null;
+      outcomes[task.command] = {
+        node_id: nodeId, handled,
+        latest: state === 'idle' ? previousOutcome?.latest || null : handled,
+      };
 
       try {
         await core.appendVfsEvent(
@@ -258,7 +319,7 @@ export async function runDuePluginTasks(options) {
 
     if (changed) {
       try {
-        await core.patchPluginRecord(plugin, { task_runs: runs, task_incidents: incidents });
+        await core.patchPluginRecord(plugin, { task_runs: runs, task_incidents: incidents, task_outcomes: outcomes });
       } catch (err) {
         core.logger.warn('plugin-tasks', `Could not update task runs for ${plugin.id}: ${err.message}`);
       }
@@ -290,7 +351,7 @@ export async function start(options = {}) {
     if (running) return;
     running = true;
     try {
-      for (const r of await runDuePluginTasks({ core, projectRoot })) {
+      for (const r of await runDuePluginTasks({ core, projectRoot, respectLoad: true })) {
         core.logger[r.ok ? 'info' : 'warn']('plugin-tasks', describeRun(r));
       }
     } catch (err) {

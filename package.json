@@ -1,6 +1,6 @@
 {
   "name": "total-recall-brain",
-  "version": "3.52.22",
+  "version": "3.52.23",
   "description": "The Vibe Coding Brain & Autonomous Software Factory: memory, rules, secrets, and 33 visual plugins automatically managed across all your devices.",
   "type": "module",
   "bin": {
@@ -99,6 +99,7 @@
     "preact": "^10.29.7",
     "sqlite-vss": "^0.1.2",
     "tr-plugin-skill-manager": "1.2.6",
+    "web-push": "4.0.0",
     "ws": "^8.23.1",
     "yaml": "^2.9.0",
     "zod": "^4.4.3"

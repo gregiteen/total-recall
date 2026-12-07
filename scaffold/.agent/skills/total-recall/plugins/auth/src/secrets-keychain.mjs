@@ -21,6 +21,8 @@
 import { spawnSync } from 'node:child_process';
 
 const SECURITY_BIN = '/usr/bin/security';
+/** `security` exit status for errSecItemNotFound. */
+const ITEM_NOT_FOUND = 44;
 
 /**
  * Service name Total Recall stores its own master password under. A product
@@ -40,14 +42,26 @@ export function keychainAvailable({ platform = process.platform } = {}) {
  * Current password held for a service/account, or null when there is no entry.
  * The value is returned, never logged — callers compare it, they do not print it.
  */
-export function readKeychainPassword({ service, account = process.env.USER }) {
+export function readKeychainPassword({ service, account = process.env.USER, run = spawnSync, attempts = 3, onUnavailable }) {
   if (!service) throw new Error('Keychain carrier requires a service name');
-  const res = spawnSync(
-    SECURITY_BIN,
-    ['find-generic-password', '-a', String(account), '-s', String(service), '-w'],
-    { encoding: 'utf8', timeout: 10_000 },
-  );
-  if (res.status !== 0) return null;
+  let res;
+  // `security` answers in milliseconds; on a loaded machine it can fail to start in time. A helper that
+  // never answered says nothing about the entry, so it is asked again instead of reading as "no entry".
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    res = run(
+      SECURITY_BIN,
+      ['find-generic-password', '-a', String(account), '-s', String(service), '-w'],
+      { encoding: 'utf8', timeout: 10_000 * (attempt + 1) },
+    );
+    // Exit 44 is "no such item": the only answer that means there is no entry. Any other failure
+    // (a helper that never answered, securityd busy, interaction refused) is transient and is asked again.
+    if (res.status === 0 || res.status === ITEM_NOT_FOUND) break;
+    if (attempt + 1 < attempts) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250 * (attempt + 1));
+  }
+  if (res.status !== 0) {
+    if (res.status !== ITEM_NOT_FOUND) onUnavailable?.();
+    return null;
+  }
   // `security` terminates the value with a newline that is not part of it.
   return (res.stdout || '').replace(/\n$/, '') || null;
 }

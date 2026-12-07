@@ -12,12 +12,12 @@ const VALUE_FLAGS = {
   mode: '--mode', orchestrator: '--orchestrator', explorer: '--explorer', architect: '--architect', implementer: '--implementer',
   goal: '--goal', maxTurns: '--max-turns', maxBudgetUsd: '--max-budget-usd', maxTokens: '--max-tokens', questionTimeoutMs: '--question-timeout-ms', resultSchema: '--result-schema',
   verifier: '--verifier', reviewer: '--reviewer', author: '--author', threadId: '--thread', branch: '--branch', model: '--model', agent: '--agent',
-  role: '--role',
+  role: '--role', excludeHarnesses: '--exclude-harnesses',
 };
 const OPERATION_KEYS = {
-  route: ['execute', 'gate', 'jev', 'preferLocal', 'preferFrontier', 'allowUnknownAuth', 'model', 'agent', 'role'],
+  route: ['execute', 'gate', 'jev', 'preferLocal', 'preferFrontier', 'allowUnknownAuth', 'model', 'agent', 'role', 'excludeHarnesses'],
   coordinate: ['execute', 'gate', 'autoReview', 'allowSameFamily', 'allowUnknownAuth', 'mode', 'orchestrator', 'explorer', 'architect', 'implementer', 'verifier', 'reviewer', 'branch', 'model'],
-  review: ['staged', 'allowUnknownAuth', 'reviewer', 'author', 'threadId'],
+  review: ['staged', 'allowUnknownAuth', 'allowSameFamily', 'reviewer', 'author', 'threadId'],
 };
 
 export async function forwardRemoteOperation(operation, task, options = {}) {
@@ -42,6 +42,13 @@ export async function forwardRemoteOperation(operation, task, options = {}) {
   for (const key of [...OPERATION_KEYS[operation], ...controls]) {
     if (BOOLEAN_FLAGS[key]) { if (options[key] === true) argv.push(BOOLEAN_FLAGS[key]); }
     else if (options[key] !== undefined && options[key] !== null) {
+      if (key === 'excludeHarnesses') {
+        if (!Array.isArray(options[key]) || options[key].some(id => typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(id))) {
+          throw new Error('Invalid excluded harness IDs.');
+        }
+        if (options[key].length) argv.push(VALUE_FLAGS[key], options[key].join(','));
+        continue;
+      }
       if (['maxTurns', 'maxBudgetUsd', 'maxTokens', 'questionTimeoutMs'].includes(key)) { argv.push(VALUE_FLAGS[key], String(options[key])); continue; }
       if (key === 'resultSchema' && typeof options[key] !== 'string') { argv.push('--result-schema-json', JSON.stringify(options[key])); continue; }
       if (typeof options[key] !== 'string' || !options[key] || /\0/.test(options[key])) throw new Error(`Invalid remote ${key}`);
