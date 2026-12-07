@@ -28,6 +28,7 @@ import { dispatchTask as registryDispatch } from './task-executors.mjs';
 import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
 import { nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { checkLessonReviewStall } from './lesson-alerts.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -61,6 +62,19 @@ const RECOMPILE_EVERY_N_TASKS = 20;
 const TASK_SLEEP_MS = 10000;
 const EMPTY_SLEEP_MS = 30000;
 const CONCISE_TASK_INTERVAL = 4;
+
+/** Check global and project lesson queues for stalled or blocked backlogs and emit alerts. */
+export function checkDaemonLessonStalls(primaryBrainDir, lessonScopes = [], options = {}) {
+  const seen = new Set();
+  const results = [];
+  for (const dir of [primaryBrainDir, ...lessonScopes.map(scope => scope?.brainDir)].filter(Boolean)) {
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    results.push({ brainDir: resolved, ...checkLessonReviewStall(resolved, options) });
+  }
+  return results;
+}
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
 export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
@@ -258,6 +272,7 @@ let vaultWatcher = null;
 let shuttingDown = false;
 let schedulerProtocolActive = false;
 let lastLessonScan = 0;
+let lastLessonStallCheck = 0;
 let lastConciseScan = 0;
 
 // Upper bound on a graceful stop. A loop iteration can be mid-task, so the
@@ -656,6 +671,11 @@ async function main() {
       if (BRAIN_DIR === globalBrainDirFor()) {
         try { lessonScopes = projectLessonScopes(BRAIN_DIR); }
         catch (error) { logger.warn('daemon-loop', `Project lesson queues unavailable: ${error.message}`); }
+      }
+      if (Date.now() - lastLessonStallCheck >= 60_000) {
+        lastLessonStallCheck = Date.now();
+        try { checkDaemonLessonStalls(BRAIN_DIR, lessonScopes); }
+        catch (error) { logger.warn('daemon-loop', `Lesson stall alert check failed: ${error.message}`); }
       }
       const waitForReview = ms => waitForLessonQueueChange(ms, [QUEUE_DIR, ...lessonScopes.map(scope => scope.queueDir)]);
       const { task, source, brainDir: taskBrain, queueDir: taskQueue = QUEUE_DIR } =

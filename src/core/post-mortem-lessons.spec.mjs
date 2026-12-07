@@ -9,7 +9,7 @@ vi.mock('./vault-cache.mjs', () => ({ getNodes: vi.fn(() => []), invalidate: vi.
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 import { callLocalRuntime, callIncludedPlanRuntime } from './runtime.mjs';
 import { runPostMortem, readSessionTranscript, formatLessonTranscript, REVIEW_TRANSCRIPT_BUDGET } from './post-mortem.mjs';
-import { lessonsHeldUntil } from './internal-sessions.mjs';
+import { lessonsHeldUntil, readLessonControl } from './internal-sessions.mjs';
 import { listTasks } from './task-envelope.mjs';
 import { dispatchTask, resolveExecutor } from './task-executors.mjs';
 import { logger } from './logger.mjs';
@@ -356,4 +356,36 @@ it('keeps the existing directive and files the contradictory standing lesson as 
     expect.objectContaining({ body: existing, status: 'active', x_citations: expect.arrayContaining([expect.objectContaining({ source: 'lesson-review' })]) }),
     expect.objectContaining({ body: 'Use four spaces.', status: 'draft', x_contradicts: ['lesson-rule-tabs'] }),
   ]));
+});
+it('emits an immediate operator alert when lesson-review defers into a hold and clears alertState on success', async () => {
+  const reviewDir = path.join(dir, 'lesson-reviews');
+  const slug = 'lesson-review-deferred-alert';
+  const sessionPath = path.join(reviewDir, `${slug}.jsonl`);
+  fs.mkdirSync(reviewDir);
+  fs.copyFileSync(file, sessionPath);
+  const task = { slug, executor: 'lesson-review', payload: { sessionPath } };
+  const alertDispatch = vi.fn();
+  const ctx = { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig: { agents: [{ name: 'codex', model: 'approved-fixture' }] }, alertDispatch };
+
+  const deferredErr = Object.assign(new Error('Weekly allowance exhausted until 2026-12-12'), {
+    code: 'REASONING_DEFERRED',
+    retryAfterMs: 5 * 24 * 60 * 60_000,
+  });
+  callIncludedPlanRuntime.mockRejectedValueOnce(deferredErr);
+
+  const deferred = await dispatchTask(task, ctx);
+  expect(deferred).toMatchObject({ success: false, skippedLLM: true, executor: 'lesson-review' });
+  expect(lessonsHeldUntil(dir)).toBeTruthy();
+  expect(alertDispatch).toHaveBeenCalledTimes(1);
+  expect(alertDispatch.mock.calls[0][0]).toContain('--failure');
+  expect(alertDispatch.mock.calls[0][1].title).toBe('Lesson Review entered hold');
+  expect(alertDispatch.mock.calls[0][1].message).toContain('Weekly allowance exhausted');
+  expect(readLessonControl(dir).alertState?.hold).toBeTruthy();
+
+  // Clear hold manually and complete the review -> alertState is cleared.
+  fs.writeFileSync(path.join(dir, 'config', 'lessons.json'), JSON.stringify({ alertState: readLessonControl(dir).alertState }));
+  callIncludedPlanRuntime.mockResolvedValueOnce(JSON.stringify(emptyReview));
+  const ok = await dispatchTask(task, ctx);
+  expect(ok).toMatchObject({ success: true, executor: 'lesson-review' });
+  expect(readLessonControl(dir).alertState).toBeUndefined();
 });

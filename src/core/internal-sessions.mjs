@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from './vault.mjs';
+import { notifyLessonHold, notifyLessonPause } from './lesson-alerts.mjs';
 
 /** Prefix of every prompt Total Recall sends for its own background reasoning. */
 export const INTERNAL_JOB_MARKER = '[total-recall:internal-job]';
@@ -79,16 +80,28 @@ export function isLessonsPaused(brainDir) {
   return config.paused === true || config.enabled === false;
 }
 
-export function setLessonsPaused(brainDir, paused) {
+export function setLessonsPaused(brainDir, paused, options = {}) {
   const config = readLessonControl(brainDir);
-  if (paused) Object.assign(config, { paused: true, pausedAt: new Date().toISOString() });
+  const wasPaused = config.paused === true || config.enabled === false;
+  if (paused) Object.assign(config, { paused: true, pausedAt: new Date(options.now ?? Date.now()).toISOString() });
   else {
     delete config.paused;
     delete config.pausedAt;
     delete config.heldUntil;
+    delete config.alertState;
   }
   fs.mkdirSync(path.dirname(controlFile(brainDir)), { recursive: true });
   atomicWrite(controlFile(brainDir), JSON.stringify(config, null, 2) + '\n');
+  if (paused && !wasPaused && options.alert !== false) {
+    notifyLessonPause(brainDir, {
+      pausedAt: config.pausedAt,
+      now: options.now,
+      cooldownMs: options.cooldownMs,
+      dispatch: options.dispatch,
+      bin: options.bin,
+      env: options.env,
+    });
+  }
   return config;
 }
 
@@ -126,11 +139,22 @@ export function lessonsHeldUntil(brainDir, now = Date.now()) {
 }
 
 /** Hold automatic reviews until the given time. Queueing continues; selection waits. */
-export function holdLessons(brainDir, until) {
+export function holdLessons(brainDir, until, options = {}) {
   const config = readLessonControl(brainDir);
   config.heldUntil = new Date(until).toISOString();
   fs.mkdirSync(path.dirname(controlFile(brainDir)), { recursive: true });
   atomicWrite(controlFile(brainDir), JSON.stringify(config, null, 2) + '\n');
+  if (options.alert !== false) {
+    notifyLessonHold(brainDir, {
+      heldUntil: config.heldUntil,
+      reason: options.reason,
+      now: options.now,
+      cooldownMs: options.cooldownMs,
+      dispatch: options.dispatch,
+      bin: options.bin,
+      env: options.env,
+    });
+  }
   return config;
 }
 

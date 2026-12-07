@@ -14,6 +14,7 @@ import { isRetiredResearchTask, normalizeTask, FORBIDDEN_CAPABILITIES } from './
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
 import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
+import { clearLessonAlertState } from './lesson-alerts.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { resolveLessonRuntime } from './lesson-models.mjs';
 
@@ -339,10 +340,14 @@ async function runLessonReview(task, ctx) {
   });
   if (result.deferred) {
     // Nothing ran. Hold all reviews for a while so the loop does not ask again every tick.
-    holdLessons(ctx.brainDir, Date.now() + (Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : LESSON_HOLD_MS));
+    holdLessons(ctx.brainDir, Date.now() + (Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : LESSON_HOLD_MS), {
+      reason: result.error,
+      dispatch: ctx.alertDispatch,
+    });
     return { success: false, skippedLLM: true, error: result.error, executor: 'lesson-review' };
   }
   if (result.error) return { success: false, error: result.error, executor: 'lesson-review' };
+  clearLessonAlertState(ctx.brainDir);
   if (task.slug?.startsWith('lesson-review-')) {
     const dir = path.join(ctx.brainDir, 'lesson-reviews');
     fs.mkdirSync(dir, { recursive: true });
