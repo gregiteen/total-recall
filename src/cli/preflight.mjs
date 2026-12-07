@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import tty from 'node:tty';
 import { readStdinSync } from '../core/stdin-sync.mjs';
@@ -435,6 +436,13 @@ function rootOfWork(call, root) {
  * brain applies. The shared brain is in every capsule already, so it is never news.
  */
 function projectBrainRoot(dir) {
+  const resolved = path.resolve(dir);
+  const state = path.join(os.homedir(), '.agent');
+  // The harness keeps its receipts, stamps and shared skills under `~/.agent`, and findRoot
+  // resolves a path there to the home folder. Neither owns a project brain: reading a receipt or
+  // a shared skill must never re-scope the session to a brain no repository can acknowledge. The
+  // shared brain is in every capsule already, so declining to name one here loses nothing.
+  if (resolved === os.homedir() || resolved === state || resolved.startsWith(state + path.sep)) return null;
   const brain = detectProjectBrain(dir);
   return brain && isBrainEnabled(brain.brainDir) ? brain.projectRoot : null;
 }
@@ -490,6 +498,11 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       if (!brain || brain === projectBrainRoot(own.root)) return null;
       const delivered = lastCapsuleDelivery(brain, session);
       if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS) return null;
+      // One acknowledgement per repository covers that repository for the whole window. A session
+      // that has already acknowledged at this brain has received its rules, whatever else it has
+      // touched since — which is exactly what the denial promises: an acknowledgement made there
+      // clears it too. Without this, the remedy it prints can never satisfy it.
+      if (session && sessionHasStanding(brain, session, { limitMs: limit ?? CAPSULE_REFRESH_MS })) return null;
       // What clears this is a record, so it is not required where none can be kept.
       if (!canKeepStamps()) return null;
       arrivedAt = brain;
