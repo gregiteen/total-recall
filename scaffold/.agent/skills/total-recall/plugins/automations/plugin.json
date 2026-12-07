@@ -77,6 +77,14 @@
         "args": []
       },
       {
+        "name": "queue",
+        "description": "Prune the durable task queue: dedupe by key, expire stale tasks, bound each kind (prune --dry-run|--apply)",
+        "timeout_ms": 120000,
+        "effect": "write",
+        "output": "json",
+        "args": []
+      },
+      {
         "name": "cancel",
         "description": "Cancel one pending local durable task through its owner",
         "effect": "write",
@@ -142,6 +150,12 @@
       "intent": "Dream every brain on this node",
       "schedule": "0,10,20,30,40,50 3-6 * * *",
       "command": "dream --all-brains --scheduled",
+      "placement": "per-node"
+    },
+    {
+      "intent": "Prune the durable task queue on this node",
+      "schedule": "*/10 * * * *",
+      "command": "queue prune --apply",
       "placement": "per-node"
     }
   ],

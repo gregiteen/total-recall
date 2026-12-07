@@ -41,6 +41,9 @@ function printHelp() {
     retry --failed [--executor <id>] [--limit N]
                        Retry failed tasks, oldest first, at most N (default 5) per run
     executors          List registered executor ids
+    prune [--dry-run|--apply] [--json]
+                       Dedupe, expire and bound the pending queue (default: --dry-run)
+    health [--json]    Report pendingCount and queueDepthWarning
     idle               Enqueue leader maintenance from an automations manifest task
 
   add options:
@@ -152,6 +155,15 @@ function parseArgs(args) {
       case '--failed':
         out.failed = true;
         break;
+      case '--apply':
+        out.apply = true;
+        break;
+      case '--dry-run':
+        out.dryRun = true;
+        break;
+      case '--json':
+        out.json = true;
+        break;
       case '--limit':
         out.limit = Number(args[++i]);
         break;
@@ -185,6 +197,26 @@ export default async function taskCli(argv) {
   if (opts.command === 'idle') {
     const { enqueueScheduledIdleTasks } = await import('../core/scheduler.mjs');
     console.log(JSON.stringify(await enqueueScheduledIdleTasks({ queueDir, vaultDir: path.join(brainDir, 'memory-vault') })));
+    return;
+  }
+
+  if (opts.command === 'prune' || opts.command === 'health') {
+    const hygiene = await import('../core/queue-hygiene.mjs');
+    if (opts.rest.length || (opts.command === 'health' && (opts.apply || opts.dryRun))) {
+      console.error(`  Error: unknown option for ${opts.command}: ${opts.rest.join(' ') || '--apply/--dry-run'}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (opts.apply && opts.dryRun) {
+      console.error('  Error: choose --apply or --dry-run, not both');
+      process.exitCode = 1;
+      return;
+    }
+    const result = opts.command === 'health'
+      ? hygiene.queueHealth(queueDir)
+      : await hygiene.pruneQueue(queueDir, { apply: Boolean(opts.apply) });
+    console.log(JSON.stringify(result, null, opts.json ? 0 : 2));
+    if (result.failures?.length) process.exitCode = 1;
     return;
   }
 

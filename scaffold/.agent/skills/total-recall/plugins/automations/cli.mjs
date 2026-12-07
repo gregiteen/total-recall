@@ -1,5 +1,5 @@
 import { meshAutomationInventory, filterInventory } from './inventory.mjs';
-import { cancelAutomation, SOURCES } from './adapters.mjs';
+import { cancelAutomation, pruneQueues, queueStatus, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
 import { manageBinding } from './bindings.mjs';
@@ -14,6 +14,8 @@ Commands:
   status               Report node/source coverage and observed automation states
   show <id>            Inspect one source-owned automation record
   cancel <id>          Cancel a pending local durable task through its owner
+  queue prune [--dry-run|--apply]
+                       Dedupe, expire and bound the durable task queue (default: --dry-run)
   dream --all-brains   Run dream, including decay, for every brain on this node
                         Add --scheduled to advance the saved scheduled cycle
   schedule <command> --cron "<five fields>" [-- <command arguments>]
@@ -55,7 +57,14 @@ export function parseArgs(argv) {
     if (command !== 'schedule' && (options.length || boundary >= 0)) throw new Error(command + ' accepts only a name or binding id and --json');
     return { command, name, schedule: options[1], ...(boundary >= 0 ? { args: args.slice(boundary + 1) } : {}) };
   }
-  if (!['list', 'status', 'show', 'cancel', 'dream', 'place'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (!['list', 'status', 'show', 'cancel', 'dream', 'place', 'queue'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (command === 'queue') {
+    if (args.shift() !== 'prune') throw new Error('queue supports only: prune');
+    const unknown = args.filter(arg => !['--dry-run', '--apply', '--json'].includes(arg));
+    if (unknown.length) throw new Error(`Unknown option: ${unknown[0]}`);
+    if (args.includes('--apply') && args.includes('--dry-run')) throw new Error('Choose --apply or --dry-run, not both');
+    return { command, action: 'prune', apply: args.includes('--apply') };
+  }
   if (command === 'place') {
     const plugin = args.shift();
     if (!plugin || !/^[a-z0-9][a-z0-9-]*$/.test(plugin)) throw new Error('place requires a plugin id');
@@ -161,6 +170,12 @@ export async function run(argv = [], dependencies = {}) {
     if (!result.ok) (dependencies.setExitCode || (code => { process.exitCode = code; }))(result.exit_code || 1);
     return result;
   }
+  if (parsed.command === 'queue') {
+    const result = await (dependencies.pruneQueues || pruneQueues)(root, { apply: parsed.apply });
+    write(`${JSON.stringify(result)}\n`);
+    if (!result.ok) (dependencies.setExitCode || (code => { process.exitCode = code; }))(1);
+    return result;
+  }
   if (parsed.command === 'place') {
     const result = await (dependencies.place || placeTasks)(root, parsed);
     write(`${JSON.stringify(result)}\n`); return result;
@@ -179,10 +194,12 @@ export async function run(argv = [], dependencies = {}) {
   if ((parsed.command === 'status' || parsed.command === 'list') && inventory && typeof inventory === 'object') {
     const records = Array.isArray(inventory.records) ? inventory.records
       : (Array.isArray(inventory.nodes) ? inventory.nodes.flatMap(node => node.automations || []) : []);
-    const pendingCount = records.filter((r) => r.state === 'pending' || r.state === 'queued').length;
+    let health;
+    try { health = await (dependencies.queueStatus || queueStatus)(root); } catch { /* fall back to the inventory records */ }
+    const pendingCount = health ? health.pendingCount : records.filter((r) => r.state === 'pending' || r.state === 'queued').length;
     inventory.pendingCount = pendingCount;
-    inventory.queueDepthThreshold = 100;
-    inventory.queueDepthWarning = pendingCount > 100;
+    inventory.queueDepthThreshold = health?.queueDepthThreshold ?? 100;
+    inventory.queueDepthWarning = health ? health.queueDepthWarning : pendingCount >= 100;
   }
   let result = inventory;
   if (parsed.command === 'show') {

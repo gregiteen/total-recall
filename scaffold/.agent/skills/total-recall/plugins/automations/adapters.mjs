@@ -318,6 +318,29 @@ export async function collectLocalAutomations(packageRoot, options = {}) {
   return { node_id: ctx.node_id, ...await collectSources({ sources, adapters, checkedAt: checked_at }) };
 }
 
+/** Core owns the queue files and their hygiene rules; the plugin runs them for every local brain. */
+export async function pruneQueues(packageRoot, { apply = false, ...options } = {}) {
+  const ctx = await createContext(packageRoot, options);
+  const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
+  const hygiene = ctx.modules?.['queue-hygiene'] || await coreModule(packageRoot, 'queue-hygiene');
+  const brains = [];
+  for (const brain of ctx.brains) brains.push({ layer: brain.layer, ...await hygiene.pruneQueue(tasks.resolveQueueDir(brain.brainDir), { apply }) });
+  return { ok: brains.every(brain => !brain.failures.length), applied: apply, brains };
+}
+
+/** Pending count and depth warning across the local brains, from the core hygiene module. */
+export async function queueStatus(packageRoot, options = {}) {
+  const ctx = await createContext(packageRoot, options);
+  const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
+  const hygiene = ctx.modules?.['queue-hygiene'] || await coreModule(packageRoot, 'queue-hygiene');
+  const healths = ctx.brains.map(brain => hygiene.queueHealth(tasks.resolveQueueDir(brain.brainDir)));
+  return {
+    pendingCount: healths.reduce((sum, h) => sum + h.pendingCount, 0),
+    queueDepthThreshold: Math.min(...healths.map(h => h.queueDepthThreshold)),
+    queueDepthWarning: healths.some(h => h.queueDepthWarning),
+  };
+}
+
 export async function cancelAutomation(packageRoot, id, options = {}) {
   const ctx = await createContext(packageRoot, options);
   const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
