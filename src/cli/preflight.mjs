@@ -455,7 +455,14 @@ function evaluate(call, options = {}) {
 function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, skillWrite = null } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
-  const root = findRoot(call.cwd || process.cwd());
+  // The command may change directory before it runs (`cd <repo> && total-recall ...`), and the CLI
+  // subprocess inherits that directory. The bookkeeping below already honours the command's own `cd`
+  // through ackDirectory(); the decision did not. So the gate read one root's receipts and skill-rule
+  // state while the command wrote another's, and a skill delivered in the very repository the command
+  // ran in was still reported as owed. That made the skill-rules block permanent instead of one-time,
+  // which no sequence of allowed calls could clear — including the repair path the gate promises to keep
+  // open. Resolve the root the same way the command does.
+  const root = findRoot(ackDirectory(call.command || '', call.cwd || process.cwd()));
   const limit = envMaxAgeMs();
   const declared = readGateDeclarations();
   const runByRouter = Boolean(process.env.TR_META_HARNESS_RUN);
