@@ -68,7 +68,7 @@ export async function recordRunReceipt(receipt = {}) {
  * refusals carried a billingMode. Those legacy walls expire at their reset, so nothing stale lingers.
  */
 export const includedBillingReceipts = (entries = []) =>
-  entries.filter(run => run.billingMode === 'included' || (!run.billingMode && run.failureKind === 'quota'));
+  entries.filter(run => run.billingMode === 'included' || (!run.billingMode && (run.failureKind === 'quota' || run.failureKind === 'auth')));
 
 // The stored-wall refusal is not another observation of provider capacity.
 export const STORED_QUOTA_MESSAGE = 'This harness is waiting for included usage.';
@@ -140,9 +140,8 @@ export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs 
   }
   if (!walls.agy) {
     const bucketWalls = activeAgyBucketWalls(entries, now, unknownResetMs);
-    if (AGY_BUCKETS.every(b => Boolean(bucketWalls[b]))) {
-      const earliest = AGY_BUCKETS.map(b => bucketWalls[b]).sort((a, b) => Date.parse(a.until) - Date.parse(b.until))[0];
-      walls.agy = earliest;
+    if (bucketWalls.gemini) {
+      walls.agy = bucketWalls.gemini;
     }
   }
   return walls;
@@ -177,6 +176,21 @@ export function proposalsFrom(scorecard, entries = []) {
   return proposals;
 }
 
+/** Durable auth/subscription-failure walls: persists until a later success receipt clears it. */
+export function activeAuthWalls(entries = []) {
+  const latest = new Map();
+  for (const run of entries) {
+    if (run.success || run.failureKind === 'auth') latest.set(run.harness, run);
+  }
+  const walls = {};
+  for (const [harness, run] of latest) {
+    if (!run.success) {
+      walls[harness] = { observedAt: run.timestamp, message: run.error || `${harness} authentication or subscription access failed.` };
+    }
+  }
+  return walls;
+}
+
 /** A harness whose last run failed for a missing login or key stays out of the pool for an hour, then gets another chance. */
 export function activeCredentialBlocks(entries = [], now = Date.now(), holdMs = 60 * 60 * 1000) {
   const latest = new Map();
@@ -191,5 +205,5 @@ export async function learnFromHistory() {
   const entries = await readReceipts();
   const scorecard = computeEmpiricalScorecard(entries);
   const proposals = proposalsFrom(scorecard, entries);
-  return { ok: true, totalHistoryRuns: entries.length, scorecard, walls: activeQuotaWalls(entries), credentialBlocks: activeCredentialBlocks(entries), proposals };
+  return { ok: true, totalHistoryRuns: entries.length, scorecard, walls: activeQuotaWalls(entries), authWalls: activeAuthWalls(entries), credentialBlocks: activeCredentialBlocks(entries), proposals };
 }

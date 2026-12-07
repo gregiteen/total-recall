@@ -116,6 +116,22 @@ repo_pids() {
   return 0
 }
 
+# True only when the process listening on SERVER_PORT executes code from THIS
+# checkout. When the server is a global install (e.g.
+# /opt/homebrew/lib/node_modules/total-recall-brain), restarting the
+# checkout-backed LaunchAgents cannot change what /health reports — so the
+# version comparison can never converge and every cycle killed the daemon for
+# nothing. See the guard in the "up to date but not serving" branch below.
+server_runs_from_checkout() {
+  local pid cwd
+  pid="$(lsof -nP -iTCP:"$SERVER_PORT" -sTCP:LISTEN -t 2>/dev/null | head -n 1)"
+  [ -n "$pid" ] || return 1
+  cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+  [ "$cwd" = "$REPO_DIR" ] && return 0
+  ps -o args= -p "$pid" 2>/dev/null | grep -qF "$REPO_DIR/" && return 0
+  return 1
+}
+
 # macOS: the LaunchAgents that run this checkout (KeepAlive jobs whose program
 # or working directory is the repo).
 launch_agent_labels() {
@@ -277,6 +293,16 @@ if [ "$LOCAL" = "$REMOTE" ]; then
   WANT="$(checkout_version)"
   if [ "$RUNNING" = "$WANT" ]; then
     log "✅ Up to date and serving $WANT."
+    exit 0
+  fi
+  # A restart can only reconcile the versions if the server actually runs from
+  # this checkout. When it does not, this branch is unsatisfiable: killing the
+  # daemon and kickstarting checkout-backed LaunchAgents changes nothing about
+  # /health, so the mismatch repeats forever — and each cycle cost a daemon boot
+  # (81 FSEvents watchers + a full 80-repo re-walk) plus ~137s of failing
+  # verification. Report it once and stop instead of looping.
+  if ! server_runs_from_checkout; then
+    log "ℹ️ Checkout is $WANT but the server reports '${RUNNING:-nothing}' from outside this checkout (global install) — a restart cannot change that. Not restarting."
     exit 0
   fi
   if deps_current; then

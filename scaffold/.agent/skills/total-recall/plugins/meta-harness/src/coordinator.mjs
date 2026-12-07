@@ -8,6 +8,7 @@ import { recordRunReceipt } from './learner.mjs';
 import { classifyTaskComplexity, synthesizeOneWayValve } from '../capability/index.mjs';
 import { notifyAlert } from './alerts.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { orchestratorMarker, runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
 import { readMetaharnessConfiguration, routingProfiles } from './configuration.mjs';
 import { queueIncludedJob } from './usage-queue.mjs';
 import { resolvePool, localExecutionNode } from './pool.mjs';
@@ -199,7 +200,8 @@ async function runPipeline(task, poolInfo, options) {
         permissions: stage.permissions, allowUnknownAuth: options.allowUnknownAuth === true, queueIfExhausted: false },
       { dispatchFn: options.dispatchFn, validateModel: options.modelValidator, admit: options.admit, configuration: options.configuration,
         usagePolicy: options.policy ? async () => options.policy : undefined, selection: route,
-        includedUsageOnly: route.requiresIncludedUsage === true, role: stage.role, complexityScore: complexity.score });
+        includedUsageOnly: route.requiresIncludedUsage === true, role: stage.role, complexityScore: complexity.score,
+        orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker() });
       executedLive ||= result.launchPrevented !== true;
       stage.attempts.push({ harness, model: route.model, observedModel: result.model ?? null, receiptId: result.receiptId ?? null,
         stateHash: route.stateHash, decisionId: route.decisionId, decisionModel: route.decisionModel,
@@ -359,7 +361,7 @@ async function runCouncil(task, poolInfo, options) {
   if (!admitted.length) throw new Error('No configured council seat can take work.');
   const cwd = options.cwd || process.cwd();
   const votes = await Promise.all(admitted.map(async ({ harness, model }) => {
-    const result = await dispatchWithReceipt({ agent: harness, node: 'local', cwd, contextTask: task, ...sessionOptions({ ...options, cwd }), ...(model !== undefined ? { model } : {}), prompt: `[ROLE: COUNCIL MEMBER]\nDo not change any file. Assess this proposal, with its trade-offs and risks:\n${task}\n\nEnd your reply with exactly one JSON object: {"vote":"APPROVE"|"REJECT","reason":"..."}`, permissions: READ, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Council' });
+    const result = await dispatchWithReceipt({ agent: harness, node: 'local', cwd, contextTask: task, ...sessionOptions({ ...options, cwd }), ...(model !== undefined ? { model } : {}), prompt: `[ROLE: COUNCIL MEMBER]\nDo not change any file. Assess this proposal, with its trade-offs and risks:\n${task}\n\nEnd your reply with exactly one JSON object: {"vote":"APPROVE"|"REJECT","reason":"..."}`, permissions: READ, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Council', orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker() });
     return { harness, ok: result.ok === true, failureKind: result.failureKind, ...(result.ok ? parseVote(result.response) : { vote: 'ABSTAIN', reason: null, error: result.error }),
       ...(result.queueId ? { queueId: result.queueId } : {}), feedback: result.response || null };
   }));
@@ -386,7 +388,7 @@ async function runRace(task, poolInfo, options) {
     try {
       const started = Date.now();
       directory = createWorktree(cwd, { branch, ref: baseCommit });
-      const result = await dispatchWithReceipt({ agent: harness, node: 'local', cwd: directory, contextCwd: cwd, contextTask: task, ...sessionOptions({ ...options, cwd }), goal: options.goal || task.slice(0, 4000), ...(model !== undefined ? { model } : {}), prompt: `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit.\nTask:\n${task}`, permissions: WRITE, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Race' });
+      const result = await dispatchWithReceipt({ agent: harness, node: 'local', cwd: directory, contextCwd: cwd, contextTask: task, ...sessionOptions({ ...options, cwd }), goal: options.goal || task.slice(0, 4000), ...(model !== undefined ? { model } : {}), prompt: `[ROLE: IMPLEMENTER]\nWork only in this checkout. Implement the task and its tests. Do not commit.\nTask:\n${task}`, permissions: WRITE, allowUnknownAuth: options.allowUnknownAuth === true }, { dispatchFn: options.dispatchFn, role: 'Race', orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker() });
       const commit = result.ok || result.cancelled ? commitAll(directory, `meta-harness race: ${task.slice(0, 60)}\n\nAgent: ${harness}`) || headCommit(directory) : null;
       if (result.cancelled) {
         keep = Boolean(commit);
@@ -422,7 +424,16 @@ async function runRace(task, poolInfo, options) {
 
 const modelFields = options => options.model !== undefined ? { model: options.model, modelSelection: options.modelSelection } : {};
 
+/**
+ * The orchestrator's coordination engine. It runs inside the orchestrator context so its stage launches are
+ * internal submissions; the operator-facing `coordinate --execute` CLI arm refuses a direct call before here.
+ */
 export async function coordinateTask(taskDescription, options = {}) {
+  if (isOrchestratorContext()) return coordinateTaskInContext(taskDescription, options);
+  return runInOrchestratorContext(() => coordinateTaskInContext(taskDescription, options));
+}
+
+async function coordinateTaskInContext(taskDescription, options = {}) {
   if (cancellationResult()) return cancellationResult();
   const task = String(taskDescription || '').trim();
   if (!task) throw new Error('Task description is required for coordination');

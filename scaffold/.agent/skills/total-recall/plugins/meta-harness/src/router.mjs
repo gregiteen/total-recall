@@ -18,10 +18,10 @@ import { ADAPTER_CATALOG, classifyTaskComplexity, computeEmpiricalScorecard } fr
 import { inspectAgents } from './worker.mjs';
 import { inspectNode } from './executor.mjs';
 import { agyModelEvidence, ensureAgyCatalog, getModelCatalog, joinHarnessModels } from './model-catalog.mjs';
-import { readReceipts, activeQuotaWalls, activeAgyBucketWalls, activeCredentialBlocks, includedBillingReceipts, quotaWallCanRecheck, recordRunReceipt } from './learner.mjs';
+import { readReceipts, activeQuotaWalls, activeAgyBucketWalls, includedBillingReceipts, quotaWallCanRecheck, recordRunReceipt } from './learner.mjs';
 import { resolvePool, exclusionReason, isLocalExecutionNode } from './pool.mjs';
 import { readCodexRateLimits, measuredWalls, codexWindowsByLength, readAgyUsage, agyModelBucket } from './telemetry.mjs';
-import { authValue, claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy, includedAdmission } from './included-usage.mjs';
+import { activeIncludedAuthWalls, allowedOpenRouterBinding, authValue, claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, openRouterAdmission, readIncludedPolicy, includedAdmission } from './included-usage.mjs';
 import { derivedDir } from './paths.mjs';
 import { createModelValidator } from './model-selection.mjs';
 import { codexAccountInventory } from './codex-models.mjs';
@@ -171,7 +171,7 @@ export async function inspectQuotas(options = {}) {
   const agyBucketWalls = remote ? {} : activeAgyBucketWalls(receipts);
   const metered = METERED_HARNESSES;
 
-  const blocks = activeCredentialBlocks(receipts);
+  const blocks = remote ? {} : activeIncludedAuthWalls(receipts, policy.enabled ? policy : null);
   for (const installed of inspected.agents || []) {
     const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan ?
       { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
@@ -195,6 +195,7 @@ export async function inspectQuotas(options = {}) {
       rolling5hUsedPercent: null, weeklyUsedPercent: null, usagePercent: null,
       quotaSource: 'none', quotaNote: reason || (canRecheck ? 'The last quota refusal is old enough for an admission recheck' : 'No usage figure is available from this harness'), status,
       ...(explicitOpenRouter ? { explicitOpenRouter: true } : {}),
+      ...(block ? { authError: block.message, authObservedAt: block.observedAt } : {}),
       ...(wall ? { resetsAt: wall.until, wallMessage: wall.message } : {}),
       ...(options.operatorResets?.[agent.id] ? { operatorResets: options.operatorResets[agent.id] } : {}),
     };
@@ -213,10 +214,12 @@ export async function inspectQuotas(options = {}) {
     }
     if (agent.id === 'agy' && agyUsage?.buckets) {
       const bucketList = Object.values(agyUsage.buckets);
+      const geminiBucket = agyUsage.buckets.gemini || null;
       const availableBuckets = bucketList.filter(b => !b.exhausted);
       const exhaustedBuckets = bucketList.filter(b => b.exhausted);
-      const allExhausted = bucketList.length > 0 && availableBuckets.length === 0;
-      const metricBuckets = availableBuckets.length ? availableBuckets : bucketList;
+      // Antigravity only admits Gemini models: claudeGpt exhaustion must never mark agy exhausted.
+      const agyExhausted = geminiBucket ? geminiBucket.exhausted : (bucketList.length > 0 && availableBuckets.length === 0);
+      const metricBuckets = geminiBucket ? [geminiBucket] : (availableBuckets.length ? availableBuckets : bucketList);
       const fiveHourUsed = metricBuckets.map(b => b.fiveHourUsedPercent).filter(n => typeof n === 'number');
       const weeklyUsed = metricBuckets.map(b => b.weeklyUsedPercent).filter(n => typeof n === 'number');
       quota.quotaSource = 'agy-usage';
@@ -229,21 +232,21 @@ export async function inspectQuotas(options = {}) {
       if (fiveHourUsed.length || weeklyUsed.length) {
         quota.usagePercent = Math.max(quota.rolling5hUsedPercent ?? 0, quota.weeklyUsedPercent ?? 0);
       }
-      if (allExhausted) {
+      if (agyExhausted) {
         if (!['not_installed', 'blocked', 'needs_auth'].includes(quota.status)) quota.status = 'exhausted';
-        const earliestReset = bucketList.map(b => b.resetsAt).filter(Boolean).sort()[0] || null;
-        if (earliestReset) quota.resetsAt = earliestReset;
+        const resetAt = geminiBucket?.resetsAt || bucketList.map(b => b.resetsAt).filter(Boolean).sort()[0] || null;
+        if (resetAt) quota.resetsAt = resetAt;
       } else if (['unverified', 'exhausted'].includes(quota.status)) {
-        // Live agy usage proves at least one bucket (e.g. Gemini) still has quota; do not mark agy globally exhausted.
+        // Live agy usage proves Gemini still has quota; do not mark agy globally exhausted.
         quota.status = 'ready';
         delete quota.resetsAt;
         delete quota.wallMessage;
       }
       const bucketSummary = bucketList.map(b =>
         `${b.label}: ${b.fiveHourRemainingPercent ?? '?'}% 5h / ${b.weeklyRemainingPercent ?? '?'}% weekly remaining${b.exhausted ? ' (exhausted)' : ''}`).join('; ');
-      if (!policyBlocked) quota.quotaNote = bucketSummary;
-    } else if (agent.id === 'agy' && Object.keys(agyBucketWalls).length && !wall) {
-      quota.bucketWalls = agyBucketWalls;
+      if (!policyBlocked && quota.status !== 'needs_auth') quota.quotaNote = bucketSummary;
+    } else if (agent.id === 'agy' && agyBucketWalls.gemini && !wall) {
+      quota.bucketWalls = { gemini: agyBucketWalls.gemini };
     }
     quotas[agent.id] = quota;
   }
@@ -367,7 +370,7 @@ export async function routeTask(taskDescription, options = {}) {
     receipts: async () => pool.entries,
     fleet: options.fleet || (() => ({ ok: false, nodes: [] })),
     meteredTtlMs: METERED_TTL_MS,
-    skipMetered: policy.enabled || !pool.ready.some(h => METERED_HARNESSES.has(h.id)),
+    skipMetered: !pool.ready.some(h => METERED_HARNESSES.has(h.id)),
   });
   const agyBucketWalls = activeAgyBucketWalls(policy.enabled ? includedBillingReceipts(pool.entries) : pool.entries);
   const validator = options.modelValidator || createModelValidator({ catalog: () => catalog, exact: true });
@@ -376,8 +379,9 @@ export async function routeTask(taskDescription, options = {}) {
     const quota = quotaReport.quotas[harness];
     const metered = METERED_HARNESSES.has(harness) ? quotaReport.quotas.metered : null;
     let excluded = exclusions.get(harness);
-    // If live agy usage proves at least one bucket is available, do not let a stale global wall block agy.
-    if (harness === 'agy' && excluded?.failureKind === 'quota' && quota?.status === 'ready' && quota?.availableBuckets?.length) {
+    // If live agy usage proves Gemini is available, do not let a stale global quota wall block agy.
+    if (harness === 'agy' && excluded?.failureKind === 'quota' && quota?.status === 'ready' &&
+        (quota?.buckets?.gemini ? !quota.buckets.gemini.exhausted : quota?.availableBuckets?.length)) {
       excluded = undefined;
       ready.add('agy');
     }
@@ -392,7 +396,14 @@ export async function routeTask(taskDescription, options = {}) {
       if ((options.includedPlanOnly || options.includedUsageOnly) && (!policy.enabled || policy.openRouter?.[harness])) {
         reject('requires verified included usage', 'billing-policy');
       } else if (policy.enabled && policy.openRouter?.[harness]) {
-        reject('metered binding requires an explicit harness override', 'billing-policy');
+        if (!allowedOpenRouterBinding(harness, policy.openRouter[harness]) || !approvedPairs?.some(pair => pair.harness === harness)) {
+          reject('metered binding requires an explicit harness override', 'billing-policy');
+        } else if (metered?.status === 'exhausted') {
+          reject('metered account balance is exhausted', 'quota');
+        } else {
+          admission = await (options.admitOpenRouter || openRouterAdmission)(harness, policy);
+          if (!admission.ok) reject(admission.error || 'OpenRouter admission failed', admission.failureKind);
+        }
       } else if (metered?.status === 'exhausted') reject('metered account balance is exhausted', 'quota');
       else if (policy.enabled) {
         admission = await (options.admit || includedAdmission)(harness, options.cwd || process.cwd(),
@@ -400,10 +411,10 @@ export async function routeTask(taskDescription, options = {}) {
           { codex: options.codexAllowance, agyAllowance: options.agyAllowance, receipts: async () => pool.entries });
         if (!admission.ok) {
           reject(admission.error || 'included usage admission failed', admission.failureKind, admission.resetsAt);
-          if (admission.failureKind === 'quota' && !admission.fromWall) {
+          if ((admission.failureKind === 'quota' || admission.failureKind === 'auth') && !admission.fromWall) {
             try {
               await (options.recordReceipt || recordRunReceipt)({ harness, role: 'Route', task: String(taskDescription).slice(0, 200),
-                success: false, failureKind: 'quota', billingMode: 'included', error: admission.error, resetsAt: admission.resetsAt });
+                success: false, failureKind: admission.failureKind, billingMode: 'included', error: admission.error, resetsAt: admission.resetsAt });
             } catch { /* the failed admission still excludes the harness */ }
           }
         }
@@ -437,7 +448,8 @@ export async function routeTask(taskDescription, options = {}) {
     for (const id of new Set([...models.keys(), ...observedModels, ...requested])) {
       const row = models.get(id);
       let support = row?.source ?? null;
-      let reason = excluded?.reason || modelRefusal(harness, id);
+      const dshBoundModel = harness === 'dsh' && policy.openRouter?.dsh?.model === id;
+      let reason = excluded?.reason || (dshBoundModel ? null : modelRefusal(harness, id));
       if (!reason && approved && !approved.includes(id)) reason = 'outside the approved model scope';
       if (!reason && ['codex', 'claude'].includes(harness) && !nativeIds?.includes(id)) {
         reason = nativeIds?.length ? 'exact model is absent from the current account list'
@@ -449,8 +461,8 @@ export async function routeTask(taskDescription, options = {}) {
       }
       const agyBucketKey = harness === 'agy' ? agyModelBucket(id) : null;
       const agyBuckets = harness === 'agy' ? (admission?.buckets ?? quota?.buckets ?? null) : null;
-      const agyBucket = agyBucketKey ? agyBuckets?.[agyBucketKey] ?? null : null;
-      const agyBucketWall = agyBucketKey ? agyBucketWalls[agyBucketKey] ?? null : null;
+      const agyBucket = agyBucketKey === 'gemini' ? agyBuckets?.gemini ?? null : null;
+      const agyBucketWall = agyBucketKey === 'gemini' ? agyBucketWalls.gemini ?? null : null;
       if (!reason && agyBucket?.exhausted) {
         reason = `Antigravity ${agyBucket.label} quota is exhausted${agyBucket.resetsAt ? ` until ${agyBucket.resetsAt}` : ''}`;
       } else if (!reason && agyBucketWall && !quotaWallCanRecheck('agy', agyBucketWall) && agyBucket?.exhausted !== false) {
@@ -460,7 +472,9 @@ export async function routeTask(taskDescription, options = {}) {
         reason = 'exact model is absent from the current Ollama model list';
       }
       if (!reason && !row) {
-        if (requested.includes(id) || previouslySuccessful.has(id)) {
+        if (harness === 'dsh' && policy.openRouter?.dsh?.model === id) {
+          support = 'OpenRouter operator binding';
+        } else if (requested.includes(id) || previouslySuccessful.has(id)) {
           const check = validator(harness, id);
           if (check.ok && check.source !== 'unverified') support = 'validated by model owner';
           else reason = check.reason || check.note || 'exact model support is unverified';
@@ -502,6 +516,10 @@ export async function routeTask(taskDescription, options = {}) {
   const verifierCandidates = harnesses.filter(row =>
     (row.eligibleModels.length || (row.exclusion?.failureKind === 'quota' && row.ineligibleModels.length)) &&
     (!options.verifierHarness || row.harness === options.verifierHarness));
+  const hasIndependentVerifier = row => verifierCandidates.some(peer => peer.family && row.family &&
+    peer.harness !== row.harness && peer.family !== row.family);
+  const anyIndependentVerifier = options.requireIndependentVerifier &&
+    harnesses.some(row => !row.exclusion && hasIndependentVerifier(row));
   const independentFrom = options.independentFrom;
   for (const row of harnesses) {
     if (row.exclusion) continue;
@@ -509,8 +527,7 @@ export async function routeTask(taskDescription, options = {}) {
     if (options.requiredHarness && row.harness !== options.requiredHarness) reason = 'outside the operator’s stage selection';
     else if (independentFrom && (row.harness === independentFrom || row.family === familyOf(independentFrom))) {
       reason = 'shares the author’s harness or model family';
-    } else if (options.requireIndependentVerifier && !verifierCandidates.some(peer => peer.family && row.family &&
-      peer.harness !== row.harness && peer.family !== row.family)) {
+    } else if (anyIndependentVerifier && !hasIndependentVerifier(row)) {
       reason = 'no admitted independent verifier has an exact model';
     }
     if (!reason && options.excludeModels?.length) {
@@ -572,7 +589,7 @@ export async function routeTask(taskDescription, options = {}) {
     selectedFamily: selectedHarness?.family ?? null, selectedName: selectedHarness?.name ?? null, candidates, excluded, warnings,
     decisionReceipt: selection.stateHash ? { id: selection.decisionId ?? null, model: selection.decisionModel ?? null,
       stateHash: selection.stateHash, candidates: candidateEvidence, catalogSources: state.catalogSources } : null,
-    ...(selection.ok && policy.enabled ? { requiresIncludedUsage: true } : {}),
+    ...(selection.ok && policy.enabled && !policy.openRouter?.[selection.harness] ? { requiresIncludedUsage: true } : {}),
     ...(!selection.ok && !candidates.length && policy.enabled ? { deferred: deferred || null } : {}),
     quotaSnapshot: { selectedHarnessStatus: usage?.status ?? null, selectedHarnessUsage: usage?.usedPercent ?? null, freeMemGB: quotaReport.quotas.system.freeMemGB ?? null },
   };

@@ -16,6 +16,7 @@ import { ADAPTER_CATALOG } from '../capability/index.mjs';
 import { appendThreadTurn, updateThread } from './threads.mjs';
 import { notifyAlert } from './alerts.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
 import { localExecutionNode } from './pool.mjs';
 import { routeTask } from './router.mjs';
 import { lastJsonWith } from './json-reply.mjs';
@@ -196,7 +197,16 @@ export function reviewBlocksPush(result) {
     review.findings?.some(f => f.blocking === true || ['blocking', 'critical'].includes(f.severity)) === true;
 }
 
+/**
+ * The review engine. It runs inside the orchestrator context so its reviewer launch is an internal submission;
+ * the operator-facing `review` CLI arm enters the same context, while a bare dispatch stays refused.
+ */
 export async function executeCodeReview(options = {}) {
+  if (isOrchestratorContext()) return executeCodeReviewInContext(options);
+  return runInOrchestratorContext(() => executeCodeReviewInContext(options));
+}
+
+async function executeCodeReviewInContext(options = {}) {
   const remote = await forwardRemoteOperation('review', null, options);
   if (remote) return remote;
   localExecutionNode(options);

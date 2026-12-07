@@ -2,8 +2,8 @@
  * Wiki generation as Metaharness jobs.
  *
  * A wiki update takes longer than the 10 minutes a scheduled plugin task may run,
- * and OpenWiki owns no model, harness or credential: each wiki job is a background
- * `meta-harness route`, and Metaharness chooses the harness and the model on the
+ * and OpenWiki owns no model, harness or credential: each wiki job is one background
+ * `meta-harness orchestrate` brief, and Metaharness chooses the harness and the model on the
  * included plans. The scheduled run only starts jobs and, on a later run,
  * collects their results.
  *
@@ -83,9 +83,11 @@ export function startJob(project, { mode, timeoutMs = DEFAULT_JOB_TIMEOUT_MS, ru
   const jobMode = mode || (hasWiki(project.root) ? 'update' : 'init');
   ensureDefaultIgnores(project.root);
   const prompt = buildJobPrompt({ name: project.name, root: project.root, mode: jobMode, generationCommit: before.generationCommit, head: before.head, ignores: effectiveIgnores(project.root) });
-  // Metaharness chooses the harness and the model; OpenWiki names neither
-  // (rule metaharness-chooses-harness-and-model).
-  const args = ['meta-harness', 'route', prompt, '--execute', '--background', '--cwd', project.root, '--timeout-ms', String(timeoutMs),
+  // Every Metaharness job is submitted as one orchestration brief: `route --execute` is a
+  // refused arm now that the orchestrator is the only entry point
+  // (rule chat-coordinator-steers-metaharness-until-done). Metaharness chooses the harness and the
+  // model; OpenWiki names neither (rule metaharness-chooses-harness-and-model).
+  const args = ['meta-harness', 'orchestrate', prompt, '--execute', '--background', '--cwd', project.root, '--timeout-ms', String(timeoutMs),
     ...(jobMode === 'update' ? ['--max-tokens', String(UPDATE_JOB_MAX_TOKENS)] : []), '--json'];
   const startedAt = new Date(clock()).toISOString();
   const launched = run(args);
@@ -191,6 +193,19 @@ export function commitWiki(root, files, message, { git = gitRun } = {}) {
 }
 
 /**
+ * Read a finished orchestration brief. `orchestrate` reports the wiki work as its first subtask, so the
+ * commit, branch and harness live there; a planner refusal or a queued hold stays at the top level.
+ */
+function orchestrationAttempt(result) {
+  const subtask = Array.isArray(result.subtasks) && result.subtasks.length ? result.subtasks[0] : null;
+  if (!subtask) return result;
+  const attempts = [ ...(Array.isArray(subtask.attempts) ? subtask.attempts : []),
+    ...(Array.isArray(subtask.landing?.attempts) ? subtask.landing.attempts : []) ];
+  return { ...result, ...subtask, attempts: attempts.length ? attempts : (Array.isArray(result.attempts) ? result.attempts : []),
+    harness: subtask.harness || subtask.author || result.harness || null };
+}
+
+/**
  * Collect a project's finished job: accept its pages and write the markers, or
  * record why it failed. A job still running is left alone.
  */
@@ -200,7 +215,7 @@ export function collectJob(project, { run = tr, git = gitRun, clock = Date.now, 
   const status = state(record);
   if (status.state === 'running') return { ...project, action: 'running', job: record.job, mode: record.mode, reason: `job ${record.job} running since ${record.startedAt}` };
   const completedAt = new Date(clock()).toISOString();
-  const result = status.result || {};
+  const result = orchestrationAttempt(status.result || {});
   // A route result lists its attempts; Metaharness chose the harness and the model.
   const attempts = Array.isArray(result.attempts) ? result.attempts : [];
   const last = attempts.at(-1) || {};

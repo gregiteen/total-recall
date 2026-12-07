@@ -236,17 +236,18 @@ export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false,
     }));
   for (const [id, quota] of Object.entries(quotas)) {
     if (id === 'agy' && quota?.buckets) {
-      const bucketList = Object.values(quota.buckets);
-      const allExhausted = bucketList.length > 0 && bucketList.every(b => b.exhausted);
-      if (allExhausted && !walls.agy) {
-        const resetsAt = quota.resetsAt || bucketList.map(b => b.resetsAt).filter(Boolean).sort()[0] || 'reset';
+      const gemini = quota.buckets.gemini || null;
+      const relevant = gemini ? [gemini] : Object.values(quota.buckets).filter(b => b.key !== 'claudeGpt');
+      const exhausted = relevant.length > 0 && relevant.every(b => b.exhausted);
+      if (exhausted && !walls.agy) {
+        const resetsAt = quota.resetsAt || relevant.map(b => b.resetsAt).filter(Boolean).sort()[0] || 'reset';
         candidates.push({
           title: 'Metaharness: agy is out of quota',
-          message: `All Antigravity model buckets are exhausted. Routing avoids agy until ${resetsAt}.`,
+          message: `Antigravity Gemini quota is exhausted. Routing avoids agy until ${resetsAt}.`,
           severity: 'warning', eventId: `meta-harness-wall-agy-${resetsAt}`,
         });
       } else {
-        for (const bucket of bucketList) {
+        for (const bucket of relevant) {
           if (bucket.exhausted) continue;
           const used = Math.max(bucket.fiveHourUsedPercent ?? 0, bucket.weeklyUsedPercent ?? 0);
           if (used > threshold) {

@@ -555,7 +555,7 @@ export async function scheduleCommand(args = [], { core = null } = {}) {
     if (json) console.log(JSON.stringify(payload, null, 2));
     else {
       console.log(`OpenWiki nightly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
-      console.log('  Wiki jobs: meta-harness route (Metaharness chooses the harness and model)');
+      console.log('  Wiki jobs: meta-harness orchestrate (Metaharness chooses the harness and model)');
     }
   } catch (err) {
     if (json) console.log(JSON.stringify({ ok: false, error: err.message }));

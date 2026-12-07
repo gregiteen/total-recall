@@ -9,6 +9,7 @@ import { PluginStateStore } from './ssss-store.mjs';
 import { configDir, brainDir } from './paths.mjs';
 import { agentEnvironment } from './worker.mjs';
 import { normalizeToolSelection, validateHarnessOptions, shellQuote } from './compat-harness.mjs';
+import { orchestratorMarker } from './submission-guard.mjs';
 import { createWorktree, removeWorktree, deleteBranch, commitAll, headCommit, isGitRepo } from './worktree.mjs';
 import { closeOutJob } from './closeout.mjs';
 
@@ -161,7 +162,7 @@ export async function executeProcessTask(job, dependencies = {}) {
       isolated: Boolean(worktree), permissions: { read: true, write: job.options.write === true },
       tools: job.options.tools, settingSources: job.options.settingSources, model: job.options.model,
       allowUnknownAuth: job.options.allowUnknownAuth === true, timeoutMs: job.options.timeoutMs,
-    }, { role: 'Process', node: 'local' });
+    }, { role: 'Process', node: 'local', orchestratorMarker: orchestratorMarker() });
     if (result.ok && worktree) commit = commitAll(worktree, 'Metaharness managed agent work') || headCommit(worktree);
   } catch (error) {
     result = { ok: false, error: error.message };

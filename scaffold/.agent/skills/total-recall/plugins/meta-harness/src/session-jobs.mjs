@@ -9,6 +9,7 @@ import { resolveJob } from './jobs.mjs';
 import { appendCommand, jobPaths } from './control.mjs';
 import { createWorktree, removeWorktree, commitAll, gitPointerProblem, isDirty, provideDependencies, headCommit, runWorktreeGit } from './worktree.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { ORCHESTRATOR_ISSUED_FLAG, orchestratorMarker, runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
 import { closeOutJob } from './closeout.mjs';
 import { continuationTimeoutMs } from './dispatch-request.mjs';
 import { runQualityGate } from './gate.mjs';
@@ -39,7 +40,16 @@ function routedSession(job, attempt) {
   throw new Error('The recorded route has no matching resumable session.');
 }
 
-export async function continueJob(target, text, { fork = false, atTurn, dispatchFn, reviewFn, execFileFn = promisify(execFile), timeoutMs = 30000,
+/**
+ * The continuation engine. It runs inside the orchestrator context so its resume or fork launch is an internal
+ * submission; the operator-facing `resume` and `fork` CLI arms are allowed and enter the same context.
+ */
+export async function continueJob(target, text, options = {}) {
+  if (isOrchestratorContext()) return continueJobInContext(target, text, options);
+  return runInOrchestratorContext(() => continueJobInContext(target, text, options));
+}
+
+async function continueJobInContext(target, text, { fork = false, atTurn, dispatchFn, reviewFn, execFileFn = promisify(execFile), timeoutMs = 30000,
   deadlineMs, background = false, recordedAttempt, gate = false, gateOptions, includedUsageOnly = false, lesson = false } = {}) {
   const job = recordedAttempt ? { id: target, result: recordedAttempt } : resolveJob(target);
   const retryId = recordedAttempt || includedUsageOnly ? target : undefined;
@@ -49,7 +59,9 @@ export async function continueJob(target, text, { fork = false, atTurn, dispatch
   if (owner && owner !== 'local') {
     const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
     const argv = [fork ? 'fork' : 'resume', job.result?.execution?.remoteJob || job.record?.remoteJob || job.id, ...(fork ? atTurn ? ['--at', atTurn] : [] : [text]),
-      ...(deadlineMs !== undefined ? ['--timeout-ms', String(deadlineMs)] : []), '--json'];
+      ...(deadlineMs !== undefined ? ['--timeout-ms', String(deadlineMs)] : []),
+      // The peer runs a fresh process: an orchestrator-owned continuation carries the named context.
+      ...(isOrchestratorContext() ? [ORCHESTRATOR_ISSUED_FLAG] : []), '--json'];
     const report = await execFileFn(process.env.TOTAL_RECALL_BIN || 'total-recall', ['mesh', 'exec', owner,
       `total-recall meta-harness ${argv.map(quote).join(' ')}`], { encoding: 'utf8', timeout: 600000 });
     return JSON.parse(report.stdout);
@@ -92,7 +104,7 @@ export async function continueJob(target, text, { fork = false, atTurn, dispatch
     if (includedUsageOnly && !fs.existsSync(saved.workspace)) throw new Error('The recorded workspace for this quota recovery is unavailable.');
     const result = await dispatchWithReceipt({ ...saved.request, sessionId, cwd: saved.workspace, contextCwd: saved.workspace,
       contextTask: text, prompt: text, permissions: saved.request?.permissions || { read: true, write: true } },
-      { dispatchFn, reviewFn, role: 'Resume', manageWrites: true, retryId, includedUsageOnly });
+      { dispatchFn, reviewFn, role: 'Resume', manageWrites: true, retryId, includedUsageOnly, orchestratorMarker: orchestratorMarker() });
     return { ...result, parentJob: job.id, workspace: saved.workspace };
   }
   const cwd = saved.workspace;
@@ -128,7 +140,8 @@ export async function continueJob(target, text, { fork = false, atTurn, dispatch
       cwd: directory, contextCwd: cwd, contextTask: text, prompt: continuationPrompt, isolated: true,
       ...(progressFile ? { progressFile } : {}),
       permissions: { read: true, write: true } }, { dispatchFn, role: fork ? 'Fork' : 'Resume', retryId,
-      includedUsageOnly: lesson || saved.request.includedPlanOnly === true || includedUsageOnly });
+      includedUsageOnly: lesson || saved.request.includedPlanOnly === true || includedUsageOnly,
+      orchestratorMarker: orchestratorMarker() });
     if (result.ok && gate) {
       const verification = await runQualityGate(directory, gateOptions);
       result = { ...result, gate: verification, ...(verification.passed ? {} : {

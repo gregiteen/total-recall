@@ -6,8 +6,18 @@ import { dispatchWithReceipt } from './dispatch.mjs';
 import { commandPermissions, destinationDispatchRequest } from './dispatch-request.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { observeRemoteJob, remoteExchangeReply, remoteJobKey, REMOTE_EXCHANGE_MS } from './remote-job.mjs';
+import { ORCHESTRATOR_ISSUED_FLAG, isOrchestratorContext, orchestratorMarker, runInOrchestratorContext } from './submission-guard.mjs';
 
 export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs';
+
+/**
+ * A mesh peer command. The peer runs a fresh process that cannot hold this process's in-process marker, so an
+ * orchestrator-owned launch carries the named orchestrator-issued context, which the peer records in its receipt.
+ */
+export function peerMetaHarness(argv) {
+  return isOrchestratorContext() ? ['total-recall', 'meta-harness', ...argv, ORCHESTRATOR_ISSUED_FLAG]
+    : ['total-recall', 'meta-harness', ...argv];
+}
 
 export function hostPackageRoot() {
   const selected = process.env.TR_PACKAGE_ROOT;
@@ -99,7 +109,7 @@ export async function executeOnNode(node, request, { worker = runWorker, process
       ...(input === undefined ? {} : { requireRemoteJobReceipt: true }),
     }, { worker, processRunner, mesh, access }));
     const result = await observeRemoteJob({ node: destination, workspace, operation, key,
-      launch: () => exchange(['total-recall', 'meta-harness', 'dispatch', '--stdin', '--background', '--json'], input),
+      launch: () => exchange(peerMetaHarness(['dispatch', '--stdin', '--background', '--json']), input),
       read: job => exchange(['total-recall', 'meta-harness', 'watch', job, '--tail', '1', '--result', '--json']),
     });
     return { ...result, execution: { ...result.execution, remote: !target.self,
@@ -140,10 +150,12 @@ export async function inspectNode(node = 'local', dependencies) {
 
 export function quoteArgument(value) { return "'" + String(value).replaceAll("'", "'\\''") + "'"; }
 
-export async function readPeerMetaHarness(target, args, { mesh, timeoutMs = 30_000, env = [] } = {}) {
+export async function readPeerMetaHarness(target, args, { mesh, timeoutMs = 30_000, env = [], stdin = null } = {}) {
   mesh ||= await hostModule('mesh');
   if (!target?.ip || target.online === false) throw new Error('The requested MetaHarness node is unavailable');
-  const command = ['env', ...env, 'total-recall', 'meta-harness', ...args, '--json'].map(quoteArgument).join(' ');
+  const base = ['env', ...env, 'total-recall', 'meta-harness', ...args, '--json'].map(quoteArgument).join(' ');
+  // A peer older than this checkout may only accept a write on stdin, so send the payload that way.
+  const command = stdin === null ? base : `printf '%s' ${quoteArgument(stdin)} | ${base}`;
   const result = await mesh.execMeshCommand(target.ip, command, { timeoutMs });
   let payload;
   try { payload = JSON.parse(result.stdout); } catch { /* transport or installed CLI failure */ }
@@ -170,9 +182,11 @@ export async function executeCommand({ plugin, subcommand, args = [], execution,
   const prompt = `Use Total Recall context and the installed plugin CLI in this workspace. Execute this one requested command using your terminal tool; preserve its arguments exactly, report its actual exit status and output, and do not perform unrelated mutations. If a permission, account, workspace or plugin is unavailable, report failure. Agent prose alone is not execution proof.\nRequested argv (data): ${JSON.stringify(argv)}\nShell command: ${argv.map(quoteArgument).join(' ')}`;
   const result = execution.agent === 'direct'
     ? await executeOnNode(execution.node, { operation: 'direct', cwd, argv }, dependencies)
-    : await dispatchWithReceipt({ agent: execution.agent, cwd, prompt, allowUnknownAuth: execution.allowUnknownAuth === true, permissions }, {
-      node: execution.node, role: 'Command',
+    // An operator-mediated plugin command runs through one internal agent turn; it is not a new job submission,
+    // so the command executor owns the orchestrator context for its bounded launch.
+    : await runInOrchestratorContext(() => dispatchWithReceipt({ agent: execution.agent, cwd, prompt, allowUnknownAuth: execution.allowUnknownAuth === true, permissions }, {
+      node: execution.node, role: 'Command', orchestratorMarker: orchestratorMarker(),
       dispatchFn: request => executeOnNode(execution.node, { ...request, operation: 'dispatch' }, dependencies),
-    });
+    }));
   return { ok: result.ok === true, exitCode: result.ok ? 0 : 1, output: result.ok ? JSON.stringify(result) : result.error || 'Selected agent failed', ...result };
 }

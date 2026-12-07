@@ -6,6 +6,7 @@ import { stopOnTermination, finishCancellation } from './termination.mjs';
 import { reserveCapacity } from './capacity.mjs';
 import { isLocalExecutionNode } from './pool.mjs';
 import { holdHostJob } from './usage-queue.mjs';
+import { runInOrchestratorContext, submissionProvenance, submissionRecord } from './submission-guard.mjs';
 
 stopOnTermination();
 let payload = null;
@@ -20,6 +21,8 @@ const details = {
   title: payload?.request?.title,
   task: payload?.request?.prompt,
   cwd: payload?.request?.cwd,
+  // A detached child cannot hold the in-process marker, so its admission is recorded, never silent.
+  ...submissionRecord(submissionProvenance({ args: [], env: process.env })),
 };
 let job, result, reservation;
 try {
@@ -45,7 +48,9 @@ try {
   if (!result) {
     job ??= startJob('dispatch', details);
     process.env.TR_METAHARNESS_JOB = job.job;
-    result = await runDispatch(dispatch, { jobId: job.job, selection });
+    // This worker runs the job the operator already submitted through the orchestrator's dispatch launch.
+    // The orchestrator context authorizes the one internal launch; the worker itself cannot submit a new job.
+    result = await runInOrchestratorContext(() => runDispatch(dispatch, { jobId: job.job, selection }));
     if (result.execution?.remote && result.job) result.execution = { ...result.execution, remoteJob: result.job };
   }
 } catch (error) {

@@ -130,7 +130,7 @@ export function jobDisplay(record, { queued, task, threadTitle } = {}) {
   return { title: summarizeTaskTitle(title, { repo, operation, explicit: record?.explicitTitle || formatted }), repo };
 }
 
-function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly } = {}) {
+function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly, submission } = {}) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const explicitTitle = typeof title === 'string' && title.trim().length > 0;
   const resolvedTitle = summarizeTaskTitle(explicitTitle ? title : task, { repo, operation, explicit: explicitTitle });
@@ -146,6 +146,8 @@ function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLa
     ...(repo ? { repo } : {}),
     ...(validJobId(parentJob) ? { parentJob } : {}),
     ...(observerOnly ? { observerOnly: true } : {}),
+    // How a cross-process or operator submission was authorized. The in-process orchestrator adds nothing.
+    ...(submission === 'orchestrator-issued' || submission === 'operator-direct' ? { submission } : {}),
   };
 }
 

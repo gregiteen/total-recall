@@ -35,6 +35,7 @@ import {
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { attributeLoad, cpuCount, readSample } from './load.mjs';
 import { stateDir } from './state.mjs';
 import { ensureGateDependencies } from './dependencies.mjs';
 import { gateRunStore, qualityLog } from './fleet-io.mjs';
@@ -132,6 +133,11 @@ function loadConfig() {
       if (m.maxLoadPerCore !== undefined && !(typeof m.maxLoadPerCore === 'number' && m.maxLoadPerCore >= 0)) problems.push('monitor.maxLoadPerCore must be a number of at least 0');
       if (m.overloadSeconds !== undefined && !(Number.isInteger(m.overloadSeconds) && m.overloadSeconds >= 0)) problems.push('monitor.overloadSeconds must be an integer of at least 0');
       if (m.sampleSeconds !== undefined && !(Number.isInteger(m.sampleSeconds) && m.sampleSeconds >= 1)) problems.push('monitor.sampleSeconds must be an integer of at least 1');
+      if (m.maxHostLoadPerCore !== undefined && !(typeof m.maxHostLoadPerCore === 'number' && m.maxHostLoadPerCore >= 0)) problems.push('monitor.maxHostLoadPerCore must be a number of at least 0');
+      else if (typeof m.maxHostLoadPerCore === 'number' && typeof m.maxLoadPerCore === 'number' && m.maxHostLoadPerCore < m.maxLoadPerCore) {
+        // A ceiling below the contention threshold would make the threshold unreachable, silently disabling it.
+        problems.push('monitor.maxHostLoadPerCore must be at least monitor.maxLoadPerCore');
+      }
     }
   }
   if (problems.length) fail(`config.json is invalid:\n   - ${problems.join('\n   - ')}`);
@@ -154,14 +160,25 @@ const LOCK_PATH = path.join(SKILL_DIR, '.check.lock');
 const GLOBAL_LOCK_PATH = path.join(os.homedir(), '.agent', 'skills', 'code-quality', '.global-check.lock');
 const STALE_AFTER_MS = (config.lock?.staleAfterMinutes ?? 45) * 60_000;
 // The runner monitors every gate itself, so a full suite needs no operator watching it: a gate that prints nothing for
-// the stall window, or that keeps the host above the overload limit for the sustained window, is stopped and reported.
+// the stall window, that leaves load belonging to something else above the limit for the sustained window, or that
+// drives the whole host past the ceiling, is stopped and reported.
+//
+// The overload limit is judged on FOREIGN load — host load minus the load of the gate's own process tree (see
+// core/load.mjs). A full test suite legitimately raises host load, and the old host-wide reading could not tell that
+// apart from a neighbour hammering the machine, so the monitor stopped the very gate it was measuring and reported a
+// working suite as a repository failure. `maxHostLoadPerCore` keeps the protection that reading was there for: a gate
+// whose own tree is genuinely taking the host down is still stopped, whatever the attribution says.
 const MONITOR = {
   stallSeconds: config.stallSeconds ?? 300,
   maxLoadPerCore: config.monitor?.maxLoadPerCore ?? 2,
   overloadSeconds: config.monitor?.overloadSeconds ?? 120,
   sampleSeconds: config.monitor?.sampleSeconds ?? 10,
+  // Deliberately far above the contention threshold: this is the host-survival ceiling, not a second contention limit.
+  maxHostLoadPerCore: config.monitor?.maxHostLoadPerCore ?? Math.max(8, (config.monitor?.maxLoadPerCore ?? 2) * 4),
 };
-const loadPerCore = () => os.loadavg()[0] / Math.max(1, os.cpus().length);
+// Read once: the load average and the CPU count must describe the same host for
+// the whole run, or a resized/hot-plugged CPU count would move the threshold.
+const CPU_COUNT = cpuCount();
 
 // ─── Locking (fail-closed) ────────────────────────────────────────────────────
 
@@ -641,7 +658,10 @@ function runCheck(check) {
     let timedOut = false;
     let stalled = false;
     let overloaded = false;
+    let overloadCause = null;
     let peakLoadPerCore = 0;
+    let peakForeignLoadPerCore = 0;
+    let ownProcessesSeen = 0;
 
     const child = spawn(cmd, args, {
       cwd,
@@ -685,16 +705,43 @@ function runCheck(check) {
     armStall();
 
     let overloadSince = null;
+    const stopOverloaded = (cause, message) => {
+      overloaded = true;
+      overloadCause ??= cause;
+      console.error(message);
+      stop();
+    };
     const sampler = setInterval(() => {
       if (stopped()) return;
-      const load = loadPerCore();
-      peakLoadPerCore = Math.max(peakLoadPerCore, load);
-      if (load <= MONITOR.maxLoadPerCore) { overloadSince = null; return; }
+      const sample = readSample(child.pid);
+      const load = attributeLoad({ hostLoad: sample.hostLoad, ownLoad: sample.ownLoad, cpuCount: CPU_COUNT });
+      peakLoadPerCore = Math.max(peakLoadPerCore, load.hostPerCore);
+      peakForeignLoadPerCore = Math.max(peakForeignLoadPerCore, load.foreignPerCore);
+      ownProcessesSeen = Math.max(ownProcessesSeen, sample.ownProcesses);
+
+      // The ceiling is checked first and ignores attribution: it is the one stop
+      // that exists so a gate's own runaway tree cannot take the host down.
+      if (load.hostPerCore > MONITOR.maxHostLoadPerCore) {
+        overloadSince ??= Date.now();
+        if (Date.now() - overloadSince >= MONITOR.overloadSeconds * 1000) {
+          stopOverloaded('host-ceiling',
+            `     [code-quality] ${check.id}: host load ${load.hostPerCore.toFixed(2)} per core ` +
+            `(the gate's own tree is ${load.ownPerCore.toFixed(2)} of it) stayed above the ${MONITOR.maxHostLoadPerCore} ` +
+            `host-survival ceiling for ${MONITOR.overloadSeconds}s; stopping it as overloaded.`);
+        }
+        return;
+      }
+
+      // Everything below this line is another client of the host: this gate's own
+      // process tree has already been discounted.
+      if (load.foreignPerCore <= MONITOR.maxLoadPerCore) { overloadSince = null; return; }
       overloadSince ??= Date.now();
       if (Date.now() - overloadSince >= MONITOR.overloadSeconds * 1000) {
-        overloaded = true;
-        console.error(`     [code-quality] ${check.id}: host load ${load.toFixed(2)} per core stayed above ${MONITOR.maxLoadPerCore} for ${MONITOR.overloadSeconds}s; stopping it as overloaded.`);
-        stop();
+        stopOverloaded('foreign-load',
+          `     [code-quality] ${check.id}: host load ${load.hostPerCore.toFixed(2)} per core, ` +
+          `${load.foreignPerCore.toFixed(2)} of it beyond this gate's own process tree` +
+          `${sample.measured ? ` (${sample.ownProcesses} process(es), ${load.ownLoad} runnable)` : ' (own tree not measurable)'}, ` +
+          `stayed above ${MONITOR.maxLoadPerCore} for ${MONITOR.overloadSeconds}s; stopping it as overloaded.`);
       }
     }, MONITOR.sampleSeconds * 1000);
     sampler.unref();
@@ -733,7 +780,13 @@ function runCheck(check) {
         timedOut,
         stalled,
         overloaded,
+        // Why the monitor stopped it: load belonging to anything other than this
+        // gate ("foreign-load"), or this gate's own tree taking the host down
+        // ("host-ceiling"). null when the gate was not stopped for load.
+        overloadCause,
         peakLoadPerCore: Math.round(peakLoadPerCore * 100) / 100,
+        peakForeignLoadPerCore: Math.round(peakForeignLoadPerCore * 100) / 100,
+        ownProcesses: ownProcessesSeen,
         durationMs: Date.now() - started,
         findings,
         raw: output.slice(-200_000)
@@ -850,7 +903,14 @@ async function main() {
     cleanSource: cleanAtStart && testedHead === gitHead() && cleanSource(),
     sourceFileCount: sources.length,
     dependencies,
-    monitor: { stallSeconds: MONITOR.stallSeconds, maxLoadPerCore: MONITOR.maxLoadPerCore, overloadSeconds: MONITOR.overloadSeconds, sampleSeconds: MONITOR.sampleSeconds },
+    monitor: {
+      stallSeconds: MONITOR.stallSeconds,
+      maxLoadPerCore: MONITOR.maxLoadPerCore,
+      overloadSeconds: MONITOR.overloadSeconds,
+      sampleSeconds: MONITOR.sampleSeconds,
+      maxHostLoadPerCore: MONITOR.maxHostLoadPerCore,
+      cpuCount: CPU_COUNT,
+    },
     checks: results.map(({ raw, findings: _f, ...meta }) => meta),
     infrastructureFailure: dependencies.action === 'failed' || results.some((r) => r.spawnError || r.timedOut || r.stalled || r.overloaded),
     totalFindings: findings.length,

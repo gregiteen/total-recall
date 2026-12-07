@@ -7,11 +7,13 @@ import { configDir } from './paths.mjs';
 import { exactJob, newJobId } from './jobs.mjs';
 import { readOnlyDispatch, validateDispatchRequest } from './dispatch-request.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { runInOrchestratorContext, orchestratorMarker } from './submission-guard.mjs';
 import { briefPathRefusal } from './brief-paths.mjs';
 import { isLocalExecutionNode } from './pool.mjs';
+import { submissionEnvironment } from './submission-guard.mjs';
 
 /** Reserve the familiar job log and wait only for the detached owner's PID receipt. */
-export async function launchDetachedJob(args, { input = null, key } = {}) {
+export async function launchDetachedJob(args, { input = null, key, env = process.env } = {}) {
   if (process.env.TR_META_HARNESS_RUN) {
     throw Object.assign(new Error('A managed worker cannot submit Metaharness jobs.'), { status: 403 });
   }
@@ -30,7 +32,7 @@ export async function launchDetachedJob(args, { input = null, key } = {}) {
   }
   try {
     const child = spawn(process.execPath, args(id), {
-      detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output],
+      detached: true, stdio: [input === null ? 'ignore' : 'pipe', output, output], env,
     });
     if (input !== null) {
       child.stdin.on('error', () => {});
@@ -55,10 +57,13 @@ export async function launchDetachedJob(args, { input = null, key } = {}) {
 }
 
 /** CLI and HTTP both hand the job to this native entry, using stdin for the request. */
-export function launchBackgroundDispatch(request, { controls = {}, model, selection } = {}) {
+export function launchBackgroundDispatch(request, { controls = {}, model, selection, submission } = {}) {
   const input = JSON.stringify({ request, controls, model, selection });
   const worker = fileURLToPath(new URL('./background-dispatch-worker.mjs', import.meta.url));
-  return launchDetachedJob(id => [worker, id], { input, key: request?.backgroundKey });
+  // The detached worker cannot hold the in-process marker: the admission travels as the named context value
+  // and the worker records that provenance in its job receipt.
+  return launchDetachedJob(id => [worker, id], { input, key: request?.backgroundKey,
+    env: submission ? submissionEnvironment(submission) : undefined });
 }
 
 export function dispatchRequest(body, controls, model, { background } = {}) {
@@ -112,5 +117,6 @@ export function runDispatch(request, { jobId, selection, retryId } = {}) {
   const { role, ...launch } = request;
   return dispatchWithReceipt({ ...launch, ...(progressFile ? { jobId, progressFile } : {}),
     ...(selection ? { contextCwd: selection.cwd, contextLayer: selection.layer } : {}) },
-  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), exactModel, retryId });
+  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), exactModel, retryId,
+    orchestratorMarker: orchestratorMarker() });
 }

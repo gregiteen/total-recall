@@ -13,6 +13,7 @@ import { classifyFailure } from './failure-classification.mjs';
 import { exactJob, isProjectManagerTrackingTitle, jobDisplay, jobSuccessors, repoLabel, summarizeTaskTitle, validJobId } from './jobs.mjs';
 import { readProgress } from './worker.mjs';
 import { lessonQueueMaxAgeMs, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
+import { runInOrchestratorContext } from './submission-guard.mjs';
 
 // Quota and capacity holds wait in the durable queue and retry automatically. Every other failure is bounded.
 const CAPACITY_KINDS = new Set(['quota', 'included-usage-exhausted', 'shared-capacity', 'circuit-breaker', 'host-capacity', 'billing-policy']);
@@ -258,18 +259,29 @@ export async function finishOrchestrationJob(id, result, { notify, now = Date.no
   const updated = await mutateQueue(jobs => publicJob(updateJob(jobs, id, job => {
     if (job.status !== 'running' || job.ownerPid !== process.pid) throw new Error('Orchestration lost its claim.');
     const refusedPeer = job.replay?.controls?.placementWorkspace && ['peer-admission', 'placement-workspace'].includes(result.failureKind);
-    const settled = result.ok || result.cancelled || refusedPeer || (job.lesson && result.recoverable !== true);
+    // A blocked recovery cannot succeed on a later attempt, so it is terminal: failed, not held and re-armed.
+    const recoveryBlocked = result.recoveryBlocked === true && result.recoverable !== true;
+    const settled = result.ok || result.cancelled || refusedPeer || recoveryBlocked || (job.lesson && result.recoverable !== true);
+    // A blocked recovery is the terminal reason, and it must name the retained work. applyRetryCap reads
+    // lastError from the result, so the amended reason travels there.
+    const terminalResult = recoveryBlocked && !result.ok
+      ? { ...result, error: `${result.recoveryError || result.error || 'The saved attempt cannot be recovered.'}${retainedWorkNote({ subtasks: result.subtasks?.length ? result.subtasks : job.subtasks })}` }
+      : result;
     const threadTitle = isProjectManagerTrackingTitle(job.title) && result.threadId && result.title;
     return applyRetryCap({ ...job, ownerPid: null,
       ...(threadTitle ? { threadTitle: summarizeTaskTitle(threadTitle, { explicit: true }) } : {}),
       status: result.cancelled ? 'cancelled' : result.ok ? 'completed' : settled ? 'failed' : 'waiting',
-      reason: result.failureKind || null, lastError: result.error || null, resetsAt: result.resetsAt || null,
+      reason: result.failureKind || null,
+      lastError: terminalResult.ok ? null : terminalResult.error || null,
+      resetsAt: result.resetsAt || null,
+      ...(result.executed === true ? { executed: true } : {}),
+      ...(recoveryBlocked ? { recoveryBlocked: true } : {}),
       decisionAuth: decisionAuthDiagnostic(result.decisionAuth) ||
         (result.failureKind === 'decision' ? decisionAuthDiagnostic(result.subtasks?.find(task => task.failureKind === 'decision')?.decisionAuth) : null),
       decisionStateHash: /^[a-f0-9]{64}$/.test(result.stateHash) ? result.stateHash : null,
       needsReview: !settled && result.recoverable !== true,
       finishedAt: new Date().toISOString(), subtasks: result.subtasks || [],
-      replay: settled ? null : job.replay }, job, result, policy, now);
+      replay: settled ? null : job.replay }, job, terminalResult, policy, now);
   })));
   if (updated.terminalFailure?.at === new Date(now).toISOString()) await notifyTerminalFailure(updated, notify);
   return updated;
@@ -280,12 +292,34 @@ export async function orchestrationJob(id) {
   return job ? publicJob(job) : null;
 }
 
+/**
+ * Unfinished attempts whose only copy is a job branch. A failed or held job must keep these visible, so the
+ * work is never silently stranded on an unmerged branch with no live owner.
+ */
+export function retainedAttempts(job) {
+  return (Array.isArray(job?.subtasks) ? job.subtasks : []).map(subtask => subtask?.continuation)
+    .filter(attempt => attempt && typeof attempt.branch === 'string' && attempt.branch.startsWith('meta-harness/') &&
+      /^[0-9a-f]{7,64}$/.test(attempt.commit || ''))
+    .map(attempt => ({ branch: attempt.branch, commit: attempt.commit, workspace: attempt.workspace ?? null, sessionId: attempt.sessionId ?? null }));
+}
+
+function retainedWorkNote(job) {
+  const retained = retainedAttempts(job);
+  return retained.length ? ` Retained work: ${retained.map(attempt => `${attempt.branch}@${attempt.commit}`).join(', ')}.` : '';
+}
+
 export function orchestrationResult(job) {
-  return { ok: job.status === 'completed', job: job.id, mode: 'orchestrate',
+  const retained = retainedAttempts(job);
+  // `executed` is stored on the row when the orchestrator ran. A completed row from before that field existed
+  // still ran its work, so it reports true; anything else reports only what the record proves.
+  const executed = job.executed === true || (job.executed === undefined && job.status === 'completed');
+  return { ok: job.status === 'completed', executed, job: job.id, mode: 'orchestrate',
     ...(job.status === 'waiting' ? { queued: true, queueId: job.id, needsReview: job.needsReview, resetsAt: job.resetsAt } : {}),
     ...(job.status === 'cancelled' ? { cancelled: true } : {}),
     ...(job.reason === 'peer-admission' ? { launchPrevented: true } : {}),
+    ...(job.recoveryBlocked ? { recoveryBlocked: true } : {}),
     error: job.lastError || null, failureKind: job.reason || null, subtasks: job.subtasks || [],
+    ...(retained.length ? { retainedWork: retained } : {}),
     ...(job.lesson && job.status === 'completed' && job.subtasks?.[0]?.lessonOutcome ? { lessonOutcome: job.subtasks[0].lessonOutcome } : {}),
     ...(job.decisionAuth ? { decisionAuth: job.decisionAuth } : {}) };
 }
@@ -830,16 +864,20 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
       startedAt: new Date(now).toISOString() };
   }));
   if (claimed.status === 'cancelled') return expiredLessonResult(claimed);
-  if (claimed.replay.kind === 'orchestrate') {
-    orchestrate ??= (await import('./orchestrator.mjs')).orchestrateGoal;
-    return orchestrate(claimed.task, { ...claimed.replay.controls, cwd: claimed.workspace, execute: true,
-      orchestrationId: id, checkpoint: claimed.replay.checkpoint, retry: true,
-      ...(claimed.followUps?.length ? { followUps: claimed.followUps } : {}),
-      ...(claimed.decisionAuthRecovery?.attempts === claimed.attempts - 1
-        ? { recoverAuthSubtasks: claimed.decisionAuthRecovery.subtaskIds } : {}) });
-  }
   let result;
   try {
+    if (claimed.replay.kind === 'orchestrate') {
+      orchestrate ??= (await import('./orchestrator.mjs')).orchestrateGoal;
+      result = await runInOrchestratorContext(() => orchestrate(claimed.task, { ...claimed.replay.controls, cwd: claimed.workspace, execute: true,
+        orchestrationId: id, checkpoint: claimed.replay.checkpoint, retry: true,
+        ...(claimed.followUps?.length ? { followUps: claimed.followUps } : {}),
+        ...(claimed.decisionAuthRecovery?.attempts === claimed.attempts - 1
+          ? { recoverAuthSubtasks: claimed.decisionAuthRecovery.subtaskIds } : {}) }));
+      // The orchestration owns its own queue row: it settles the claim through finishOrchestrationJob.
+      return result;
+    } else {
+    // A queued replay is the orchestrator resuming its own submission, so its internal launch is authorized.
+    result = await runInOrchestratorContext(async () => {
     if (claimed.replay.kind === 'host-command') {
       result = await replayHostCommand(claimed.replay.argv, { originalJobId: id });
       if (claimed.replay.operation === 'orchestrate' && await orchestrationJob(id)) return result;
@@ -868,8 +906,13 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
       result = await recoverDispatch(includedUsageOnly ? { ...request, contextCwd, contextLayer } : request,
         result, { includedUsageOnly, retryId: id, jobId: retryJobId });
     }
+    return result;
+    });
+    }
   } catch (error) {
-    result = { ok: false, failureKind: 'execution', error: error.message };
+    // A recovery that cannot proceed is terminal and loud: record it as failed with the reason and the
+    // retained work, never leave the job held with no owner and no trigger.
+    result = { ok: false, failureKind: 'execution', error: `${error.message}${retainedWorkNote(claimed)}` };
   }
   // A held dispatch that no mesh node took stays waiting for capacity under its original ID.
   const held = claimed.replay.kind === 'coordinate' ? result.queued === true

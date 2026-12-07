@@ -18,6 +18,7 @@ import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 import { roleModelRefusal, routingProfileName } from './model-policy.mjs';
 import { readMetaharnessConfiguration, routingProfiles } from './configuration.mjs';
 import { commandPermissions } from './dispatch-request.mjs';
+import { ORCHESTRATION_COMMAND, SUBMISSION_BYPASS, requireDispatchAdmission } from './submission-guard.mjs';
 
 export function allowsIncludedDispatch(agent, policy) {
   return policy.enabled && INCLUDED_AGENTS.includes(agent) && !Object.hasOwn(policy.openRouter ?? {}, agent);
@@ -31,8 +32,15 @@ async function findIncludedRoute(request) {
 export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node = request.node || 'local', role, complexityScore, escalatedFrom, includedUsageOnly = false,
   record = recordRunReceipt, replay, retryId, manageWrites = false, validateModel, usagePolicy = readIncludedPolicy, admit = includedAdmission,
   admitOpenRouter = openRouterAdmission, enforceBreaker = enforceVelocityCircuitBreaker, includedRoute = findIncludedRoute,
-  configuration, selection, exactModel } = {}) {
+  configuration, selection, exactModel, orchestratorMarker: marker } = {}) {
   const started = Date.now();
+  // Metaharness orchestrates every job. A submission without the module-private orchestrator marker is a
+  // direct bypass; the shared guard refuses it at the tool layer with a distinct failureKind and names the command.
+  if (!requireDispatchAdmission(marker)) {
+    return { ok: false, failureKind: SUBMISSION_BYPASS, launchPrevented: true, operatorAction: ORCHESTRATION_COMMAND,
+      error: `Metaharness is the only entry point for job submissions. Submit this work with \`${ORCHESTRATION_COMMAND}\`; dispatchWithReceipt is internal to the orchestrator.`,
+      agent: request.agent, exitCode: null, durationMs: Date.now() - started };
+  }
   if (cancellationResult()) return cancellationResult();
   if (request.permissions?.read === false) {
     request = { ...request, permissions: commandPermissions(request.permissions) };
@@ -201,10 +209,10 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
   }
   if (launchPrevented) {
     // Record a new provider refusal, never a refusal derived from the existing wall.
-    if (result.failureKind === 'quota' && !result.fromWall) {
+    if ((result.failureKind === 'quota' || result.failureKind === 'auth') && !result.fromWall) {
       try { await record({ harness: request.agent, model: request.model ?? null, ...(result.bucket ? { bucket: result.bucket } : {}),
         role, task: String(request.contextTask || request.prompt || '').slice(0, 200), success: false,
-        failureKind: 'quota', billingMode, error: result.error, resetsAt: result.resetsAt || null,
+        failureKind: result.failureKind, billingMode, error: result.error, resetsAt: result.resetsAt || null,
         ...(selected ? { selection: selected } : {}) }); } catch { /* bookkeeping must not hide the refusal */ }
     }
     return { ...result, launchPrevented, durationMs };

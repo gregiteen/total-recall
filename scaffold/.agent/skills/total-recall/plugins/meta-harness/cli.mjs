@@ -32,6 +32,7 @@ import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { placementOptions, workspaceProjectId } from './src/fleet-placement.mjs';
 import { continueJob } from './src/session-jobs.mjs';
+import { OPERATOR_DIRECT_FLAG, ORCHESTRATOR_ISSUED_FLAG, SUBMISSION, requireOrchestratorSubmission, runInOrchestratorContext, submissionProvenance, submissionRecord } from './src/submission-guard.mjs';
 
 import { chatTarget, setChatDefault } from './src/chat.mjs';
 
@@ -43,6 +44,7 @@ VALUE_FLAGS.push('--configuration');
 VALUE_FLAGS.push('--ids', '--fingerprint', '--resets-at');
 VALUE_FLAGS.push('--peer-workspaces', '--sandbox-workspace');
 VALUE_FLAGS.push('--root', '--repo', '--missing', '--land');
+VALUE_FLAGS.push('--set');
 VALUE_FLAGS.push('--priority', '--role', '--exclude-harnesses');
 const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
 VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
@@ -85,11 +87,52 @@ const TASK_OPERATIONS = ['dispatch', 'fork', 'resume', 'usage-retry', 'review'];
 const PLAN_OPERATIONS = ['route', 'coordinate', 'orchestrate'];
 const WORKER_BLOCKED_OPERATIONS = new Set(['usage-drain', 'evaluation-run', 'profile-evaluation-run', 'profile-study-round']);
 
+// A configuration write carries its values as repeatable `--set key=value`, so it can also run
+// through the peer transport, which has no stdin.
+function configurationSets(args) {
+  const sets = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== '--set') continue;
+    const raw = args[index + 1];
+    if (!raw || raw.startsWith('--') || !raw.includes('=')) throw new Error('--set requires key=value');
+    sets.push(raw);
+  }
+  return sets;
+}
+
+function configurationValue(set) {
+  const text = set.slice(set.indexOf('=') + 1);
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+  try { return JSON.parse(text); } catch { return text; }
+}
+
 function taskMode(args) {
   const [operation] = args;
   const executePlan = PLAN_OPERATIONS.includes(operation) && flagOn(args, '--execute');
   const executes = TASK_OPERATIONS.includes(operation) || executePlan;
   return { executes, detached: executes && flagOn(args, '--background') };
+}
+
+// The direct worker-management arms the standing orchestrator-only rule names. `orchestrate` is the
+// sanctioned submission command and is never refused; `review` of a diff is an explicit operator control.
+const DIRECT_SUBMISSION_OPERATIONS = new Set(['dispatch', 'resume', 'fork', 'usage-retry']);
+const EXECUTE_SUBMISSION_OPERATIONS = new Set(['route', 'coordinate']);
+
+/**
+ * The shared refusal for a direct submission, or null when this invocation is authorized. Every gated arm
+ * calls this before any launch, job log or agent turn.
+ */
+export function directSubmissionRefusal(operation, args, env = process.env) {
+  const direct = DIRECT_SUBMISSION_OPERATIONS.has(operation) ||
+    (EXECUTE_SUBMISSION_OPERATIONS.has(operation) && flagOn(args, '--execute'));
+  if (!direct) return null;
+  const suffix = EXECUTE_SUBMISSION_OPERATIONS.has(operation) ? ' --execute' : operation === 'dispatch' ? ' --stdin' : '';
+  const verdict = requireOrchestratorSubmission({ operation, args, env,
+    surface: `\`total-recall meta-harness ${operation}${suffix}\`` });
+  // The guard answers `true` for an admitted call; this helper answers `null` so callers launch normally.
+  return verdict === true ? null : verdict;
 }
 
 export function replayArguments(args, workspace) {
@@ -131,6 +174,9 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       (['dispatch', 'review'].includes(command) || parseArguments(args).positional.length > 0)) {
     let result;
     try {
+      // A direct submission is refused before any job log, detached process or agent launch exists.
+      result = directSubmissionRefusal(command, args);
+      if (!result) {
       let launch;
       if (command === 'dispatch') {
         const { value } = parseArguments(args);
@@ -138,13 +184,14 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
         const refusal = isLocalExecutionNode(request.node) ? briefPathRefusal(request) : null;
         if (refusal) result = refusal;
         else {
-          launch = await launchBackgroundDispatch(request);
+          launch = await launchBackgroundDispatch(request, { submission: submissionProvenance({ args, env: process.env }) });
           if (!launch.held) console.error(JSON.stringify({ agent: request.agent,
             edits: request.permissions.write ? 'reviewed and pushed to the default branch on success'
               : 'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to preserve them' }));
         }
       } else launch = await detachRun(argv);
       if (launch) result = await observeManagedJob(launch, command);
+      }
     }
     catch (error) { result = { ok: false, failureKind: 'process', error: error.message }; }
     // 75 (temporary failure) tells the caller the job is held and will resume, not that it failed.
@@ -169,6 +216,7 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       const task = preparedDispatch?.prompt || positional.join(' ');
       const parentJob = ['resume', 'fork', 'usage-retry'].includes(operation) ? positional[0] : undefined;
       details = { id: backgroundJobId || newJobId(), title: preparedDispatch?.title || value('--title'), task, cwd, parentJob,
+        ...submissionRecord(submissionProvenance({ args, env: process.env })),
         ...(operation === 'orchestrate' ? { priority: priorityOption(value) } : preparedDispatch?.priority ? { priority: preparedDispatch.priority } : {}) };
       const retryQueue = operation === 'usage-retry' ? await import('./src/usage-queue.mjs') : null;
       if (retryQueue) {
@@ -276,8 +324,13 @@ async function detachRun(argv) {
   if (keyIndex >= 0 && (!key || !argv.includes('--background'))) throw new Error('Supply --background-key only for a detached job.');
   const command = keyIndex < 0 ? argv : argv.filter((_value, index) => index !== keyIndex && index !== keyIndex + 1);
   const args = [...withoutFlag(command, '--background'), ...(command.includes('--execute') && !command.includes('--wait') ? ['--wait'] : [])];
+  // A detached child cannot hold the in-process marker. The parent issues the named context it already
+  // holds, so the child stays orchestrator-owned and records that provenance in its job receipt.
+  const provenance = submissionProvenance({ args: command, env: process.env });
+  const issued = provenance === SUBMISSION.OPERATOR_DIRECT ? [...args, OPERATOR_DIRECT_FLAG]
+    : provenance === SUBMISSION.ORCHESTRATOR || provenance === SUBMISSION.ORCHESTRATOR_ISSUED ? [...args, ORCHESTRATOR_ISSUED_FLAG] : args;
   return launchDetachedJob(id => ['--input-type=module', '-e',
-    `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(args)}, {backgroundJobId:${JSON.stringify(id)}}))`], { key });
+    `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(issued)}, {backgroundJobId:${JSON.stringify(id)}}))`], { key });
 }
 
 async function observeManagedJob(launch, operation) {
@@ -308,7 +361,7 @@ async function observeManagedJob(launch, operation) {
   }
 }
 
-function orchestrationOptions(value, has) {
+export function orchestrationOptions(value, has) {
   return { ...commandControls(value), execute: has('--execute'), orchestrator: value('--orchestrator'),
     autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' },
     allowSameFamily: has('--allow-same-family'), node: value('--node') || 'local', cwd: value('--cwd'),
@@ -463,10 +516,27 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const { latestEvaluationBatch } = await import('./src/evaluation-batch.mjs');
     result = await latestEvaluationBatch();
   }
-  else if (operation === 'status') result = {
-    ...await inspectNode(value('--node') || 'local'),
-    documentation: await runDocumentationCommand('docs-status').catch(error => ({ ok: false, error: error.message })),
-  };
+  else if (operation === 'status') {
+    const node = value('--node') || 'local';
+    const inspected = await inspectNode(node);
+    if (node === 'local' && Array.isArray(inspected.agents)) {
+      const [{ activeIncludedAuthWalls, readIncludedPolicy }, { includedBillingReceipts, readReceipts }] = await Promise.all([
+        import('./src/included-usage.mjs'), import('./src/learner.mjs'),
+      ]);
+      const policy = await readIncludedPolicy().catch(() => ({ enabled: false }));
+      const rawReceipts = await readReceipts().catch(() => []);
+      const billingReceipts = policy.enabled ? includedBillingReceipts(rawReceipts) : rawReceipts;
+      const authWalls = activeIncludedAuthWalls(billingReceipts, policy.enabled ? policy : null);
+      inspected.agents = inspected.agents.map(agent => {
+        const wall = authWalls[agent.id];
+        return wall ? { ...agent, authenticated: false, status: 'needs_auth', authError: wall.message, authObservedAt: wall.observedAt } : agent;
+      });
+    }
+    result = {
+      ...inspected,
+      documentation: await runDocumentationCommand('docs-status').catch(error => ({ ok: false, error: error.message })),
+    };
+  }
   else if (operation === 'catalog') result = { adapters: getActiveAdapters(), permissions: ['read', 'write', 'send', 'destructive'] };
   else if (operation === 'chat-target') result = chatTarget(value('--brains'));
   else if (operation === 'chat-default') result = setChatDefault(positional[0], value('--url'));
@@ -520,10 +590,32 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   }
   else if (operation === 'configuration') {
     const { readMetaharnessConfiguration, saveMetaharnessConfiguration } = await import('./src/configuration.mjs');
-    const values = has('--stdin')
-      ? await saveMetaharnessConfiguration(JSON.parse(fs.readFileSync(0, 'utf8')))
-      : await readMetaharnessConfiguration();
-    result = { ok: true, values };
+    const sets = configurationSets(args);
+    const node = value('--node') || 'local';
+    let target = null;
+    if (node !== 'local') {
+      const { hostModule } = await import('./src/executor.mjs');
+      const mesh = await hostModule('mesh');
+      target = mesh.findMeshNode(node);
+      if (!target) throw new Error(`No enrolled Mesh node matches ${node}`);
+    }
+    if (target && target.self !== true) {
+      // A write travels as the same JSON the local --stdin path takes, so a peer whose plugin
+      // predates --set still accepts it.
+      const { hostModule, readPeerMetaHarness } = await import('./src/executor.mjs');
+      const mesh = await hostModule('mesh');
+      const overrides = sets.length
+        ? JSON.stringify(Object.fromEntries(sets.map(set => [set.slice(0, set.indexOf('=')), configurationValue(set)])))
+        : null;
+      result = await readPeerMetaHarness(target, ['configuration', ...(overrides ? ['--stdin'] : [])], { mesh, stdin: overrides });
+    } else {
+      const values = sets.length
+        ? await saveMetaharnessConfiguration(Object.fromEntries(sets.map(set => [set.slice(0, set.indexOf('=')), configurationValue(set)])))
+        : has('--stdin')
+        ? await saveMetaharnessConfiguration(JSON.parse(fs.readFileSync(0, 'utf8')))
+        : await readMetaharnessConfiguration();
+      result = { ok: true, values };
+    }
   }
   else if (operation === 'usage-reset-report') {
     if (positional.length !== 2 || !/^\d+$/.test(positional[1]) || args.slice(1).some(arg => arg.startsWith('-') && arg !== '--json')) {
@@ -569,6 +661,13 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   else if (['usage-queue', 'usage-retry', 'usage-recover', 'usage-cancel', 'usage-priority', 'usage-reorder', 'usage-allow-same-family', 'usage-reconcile', 'usage-drain',
     'usage-auth-preview', 'usage-auth-rearm'].includes(operation)) {
     const queue = await import('./src/usage-queue.mjs');
+    // usage-retry resumes a queued worker directly. The orchestrator, or an operator who names
+    // --operator-direct, issues it; a chat caller receives the shared refusal.
+    if (operation === 'usage-retry') {
+      const bypass = directSubmissionRefusal(operation, args);
+      if (bypass) { process.exitCode = 1; result = bypass; }
+    }
+    if (!result) {
     if (operation === 'usage-queue') result = { ok: true, jobs: await queue.listIncludedJobs() };
     else if (operation === 'usage-allow-same-family') {
       if (positional.length !== 1 || args.slice(1).some(arg => arg.startsWith('--') && arg !== '--json')) {
@@ -595,11 +694,15 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
         const offloaded = await queue.offloadedRetries(eligible, savedOffload);
         const mesh = await queue.meshOrchestrationRetries(eligible, portableOrchestration);
         const readOnly = await queue.readOnlyRetries(eligible);
-        let readOnlySlots = Math.max(0, (capacity.limits?.maxManagedJobs ?? 1) - await queue.runningReadOnlyRetries());
+        const jobLimit = capacity.limits?.maxManagedJobs ?? 1;
+        let readOnlySlots = jobLimit === 0 ? Infinity : Math.max(0, jobLimit - await queue.runningReadOnlyRetries());
         if (localHold) await queue.holdHostDrain(eligible.filter(id => !offloaded.has(id) && !mesh.has(id) && !readOnly.has(id)), capacity);
         const started = [];
         const failures = [];
         let blocked;
+        // The drain resumes the orchestrator's own queued work, so its detached retry children receive the
+        // named orchestrator context: they stay admitted and record that provenance in their receipts.
+        await runInOrchestratorContext(async () => {
         for (const next of eligible) {
           if (!offloaded.has(next) && !readOnly.has(next) && (breaker || !mesh.has(next) && (localHold || blocked))) continue;
           if (readOnly.has(next) && readOnlySlots <= 0) continue;
@@ -616,6 +719,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
             catch (stateError) { failures.at(-1).queueError = stateError.message; }
           }
         }
+        });
         result = { ok: failures.length === 0, status: started.length ? 'started' : failures.length ? 'failed'
           : localHold || blocked ? 'held' : breaker ? 'in-progress' : 'idle', started,
           ...reprobeSummary,
@@ -658,12 +762,17 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       },
       replayHostDispatch: (request, options) => placeReadOnlyRetry ? offloadRetry(request, options) : runDispatch(request, { ...options, jobId: process.env.TR_METAHARNESS_JOB }),
     });
+    }
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'benchmarks') result = await getBenchmarks();
   else if (operation === 'route') {
     const task = positional.join(' ');
     if (!task) throw new Error('route requires a task description');
+    // route without --execute only reports a routing decision; route --execute drives a worker directly.
+    const bypass = directSubmissionRefusal(operation, args);
+    if (bypass) result = bypass;
+    else {
     const options = { ...controls(), jev: has('--jev'), preferLocal: has('--prefer-local'), preferFrontier: has('--prefer-frontier'), node: value('--node'), cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout() };
     const agent = value('--agent');
     if (agent !== undefined) options.agent = agent;
@@ -677,6 +786,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const role = value('--role');
     if (role !== undefined) options.role = role;
     result = has('--execute') ? await executeRoutedTask(task, { ...options, retryId: originalJobId, gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' } }) : await routeTask(task, options);
+    }
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'decompose') {
@@ -688,11 +798,16 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   else if (operation === 'coordinate') {
     const task = positional.join(' ');
     if (!task) throw new Error(`${operation} requires a task description`);
+    // coordinate without --execute only reports a plan; coordinate --execute drives workers directly.
+    const bypass = directSubmissionRefusal(operation, args);
+    if (bypass) result = bypass;
+    else {
     result = await coordinateTask(task, {
       ...controls(), mode: value('--mode') || 'pipeline', execute: has('--execute'), retryId: originalJobId, orchestrator: value('--orchestrator'), explorer: value('--explorer'), architect: value('--architect'), implementer: value('--implementer'), verifier: value('--verifier'),
       branch: value('--branch'), subagents: !has('--no-subagents'), autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' }, allowSameFamily: has('--allow-same-family'), reviewer: value('--reviewer'),
       node: value('--node') || 'local', cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout(),
     });
+    }
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'orchestrate') {
@@ -751,9 +866,10 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   }
   else if (operation === 'reviews') result = { ok: true, reviews: readReviews() };
   else if (operation === 'review') {
-    result = await executeCodeReview({ target: positional[0] || null, reviewer: value('--reviewer'), author: value('--author'),
+    // The operator-facing review of a diff is an internal reviewer launch, not a new job submission.
+    result = await runInOrchestratorContext(() => executeCodeReview({ target: positional[0] || null, reviewer: value('--reviewer'), author: value('--author'),
       threadId: value('--thread'), staged: has('--staged'), node: value('--node') || 'local', cwd: value('--cwd'),
-      allowUnknownAuth: has('--allow-unknown-auth'), allowSameFamily: has('--allow-same-family'), ...remoteTimeout() });
+      allowUnknownAuth: has('--allow-unknown-auth'), allowSameFamily: has('--allow-same-family'), ...remoteTimeout() }));
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'learn') {
@@ -908,7 +1024,11 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     if (positional.length !== (operation === 'fork' ? 1 : 2)) throw new Error(`${operation} requires a job${operation === 'resume' ? ' and quoted text' : ''}.`);
     const deadline = value('--timeout-ms');
     if (deadline !== undefined && !/^\d+$/.test(deadline)) throw new Error('--timeout-ms must be a whole number of milliseconds');
-    result = await continueJob(positional[0], operation === 'fork' ? 'Continue from this session.' : positional[1], { fork: operation === 'fork', atTurn: value('--at'),
+    // A continuation drives a worker directly. The orchestrator continues its own attempts; the operator
+    // recovery path is explicit with --operator-direct.
+    const bypass = directSubmissionRefusal(operation, args);
+    if (bypass) result = bypass;
+    else result = await continueJob(positional[0], operation === 'fork' ? 'Continue from this session.' : positional[1], { fork: operation === 'fork', atTurn: value('--at'),
       ...(deadline !== undefined ? { deadlineMs: Number(deadline) } : {}), background });
     if (!result.ok) process.exitCode = 1;
   }
@@ -1020,16 +1140,22 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     }
   }
   else if(operation==='dispatch') {
-    if (taskMode(args).detached) {
+    // A direct dispatch is refused before it opens a job log, detaches a process or reaches an agent.
+    result = directSubmissionRefusal(operation, args);
+    if (result) process.exitCode = 1;
+    else if (taskMode(args).detached) {
       const body = readDispatchBody(args);
       // Refuse a brief that names missing files here, so the caller reads it without opening the job log.
       const refusal = briefPathRefusal(dispatchRequest(body, controls(), value('--model'), { background: true }));
       if (refusal) { process.exitCode = 1; return refusal; }
-      return launchBackgroundDispatch(body, { controls: controls(), model: value('--model') });
+      return launchBackgroundDispatch(body, { controls: controls(), model: value('--model'),
+        submission: submissionProvenance({ args, env: process.env }) });
     }
+    else {
     const request = preparedDispatch || dispatchRequest(readDispatchBody(args), controls(), value('--model'), { background });
     result = await runDispatch(request, { jobId: process.env.TR_METAHARNESS_JOB });
     if(!result.ok)process.exitCode=1;
+    }
   }
   else if (operation === 'inspect') {
     const index = args.indexOf('--node');

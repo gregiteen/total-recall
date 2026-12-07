@@ -16,7 +16,7 @@ Read supported adapter IDs and the available permission categories from the cata
 
 ### Practical workflow
 
-Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The command returns the verified result or a recovery hold with the original job ID. Use `watch <job-id> --json` to follow that ID through retry and completion. The daemon retries eligible holds after the provider reset and retains completed subtasks. A write with uncertain state stays queued for verification.
+Start `total-recall meta-harness orchestrate "<task>" --execute --json` with the calling harness's native background function. The command returns the verified result or a recovery hold with the original job ID. Use `watch <job-id> --json` to follow that ID through retry and completion. The daemon retries eligible holds after the provider reset and retains completed subtasks. A write with uncertain state stays queued for verification. `orchestrate` is the only job submission path; the direct worker arms are refused (see [Isolated task workflows](#isolated-task-workflows)).
 
 Executed routes and coordination runs return the final result by default. Use `--background` to explicitly detach and get a job ID.
 
@@ -227,11 +227,40 @@ Cursor discovery uses `cursor-agent`; an ambiguous `agent` binary is not assumed
 ## Isolated task workflows
 
 ```sh
+total-recall meta-harness orchestrate "describe the task" --execute --json
 total-recall meta-harness route "describe the task" --json
-total-recall meta-harness route "describe the task" --execute --gate --background --json
-total-recall meta-harness coordinate "describe the task" --mode pipeline --execute --gate --background --json
 total-recall meta-harness review --staged --author <author-harness> --json
 ```
+
+The orchestrator is the only entry point for job submissions. `route --execute`,
+`coordinate --execute`, `dispatch`, `resume`, `fork` and `usage-retry` drive a worker
+directly, so the CLI refuses them outside an orchestration with
+`failureKind: submission-bypass` and exits non-zero. The refusal names the owning command.
+An operator who must submit outside the orchestrator repeats the command with the explicit
+`--operator-direct` flag (or `TR_METAHARNESS_OPERATOR_DIRECT=1`). The orchestrator issues
+`--orchestrator-issued` to a child process or mesh peer it owns. Both channels are recorded in
+the job receipt as `submission`, so a cross-process claim stays auditable and never silent.
+Planning reads (`route` and `coordinate` without `--execute`), status and control commands stay
+available.
+
+A job that cannot reach a terminal receipt is surfaced, never parked silently. The orchestration
+hold names its queue trigger and any unfinished branch; a recovery that cannot proceed ends the
+job as `failed` with the reason and the retained `branch@commit`, and `watch --result` reports
+that work in `retainedWork`.
+
+### Reading an orchestration result
+
+`orchestrate` returns one entry per subtask in `subtasks[]`. Each entry carries `id`, `title`,
+`cwd`, `ok`, `harness`, `branch`, `commit`, `attempts`, `structured`, `gate`, `goalCheck`,
+`review`, `landing`, `continuation`, `error`, `failureKind` and `recoverable`. `route --execute`
+reports `branch`, `commit`, `harness`, `attempts` and `structured` at the top level instead, and a
+one-subtask orchestration mirrors those same names at the top level. Read the subtask for a
+multi-step job; never assume a top-level `commit`.
+
+A `--result-schema` (or `--result-schema-json`) applies to every subtask worker, and each
+subtask's validated result appears as `structured`. `--background` detaches and returns the job
+ID; `--background-key` reserves that ID as `request-<key>` for an interrupted handoff. `attempts`
+is a projection: attempt free text stays in that attempt's job log.
 
 Write jobs use isolated branches. The orchestrator gives the final verdict on
 the proposed landing commit. After approval, it pushes to the remote default
@@ -320,10 +349,16 @@ fragment. Omitting `--url` selects the adapter's built-in handoff, if available.
 Send work here to run it in another agent harness, or to find out which harness should take it. Native subagents are separate and never need this.
 
 ```bash
+total-recall meta-harness orchestrate "<task>" --execute --json
 total-recall meta-harness route "<task>" --json
-total-recall meta-harness route "<task>" --execute --json
 total-recall meta-harness status
 total-recall meta-harness docs-search --agent <agent> --query "<terms>"
 ```
+
+Submit every job with `orchestrate`. A direct `route --execute`, `coordinate --execute`,
+`dispatch`, `resume`, `fork` or `usage-retry` is refused with `failureKind: submission-bypass`
+and a message that names `total-recall meta-harness orchestrate "<task>" --execute --json`.
+Agents that submit for Greg enter through Project Manager, which resolves the owning project and
+submits that brief to the orchestrator.
 
 Raw commands this plugin owns: direct harness runs such as `codex exec`, `claude -p`, `agy -p` and `dsh --profile headless`. It also declares the router, so the gate points agents at `route` once per task.

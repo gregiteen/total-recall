@@ -16,11 +16,33 @@
       "Check fleet quality status and triage repository anomalies",
       "Set up or change a repository's gates"
     ],
-    "owned_commands": []
+    "owned_commands": [
+      {
+        "pattern": "node\\s+--test\\b",
+        "use": "total-recall code-quality run --tier full"
+      },
+      {
+        "pattern": "npx\\s+vitest\\b|vitest\\s+run\\b",
+        "use": "total-recall code-quality run --tier full"
+      },
+      {
+        "pattern": "npx\\s+jest\\b",
+        "use": "total-recall code-quality run --tier full"
+      },
+      {
+        "pattern": "npm\\s+(?:run\\s+)?test\\b",
+        "use": "total-recall code-quality run --tier full"
+      },
+      {
+        "pattern": "pnpm\\s+(?:run\\s+)?test\\b|yarn\\s+test\\b",
+        "use": "total-recall code-quality run --tier full"
+      }
+    ]
   },
   "cli": {
     "command": "code-quality",
     "handler": "./cli.mjs",
+    "answers_help": true,
     "subcommands": [
       {
         "name": "report",

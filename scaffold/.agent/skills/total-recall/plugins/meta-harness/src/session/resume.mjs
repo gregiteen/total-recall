@@ -130,12 +130,26 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       if (process.platform !== 'win32') signal(run, 'SIGKILL');
     }
   };
-  const checkLimits = ({ launching = false } = {}) => {
+  const checkLimits = ({ launching = false, exiting = false } = {}) => {
     const usage = resultUsage();
     const turns = totalTurns + (active?.turns || 0);
+    // The TURN cap is not enforced for internal reasoning, and never on exit.
+    //
+    // Internal reasoning is one bounded, read-only generation: the run loop never asks for a second turn,
+    // and run.mjs still fails the run if the harness reports more turns than the cap (it judges with `>`).
+    // Applying the driver cap here instead killed every such run at the instant its single turn finished:
+    // DSH reports `turn_end`, `run.turns` becomes 1 against `maxTurns: 1`, and this check fired on the same
+    // frame, SIGTERMing the run as `Metaharness turn limit reached.` before it could return the response it
+    // had already collected. That is why Lesson Review, rule review and skill-gap research never finished
+    // and always blamed a turn wall rather than a quota wall.
+    //
+    // On exit a finished turn is never a cap violation either: the exit path defaults an unreported turn
+    // count to 1, so `maxTurns: 1` turned a cleanly completed run into a limit failure. The cap stops the
+    // NEXT turn, which the run loop already refuses before it starts. Token and budget caps are still
+    // enforced on exit, because those measure work already spent.
     const cap = options.maxTokens != null && (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) >= options.maxTokens ? 'token'
       : options.maxBudgetUsd != null && (usage.costUsd ?? 0) >= options.maxBudgetUsd ? 'budget'
-      : (!agyPrint || launching) && options.maxTurns != null && turns >= options.maxTurns ? 'turn' : null;
+      : !exiting && !options.internalReasoning && (!agyPrint || launching) && options.maxTurns != null && turns >= options.maxTurns ? 'turn' : null;
     if (cap && !limitError) {
       limitError = `Metaharness ${cap} limit reached.`;
       void stop('limit').then(() => finish({ ok: false, error: limitError, failureKind: 'limit' }));
@@ -300,7 +314,7 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       if (!run.frames.length) { try { frame(run, JSON.parse(run.stdout)); } catch {} }
       run.exited = true;
       if (!run.turns) run.turns = 1;
-      checkLimits();
+      checkLimits({ exiting: true });
       totalUsage = sumUsage(totalUsage, run.usage); totalTurns += run.turns;
       active = null; resolveSession(null); resolveExit();
       if (limitError) { finish({ ok: false, error: limitError, failureKind: 'limit' }); return; }

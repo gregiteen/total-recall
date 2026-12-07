@@ -68,7 +68,9 @@ function packageRelease(directory) {
   const file = path.join(directory, 'package.json');
   if (!fs.existsSync(file)) return null;
   const { name, version, private: privatePackage, publishConfig } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (privatePackage || publishConfig?.access !== 'public') return null;
+  if (privatePackage) return null;
+  if (name?.startsWith('@') && publishConfig?.access !== 'public') return null;
+  if (!name?.startsWith('@') && publishConfig?.access && publishConfig.access !== 'public') return null;
   if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(name) ||
       !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) {
     throw new Error('The publishable package needs a valid name and release version.');
@@ -96,7 +98,7 @@ export async function npmRelease(directory, { name, version }, commit, { publish
   if (!publish) return;
   const release = async (action, cwd) => {
     const result = await run(process.env.TOTAL_RECALL_BIN || 'total-recall',
-      ['release', action, name, '--version', version, ...(action === 'publish' ? ['--apply'] : []), '--json'],
+      ['release', action, name, '--version', version, ...(['publish', 'propagate'].includes(action) ? ['--apply'] : []), '--json'],
       { cwd, timeoutMs: 45 * 60_000, maxBytes: 1024 * 1024 });
     if (result.exitCode !== 0 || result.reason) throw new Error(`Release ${action} failed for ${spec}: ${String(result.stderr || result.reason || result.stdout).trim().slice(-600)}`);
   };

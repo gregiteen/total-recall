@@ -1,9 +1,9 @@
 /** The harnesses that can actually take work right now, and why the others cannot. */
 import { ADAPTER_CATALOG } from '../capability/index.mjs';
 import { inspectAgents, getActiveAdapters } from './worker.mjs';
-import { readReceipts, activeQuotaWalls, activeCredentialBlocks, includedBillingReceipts, quotaWallCanRecheck } from './learner.mjs';
+import { readReceipts, activeQuotaWalls, includedBillingReceipts, quotaWallCanRecheck } from './learner.mjs';
 import { measuredWalls } from './telemetry.mjs';
-import { claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy } from './included-usage.mjs';
+import { activeIncludedAuthWalls, allowedOpenRouterBinding, claudeProofCurrent, claudeTokenCurrent, INCLUDED_AGENTS, readIncludedPolicy } from './included-usage.mjs';
 import os from 'node:os';
 import { codexModelRefusal } from './codex-models.mjs';
 
@@ -20,7 +20,7 @@ export function exclusionReason(agent, wall, credentialBlock, { allowUnknownAuth
   if (agent.authenticated !== true && !allowUnknownAuth) return 'authentication is unverified; explicit --allow-unknown-auth is required';
   if (agent.blockedBy === 'no-chat-model') return 'no chat model installed';
   if (wall) return `out of quota until ${wall.until}`;
-  if (credentialBlock) return `missing credential: ${String(credentialBlock.message || '').slice(0, 160)}`;
+  if (credentialBlock) return String(credentialBlock.message || 'authentication failed');
   return null;
 }
 
@@ -34,14 +34,16 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
   const [{ agents = [] }, entries] = await Promise.all([inspect({ env: process.env, cwd, claudePlan }), receipts()]);
   const billingEntries = policy.enabled ? includedBillingReceipts(entries) : entries;
   const walls = { ...activeQuotaWalls(billingEntries), ...(!policy.enabled ? measuredWalls() : {}) };
-  const blocks = activeCredentialBlocks(billingEntries);
+  const blocks = activeIncludedAuthWalls(billingEntries, policy.enabled ? policy : null);
   const ready = [], excluded = [];
   for (const installed of agents) {
     // Antigravity has no sign-in probe: the operator's plan binding is its evidence, and a signed-out CLI fails the run.
+    const openRouterBound = policy.enabled && allowedOpenRouterBinding(installed.id, policy.openRouter?.[installed.id]);
     const agent = policy.enabled && installed.id === 'claude' && !claudePlan ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) }
-      : policy.enabled && installed.id === 'agy' && policy.agy ? { ...installed, authenticated: true } : installed;
+      : policy.enabled && installed.id === 'agy' && policy.agy ? { ...installed, authenticated: true }
+      : openRouterBound ? { ...installed, authenticated: true } : installed;
     const unbound = policy.enabled && agent.id === 'agy' && !policy.agy;
-    const policyBlocked = policy.enabled && (unbound || !INCLUDED_AGENTS.includes(agent.id) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
+    const policyBlocked = policy.enabled && (unbound || (!INCLUDED_AGENTS.includes(agent.id) && !openRouterBound) || (Array.isArray(availableHarnesses) && !availableHarnesses.includes(agent.id)));
     const wall = walls[agent.id];
     const blockedByQuota = wall && !(policy.enabled && quotaWallCanRecheck(agent.id, wall));
     const reason = decision && !agent.installed ? 'not installed'
@@ -51,9 +53,13 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
       // Without a requested model Codex runs its configured default, which the account may not have.
       || (!decision && agent.id === 'codex' && model === undefined ? codexRefusal() : null);
     if (!reason) ready.push(describe(agent.id, { authVerified: agent.authenticated === true }));
-    else if (decision || agent.installed) excluded.push({ harness: agent.id, reason,
-      ...(policy.enabled && !policyBlocked && agent.authenticated === true && agent.versionVerified && !agent.blockedBy && blockedByQuota
-        ? { failureKind: 'quota', resetsAt: wall.resetReported ? wall.until : null } : {}) });
+    else if (decision || agent.installed) {
+      const authBlock = !policyBlocked && agent.versionVerified && !agent.blockedBy ? blocks[agent.id] : null;
+      excluded.push({ harness: agent.id, reason,
+        ...(authBlock ? { failureKind: 'auth', observedAt: authBlock.observedAt }
+          : policy.enabled && !policyBlocked && agent.authenticated === true && agent.versionVerified && !agent.blockedBy && blockedByQuota
+            ? { failureKind: 'quota', resetsAt: wall.resetReported ? wall.until : null } : {}) });
+    }
   }
   return { ready, excluded, walls, ...(decision ? { agents, entries } : {}) };
 }

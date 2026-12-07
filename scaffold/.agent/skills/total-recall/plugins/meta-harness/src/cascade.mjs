@@ -3,6 +3,7 @@
  * and hand any failure to a stronger harness with the diagnostic.
  */
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { orchestratorMarker, runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
 import { notifyAlert } from './alerts.mjs';
 import { recordRunReceipt } from './learner.mjs';
 import { localExecutionNode } from './pool.mjs';
@@ -37,7 +38,16 @@ export function reviewEvidence(jobId, attempt = {}) {
   return evidence;
 }
 
+/**
+ * The orchestrator's routed-execution engine. It runs inside the orchestrator context so its attempt launches
+ * are internal submissions; the operator-facing `route --execute` CLI arm refuses a direct call before here.
+ */
 export async function executeRoutedTask(task, options = {}) {
+  if (isOrchestratorContext()) return executeRoutedTaskInContext(task, options);
+  return runInOrchestratorContext(() => executeRoutedTaskInContext(task, options));
+}
+
+async function executeRoutedTaskInContext(task, options = {}) {
   if (cancellationResult()) return cancellationResult();
   const remote = await forwardRemoteOperation('route', task, { ...options, execute: true });
   if (remote) return remote;
@@ -141,6 +151,7 @@ export async function executeRoutedTask(task, options = {}) {
         dispatchFn: options.dispatchFn, validateModel: options.modelValidator, usagePolicy: options.policy ? async () => options.policy : undefined,
         admit: options.admit, role: 'Routed', complexityScore: route.complexity?.score, escalatedFrom: previous,
         replay, retryId: options.retryId, selection, includedUsageOnly: options.includedPlanOnly === true || selection.requiresIncludedUsage === true,
+        orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker(),
       });
       attempt.observedModel = result.model ?? null;
       attempt.receiptId = result.receiptId ?? null;

@@ -63,6 +63,7 @@ async function sandboxAdmission(suppliedClient) {
       reportedAuthMode: publicValue(account?.authMode ?? account?.auth_mode) };
     const pairs = (entry.models || []).flatMap(({ model }) =>
       typeof model === 'string' && model.trim() && (harness !== 'claude' || model.startsWith('claude-')) ? [{ harness, model }] : []);
+    if (account?.state === 'limited') return { ...admission, reason: 'quota-limited', pairs: [] };
     if (account?.state !== 'connected') return { ...admission, reason: 'account-not-connected', pairs: [] };
     if (!/^(?:plus|pro|prolite|proheavy|max(?:\s?(?:5x|20x))?|team|business|enterprise|edu)$/i.test(account.plan || '')) {
       return { ...admission, reason: 'subscription-plan-unverified', pairs: [] };
@@ -94,6 +95,10 @@ export async function placeSandboxJob(task, { sandbox }, { jobId, client: suppli
       resetsAt: resetTimes[0], error: 'No other Cloudroom subscription is eligible while an account is at its limit.', accounts };
     if (accounts.some(account => account.reason === 'account-probe-unavailable')) {
       return { ok: false, failureKind: 'not-ready', launchPrevented: true, error: 'Cloudroom could not verify its subscription accounts.' };
+    }
+    if (accounts.some(account => account.reason === 'quota-limited')) {
+      return { ok: false, failureKind: 'quota', launchPrevented: true,
+        error: 'Cloudroom subscription accounts are quota-limited.', accounts };
     }
     return { ok: false, failureKind: 'billing-policy', error: 'No sandbox harness proved a connected subscription and an exact model inventory.', accounts };
   }

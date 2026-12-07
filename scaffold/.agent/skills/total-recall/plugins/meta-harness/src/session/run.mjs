@@ -72,11 +72,25 @@ export function sessionOptions(request) {
 /**
  * The goal-check prompt. When Metaharness owns the commit (an isolated job checkout), committing happens
  * after this check; counting it as remaining failed every finished writing job (route mx41fcky, 2026-12-01).
+ *
+ * The check is a separate turn that re-derives its own evidence. It must be told which checkout the work
+ * lives in: the task brief names the owning repository, which is NOT where an isolated job's changes are,
+ * and a check that tests for the files there reports them missing and fails finished work (route
+ * mxdpixk1, 2026-12-07: the guard was committed on the job branch while the check read the owning repo at
+ * its base commit and reported `src/submission-guard.mjs ... MISSING`). Name the checkout, and name the
+ * owning repository as a place not to look.
  */
 export function goalCheckPrompt(goal, request = {}) {
   const harnessCommits = request.isolated === true || (typeof request.contextCwd === 'string' && typeof request.cwd === 'string' &&
     path.resolve(request.contextCwd) !== path.resolve(request.cwd));
-  return `Check the goal against what you did. Goal: ${goal}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and, in remaining, only unfinished work of this goal. Put anything else, such as work outside this goal, in notes.${harnessCommits ? ' Metaharness commits your changes on the job branch after this check, so uncommitted changes are expected: never list committing, pushing or branch creation as remaining.' : ''}`;
+  const checkout = typeof request.cwd === 'string' && request.cwd.trim() ? path.resolve(request.cwd) : null;
+  const owning = checkout && typeof request.contextCwd === 'string' && request.contextCwd.trim() &&
+    path.resolve(request.contextCwd) !== checkout ? path.resolve(request.contextCwd) : null;
+  const where = checkout
+    ? `Your changes are in this checkout: ${checkout}. Verify your work there, with that directory as the working directory for every evidence command.`
+      + (owning ? ` The task brief names ${owning}. That is the owning repository and it does NOT hold this job's changes, so never test for your files there and never treat their absence there as missing work.` : '')
+    : '';
+  return `Check the goal against what you did. Goal: ${goal}\n${where}\nReturn only JSON with schema ${JSON.stringify(GOAL_SCHEMA)}. List concrete evidence and, in remaining, only unfinished work of this goal. Put anything else, such as work outside this goal, in notes.${harnessCommits ? ' Metaharness commits your changes on the job branch after this check, so uncommitted changes are expected: never list committing, pushing or branch creation as remaining.' : ''}`;
 }
 
 export async function runSession({ request, adapter, binary, args, env, prompt, progress, register = () => () => {},

@@ -2,10 +2,22 @@ import { discoverPlugins } from './plugin-loader.mjs';
 import { runPluginCommand } from './plugin-runner.mjs';
 
 // A reasoning pin selects a model for that harness. The Lessons profile separately approves its use.
+//
+// DSH is the exception that must not be pinned. It selects its model through its headless profile and its
+// OpenRouter binding, and `meta-harness reasoning-config` refuses to set a model for it. Requiring
+// `agent.model` here therefore made Lesson Review impossible whenever DSH is the configured reasoning
+// harness: the profile approved `deepseek/deepseek-v4.1-flash`, the pin was refused, and every review failed
+// with "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile."
+// For a DSH agent with no pin, use the model the profile approves for the OpenRouter provider it runs on.
 export function selectLessonRuntime(config, profile) {
-  const approved = new Set([profile?.primary, ...(profile?.fallbacks || [])].map(target => target?.model).filter(Boolean));
-  const agents = (config?.agents || []).filter(agent =>
-    agent.enabled !== false && agent.name && agent.model && approved.has(agent.model));
+  const targets = [profile?.primary, ...(profile?.fallbacks || [])].filter(Boolean);
+  const approved = new Set(targets.map(target => target?.model).filter(Boolean));
+  const openRouter = targets.find(target => target?.provider === 'openrouter')?.model ?? null;
+  const agents = (config?.agents || []).flatMap(agent => {
+    if (agent.enabled === false || !agent.name) return [];
+    if (agent.model) return approved.has(agent.model) ? [agent] : [];
+    return agent.name === 'dsh' && openRouter ? [{ ...agent, model: openRouter }] : [];
+  });
   if (!agents.length) throw new Error('Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.');
   return { ...config, agents };
 }

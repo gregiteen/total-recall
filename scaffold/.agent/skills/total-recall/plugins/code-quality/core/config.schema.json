@@ -20,11 +20,12 @@
     "monitor": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Host-load watch while a gate runs",
+      "description": "Host-load watch while a gate runs. The contention limit is judged on load the running gate's own process tree did not create, so a suite that legitimately raises host load is not stopped by its own work",
       "properties": {
-        "maxLoadPerCore": { "type": "number", "minimum": 0, "default": 2, "description": "One-minute load per core above which the host counts as overloaded" },
+        "maxLoadPerCore": { "type": "number", "minimum": 0, "default": 2, "description": "One-minute load per core that the gate's own process tree does not account for, above which the host counts as overloaded by something else" },
         "overloadSeconds": { "type": "integer", "minimum": 0, "default": 120, "description": "Stop a gate once overload lasts this long, and report it as overloaded" },
-        "sampleSeconds": { "type": "integer", "minimum": 1, "default": 10, "description": "How often the load is sampled" }
+        "sampleSeconds": { "type": "integer", "minimum": 1, "default": 10, "description": "How often the load is sampled" },
+        "maxHostLoadPerCore": { "type": "number", "minimum": 0, "default": 8, "description": "Host-survival ceiling on total load per core, ignoring attribution: a gate whose own tree reaches it is still stopped. Must be at least maxLoadPerCore" }
       }
     },
     "memory": {

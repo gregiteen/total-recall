@@ -4,6 +4,7 @@ import path from 'node:path';
 import { brainDir } from './paths.mjs';
 import { getActiveAdapters, inspectAgents } from './worker.mjs';
 import { dispatchTask } from './compat-harness.mjs';
+import { runInOrchestratorContext } from './submission-guard.mjs';
 import { INTERNAL_JOB_MARKER } from './session/run.mjs';
 import { readCodexRateLimits } from './telemetry.mjs';
 import { enforceVelocityCircuitBreaker } from './alerts.mjs';
@@ -149,6 +150,11 @@ export async function checkRuntimeHealth(config, { inspect = inspectAgents } = {
 }
 
 export async function callLocalRuntime(prompt, system, config, dependencies = {}) {
+  // Background reasoning is orchestrator-owned internal work; its own bounded dispatch is authorized here.
+  return runInOrchestratorContext(() => callLocalRuntimeInContext(prompt, system, config, dependencies));
+}
+
+async function callLocalRuntimeInContext(prompt, system, config, dependencies = {}) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('A nonempty reasoning task is required');
   try {
     await (dependencies.enforceBreaker || enforceVelocityCircuitBreaker)({ kind: 'reasoning' });
@@ -170,9 +176,10 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
   const policy = await (dependencies.readPolicy || readIncludedPolicy)();
   const bound = id => Object.hasOwn(policy?.openRouter ?? {}, id);
   const includedPlanOnly = config.includedPlanOnly === true;
-  const candidates = agents.filter(agent => includedPlanOnly
-    ? !bound(agent.name) && pool.ready.some(ready => ready.id === agent.name)
-    : pool.ready.some(ready => ready.id === agent.name) || bound(agent.name));
+  const includedCandidates = agents.filter(agent => !bound(agent.name) && pool.ready.some(ready => ready.id === agent.name));
+  const candidates = includedPlanOnly && includedCandidates.length
+    ? includedCandidates
+    : agents.filter(agent => pool.ready.some(ready => ready.id === agent.name) || bound(agent.name));
   const failures = [], held = [], delays = [];
   const hold = (message, resetsAt) => {
     held.push(message);
@@ -198,7 +205,7 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
     const result = await (dependencies.dispatch || dispatchTask)(agent.name, text, {
       cwd: config.cwd || process.cwd(), node: config.node || 'local', timeoutMs: (config.timeout || 300) * 1000,
       model: agent.model || undefined, write: false, role: 'Reasoning', allowUnknownAuth: config.allowUnknownAuth === true,
-      internalReasoning: true, includedPlanOnly, maxTurns: 1, maxTokens: config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS,
+      internalReasoning: true, includedPlanOnly: includedPlanOnly && !bound(agent.name), maxTurns: 1, maxTokens: config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS,
     });
     if (result.ok === true || result.success === true) return result.response || '';
     if (result.failureKind === 'quota' || result.failureKind === 'circuit-breaker') {
@@ -219,8 +226,9 @@ export async function callLocalRuntime(prompt, system, config, dependencies = {}
 }
 
 async function runApprovedLessonReview(text, config, dependencies) {
-  const approvedPairs = (config.agents || []).filter(agent => agent.enabled !== false && agent.name && agent.model)
-    .map(({ name, model }) => ({ harness: name, model }));
+  const policy = await (dependencies.readPolicy || readIncludedPolicy)();
+  const approvedPairs = (config.agents || []).filter(agent => agent.enabled !== false && agent.name && (agent.model || (agent.name === 'dsh' && policy?.openRouter?.dsh?.model)))
+    .map(({ name, model }) => ({ harness: name, model: model || policy.openRouter.dsh.model }));
   if (!approvedPairs.length) throw new Error('Lesson Review requires an approved exact harness and model.');
   const goal = 'Review the session for durable lessons, rule violations and skill gaps.';
   const cwd = config.cwd || process.cwd();
@@ -228,7 +236,6 @@ async function runApprovedLessonReview(text, config, dependencies) {
   const maxTokens = config.maxTokens ?? DEFAULT_REASONING_MAX_TOKENS;
   const permissions = { read: true, write: false };
   const route = dependencies.route || routeTask;
-  const policy = await (dependencies.readPolicy || readIncludedPolicy)();
   const dispatch = dependencies.dispatch || dispatchTask;
   // A harness that hits its included-usage limit is dropped for this review and the next approved pair runs.
   // Its quota receipt may not be written yet, so exclusion is explicit rather than left to routing.

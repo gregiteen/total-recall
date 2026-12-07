@@ -42,8 +42,8 @@ async function admissionSource() {
   const { hostModule } = await import('./executor.mjs');
   const { maxLoadPerCore, maxManagedJobs } = await readMetaharnessConfiguration();
   const limits = { maxLoadPerCore, maxManagedJobs };
-  if (!Number.isFinite(maxLoadPerCore) || maxLoadPerCore <= 0 || !Number.isSafeInteger(maxManagedJobs) || maxManagedJobs <= 0) {
-    throw new Error('Host admission requires a positive load threshold and a positive managed-job limit.');
+  if (!Number.isFinite(maxLoadPerCore) || maxLoadPerCore < 0 || !Number.isSafeInteger(maxManagedJobs) || maxManagedJobs < 0) {
+    throw new Error('Host admission requires a non-negative load threshold and a non-negative whole managed-job limit; zero removes that limit.');
   }
   let read;
   try {

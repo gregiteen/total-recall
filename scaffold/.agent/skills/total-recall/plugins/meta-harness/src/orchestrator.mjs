@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { dispatchWithReceipt } from './dispatch.mjs';
+import { runInOrchestratorContext, orchestratorMarker } from './submission-guard.mjs';
 import { executeRoutedTask } from './cascade.mjs';
 import { localExecutionNode } from './pool.mjs';
 import { routeTask, readMeteredQuota } from './router.mjs';
@@ -30,14 +31,26 @@ import { allowedOpenRouterBinding, authValue, readIncludedPolicy } from './inclu
 import { readMetaharnessConfiguration } from './configuration.mjs';
 import { requestRoutingSelection } from './routing-decision.mjs';
 import { startOrchestrationJob, checkpointOrchestrationJob, finishOrchestrationJob,
-  canInspectContinuation, retryableDecisionOutcome } from './usage-queue.mjs';
+  canInspectContinuation, retryableDecisionOutcome, retainedAttempts } from './usage-queue.mjs';
 
 const PLAN_GOAL = 'Return a valid task plan with titled subtasks and dependency IDs. The orchestrator will execute the plan.';
 const RETRYABLE_PLANNING = new Set(['admission-unavailable', 'agent', 'circuit-breaker', 'goal', 'lost', 'not-ready', 'process', 'quota', 'schema', 'workspace-unborn']);
+// A saved continuation that cannot be matched to its recorded attempt is a deterministic dead end:
+// retrying the same recovery rewrites the same mismatch, so the job must end terminal instead of re-arming.
+const CONTINUATION_BLOCKED = /does not match the orchestration attempt|has no stored session|has no resumable session ID|no saved job branch or workspace|requires a finished job|recorded workspace for this quota recovery is unavailable/;
 const NO_COMPLETED_RESULT = 'Agent returned no completed result.';
 const LIMIT_FIELDS = ['maxBudgetUsd', 'maxTokens', 'maxTurns'];
 const MAX_SUBTASKS = 12;
 const MAX_LANDING_REVIEWS = 5;
+// A subtask entry mirrors the route result's field names, so a consumer never has to guess where the
+// deliverable lives. `attempts` is projected: attempt free text stays in that attempt's job log.
+const ATTEMPT_FIELDS = ['harness', 'model', 'observedModel', 'receiptId', 'ok', 'branch', 'commit', 'failureKind',
+  'resetsAt', 'durationMs', 'sessionId', 'progressFile'];
+
+function attemptSummary(attempts) {
+  return (Array.isArray(attempts) ? attempts : []).map(attempt => Object.fromEntries(
+    ATTEMPT_FIELDS.filter(field => attempt?.[field] !== undefined).map(field => [field, attempt[field]])));
+}
 
 const SELF_REPO_ROOT = (() => {
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -331,9 +344,12 @@ export async function recoverSubtask(subtask, failedResult, {
         diagnosis: `Resume failed for ${subtask.title}: ${resumed?.error || 'no completed result'}`,
       };
     } catch (error) {
+      const blocked = CONTINUATION_BLOCKED.test(String(error?.message || error));
       return {
         recovered: false,
         strategy: 'resume',
+        retryable: !blocked,
+        ...(blocked ? { recoveryBlocked: true } : {}),
         result: failedResult,
         diagnosis: `Resume threw for ${subtask.title}: ${error.message}`,
       };
@@ -403,7 +419,8 @@ export async function orchestrateGoal(goal, options = {}) {
     };
   }
   const id = options.orchestrationId;
-  if (!id || options.execute !== true) return runOrchestration(goal, options);
+  // Planning also dispatches internally, so every orchestration entry runs inside the orchestrator context.
+  if (!id || options.execute !== true) return runInOrchestratorContext(() => runOrchestration(goal, options));
   if (!options.retry) {
     const { cwd, node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator, placement } = options;
     await startOrchestrationJob(id, goal, path.resolve(cwd || process.cwd()), {
@@ -415,7 +432,10 @@ export async function orchestrateGoal(goal, options = {}) {
   }
   let result;
   try {
-    result = await runOrchestration(goal, options, checkpoint => checkpointOrchestrationJob(id, checkpoint));
+    // Every submission inside the orchestration (planner, subtasks, recovery, closeout) is internal.
+    // The shared guard allows it only through this orchestrator context; a direct CLI or dispatch bypass is refused.
+    result = await runInOrchestratorContext(() =>
+      runOrchestration(goal, options, checkpoint => checkpointOrchestrationJob(id, checkpoint)));
   } catch (error) {
     result = { ok: false, mode: 'orchestrate', failureKind: 'execution', error: error.message };
   }
@@ -434,9 +454,11 @@ export async function orchestrateGoal(goal, options = {}) {
   }
   // A hold is not a failure: the same job resumes from the usage queue after the reset.
   const held = !recovery.needsReview;
+  const retained = retainedAttempts(recovery);
   return { ...result, queued: true, queueId: id, needsReview: recovery.needsReview,
     ...(held ? { held: true, status: 'held', resetsAt: recovery.resetsAt ?? null,
-      message: `Held, not failed: job ${id} resumes automatically${recovery.resetsAt ? ` after ${recovery.resetsAt}` : ''}. Follow it with watch ${id}.` } : {}) };
+      message: `Held, not failed: job ${id} stays in the usage queue and resumes when the drain reaches it${recovery.resetsAt ? `, after ${recovery.resetsAt}` : ''}. Follow it with watch ${id}.`
+        + (retained.length ? ` Unfinished work is retained on ${retained.map(attempt => `${attempt.branch}@${attempt.commit}`).join(', ')}.` : '') } : {}) };
 }
 
 function checkedLessonOutcome(value, command) {
@@ -567,7 +589,8 @@ async function runOrchestration(goal, options, save = async () => {}) {
         permissions, timeoutMs, allowUnknownAuth: options.allowUnknownAuth === true,
       }, { node, role: 'Orchestrator', manageWrites: false, dispatchFn: options.dispatchFn, validateModel: options.modelValidator,
         usagePolicy: options.policy ? async () => options.policy : undefined, admit: options.admit, retryId: options.orchestrationId,
-        selection: planner, includedUsageOnly: planner.requiresIncludedUsage === true });
+        selection: planner, includedUsageOnly: planner.requiresIncludedUsage === true,
+        orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker() });
       // A planner at its usage limit hands planning to another included harness in the same pass.
       if (!planResult.launchPrevented) {
         const measured = planResult.usage || {};
@@ -681,6 +704,9 @@ async function runOrchestration(goal, options, save = async () => {}) {
 
       const routeOpts = {
         ...limits,
+        // A job-level result schema applies to every subtask worker, so its validated result is the job's
+        // structured outcome. The planner keeps its own plan schema.
+        ...(options.resultSchema !== undefined ? { resultSchema: options.resultSchema } : {}),
         cwd: subtask.cwd,
         node: options.node,
         gate: options.gate === true,
@@ -695,6 +721,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
         requireIndependentVerifier: options.allowSameFamily !== true,
         allowSameFamily: options.allowSameFamily === true,
         stageContext: { parentGoal: goal, title: subtask.title, dependencies: subtask.dependsOn },
+        orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker(),
       };
 
       inFlight.add(subtask.id);
@@ -836,12 +863,14 @@ async function runOrchestration(goal, options, save = async () => {}) {
           ...(failureKind === 'release' && runResult.landing?.verified ? { publishedCommit: runResult.landing.commit } : {}) } : null;
       const retryInspection = (stalledContinuation || (inspectSaved && retryableDecisionOutcome(runResult))) &&
         continuation && LIMIT_FIELDS.every(field => options[field] === undefined);
-      const recoverable = retryInspection || (options.lesson && missingLessonOutcome && continuation) ||
+      // A blocked continuation outranks every retry path: the same recovery can only throw the same error.
+      const recoveryBlocked = recovery?.recoveryBlocked === true;
+      const recoverable = !recoveryBlocked && (retryInspection || (options.lesson && missingLessonOutcome && continuation) ||
         (!runResult?.ok && !stalledContinuation && (pendingLanding ||
           (options.lesson && retryableDecisionOutcome(runResult)) ||
           continuation && (RETRYABLE_PLANNING.has(failureKind) || failureKind === 'gate') ||
           (!branch && (runResult?.queued || (runResult?.launchPrevented &&
-            (RETRYABLE_PLANNING.has(failureKind) || Boolean(runResult.decisionUnavailable)))))));
+            (RETRYABLE_PLANNING.has(failureKind) || Boolean(runResult.decisionUnavailable))))))));
       if (missingLessonOutcome) {
         runResult = { ...runResult, ok: false, error: 'The lesson worker did not report verified command evidence.' };
       }
@@ -850,8 +879,11 @@ async function runOrchestration(goal, options, save = async () => {}) {
         title: subtask.title,
         cwd: subtask.cwd,
         ok: runResult?.ok === true,
+        ...(author ? { harness: author } : {}),
         branch,
         commit: landing?.commit || runResult?.commit || lastAttempt?.commit || null,
+        ...(attemptSummary(runResult?.attempts).length ? { attempts: attemptSummary(runResult?.attempts) } : {}),
+        ...(runResult?.structured !== undefined ? { structured: runResult.structured } : {}),
         ...(runResult?.goalCheck || lastAttempt?.goalCheck ? { goalCheck: runResult?.goalCheck || lastAttempt.goalCheck } : {}),
         ...(runResult?.gate || lastAttempt?.gate ? { gate: runResult?.gate || lastAttempt.gate } : {}),
         ...(review ? { review } : {}),
@@ -861,12 +893,15 @@ async function runOrchestration(goal, options, save = async () => {}) {
         ...(recovery ? { recovery: { recovered: recovery.recovered, strategy: recovery.strategy, diagnosis: recovery.diagnosis } } : {}),
         ...(landing || runResult?.landing ? { landing: landing || runResult.landing } : {}),
         ...(runResult?.ok ? {} : {
-          error: stalledContinuation ? 'The saved session returned no completed result. Recover from the retained attempt and verify its prior effects.'
+          // A blocked recovery is the terminal reason: the saved attempt can never run again.
+          error: recoveryBlocked ? `Recovery cannot proceed: ${recovery?.diagnosis || runResult?.error || 'the saved attempt no longer matches.'}`
+            : stalledContinuation ? 'The saved session returned no completed result. Recover from the retained attempt and verify its prior effects.'
             : runResult?.error || recovery?.diagnosis || 'Subtask failed.',
           failureKind: retryInspection ? 'retained-attempt-check' : failureKind || (missingLessonOutcome ? 'command-unverified' : null),
           ...(runResult?.launchPrevented === true ? { launchPrevented: true,
             decisionAuth: runResult.decisionAuth, decisionUnavailable: runResult.decisionUnavailable } : {}),
-          recoverable: Boolean(recoverable), ...(continuation ? { continuation } : {}),
+          recoverable: Boolean(recoverable), ...(recoveryBlocked ? { recoveryBlocked: true } : {}),
+          ...(continuation ? { continuation } : {}),
           ...(pendingLanding ? { pendingLanding } : {}),
           ...(runResult?.resetsAt ? { resetsAt: runResult.resetsAt } : {}) }),
       };
@@ -882,6 +917,8 @@ async function runOrchestration(goal, options, save = async () => {}) {
   const allOk = results.length === plan.subtasks.length && results.every(r => r.ok);
   const failed = results.filter(r => !r.ok);
   const pending = failed.filter(r => r.recoverable);
+  // A deterministic recovery dead end is terminal: the job must surface it, not hold and re-arm forever.
+  const blocked = failed.filter(r => r.recoveryBlocked === true);
   if (threadId) {
     try {
       updateThread(threadId, {
@@ -907,6 +944,10 @@ async function runOrchestration(goal, options, save = async () => {}) {
     } catch { /* alert delivery is best-effort */ }
   }
 
+  // `route --execute` reports the deliverable at the top level. A one-subtask orchestration mirrors those
+  // field names, so a consumer that reads a route result finds the same shape without unwrapping. A
+  // multi-subtask plan keeps its per-subtask detail in subtasks[].
+  const single = results.length === 1 ? results[0] : null;
   return {
     ok: allOk,
     mode: 'orchestrate',
@@ -915,10 +956,19 @@ async function runOrchestration(goal, options, save = async () => {}) {
     title: plan.title,
     threadId: threadId || null,
     subtasks: results,
+    ...(single ? {
+      ...(single.branch ? { branch: single.branch } : {}),
+      ...(single.commit ? { commit: single.commit } : {}),
+      ...(single.harness ? { harness: single.harness } : {}),
+      ...(single.structured !== undefined ? { structured: single.structured } : {}),
+      ...(single.attempts ? { attempts: single.attempts } : {}),
+    } : {}),
     ...(options.lesson && allOk && results[0]?.lessonOutcome ? { lessonOutcome: results[0].lessonOutcome } : {}),
     waves: waves.map(w => w.map(s => s.id)),
     ...(failed.length ? { error: failed.find(r => !r.skipped)?.error || failed[0].error,
       failureKind: failed.find(r => !r.skipped)?.failureKind || 'execution', recoverable: pending.length > 0,
+      ...(blocked.length && !pending.length ? { recoveryBlocked: true,
+        recoveryError: blocked.map(r => `${r.title}: ${r.error}`).join('; ').slice(0, 600) } : {}),
       ...(pending.some(r => r.resetsAt) ? { resetsAt: pending.map(r => r.resetsAt).filter(Boolean).sort()[0] } : {}) } : {}),
     durationMs: Date.now() - started,
   };

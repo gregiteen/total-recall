@@ -42,7 +42,7 @@ export function classifyFailure(message, now) {
   if (/resource_exhausted|quota|usage limit|rate.?limit|too many requests|\b429\b|out of (?:credits|extra usage|usage credits)|hit your (?:\d+[- ](?:hour|day|week) )?limit|insufficient credits|credit balance (?:is )?too low|credit_balance_exhausted|session limit|requires more credits|can only afford|\b402\b/i.test(text)) {
     return { failureKind: 'quota', resetsAt: parseResetTime(text, now) };
   }
-  if (/not logged in|not authenticated|unauthenticated|please (log|sign) in|failed to authenticate|\b(?:login|oauth (?:session|token)) (?:has )?expired\b|\b401\b|invalid api key|missing_credential|no api key/i.test(text)) return { failureKind: 'auth' };
+  if (/not logged in|not authenticated|unauthenticated|please (log|sign) in|failed to authenticate|\b(?:login|oauth (?:session|token)|access token) (?:has )?(?:expired|been revoked)\b|oauth (?:session|token).*(?:invalid|revoked|expired)|organization has disabled.*subscription|disabled .*subscription access|subscription access (?:is |has been )?disabled|subscription (?:has )?(?:expired|been (?:disabled|revoked|cancelled))|invalid_grant|authentication_error|\b401\b|invalid api key|missing_credential|no api key/i.test(text)) return { failureKind: 'auth' };
   return { failureKind: 'agent' };
 }
 

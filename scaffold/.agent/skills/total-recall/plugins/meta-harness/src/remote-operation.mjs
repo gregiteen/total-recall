@@ -3,6 +3,7 @@ import path from 'node:path';
 import { executeOnNode } from './executor.mjs';
 import { isLocalExecutionNode } from './pool.mjs';
 import { observeRemoteJob, remoteExchangeReply, remoteJobKey, REMOTE_EXCHANGE_MS } from './remote-job.mjs';
+import { ORCHESTRATOR_ISSUED_FLAG, isOrchestratorContext } from './submission-guard.mjs';
 
 const BOOLEAN_FLAGS = {
   execute: '--execute', gate: '--gate', jev: '--jev', preferLocal: '--prefer-local', preferFrontier: '--prefer-frontier',
@@ -58,6 +59,9 @@ export async function forwardRemoteOperation(operation, task, options = {}) {
   if (operation === 'coordinate' && options.subagents === false) argv.push('--no-subagents');
   if (['route', 'coordinate'].includes(operation) && options.gateOptions?.tier) argv.push('--tier', options.gateOptions.tier);
   const managed = operation === 'review' || options.execute === true;
+  // A mesh peer runs a fresh process that cannot hold this process's in-process marker. An
+  // orchestrator-owned forward carries the named context, so the peer and its detached child stay admitted.
+  if (isOrchestratorContext()) argv.push(ORCHESTRATOR_ISSUED_FLAG);
   const key = managed ? remoteJobKey({ node: options.node, workspace: options.cwd, operation, identity: argv }) : null;
   if (managed) argv.push('--background', '--background-key', key);
   if (managed && timeoutMs !== undefined) argv.push('--timeout-ms', String(timeoutMs));

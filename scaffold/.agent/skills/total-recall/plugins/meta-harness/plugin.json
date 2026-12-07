@@ -1,12 +1,12 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.63",
+  "version": "0.5.64",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
-      { "name": "maxLoadPerCore", "label": "Maximum one-minute load per core", "type": "number", "default": 0.85 },
-      { "name": "maxManagedJobs", "label": "Maximum active managed jobs", "type": "number", "default": 4 },
+      { "name": "maxLoadPerCore", "label": "Maximum one-minute load per core (0 = no limit)", "type": "number", "default": 0 },
+      { "name": "maxManagedJobs", "label": "Maximum active managed jobs (0 = no limit)", "type": "number", "default": 0 },
       { "name": "lessonQueueMaxAgeHours", "label": "Maximum Lesson queue age in hours", "type": "number", "default": 6 },
       { "name": "retryMaxAttempts", "label": "Maximum consecutive non-quota failures before a queued job stops retrying", "type": "number", "default": 5 },
       { "name": "retryBackoffBaseMinutes", "label": "First retry delay after a non-quota failure, in minutes (doubles each failure)", "type": "number", "default": 5 },
@@ -37,55 +37,55 @@
     "owned_commands": [
       {
         "pattern": "claude\\s+[^;&|]*(-p|--print)\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "codex\\s+exec\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "agy\\s+[^;&|]*(-p|--print)\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "cursor-agent\\s",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "dsh\\s+[^;&|]*--profile\\s+headless\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "grok\\s+[^;&|]*-p\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "pi\\s+[^;&|]*--print\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "hermes\\s+chat\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "openclaw\\s+agent\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "aider\\s+[^;&|]*--message\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "goose\\s+run\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "cline\\s+task\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       },
       {
         "pattern": "muse\\s+exec\\b",
-        "use": "total-recall meta-harness route \"<task>\" --execute --json"
+        "use": "total-recall meta-harness orchestrate \"<task>\" --execute --json"
       }
     ]
   },
@@ -923,7 +923,9 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "stdin", "flag": "--stdin", "type": "boolean", "label": "Read settings as JSON from stdin" }
+          { "name": "stdin", "flag": "--stdin", "type": "boolean", "label": "Read settings as JSON from stdin" },
+          { "name": "set", "flag": "--set", "type": "string", "label": "Set one key=value (repeatable; also used for peer writes)" },
+          { "name": "node", "flag": "--node", "type": "string", "label": "Read or write another enrolled Mesh node's configuration" }
         ]
       },
       {
@@ -1744,6 +1746,36 @@
             "flag": "--wait",
             "type": "boolean",
             "label": "Run in this command instead of the background"
+          },
+          {
+            "name": "resultSchema",
+            "flag": "--result-schema",
+            "type": "string",
+            "label": "JSON Schema file that every subtask worker must return; each subtask reports its validated result as structured"
+          },
+          {
+            "name": "resultSchemaJson",
+            "flag": "--result-schema-json",
+            "type": "string",
+            "label": "Inline JSON Schema for the job result"
+          },
+          {
+            "name": "backgroundKey",
+            "flag": "--background-key",
+            "type": "string",
+            "label": "32-character lowercase hex key that reserves the detached job ID and returns it as job"
+          },
+          {
+            "name": "timeoutMs",
+            "flag": "--timeout-ms",
+            "type": "number",
+            "label": "Per-attempt deadline in milliseconds"
+          },
+          {
+            "name": "cwd",
+            "flag": "--cwd",
+            "type": "string",
+            "label": "Absolute workspace the orchestration runs in"
           }
         ],
         "timeout_ms": 600000

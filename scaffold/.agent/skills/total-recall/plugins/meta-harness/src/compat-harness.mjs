@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getActiveAdapters, findBinary, inspectAgents, agentEnvironment } from './worker.mjs';
 import { getInstalledVersion, getLatestVersion } from './tracker.mjs';
+import { orchestratorMarker } from './submission-guard.mjs';
 
 export const HARNESS_SPECS = Object.fromEntries(getActiveAdapters().map(adapter => [adapter.id, {
   ...adapter, defaultFlags: adapter.args, execType: adapter.input === 'stdin' ? 'pipe_stdin' : 'flag_last',
@@ -91,7 +92,7 @@ export async function dispatchTask(id, prompt, options = {}, dependencies = {}) 
     ...(options.includedPlanOnly === true ? { includedPlanOnly: true } : {}),
     ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
-  }, { node: options.node || 'local', role: options.role || 'Dispatch', selection: options.selection });
+  }, { node: options.node || 'local', role: options.role || 'Dispatch', selection: options.selection, orchestratorMarker: orchestratorMarker() });
   return { ...result, harnessId: id, harnessName: HARNESS_SPECS[id]?.name || id, success: result.ok === true };
 }
 
