@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 const registry=vi.hoisted(()=>({brains:[]}));
 vi.mock('./brain-registry.mjs',()=>({listLocalBrains:()=>registry.brains}));
-import {maintainCliSurfaces} from './cli-maintenance.mjs';
+import {maintainCliSurfaces,cliInputFingerprint} from './cli-maintenance.mjs';
 describe('automatic CLI surfaces',()=>{
  it('compiles changed inputs, retries failures, and forces SSSS-only release refresh',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-surface-maintenance-'));
@@ -36,5 +36,17 @@ describe('automatic CLI surfaces',()=>{
    expect(run).toHaveBeenCalledOnce();
    expect(run.mock.calls[0][1]).toContain('--global');
   }finally{fs.rmSync(root,{recursive:true,force:true});registry.brains=[];}
+ });
+ it('awaits async cliInputFingerprint so provider-owned composed commands are included',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tr-surface-fp-'));
+  try{
+   const first=await cliInputFingerprint(root);
+   expect(first).toMatch(/^[a-f0-9]{64}$/);
+   const brainDir=path.join(root,'.agent/skills/total-recall');fs.mkdirSync(brainDir,{recursive:true});
+   const run=vi.fn().mockResolvedValue({code:0});
+   const res=await maintainCliSurfaces({brainDir,brains:[{root,brainDir,exists:true,enabled:true,kind:'project'}],run,fingerprint:async()=>first});
+   expect(res.ok).toBe(true);
+   expect(res.results[0].status).toBe('refreshed');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
  });
 });

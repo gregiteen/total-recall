@@ -171,11 +171,55 @@ async function main() {
           if (handlerRel) {
             const { runPluginCommand } = await import('../src/core/plugin-runner.mjs');
             const pluginArgs = args.slice(1);
+            const subAction = pluginArgs[0];
+            const isHelp = pluginArgs.includes('--help') || pluginArgs.includes('-h');
+            const isComposableMutation = p.id === 'composable-cli' && !isHelp
+              && ['create', 'update', 'remove', 'rollback', 'promote'].includes(subAction);
+            let beforeSnapshot = null;
+            const effectiveRoot = projectRoot ?? process.cwd();
+            if (isComposableMutation) {
+              try {
+                const { composedCommandDirectoriesWithProviders } = await import('../src/core/composed-command-resolution.mjs');
+                const { snapshotCommandFiles } = await import('../src/core/cli-change-history.mjs');
+                beforeSnapshot = snapshotCommandFiles(await composedCommandDirectoriesWithProviders(effectiveRoot));
+              } catch { /* snapshot is best-effort before mutation */ }
+            }
             const result = await runPluginCommand(p, { args: pluginArgs, stdin: 'inherit', projectRoot, activateOnUse: true });
             if (result.stdout !== undefined) {
               if(result.stdout)process.stdout.write(result.stdout);
               if(result.stderr)process.stderr.write(result.stderr);
             }else if(result.output)process.stdout.write(result.output);
+            if (isComposableMutation && result.ok) {
+              try {
+                const { composedCommandDirectoriesWithProviders } = await import('../src/core/composed-command-resolution.mjs');
+                const { snapshotCommandFiles } = await import('../src/core/cli-change-history.mjs');
+                const { handleCliMutation } = await import('../src/core/cli-change-sync.mjs');
+                const afterSnapshot = snapshotCommandFiles(await composedCommandDirectoriesWithProviders(effectiveRoot));
+                const isGlobal = pluginArgs.includes('--global') || pluginArgs.includes('-g') || pluginArgs.includes('--group');
+                const commandName = pluginArgs[1] && !pluginArgs[1].startsWith('-') ? pluginArgs[1] : null;
+                const toPluginIdx = pluginArgs.indexOf('--to-plugin');
+                const targetPlugin = toPluginIdx >= 0 && pluginArgs[toPluginIdx + 1]
+                  ? path.basename(path.resolve(pluginArgs[toPluginIdx + 1]))
+                  : null;
+                const syncResult = await handleCliMutation({
+                  projectRoot: effectiveRoot,
+                  isGlobal,
+                  action: subAction,
+                  commandName,
+                  beforeSnapshot,
+                  afterSnapshot,
+                  targetPlugin,
+                });
+                if (!syncResult.ok) {
+                  process.stderr.write(`Warning: Composable CLI surface/index refresh failed: ${syncResult.compilation?.error || 'unknown error'}\n`);
+                }
+                if (syncResult.mesh?.failed > 0) {
+                  process.stderr.write(`Warning: Composable CLI mesh reload failed on ${syncResult.mesh.failed} peer(s).\n`);
+                }
+              } catch (syncErr) {
+                process.stderr.write(`Warning: Composable CLI post-mutation sync failed: ${syncErr.message}\n`);
+              }
+            }
             const { exitAfterFlush } = await import('../src/core/stdio-flush.mjs');
             await exitAfterFlush(result.ok ? 0 : (result.exitCode || 1));
           }

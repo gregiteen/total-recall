@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process';
 import { resolveBrainLayer } from '../core/local-config.mjs';
 import { isSafeRelativePath, validatePluginManifest } from '../core/plugin-loader.mjs';
 import { CLI_COMMANDS } from '../core/cli-commands.mjs';
+import { readCliChangeHistory, recordCliChange } from '../core/cli-change-history.mjs';
+import { defaultCliHistoryDir, handleCliMutation } from '../core/cli-change-sync.mjs';
 
 const COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
@@ -161,6 +163,8 @@ function printHelp() {
     total-recall command read <name> [--global]              Read the code of a custom CLI command
     total-recall command update <name> "<code>" [--global]   Update an existing custom CLI command
     total-recall command remove <name> [--global]            Remove a custom CLI command
+    total-recall command history [name] [--diff] [--global] [--json]
+                                                             Show git-like version and diff history for CLI changes
     total-recall command list [--global] [--json]            List custom CLI commands
 
   Examples:
@@ -311,14 +315,28 @@ export function syncPluginCommands(pluginDir, { global: isGlobal = false } = {})
   const result = { created: [], skipped: [] };
   for (const entry of manifest.commands || []) {
     const file = path.join(commandsDir, `${entry.name}.mjs`);
+    let before = null;
     if (fs.existsSync(file)) {
-      if (!fs.readFileSync(file, 'utf8').startsWith(`// Generated from plugin ${manifest.id};`)) {
+      const current = fs.readFileSync(file, 'utf8');
+      if (!current.startsWith(`// Generated from plugin ${manifest.id};`)) {
         result.skipped.push({ name: entry.name, reason: 'a different command with this name exists' });
         continue;
       }
+      before = current;
       fs.rmSync(file);
     }
-    generatePluginCommand(pluginDir, entry.name, commandsDir);
+    const generated = generatePluginCommand(pluginDir, entry.name, commandsDir);
+    try {
+      recordCliChange({
+        historyDir: defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
+        name: entry.name,
+        action: before ? 'update' : 'create',
+        scope: isGlobal ? 'global' : 'project',
+        before,
+        after: fs.readFileSync(generated, 'utf8'),
+        targetPlugin: manifest.id,
+      });
+    } catch { /* non-fatal history bookkeeping */ }
     result.created.push(entry.name);
   }
   if (result.created.length) recompileSurfaces(isGlobal);
@@ -333,9 +351,22 @@ export function removePluginCommands(pluginId, { global: isGlobal = false } = {}
   for (const name of fs.readdirSync(commandsDir)) {
     if (!name.endsWith('.mjs')) continue;
     const file = path.join(commandsDir, name);
-    if (fs.readFileSync(file, 'utf8').startsWith(`// Generated from plugin ${pluginId};`)) {
+    const current = fs.readFileSync(file, 'utf8');
+    if (current.startsWith(`// Generated from plugin ${pluginId};`)) {
       fs.rmSync(file);
-      removed.push(name.replace(/\.mjs$/, ''));
+      const commandName = name.replace(/\.mjs$/, '');
+      try {
+        recordCliChange({
+          historyDir: defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
+          name: commandName,
+          action: 'remove',
+          scope: isGlobal ? 'global' : 'project',
+          before: current,
+          after: null,
+          targetPlugin: pluginId,
+        });
+      } catch { /* non-fatal history bookkeeping */ }
+      removed.push(commandName);
     }
   }
   if (removed.length) recompileSurfaces(isGlobal);
@@ -345,7 +376,8 @@ export function removePluginCommands(pluginId, { global: isGlobal = false } = {}
 export default async function commandCmd(rawArgs = []) {
   const isGlobal = rawArgs.includes('--global') || rawArgs.includes('-g');
   const asJson = rawArgs.includes('--json');
-  let cleanArgs = rawArgs.filter(a => a !== '--global' && a !== '-g' && a !== '--json');
+  const showDiff = rawArgs.includes('--diff');
+  let cleanArgs = rawArgs.filter(a => a !== '--global' && a !== '-g' && a !== '--json' && a !== '--diff');
   let description; let risk;
   ({ list: cleanArgs, value: description } = takeOption(cleanArgs, '--description'));
   ({ list: cleanArgs, value: risk } = takeOption(cleanArgs, '--risk'));
@@ -364,7 +396,7 @@ export default async function commandCmd(rawArgs = []) {
     return;
   }
 
-  if (!name && action !== 'list') {
+  if (!name && action !== 'list' && action !== 'history') {
     console.error(`Error: Missing command name.`);
     console.error(`Usage: total-recall command ${action} <name> [--global]`);
     process.exit(1);
@@ -394,7 +426,14 @@ export default async function commandCmd(rawArgs = []) {
         if (!cleanArgs[forSkill + 1]) throw new Error('Missing skill id after --config-for-skill');
         const commandPath = generateSkillConfigCommand(cleanArgs[forSkill + 1], name, commandsDir);
         console.log(`✔ Generated npx total-recall ${name} config|detect|init; saved to: ${commandPath}`);
-        recompileSurfaces(isGlobal);
+        await handleCliMutation({
+          projectRoot: process.cwd(),
+          isGlobal,
+          action: 'create',
+          commandName: name,
+          before: null,
+          after: fs.readFileSync(commandPath, 'utf8'),
+        });
       } catch (error) {
         console.error(`Error: ${error.message}`);
         process.exitCode = 1;
@@ -407,7 +446,14 @@ export default async function commandCmd(rawArgs = []) {
         if (!cleanArgs[fromPlugin + 1]) throw new Error('Missing plugin directory after --from-plugin');
         const commandPath = generatePluginCommand(cleanArgs[fromPlugin + 1], name, commandsDir);
         console.log(`✔ Generated npx total-recall ${name} from plugin; saved to: ${commandPath}`);
-        recompileSurfaces(isGlobal);
+        await handleCliMutation({
+          projectRoot: process.cwd(),
+          isGlobal,
+          action: 'create',
+          commandName: name,
+          before: null,
+          after: fs.readFileSync(commandPath, 'utf8'),
+        });
       } catch (error) {
         console.error(`Error: ${error.message}`);
         process.exitCode = 1;
@@ -439,7 +485,14 @@ export default async function commandCmd(rawArgs = []) {
     console.log(`\x1b[32m✔ Successfully created custom command: \x1b[1mnpx total-recall ${name}\x1b[0m`);
     console.log(`  Saved to: ${commandPath}`);
     if (!description) console.log('  Tip: add --description "<when to use it>" so the instruction surfaces say when to use this command.');
-    recompileSurfaces(isGlobal);
+    await handleCliMutation({
+      projectRoot: process.cwd(),
+      isGlobal,
+      action: 'create',
+      commandName: name,
+      before: null,
+      after: fileContent,
+    });
   } else if (action === 'read') {
     const commandPath = path.join(commandsDir, `${name}.mjs`);
     if (fs.existsSync(commandPath)) {
@@ -463,6 +516,7 @@ export default async function commandCmd(rawArgs = []) {
     }
 
     // Keep the declared description/risk unless the update replaces them.
+    const previousContent = fs.readFileSync(commandPath, 'utf8');
     const keptDescription = description ?? existingTag(commandPath, 'description');
     const keptRisk = risk ?? existingTag(commandPath, 'risk');
     const fileContent = buildCommandFile(name, keptDescription, keptRisk, code);
@@ -470,7 +524,14 @@ export default async function commandCmd(rawArgs = []) {
     fs.writeFileSync(commandPath, fileContent, 'utf8');
     console.log(`\x1b[32m✔ Successfully updated custom command: \x1b[1m${name}\x1b[0m`);
     console.log(`  Saved to: ${commandPath}`);
-    recompileSurfaces(isGlobal);
+    await handleCliMutation({
+      projectRoot: process.cwd(),
+      isGlobal,
+      action: 'update',
+      commandName: name,
+      before: previousContent,
+      after: fileContent,
+    });
   } else if (action === 'list') {
     const targets = isGlobal 
       ? [{ label: 'Global', dir: resolveTargetDir(true) }]
@@ -500,12 +561,37 @@ export default async function commandCmd(rawArgs = []) {
     if (!foundAny) {
       console.log('No custom commands found.');
     }
+  } else if (action === 'history') {
+    const historyDir = defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal });
+    const entries = readCliChangeHistory({ historyDir, name: name || null });
+    if (asJson) {
+      console.log(JSON.stringify({ name: name || null, historyDir, entries }, null, 2));
+      return;
+    }
+    if (!entries.length) {
+      console.log(name ? `No change history recorded for '${name}'.` : 'No CLI change history recorded.');
+      return;
+    }
+    for (const entry of entries) {
+      console.log(`v${entry.version} ${entry.timestamp} [${entry.action}] ${entry.name} (${entry.scope}) by ${entry.actor}`);
+      if (showDiff && entry.diff) {
+        console.log(entry.diff.trimEnd());
+      }
+    }
   } else if (action === 'remove') {
     const commandPath = path.join(commandsDir, `${name}.mjs`);
     if (fs.existsSync(commandPath)) {
+      const previousContent = fs.readFileSync(commandPath, 'utf8');
       fs.unlinkSync(commandPath);
       console.log(`\x1b[32m✔ Successfully removed custom command: \x1b[1m${name}\x1b[0m`);
-      recompileSurfaces(isGlobal);
+      await handleCliMutation({
+        projectRoot: process.cwd(),
+        isGlobal,
+        action: 'remove',
+        commandName: name,
+        before: previousContent,
+        after: null,
+      });
     } else {
       console.error(`Error: Custom command '${name}' does not exist.`);
       process.exit(1);
