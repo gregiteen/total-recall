@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBrainDir } from './agent-dir.mjs';
 import { startDaemon, stopDaemon, readPid, getDaemonObservation } from '../core/daemon-control.mjs';
+import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -61,6 +62,107 @@ function launchAgentPlist(name) {
 
 function hasLaunchd() {
   return os.platform() === 'darwin' && fs.existsSync(launchAgentPlist('com.totalrecall.daemon'));
+}
+
+function isExecutableFile(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+  try { fs.accessSync(value, fs.constants.X_OK); return fs.statSync(value).isFile(); } catch { return false; }
+}
+
+/**
+ * Validate a launchd job's ProgramArguments[0] before any stop or reload. An executable that is
+ * missing, not executable, or under a removable Cellar version is replaced by the stable PATH node
+ * and written back atomically. Returns { repaired, from, to }. A missing plist is not repaired here.
+ */
+export function repairLaunchdExecutable({ plistPath, run = spawnSync, exists = isExecutableFile, stableNode = stableNodePath } = {}) {
+  if (!fs.existsSync(plistPath)) return { repaired: false, reason: 'no plist' };
+  const read = run('plutil', ['-convert', 'json', '-o', '-', plistPath], { encoding: 'utf8' });
+  if (read.status !== 0 || read.error) throw new Error(`Cannot read ${plistPath}: ${(read.stderr || read.error?.message || '').trim()}`);
+  const plist = JSON.parse(read.stdout);
+  const current = Array.isArray(plist.ProgramArguments) ? plist.ProgramArguments[0] : undefined;
+  if (exists(current) && !isVersionedCellarPath(current)) return { repaired: false, from: current, to: current };
+  const target = stableNode();
+  if (!exists(target) || isVersionedCellarPath(target)) throw new Error(`No stable Node executable for ${plistPath}: ${target}`);
+  plist.ProgramArguments[0] = target;
+  const json = JSON.stringify(plist);
+  const xml = run('plutil', ['-convert', 'xml1', '-o', '-', '-'], { input: json, encoding: 'utf8' });
+  if (xml.status !== 0 || xml.error) throw new Error(`Cannot convert repaired plist: ${(xml.stderr || xml.error?.message || '').trim()}`);
+  const pending = `${plistPath}.${process.pid}.tmp`;
+  fs.writeFileSync(pending, xml.stdout, { mode: 0o600 });
+  fs.renameSync(pending, plistPath);
+  return { repaired: true, from: current, to: target };
+}
+
+/**
+ * Repair the managed job's executable and, when it changed, boot the stale job out so launchd
+ * reloads the corrected definition. Ensure and start both call this before they enable or kickstart.
+ */
+async function prepareLaunchdJob({ label = LAUNCHD_LABEL, uid = process.getuid(), run = spawnSync, plistPath = launchAgentPlist(label),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const result = repairLaunchdExecutable({ plistPath, run });
+  const desired = result.to;
+  if (!desired) return result;
+  const target = `gui/${uid}/${label}`;
+  // null: not loaded. Otherwise the executable the loaded job runs ('' when launchd omits it).
+  // The reload decision uses this value, not whether the plist was rewritten by this call, so a
+  // failed bootout is retried on the next ensure or start instead of skipped.
+  const loadedProgram = () => {
+    const r = run('launchctl', ['print', target], { encoding: 'utf8' });
+    if (r.status !== 0) return null;
+    const m = /^\s*program = (.+)$/m.exec(r.stdout || '');
+    return m ? m[1].trim() : '';
+  };
+  const current = loadedProgram();
+  if (current === null || current === desired) return result;
+  console.error(`  Replacing obsolete executable ${current || 'unknown'} with ${desired} for ${label}`);
+  const out = run('launchctl', ['bootout', target], { encoding: 'utf8' });
+  if (out.status !== 0 || out.error) throw new Error(`launchctl bootout failed: ${(out.stderr || out.error?.message || `exit ${out.status}`).trim()}`);
+  for (let i = 0; i < 40 && loadedProgram() !== null; i++) await sleep(250);
+  if (loadedProgram() !== null) throw new Error(`${label} did not unload after its executable was repaired`);
+  return result;
+}
+
+/**
+ * Launchd `ensure`: repair the stale executable, enable and load the managed job, restart it when
+ * asked, then succeed only when the PID launchd reports is the PID holding the brain lock.
+ * Dependencies are injectable so the ordering and ownership rules can be tested without live launchctl.
+ */
+export async function ensureLaunchdDaemon(args = [], deps = {}) {
+  const label = deps.label ?? LAUNCHD_LABEL;
+  const uid = deps.uid ?? process.getuid();
+  const run = deps.run ?? spawnSync;
+  const readOwner = deps.readOwner ?? readPid;
+  const stopOwner = deps.stopOwner ?? stopDaemon;
+  const plistPath = deps.plistPath ?? launchAgentPlist(label);
+  const sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const settleMs = deps.settleMs ?? 3000;
+  const target = `gui/${uid}/${label}`;
+  const launchdPid = () => {
+    const r = run('launchctl', ['list', label], { encoding: 'utf8' });
+    const m = r.status === 0 && /"PID"\s*=\s*(\d+)/.exec(r.stdout || '');
+    return m ? Number(m[1]) : 0;
+  };
+  // A stale executable must be repaired before the job is enabled, reloaded or verified.
+  await prepareLaunchdJob({ label, uid, run, plistPath, sleep });
+  // stop disables the job; ensure is an explicit start, so it re-enables it.
+  const enable = run('launchctl', ['enable', target], { encoding: 'utf8' });
+  if (enable.status !== 0) throw new Error(`Cannot enable ${label}: ${(enable.stderr || '').trim()}`);
+  if (run('launchctl', ['list', label], { stdio: 'ignore' }).status !== 0) {
+    const boot = run('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { encoding: 'utf8' });
+    if (boot.status !== 0) throw new Error(`Cannot load ${label}: ${(boot.stderr || '').trim()}`);
+  }
+  const owner = await readOwner();
+  const managedPid = launchdPid();
+  if (owner && owner !== managedPid && !await stopOwner()) throw new Error('Cannot stop verified detached daemon');
+  if (args.includes('--restart') || !managedPid || (owner && owner !== managedPid)) {
+    const kick = run('launchctl', ['kickstart', '-k', target], { encoding: 'utf8' });
+    if (kick.status !== 0) throw new Error(`launchctl kickstart failed: ${(kick.stderr || '').trim()}`);
+  }
+  await sleep(settleMs);
+  const pid = await readOwner();
+  const current = launchdPid();
+  if (!pid || pid !== current) throw new Error('Managed daemon did not retain ownership of the brain lock');
+  return { ok: true, manager: 'launchd', pid, enabled: true };
 }
 
 function printHelp() {
@@ -128,8 +230,9 @@ function launchctlOrThrow(args, action) {
 }
 
 /** Start re-enables the job explicitly, loads it if needed, then starts it. */
-function launchctlStart() {
+async function launchctlStart() {
   console.error(`  Starting ${LAUNCHD_LABEL} via launchctl...`);
+  await prepareLaunchdJob({ label: LAUNCHD_LABEL });
   launchctlOrThrow(['enable', launchdTarget()], 'enable');
   if (!launchdLoaded()) launchctlOrThrow(['bootstrap', launchdDomain(), launchAgentPlist(LAUNCHD_LABEL)], 'bootstrap');
   launchctlOrThrow(['kickstart', launchdTarget()], 'kickstart');
@@ -236,28 +339,9 @@ export default async function daemon(args) {
   switch (subcommand) {
     case 'ensure': {
       if(useLaunchd){
-        // macOS: the launchd agent owns the daemon. Load it if needed, restart it
-        // on --restart (or start it when nothing runs), then verify the process
-        // launchd reports is the one holding the brain lock.
-        const label='com.totalrecall.daemon',target=`gui/${process.getuid()}/${label}`;
-        const launchdPid=()=>{const r=spawnSync('launchctl',['list',label],{encoding:'utf8'});const m=r.status===0&&/"PID"\s*=\s*(\d+)/.exec(r.stdout||'');return m?Number(m[1]):0;};
-        // stop disables the job; ensure is an explicit start, so it re-enables it.
-        const enable=spawnSync('launchctl',['enable',target],{encoding:'utf8'});
-        if(enable.status!==0)throw new Error(`Cannot enable ${label}: ${(enable.stderr||'').trim()}`);
-        if(spawnSync('launchctl',['list',label],{stdio:'ignore'}).status!==0){
-          const boot=spawnSync('launchctl',['bootstrap',`gui/${process.getuid()}`,launchAgentPlist(label)],{encoding:'utf8'});
-          if(boot.status!==0)throw new Error(`Cannot load ${label}: ${(boot.stderr||'').trim()}`);
-        }
-        const owner=readPid(),managedPid=launchdPid();
-        if(owner && owner!==managedPid && !await stopDaemon())throw new Error('Cannot stop verified detached daemon');
-        if(args.includes('--restart') || !managedPid || (owner && owner!==managedPid)){
-          const kick=spawnSync('launchctl',['kickstart','-k',target],{encoding:'utf8'});
-          if(kick.status!==0)throw new Error(`launchctl kickstart failed: ${(kick.stderr||'').trim()}`);
-        }
-        await new Promise(resolve=>setTimeout(resolve,3000));
-        const pid=readPid(),current=launchdPid();
-        if(!pid || pid!==current)throw new Error('Managed daemon did not retain ownership of the brain lock');
-        console.log(JSON.stringify({ok:true,manager:'launchd',pid,enabled:true}));
+        // macOS: the launchd agent owns the daemon. Repair, load, restart on --restart, then verify
+        // that the launchd-reported PID holds the brain lock (see ensureLaunchdDaemon).
+        console.log(JSON.stringify(await ensureLaunchdDaemon(args)));
         break;
       }
       if(!useSystemd)throw new Error('Managed daemon ensure needs systemd or a launchd agent on the daemon host');
@@ -295,7 +379,7 @@ export default async function daemon(args) {
     }
     case 'start':
       if (useSystemd) systemdStart();
-      else if (useLaunchd) launchctlStart();
+      else if (useLaunchd) await launchctlStart();
       else directStart();
       break;
     case 'stop':

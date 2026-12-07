@@ -47,6 +47,7 @@ import { loadPluginModule } from '../core/plugin-runtime.mjs';
 import { writeFileSecure } from '../core/secure-file.mjs';
 import { authStoreDir } from '../core/connection-token.mjs';
 import { expandProcessPath } from '../core/path-expansion.mjs';
+import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -246,13 +247,23 @@ function launchAgentsDir() {
   return path.join(os.homedir(), 'Library', 'LaunchAgents');
 }
 
+/**
+ * Render a launchd template. The Node command is always a stable PATH entry, never
+ * process.execPath: a Homebrew Cellar version path disappears on the next upgrade.
+ */
+export function renderLaunchPlist(templateName, { root = ROOT, home = os.homedir(), node = stableNodePath(), templatesDir = path.join(ROOT, 'templates') } = {}) {
+  if (typeof node !== 'string' || !path.isAbsolute(node) || isVersionedCellarPath(node)) {
+    throw new Error(`Refusing a launchd Node path that is not stable: ${node}`);
+  }
+  return fs.readFileSync(path.join(templatesDir, templateName), 'utf8')
+    .replace(/__ROOT__/g, root)
+    .replace(/__NODE__/g, node)
+    .replace(/__HOME__/g, home);
+}
+
 function installPlist(templateName, dryRun) {
-  const src = path.join(ROOT, 'templates', templateName);
   const dest = path.join(launchAgentsDir(), templateName);
-  let content = fs.readFileSync(src, 'utf8');
-  content = content.replace(/__ROOT__/g, ROOT);
-  content = content.replace(/__NODE__/g, process.execPath);
-  content = content.replace(/__HOME__/g, os.homedir());
+  const content = renderLaunchPlist(templateName);
   if (dryRun) {
     log(`  Would install ${templateName} → ${dest}`);
   } else {
@@ -1479,7 +1490,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
       } else {
         let content = fs.readFileSync(src, 'utf8');
         content = content.replace(/__ROOT__/g, ROOT);
-        content = content.replace(/__NODE__/g, process.execPath);
+        content = content.replace(/__NODE__/g, stableNodePath());
         content = content.replace(/__HOME__/g, os.homedir());
         content = content.replace(/__BACKUP_REPO__/g, opts.backupRepo);
         fs.mkdirSync(launchAgentsDir(), { recursive: true });
@@ -1530,7 +1541,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   <string>com.totalrecall.obsidian-backup</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${process.execPath}</string>
+    <string>${stableNodePath()}</string>
     <string>${path.join(ROOT, 'bin', 'total-recall.mjs')}</string>
     <string>backup</string>
     <string>--obsidian</string>
