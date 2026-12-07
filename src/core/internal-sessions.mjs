@@ -109,7 +109,7 @@ export function setLessonFixHolds(brainDir, folders, held) {
 
 export function lessonFixHeld(task, folders) {
   const cwd = task.payload?.cwd;
-  if (task.executor !== 'lesson-fix' || !cwd || task.execution_job) return false;
+  if (!['lesson-fix', 'cli-curator'].includes(task.executor) || !cwd || task.execution_job) return false;
   return folders.some(folder => {
     const relative = path.relative(folder, cwd);
     return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -143,6 +143,7 @@ export function isLessonWorkBlocked(brainDir, now = Date.now()) {
 export function isAutomaticLessonTask(task) {
   const slug = String(task?.slug || '');
   if (slug.startsWith('lesson-review-') || task?.category === 'lesson-review' || task?.executor === 'lesson-review') return true;
+  if (slug.startsWith('cli-curator-') || task?.category === 'cli-curator' || task?.executor === 'cli-curator') return true;
   return (slug.startsWith('skill-gap-') || slug.startsWith('lesson-fix-'))
     && (task?.created_by === 'post-mortem-engine' || task?.origin?.agent === 'post-mortem-engine');
 }

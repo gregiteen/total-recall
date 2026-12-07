@@ -16,6 +16,7 @@ import { atomicWrite, safeStringify } from './vault.mjs';
 import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { resolveLessonRuntime } from './lesson-models.mjs';
+import { cliCuratorPrompt, recordCliCuratorOutcome } from './cli-curator.mjs';
 
 /**
  * @typedef {object} ExecutorContext
@@ -472,12 +473,122 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   return waiting(job);
 }
 
+/** Execute a per-plugin or per-repository CLI Curator pass through durable Metaharness dispatch. */
+export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner,
+  loadReasoningOwner = loadLessonReasoningOwner, resolveRuntime = resolveLessonRuntime, now = Date.now } = {}) {
+  const payload = task.payload || {};
+  const target = payload.target || (payload.cwd ? {
+    id: payload.pluginId ? `plugin:${payload.pluginId}` : `repo:${path.basename(payload.cwd)}`,
+    name: payload.pluginId || path.basename(payload.cwd),
+    kind: payload.targetKind || (payload.pluginId ? 'plugin' : 'repo'),
+    pluginId: payload.pluginId || null,
+    cwd: payload.cwd,
+  } : null);
+  const cwd = target?.cwd || payload.cwd;
+  if (!target || !cwd || !path.isAbsolute(cwd)) {
+    return { success: false, terminal: true, error: 'CLI curator requires a target with an absolute working folder', executor: 'cli-curator' };
+  }
+  const recordTerminal = outcome => {
+    try {
+      if (ctx?.brainDir) recordCliCuratorOutcome(ctx.brainDir, target, { ...outcome, slug: task.slug }, { now: now() });
+    } catch { /* derived state write must not mask task outcome */ }
+    return outcome;
+  };
+  const { inspectBackgroundDispatch } = await loadOwner();
+  const attempt = task.execution_attempt || 0;
+  const makeKey = (...parts) => createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt, ...parts])).digest('hex').slice(0, 32);
+  const jobFor = name => `request-${makeKey(name)}`;
+  const jobs = new Map((ctx.runtimeConfig?.agents || []).filter(({ name }) => name)
+    .map(({ name }) => [jobFor(name), name]));
+  jobs.set(`request-${makeKey()}`, null);
+  if (task.execution_job && !jobs.has(task.execution_job)) jobs.set(task.execution_job, null);
+
+  const waiting = job => ({ success: false, job, retryAt: new Date(now() + 30_000).toISOString(), executor: 'cli-curator' });
+  const refused = [];
+  const unattempted = new Set();
+  for (const [job, name] of jobs) {
+    const { state, result } = inspectBackgroundDispatch(job);
+    if (state === 'starting' || state === 'running') return waiting(job);
+    if (state === 'orphaned' || (state === 'missing' && job === task.execution_job)) {
+      return recordTerminal({ success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job, executor: 'cli-curator' });
+    }
+    if (state === 'missing' && name) unattempted.add(job);
+    if (state !== 'finished') continue;
+    if (result.ok) {
+      return recordTerminal({ success: true, output: `CLI curator finished for ${target.id} in Metaharness job ${job}`, job, executor: 'cli-curator' });
+    }
+    if (result.cancelled) {
+      return recordTerminal({ success: false, cancelled: true, error: `Metaharness job ${job} was cancelled`, job, executor: 'cli-curator' });
+    }
+    if (!result.launchPrevented || !LESSON_FIX_ADMISSION_FAILURES.has(result.failureKind)) {
+      return recordTerminal({ success: false, terminal: true, error: `Metaharness job ${job}: ${result.error || 'Dispatch did not complete'}`, job, executor: 'cli-curator' });
+    }
+    refused.push({ ...result, agent: result.agent || name || job });
+  }
+
+  const approvedPairs = unattempted.size ? (await resolveRuntime(ctx.runtimeConfig)).agents
+    .filter(({ name }) => unattempted.has(jobFor(name)))
+    .map(({ name, model }) => ({ harness: name, model })) : [];
+  if (!approvedPairs.length) {
+    const timestamp = now();
+    const error = refused.map(result => `${result.agent}: ${result.error || result.failureKind}`).join('; ');
+    const resets = refused.filter(result => result.failureKind === 'quota' || result.failureKind === 'circuit-breaker').map(result => {
+      const reset = Date.parse(result.resetsAt);
+      return reset > timestamp ? reset : timestamp + LESSON_HOLD_MS;
+    });
+    if (resets.length) {
+      return { success: false, error, retryAt: new Date(Math.min(...resets)).toISOString(), executionAttempt: attempt + 1, executor: 'cli-curator' };
+    }
+    return { success: false, error: error || 'Configure a background reasoning harness before running CLI curation', executor: 'cli-curator' };
+  }
+
+  if (!fs.existsSync(cwd)) {
+    return recordTerminal({ success: false, terminal: true, error: `CLI curator folder is gone: ${cwd}`, executor: 'cli-curator' });
+  }
+  const { selectLessonFixTarget } = await loadReasoningOwner();
+  if (typeof selectLessonFixTarget !== 'function') {
+    return { success: false, error: 'Update Metaharness to enable CLI Curator target selection', executor: 'cli-curator' };
+  }
+  const brief = `Curate CLI surface for ${target.kind} ${target.name} (${cwd}).`;
+  const selection = await selectLessonFixTarget(brief, { cwd, approvedPairs });
+  if (selection?.deferred) {
+    const timestamp = now();
+    const reset = Date.parse(selection.deferred.resetsAt);
+    return { success: false, error: selection.deferred.reason || selection.error || 'Metaharness deferred CLI Curator selection',
+      retryAt: new Date(reset > timestamp ? reset : timestamp + LESSON_HOLD_MS).toISOString(), executor: 'cli-curator' };
+  }
+  if (selection?.ok !== true) {
+    return { success: false, error: selection?.error || 'Metaharness refused CLI Curator selection',
+      failureKind: selection?.failureKind, executor: 'cli-curator' };
+  }
+  const { selected: harness, model } = selection;
+  if (!approvedPairs.some(pair => pair.harness === harness && pair.model === model)) {
+    return { success: false, error: 'Metaharness selected an ineligible CLI Curator harness or model', executor: 'cli-curator' };
+  }
+  const job = jobFor(harness);
+  const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
+  const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
+  const input = JSON.stringify({ agent: harness, model, cwd,
+    prompt: cliCuratorPrompt(target, { evidence: payload.evidence, stages: payload.stages }),
+    backgroundKey: makeKey(harness),
+    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true } });
+  const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
+    { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
+  let reply = null;
+  try { reply = JSON.parse(String(run.stdout || '').trim().split('\n').pop()); } catch { /* not JSON */ }
+  if (run.status !== 0 || reply?.ok !== true || reply.job !== job) {
+    return { success: false, error: `Metaharness did not accept CLI curation: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'cli-curator' };
+  }
+  return waiting(job);
+}
+
 const EXECUTORS = {
   'rule-concise': { id: 'rule-concise', run: async task => (await import('./rule-concise.mjs')).runQueuedConciseRules(task) },
   'rule-merge-review': { id: 'rule-merge-review', run: async task => (await import('./rule-merge-review.mjs')).runQueuedRuleMergeReview(task) },
   'rule-applicability-review': { id: 'rule-applicability-review', run: async task => (await import('./rule-applicability-review.mjs')).runQueuedRuleApplicabilityReview(task) },
   'lesson-review': { id: 'lesson-review', run: runLessonReview },
   'lesson-fix': { id: 'lesson-fix', run: runLessonFix },
+  'cli-curator': { id: 'cli-curator', run: runCliCurator },
   'skill-manager': { id: 'skill-manager', run: runSkillGap },
   dream: { id: 'dream', run: runDream },
   custom: { id: 'custom', run: runCustom },
@@ -494,6 +605,7 @@ export function resolveExecutor(task) {
   if (t.category === 'skill-engineering') return EXECUTORS['skill-manager'];
   if (t.category === 'lesson-review' || t.category === 'self-evaluation') return EXECUTORS['lesson-review'];
   if (t.category === 'lesson-fix') return EXECUTORS['lesson-fix'];
+  if (t.category === 'cli-curator') return EXECUTORS['cli-curator'];
 
   // An explicit unsupported executor must never fall through to kind/category.
   if (t.executor) return typeof t.executor === 'string' && Object.hasOwn(EXECUTORS, t.executor) ? EXECUTORS[t.executor] : null;

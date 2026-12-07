@@ -9,6 +9,7 @@ import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUS
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
+import { enqueueCliCuratorRuns, getCliCuratorStatus } from '../core/cli-curator.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -35,7 +36,32 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews per-plugin and per-repository CLI curation targets; --apply enqueues due CLI Curator runs.');
+    return;
+  }
+  if (command === 'curate') {
+    let apply = false;
+    let force = false;
+    let targetFilter = null;
+    let kindFilter = null;
+    let intervalMs;
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') apply = true;
+      else if (flag === '--force') force = true;
+      else if (flag === '--target' && flags[i + 1]) targetFilter = flags[++i];
+      else if (flag === '--kind' && ['plugin', 'repo'].includes(flags[i + 1])) kindFilter = flags[++i];
+      else if (flag === '--interval-hours' && /^\d+(\.\d+)?$/.test(flags[i + 1] || '') && Number(flags[i + 1]) > 0) {
+        intervalMs = Math.round(Number(flags[++i]) * 60 * 60_000);
+      } else {
+        throw new Error(`Invalid lessons curate option: ${flag}`);
+      }
+    }
+    const brainDir = resolveBrainDir(layer);
+    const result = apply
+      ? enqueueCliCuratorRuns({ brainDir, targetFilter, kindFilter, intervalMs, force })
+      : getCliCuratorStatus({ brainDir, targetFilter, kindFilter, intervalMs });
+    console.log(JSON.stringify(result));
     return;
   }
   if (['hold-fixes', 'resume-fixes'].includes(command)) {
@@ -68,7 +94,11 @@ export default async function lessons(args) {
     const brainDir = resolveBrainDir(layer);
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
-    const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir), operatorQuestions: lessonOperatorQuestions(brainDir) } : {};
+    const placements = command === 'status' ? {
+      placements: lessonPlacementCounts(brainDir),
+      operatorQuestions: lessonOperatorQuestions(brainDir),
+      cliCurator: getCliCuratorStatus({ brainDir }).counts,
+    } : {};
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
       fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
     if (queue.failed.length) process.exitCode = 1;
