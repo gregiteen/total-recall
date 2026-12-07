@@ -369,13 +369,13 @@ export function unplacedTasks(descriptions) {
 }
 
 /** Facts about one installed plugin, merged with its record. */
-export function describePlugin(plugin, projectRoot = process.cwd()) {
+export function describePlugin(plugin, projectRoot = process.cwd(), { includeCurrentHash = true } = {}) {
   const record = readPluginRecord(plugin);
   const m = plugin.manifest || {};
   let current = null;
-  try {
-    current = hashPluginDir(plugin.dir);
-  } catch {}
+  if (includeCurrentHash) {
+    try { current = hashPluginDir(plugin.dir); } catch {}
+  }
   const recordedSha = record?.sha256 || null;
   const taskRuns = record?.task_runs || {};
   const taskNodes = record?.task_nodes && typeof record.task_nodes === 'object' && !Array.isArray(record.task_nodes) ? record.task_nodes : {};
@@ -401,10 +401,11 @@ export function describePlugin(plugin, projectRoot = process.cwd()) {
     source: record?.source || { kind: plugin.linked ? 'link' : 'local', ref: plugin.dir },
     installed_at: record?.installed_at || null,
     sha256: current?.sha256 || null,
+    hash_state: includeCurrentHash ? (current ? 'observed' : 'unavailable') : 'not-read',
     installed_sha256: recordedSha,
     // A link is its owner's checkout: it changes with every edit there, and a hash taken
     // when it was linked says nothing about an installed copy having been altered.
-    modified_since_install: !plugin.linked && !!(recordedSha && current?.sha256 && recordedSha !== current.sha256),
+    modified_since_install: current ? (!plugin.linked && !!(recordedSha && current.sha256 && recordedSha !== current.sha256)) : null,
     managed_by: pluginManagedBy(plugin, record?.source ?? null),
     file_count: current?.file_count ?? null,
     size_bytes: current?.size_bytes ?? null,
@@ -424,11 +425,11 @@ export function describePlugin(plugin, projectRoot = process.cwd()) {
   };
 }
 
-export function listInstalledPlugins(projectRoot = process.cwd(), { descriptions } = {}) {
+export function listInstalledPlugins(projectRoot = process.cwd(), { descriptions, includeCurrentHash = true } = {}) {
   return discoverPlugins(projectRoot).map(plugin => {
     const description = descriptions?.get(plugin.dir);
     if (description) return { ...description, activation: describeActivation(plugin, projectRoot) };
-    const result = describePlugin(plugin, projectRoot);
+    const result = describePlugin(plugin, projectRoot, { includeCurrentHash });
     descriptions?.set(plugin.dir, result);
     return result;
   });

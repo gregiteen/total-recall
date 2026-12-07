@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
 import { readProcessCommand } from './pid-lock.mjs';
@@ -51,14 +51,50 @@ export async function verifyListener(pid, url, { run = runBounded, cwd = process
   return result.code === 0 && !result.reason && result.output.split(/\r?\n/).includes(`p${pid}`);
 }
 
-/** A process's working directory, or null when it cannot be determined. */
+const CWD_ARGS = pid => ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'];
+const cwdLine = stdout => {
+  const line = String(stdout || '').split(/\r?\n/).find(l => l.startsWith('n'));
+  return line ? line.slice(1) || null : null;
+};
+
+/** A process's working directory, read live, or null when it cannot be determined. */
 export function readProcessCwd(pid, { run = spawnSync } = {}) {
   try {
-    const res = run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 5_000 });
+    const res = run('lsof', CWD_ARGS(pid), { encoding: 'utf8', timeout: 5_000 });
     if (res.status !== 0 || !res.stdout) return null;
-    const line = res.stdout.split(/\r?\n/).find(l => l.startsWith('n'));
-    return line ? line.slice(1) || null : null;
+    return cwdLine(res.stdout);
   } catch { return null; }
+}
+
+const processCwds = new Map();
+const pendingProcessCwds = new Set();
+
+/**
+ * A process's working directory for a long-running server's request path.
+ * The first look at a pid reads it live, because a one-shot answer of "unknown"
+ * would report a healthy daemon as unidentifiable. Every later call answers at
+ * once from that observation and refreshes it in the background, so /health
+ * never waits for lsof again.
+ */
+export function cachedProcessCwd(pid, { read = readProcessCwd, run = execFile, cache = processCwds, pending = pendingProcessCwds } = {}) {
+  const key = Number(pid);
+  if (!Number.isInteger(key) || key <= 0) return null;
+  if (!cache.has(key)) {
+    const value = read(key);
+    if (value) cache.set(key, value);
+    return value || null;
+  }
+  if (!pending.has(key)) {
+    pending.add(key);
+    try {
+      run('lsof', CWD_ARGS(key), { encoding: 'utf8', timeout: 5_000 }, (error, stdout) => {
+        const value = error ? null : cwdLine(stdout);
+        if (value) cache.set(key, value);
+        pending.delete(key);
+      });
+    } catch { pending.delete(key); }
+  }
+  return cache.get(key) || null;
 }
 
 /**
@@ -298,7 +334,12 @@ export async function observeRuntimeDaemon(brainDir, { identity = processIdentit
   cache = peerObservations, inflight = peerInflight,
   placements = placementObservations, placementPending = placementInflight,
   keepWarmMs = KEEP_WARM_MS, schedule = unrefTimer, requested = lastRequested, scheduled = warmTimers } = {}) {
-  const local = localObservation ?? observeDaemon(brainDir, { identity });
+  // A long-running server reads the daemon's working directory from its own last
+  // observation; a one-shot caller (startup check, status) reads it live.
+  const requestIdentity = nonBlocking && identity === processIdentity
+    ? (pidFile, hint) => processIdentity(pidFile, hint, { cwd: cachedProcessCwd })
+    : identity;
+  const local = localObservation ?? observeDaemon(brainDir, { identity: requestIdentity });
   // Only a long-running server (nonBlocking) keeps its observations warm between requests.
   const warmth = nonBlocking ? { refreshAfterMs, keepWarmMs, schedule, requested, scheduled } : {};
   let owner;

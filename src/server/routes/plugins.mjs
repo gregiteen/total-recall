@@ -223,16 +223,17 @@ router.get('/api/plugins/:id/logo', requireAuth, requireScope('config:read'), (r
 
 /**
  * GET /api/plugins
- * Installed plugins (project + global): manifest facts, provenance, content
- * hash, sharing state and scheduled-task history. Nothing else.
+ * Installed plugins (project + global): manifest facts, provenance, sharing
+ * state and scheduled-task history. Current content hashes are left unread on
+ * this latency-sensitive route and are exposed by the detailed plugin views.
  */
 router.get("/api/plugins", requireAuth, requireScope("config:read"), (req, res) => {
   try {
     const selection = req.query.brain;
     if (selection !== undefined && typeof selection !== 'string') return badRequest(res, 'Use one comma-separated brain selector.');
     const plugins = selection === undefined
-      ? listInstalledPlugins(projectRoot())
-      : selectedPluginInventory(resolvePluginBrainTargets(selection.split(','), req.auth));
+      ? listInstalledPlugins(projectRoot(), { includeCurrentHash: false })
+      : selectedPluginInventory(resolvePluginBrainTargets(selection.split(','), req.auth), { includeCurrentHash: false });
     res.json({ success: true, count: plugins.length, plugins });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message });
@@ -240,11 +241,11 @@ router.get("/api/plugins", requireAuth, requireScope("config:read"), (req, res) 
   }
 });
 
-function selectedPluginInventory(targets) {
+function selectedPluginInventory(targets, { includeCurrentHash = true } = {}) {
   const descriptions = new Map();
   const serving = new Map(discoverPlugins(projectRoot()).map(plugin => [plugin.id, plugin]));
   const catalogs = targets.map(target => new Map(
-    listInstalledPlugins(target.projectRoot, { descriptions }).map(plugin => [plugin.id, plugin]),
+    listInstalledPlugins(target.projectRoot, { descriptions, includeCurrentHash }).map(plugin => [plugin.id, plugin]),
   ));
   const ids = new Set(catalogs.flatMap(catalog => [...catalog.keys()]));
   return [...ids].map(id => {

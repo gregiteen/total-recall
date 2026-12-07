@@ -51,6 +51,15 @@ An acknowledgement is for the work it named, in the session that made it. Three 
 
 Subagents and runs started by Metaharness are delegated and are not stopped by any of these. A harness that sends no session id keeps the directory rule. A harness with no prompt hook or session hook cannot report those events, so only the receipt's age ends its acknowledgement.
 
+## Registered skill writes
+
+Before accepting an Edit or Write on a registered skill, the hook asks the
+Skill Manager runtime to compare the package on disk with its registry entry.
+The denial includes the scoped export, update and reconcile commands. Use
+`skill-manager update` and `update-apply` with the exported revision, including
+for frontmatter and new supporting files. Review existing drift with
+`skill-manager reconcile` and apply the reviewed package revision explicitly.
+
 ## Exact repository search
 
 After preflight, consult Total Recall or OpenWiki. If you need exact source matches and the harness has no native search tool, run this standalone command from the repository:

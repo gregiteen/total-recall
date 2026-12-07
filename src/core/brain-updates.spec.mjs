@@ -284,6 +284,34 @@ describe('uniform brain updates', () => {
     expect(JSON.parse(fs.readFileSync(path.join(shared, 'node_modules/total-recall-brain/package.json'))).version).toBe('3.39.1');
   });
 
+  it('keeps a compatible shared tree during automatic maintenance', async () => {
+    const shared = manifest(path.join(tmp, 'shared'), {});
+    installed(shared, 'total-recall-brain', '3.39.1');
+    const root = manifest(path.join(tmp, 'app'), { dependencies: { 'total-recall-brain': '3.39.1' } });
+    const modules = path.join(root, 'node_modules');
+    fs.symlinkSync(path.join(shared, 'node_modules'), modules, 'dir');
+    const exec = execWithInstall();
+    const result = await run([root], exec, { dryRun: false, automatic: true });
+    expect(result.results).toMatchObject([{ status: 'shared_install' }]);
+    expect(fs.readlinkSync(modules)).toBe(path.join(shared, 'node_modules'));
+    expect(exec.mock.calls.every(([, args]) => args[0] === 'view')).toBe(true);
+  });
+
+  it('defers an automatic install into a stub before writing its pins or invoking npm', async () => {
+    const root = manifest(path.join(tmp, 'app'), { dependencies: { 'total-recall-brain': '3.38.0' } });
+    const modules = path.join(root, 'node_modules');
+    fs.mkdirSync(modules);
+    const before = fs.readFileSync(path.join(root, 'package.json'), 'utf8');
+    const exec = execWithInstall();
+    const diskPressure = vi.fn(() => ({ reason: 'disk-pressure' }));
+    const result = await run([root], exec, { dryRun: false, automatic: true, diskPressure });
+    expect(diskPressure).toHaveBeenCalledWith(root);
+    expect(result).toMatchObject({ deferred: 1, results: [{ status: 'deferred', reason: 'disk-pressure' }] });
+    expect(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).toBe(before);
+    expect(fs.readdirSync(modules)).toEqual([]);
+    expect(exec.mock.calls.every(([, args]) => args[0] === 'view')).toBe(true);
+  });
+
   it('restores links, manifests and locks on failure and continues other repos', async () => {
     const shared = path.join(tmp, 'shared'); fs.mkdirSync(shared);
     const bad = manifest(path.join(tmp, 'bad'), { dependencies: { 'total-recall-brain': '^3.35.0' } });

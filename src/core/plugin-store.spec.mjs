@@ -92,6 +92,15 @@ describe('plugin-store', () => {
     expect(listInstalledPlugins(projB).map(p => [p.id, p.scope])).toContainEqual([id, 'global']);
   });
 
+  it('serves the plugin inventory without hashing each installed tree', () => {
+    const dir = path.join(globalPluginsDir(), 'fast-fixture');
+    fs.mkdirSync(dir, { recursive: true });
+    writeFixturePlugin(dir, { id: 'fast-fixture', name: 'Fast fixture', version: '1.0.0' });
+    const [plugin] = listInstalledPlugins(projA, { includeCurrentHash: false })
+      .filter(entry => entry.id === 'fast-fixture');
+    expect(plugin).toMatchObject({ sha256: null, hash_state: 'not-read', modified_since_install: null, file_count: null, size_bytes: null });
+  });
+
   it('discovers nothing from a repository plugin folder', async () => {
     const dir = path.join(projectPluginsDir(projA), 'stray');
     fs.mkdirSync(dir, { recursive: true });

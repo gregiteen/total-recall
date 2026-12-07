@@ -2,6 +2,7 @@ import { maintainPortableSkills } from './portable-skills-maintenance.mjs';
 /** The existing TR daemon maintains both published brain packages, not only TR. */
 import fs from 'node:fs';
 import path from 'node:path';
+import { updateDiskPressure } from './update-disk-pressure.mjs';
 import { updateAllBrains } from './brain-updates.mjs';
 import { isPackageAutoUpdateEnabled } from './package-auto-update.mjs';
 import { maintainCliSurfaces } from './cli-maintenance.mjs';
@@ -17,10 +18,13 @@ import { replaceStaleServer } from './server-restart.mjs';
 import { handOffDefaultsToRelease } from './release-defaults-handoff.mjs';
 import { findDefaultPluginGaps } from './required-plugins.mjs';
 
+const maintenancePressure = check => check(path.resolve(path.dirname(cliEntry), '..'));
+
 export function automaticUpdateStatus(brainDir) {
   let last;
   try { last=JSON.parse(fs.readFileSync(path.join(brainDir,'memory-derived/automatic-brain-updates.json'),'utf8')); } catch {}
   return {enabled:isPackageAutoUpdateEnabled(), intervalMs:60*60*1000, capabilities:{automaticLocalUpdate:true},
+    pressure:updateDiskPressure(brainDir) || maintenancePressure(updateDiskPressure),
     default_plugin_gaps:findDefaultPluginGaps(), last:last || null};
 }
 
@@ -41,8 +45,16 @@ export function startAutomaticBrainUpdates({brainDir,intervalMs=60*60*1000,run=r
   return {tick,stop(){stopped=true;clearInterval(timer);}};
 }
 
-export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false,skipThrottle=false,intervalMs=60*60*1000,update=updateAllBrains,compile=maintainCliSurfaces,globalUpdate=updateGlobalBrainPackages,meshUpdate=updateMeshBrainPackages,sourceUpdate=updateSourceBrainPackages,pluginUpdate=updateInstalledPlugins,defaultsHandoff=handOffDefaultsToRelease,skillMaintenance=maintainPortableSkills,serverCheck=runningServerStatus,replaceServer=replaceStaleServer,inspectDefaults=findDefaultPluginGaps,now=Date.now}={}) {
+export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false,skipThrottle=false,intervalMs=60*60*1000,update=updateAllBrains,compile=maintainCliSurfaces,globalUpdate=updateGlobalBrainPackages,meshUpdate=updateMeshBrainPackages,sourceUpdate=updateSourceBrainPackages,pluginUpdate=updateInstalledPlugins,defaultsHandoff=handOffDefaultsToRelease,skillMaintenance=maintainPortableSkills,serverCheck=runningServerStatus,replaceServer=replaceStaleServer,inspectDefaults=findDefaultPluginGaps,now=Date.now,diskPressure=updateDiskPressure}={}) {
   if(!force && !isPackageAutoUpdateEnabled())return {skipped:true,reason:'disabled',results:[]};
+  const pressureHold=()=>{
+    const pressure=diskPressure(brainDir) || maintenancePressure(diskPressure);
+    if(!pressure)return null;
+    logger.info('automatic-brain-updates', `Deferred package maintenance: ${pressure.reason}, available=${pressure.freeBytes}, minimum=${pressure.minimumFreeBytes}`);
+    return {skipped:true,reason:pressure.reason,pressure,results:[]};
+  };
+  let hold=pressureHold();
+  if(hold)return hold;
   const file=path.join(brainDir,'memory-derived/automatic-brain-updates.json');
   let saved;try{saved=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
   // Fast retry is for this machine's own failures. A peer with no update transport fails every
@@ -65,14 +77,26 @@ export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false
   try {
     let report;
     try {
-      const summary=await update({brainDir,dryRun:false,ensureDefaults:true});
+      hold=pressureHold();
+      if(hold)return hold;
+      const summary=await update({brainDir,dryRun:false,ensureDefaults:true,automatic:true,diskPressure});
+      hold=pressureHold();
+      if(hold)return {...hold,results:summary.results};
       const global=summary.versions?await globalUpdate({versions:summary.versions}):{failed:1,results:[],error:'Cannot maintain global packages without verified published versions'};
+      hold=pressureHold();
+      if(hold)return {...hold,results:summary.results,global};
       const sources=summary.versions?await sourceUpdate({brainDir,versions:summary.versions}):{failed:1,results:[]};
+      hold=pressureHold();
+      if(hold)return {...hold,results:summary.results,global,sources};
       // The defaults above came from the running code, which is the release being replaced. A newer
       // release installed just now refreshes them with its own code and bundled copies, this pass.
       const defaults=await defaultsHandoff({global,sources});
+      hold=pressureHold();
+      if(hold)return {...hold,results:summary.results,global,sources,defaults};
       // The shared plugin folder follows the source each plugin was installed from (git, mesh peer, directory).
       const plugins=await pluginUpdate({roots:[path.resolve(brainDir,'../../..')],automatic:true});
+      hold=pressureHold();
+      if(hold)return {...hold,results:summary.results,global,sources,defaults,plugins};
       const mesh=fleet && summary.versions?await meshUpdate({versions:summary.versions,version:summary.versions['total-recall-brain']}):{failed:0,results:[],scope:'local-only'};
       const changed=summary.updated>0 || plugins.updated>0 || defaults.status==='refreshed' || global.results.some(row=>row.status==='updated') || sources.results.some(row=>row.status==='updated') || JSON.stringify(saved?.versions)!==JSON.stringify(summary.versions);
       const skills=await skillMaintenance({brainDir});

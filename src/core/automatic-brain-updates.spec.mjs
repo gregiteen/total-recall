@@ -1,4 +1,4 @@
-import {describe,it,expect,vi,afterEach} from 'vitest';
+import {describe,it,expect,vi,beforeEach,afterEach} from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,9 +17,39 @@ vi.mock('./running-server.mjs', async importOriginal => ({
 import {runAutomaticBrainUpdates,automaticUpdateStatus,startAutomaticBrainUpdates} from './automatic-brain-updates.mjs';
 
 const temporary=[];
-afterEach(()=>{vi.useRealTimers();for(const root of temporary.splice(0))fs.rmSync(root,{recursive:true,force:true});});
+beforeEach(()=>{vi.spyOn(fs,'statfsSync').mockReturnValue({bavail:40*1024*1024,bsize:1024});});
+afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();for(const root of temporary.splice(0))fs.rmSync(root,{recursive:true,force:true});});
 const brain=()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tr-automatic-'));temporary.push(dir);return dir;};
 describe('daemon automatic package maintenance',()=>{
+  it.each(['disk-pressure','disk-space-unavailable'])('defers on %s even with force and leaves the last receipt alone',async(reason)=>{
+    const brainDir=brain(), update=vi.fn(), globalUpdate=vi.fn(), pluginUpdate=vi.fn();
+    if(reason==='disk-pressure')fs.statfsSync.mockReturnValue({bavail:39*1024*1024,bsize:1024});
+    else fs.statfsSync.mockImplementation(()=>{throw new Error('unavailable');});
+    expect(await runAutomaticBrainUpdates({brainDir,force:true,update,globalUpdate,pluginUpdate})).toMatchObject({
+      skipped:true,reason,pressure:{minimumFreeBytes:40*1024**3},
+    });
+    expect([update,globalUpdate,pluginUpdate].every(fn=>fn.mock.calls.length===0)).toBe(true);
+    expect(fs.existsSync(path.join(brainDir,'memory-derived'))).toBe(false);
+  });
+  it('rechecks the volume before beginning later installer stages',async()=>{
+    const globalUpdate=vi.fn();
+    const update=vi.fn(async()=>{
+      fs.statfsSync.mockReturnValue({bavail:1,bsize:1024});
+      return {results:[{status:'updated'}]};
+    });
+    expect(await runAutomaticBrainUpdates({brainDir:brain(),update,globalUpdate})).toMatchObject({
+      skipped:true,reason:'disk-pressure',results:[{status:'updated'}],
+    });
+    expect(globalUpdate).not.toHaveBeenCalled();
+  });
+  it('defers when the installed package volume cannot admit an update',async()=>{
+    const brainDir=brain(), update=vi.fn();
+    const pressure={reason:'disk-space-unavailable',freeBytes:null};
+    const diskPressure=vi.fn(directory=>directory===brainDir?null:pressure);
+    expect(await runAutomaticBrainUpdates({brainDir,update,diskPressure})).toMatchObject({skipped:true,pressure});
+    expect(diskPressure).toHaveBeenCalledTimes(2);
+    expect(update).not.toHaveBeenCalled();
+  });
   it('advertises installed local-only maintenance independently of the last report',()=>{
     expect(automaticUpdateStatus(brain())).toMatchObject({
       capabilities:{automaticLocalUpdate:true},last:null,
@@ -113,7 +143,7 @@ describe('daemon automatic package maintenance',()=>{
       inspectDefaults:()=>[{id:'ai-models',status:'missing'}]});
     expect(result.failed).toBe(0);
     expect(update).toHaveBeenCalledTimes(2);
-    expect(update).toHaveBeenLastCalledWith({brainDir,dryRun:false,ensureDefaults:true});
+    expect(update).toHaveBeenLastCalledWith({brainDir,dryRun:false,ensureDefaults:true,automatic:true,diskPressure:expect.any(Function)});
   });
 
   it('updates the shared plugin folder and counts their failures',async()=>{
@@ -131,7 +161,7 @@ describe('daemon automatic package maintenance',()=>{
     const update=vi.fn().mockResolvedValue({versions:{'total-recall-brain':'3.40.2','@gregiteen/ssss-cli':'0.11.2'},failed:1,results:[{status:'failed'}]});
     const compile=vi.fn().mockResolvedValue({ok:false,results:[{status:'failed',error:'surface'}]});
     const report=await runAutomaticBrainUpdates({brainDir,update,compile,now:()=>10000000});
-    expect(update).toHaveBeenCalledWith({brainDir,dryRun:false,ensureDefaults:true});
+    expect(update).toHaveBeenCalledWith({brainDir,dryRun:false,ensureDefaults:true,automatic:true,diskPressure:expect.any(Function)});
     expect(compile).toHaveBeenCalledWith({brainDir,force:true});
     expect(report.failed).toBe(2);
     expect(automaticUpdateStatus(brainDir).last.failed).toBe(2);

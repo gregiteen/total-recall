@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import tty from 'node:tty';
 import { readStdinSync } from '../core/stdin-sync.mjs';
+import { skillWritePaths, skillWriteDecision } from '../core/skill-write-gate.mjs';
 import { ensureDependencies } from '../core/ensure-dependencies.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
@@ -169,6 +170,7 @@ export function normalizeNativeCall(input) {
   const toolInput = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : (input.toolInput && typeof input.toolInput === 'object' ? input.toolInput : {});
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
   const filePath = toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path;
+  if (name === 'apply_patch') return { tool: 'write', path: filePath, cwd };
   if (typeof toolInput.command === 'string') return { tool: 'shell', command: toolInput.command, cwd };
   if (typeof filePath === 'string') return { tool: /read|glob|grep/i.test(name) ? 'read' : 'write', path: filePath, cwd };
   return { tool: 'other', cwd };
@@ -204,7 +206,8 @@ async function gate(args) {
           ? `No gate adapter for harness "${harness}": adapters are owned by the meta-harness plugin and it does not provide one.`
           : `No gate adapter for harness "${harness}": the meta-harness plugin could not load (${failures.join('; ')}).`;
         if (!native) return deny('gate-error', `${cause} The gate fails closed.`);
-        const answer = evaluate(native, { harness, ...identity });
+        const skillWrite = await skillWriteDecision(skillWritePaths(native, call), native.cwd);
+        const answer = evaluate(native, { harness, ...identity, skillWrite });
         if (answer.decision === 'allow') {
           if (answer.warning) process.stderr.write(`${answer.warning}\n`);
           process.exitCode = 0;
@@ -212,14 +215,17 @@ async function gate(args) {
         }
         return explain(`${answer.reason} ${cause}`, answer.fix || ACK_COMMAND);
       }
+      const parsed = adapter.parse ? adapter.parse(call) : normalizeNativeCall(call);
+      const skillWrite = await skillWriteDecision(skillWritePaths(parsed, call), parsed?.cwd);
       let last = null;
-      const out = await adapter.run({ stdin: call, decideWith: (c) => (last = evaluate(c, { harness, ...identity, readablePaths: adapter.readablePaths })) });
+      const out = await adapter.run({ stdin: call, decideWith: (c) => (last = evaluate(c, { harness, ...identity, skillWrite, readablePaths: adapter.readablePaths })) });
       if (out?.stdout) process.stdout.write(out.stdout);
       process.exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 2;
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
       return;
     }
-    const answer = evaluate(call, { harness: 'generic', session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) });
+    const skillWrite = await skillWriteDecision(skillWritePaths(call, call), typeof call.cwd === 'string' ? call.cwd : undefined);
+    const answer = evaluate(call, { harness: 'generic', skillWrite, session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) });
     process.stdout.write(`${JSON.stringify(answer)}\n`);
     if (answer.decision === 'allow') process.exitCode = 0;
     else explain(answer.reason, answer.fix || ACK_COMMAND);
@@ -446,7 +452,7 @@ function evaluate(call, options = {}) {
   }
 }
 
-function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null } = {}) {
+function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, skillWrite = null } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
   const root = findRoot(call.cwd || process.cwd());
@@ -463,6 +469,7 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   let layers;
   const decision = decide(call, {
     readablePaths,
+    skillWrite,
     ownedCommands: () => declared.owned,
     sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.

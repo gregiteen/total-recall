@@ -13,12 +13,12 @@ let home;
 let bare;
 let repo;
 
-const run = (args, { cwd, input } = {}) => {
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, input, encoding: 'utf8', env: { ...process.env, HOME: home, TR_PREFLIGHT_MAX_AGE_MIN: '', TR_META_HARNESS_RUN: '' } });
+const run = (args, { cwd, input, env } = {}) => {
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, input, encoding: 'utf8', env: { ...process.env, HOME: home, TR_PREFLIGHT_MAX_AGE_MIN: '', TR_META_HARNESS_RUN: '', ...env } });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
-const gate = (call, cwd, args = []) => {
-  const r = run(['preflight', 'gate', ...args], { cwd, input: typeof call === 'string' ? call : JSON.stringify(call) });
+const gate = (call, cwd, args = [], env) => {
+  const r = run(['preflight', 'gate', ...args], { cwd, input: typeof call === 'string' ? call : JSON.stringify(call), env });
   let answer = null;
   try { answer = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* not JSON */ }
   return { ...r, answer };
@@ -54,6 +54,38 @@ describe('total-recall preflight gate (real process)', () => {
     const r = gate({ tool: 'write', cwd: repo }, repo);
     expect(r.code).toBe(0);
     expect(r.answer).toMatchObject({ decision: 'allow', rule: 'receipt:fresh' });
+  });
+  it('uses the declared Skill Manager guard for generic and native writes', () => {
+    const plugin = path.join(home, '.agent', 'skills', 'total-recall', 'plugins', 'skill-manager');
+    const guardGate = (payload, args = []) => gate({ ...payload, cwd: repo }, repo, args, { TR_RUNTIME_PLUGINS_DIR: path.dirname(plugin) });
+    const protectedPath = path.join(repo, 'skills', 'sample', 'references', 'new.md');
+    fs.mkdirSync(plugin, { recursive: true });
+    try {
+      fs.writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({ id: 'skill-manager', name: 'Skill Manager', version: '1.3.0',
+        description: 'Check writes to registered skills', runtime: { modules: { 'write-guard': 'guard.mjs' } },
+        ui: { home: 'guard', design_tokens: 'DESIGN.md', elements: [{ id: 'guard', kind: 'panel', tag: 'tr-guard-fixture', module: 'home.mjs' }] } }));
+      fs.writeFileSync(path.join(plugin, 'guard.mjs'), `export function checkWrite({ path }) {
+        if (!path.endsWith('/skills/sample/references/new.md')) return { allow: true };
+        return { allow: false, message: 'Use Skill Manager reconcile for this sample',
+          commands: { export: 'total-recall skill-manager export sample --scope global' } };
+      }`);
+      const result = guardGate({ tool: 'write', path: path.relative(repo, protectedPath) });
+      expect(result.code).toBe(2);
+      expect(result.answer).toMatchObject({ decision: 'deny', rule: 'skill-manager:write-guard' });
+      expect(result.err).toContain('Use Skill Manager reconcile for this sample');
+      const native = guardGate({ tool_name: 'Edit', tool_input: { file_path: protectedPath } }, ['--harness', 'claude']);
+      expect(native.code).toBe(2);
+      expect(native.err).toContain('Use Skill Manager reconcile for this sample');
+      const patch = '*** Begin Patch\n*** Update File: README.md\n*** Add File: skills/sample/references/new.md\n+Example\n*** End Patch\n';
+      for (const tool_input of [{ command: patch }, { patch }]) {
+        const multi = guardGate({ tool_name: 'apply_patch', tool_input }, ['--harness', 'codex']);
+        expect(multi.code).toBe(2);
+        expect(multi.err).toContain('Use Skill Manager reconcile for this sample');
+      }
+      expect(guardGate({ tool: 'write', path: 'README.md' }).code).toBe(0);
+    } finally {
+      fs.rmSync(plugin, { recursive: true, force: true });
+    }
   });
   it('fails closed on unreadable input', () => {
     const r = gate('{not json', bare);

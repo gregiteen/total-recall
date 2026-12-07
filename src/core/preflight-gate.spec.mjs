@@ -12,6 +12,19 @@ describe('compact in the gate', () => {
 const noReceipt = { check: () => ({ ok: false, problems: ['no preflight receipt for this repository'] }) };
 const fresh = (extra = {}) => ({ check: () => ({ ok: true, problems: [] }), ...extra });
 
+describe('registered skill writes', () => {
+  it('uses the owner denial and exact recovery command after receipt checks', () => {
+    const call = { tool: 'write', path: 'skills/owner/references/new.md' };
+    const skillWrite = { allow: false, message: 'Review this source with reconcile.',
+      commands: { export: 'total-recall skill-manager export owner --scope global' } };
+    expect(decide(call, fresh({ skillWrite }))).toEqual({ decision: 'deny', rule: 'skill-manager:write-guard',
+      reason: skillWrite.message, fix: skillWrite.commands.export });
+    expect(decide(call, { ...noReceipt, skillWrite }).rule).toBe('receipt');
+    expect(decide({ ...call, tool: 'read' }, fresh({ skillWrite })).decision).toBe('allow');
+    expect(decide(call, fresh({ skillWrite: { allow: true } })).decision).toBe('allow');
+  });
+});
+
 describe('decide: without a receipt', () => {
   it('denies every working tool class with the exact fix', () => {
     for (const tool of TOOL_CLASSES.filter((t) => !['meta', 'ui', 'read', 'shell'].includes(t))) {

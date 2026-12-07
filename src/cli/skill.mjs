@@ -482,6 +482,13 @@ export default async function skillCli(args) {
       process.exit(1);
     }
 
+    const { skillWriteDecision } = await import('../core/skill-write-gate.mjs');
+    const guard = await skillWriteDecision([skillPath], process.cwd());
+    if (guard?.allow === false) {
+      console.error(guard.message);
+      process.exit(2);
+    }
+
     const editor = process.env.EDITOR || 'vi';
     console.log(`📝 Opening skill "${target}" in ${editor}...`);
     const { spawnSync: ss } = await import('node:child_process');

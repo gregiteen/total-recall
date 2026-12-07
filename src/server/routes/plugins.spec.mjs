@@ -223,7 +223,8 @@ describe('plugins router', () => {
 
   it('ignores caller-supplied roots', async () => {
     await request(app).get('/api/plugins?root=/etc');
-    expect(store.listInstalledPlugins).toHaveBeenCalledWith(process.cwd());
+    // The list route never hashes installed trees: that is the detailed views' work.
+    expect(store.listInstalledPlugins).toHaveBeenCalledWith(process.cwd(), { includeCurrentHash: false });
   });
 
   it('GET /api/plugins/available lists bundled plugins', async () => {

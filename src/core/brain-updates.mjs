@@ -10,6 +10,7 @@ import { discoverPlugins, PACKAGE_ROOT } from './plugin-loader.mjs';
 import { comparePackageVersions } from './package-version.mjs';
 import { inspectRequiredPlugins } from './required-plugins.mjs';
 import { ensureRequiredPlugins } from './required-plugins.mjs';
+import { updateDiskPressure } from './update-disk-pressure.mjs';
 import YAML from 'yaml';
 
 export const BRAIN_PACKAGES = ['total-recall-brain', '@gregiteen/ssss-cli'];
@@ -473,6 +474,13 @@ export async function updateAllBrains(opts = {}) {
       row.status = 'failed'; row.error = 'Newer local/preview package; refusing an implicit downgrade'; continue;
     }
     const shared = isLink(path.join(owner.owner, 'node_modules')) || isLink(path.join(consumer.root, 'node_modules'));
+    if (opts.automatic && shared) {
+      const compatible = consumer.deps.every(dep => dep.version === versions[dep.package]
+        || keepAsFound(dep, installMissing, consumer.root, owner.owner));
+      row.status = compatible ? 'shared_install' : 'deferred';
+      if (!compatible) row.reason = 'shared dependency tree needs an explicit update';
+      continue;
+    }
     let needsInstall = shared;
     let migrateStore = false;
     const verifySelected = new Set();
@@ -516,6 +524,13 @@ export async function updateAllBrains(opts = {}) {
     const needsInstall = group.consumers.some(entry => entry.needsInstall);
     try {
       lockFd = acquireBrainUpdateLock(lock, opts.lockWaitMs === undefined ? {} : { waitMs: opts.lockWaitMs });
+      if (opts.automatic) {
+        const pressure = (opts.diskPressure || updateDiskPressure)(group.owner);
+        if (pressure) {
+          for (const { row } of group.consumers) Object.assign(row, { status: 'deferred', reason: pressure.reason, pressure });
+          continue;
+        }
+      }
       for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml']) {
         const file = path.join(group.owner, name);
         saved.set(file, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
@@ -610,6 +625,7 @@ export async function updateAllBrains(opts = {}) {
   return { dryRun, versions, root_count: new Set(roots).size, consumer_count: consumers.length,
     updated: results.filter(row => row.status === 'updated').length,
     shared_install: results.filter(row => row.status === 'shared_install').length,
+    deferred: results.filter(row => row.status === 'deferred').length,
     would_update: results.filter(row => row.status === 'would_update').length,
     not_installed: results.filter(row => row.status === 'not_installed').length,
     up_to_date: results.filter(row => row.status === 'up_to_date').length,

@@ -707,6 +707,9 @@ export function decide(call, deps) {
           + `Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${due.use}`, due.use);
       }
     }
+    if (tool === 'write' && deps.skillWrite?.allow === false) {
+      return deny('skill-manager:write-guard', deps.skillWrite.message, deps.skillWrite.commands?.export || 'total-recall skill-manager --help');
+    }
     if (tool === 'shell') {
       const owner = findOwnedCommand(call.command, deps.ownedCommands ? deps.ownedCommands() : []);
       if (owner) {

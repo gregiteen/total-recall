@@ -9,11 +9,37 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { startupHealth, processIdentity, observeDaemon, healthVerdict, appVerdict, runBounded, verifyListener } from './startup-health.mjs';
+import { startupHealth, processIdentity, observeDaemon, healthVerdict, appVerdict, runBounded, verifyListener, readProcessCwd, cachedProcessCwd } from './startup-health.mjs';
 const health = { status: 'healthy', version: '1', uptime_seconds: 1, embedding_coverage: 1, daemon: 'running', vfs: { exists: true, skill_exists: true } };
 const run = async () => ({ code: 0, output: 'SSSS tooling', reason: null });
 const fetchGood = async url => url.pathname === '/health' ? new Response(JSON.stringify(health)) : new Response('# Instructions');
 describe('startup health truth and boundaries', () => {
+  it('reads a process cwd live once, then answers from that observation and refreshes off the request path', () => {
+    const cache = new Map();
+    const pending = new Set();
+    let reads = 0;
+    let finish;
+    const read = () => { reads += 1; return '/tmp/daemon-root'; };
+    const run = (_bin, _args, _options, callback) => { finish = callback; };
+    expect(cachedProcessCwd(987654, { read, run, cache, pending })).toBe('/tmp/daemon-root');
+    expect(finish).toBeUndefined();
+    expect(cachedProcessCwd(987654, { read, run, cache, pending })).toBe('/tmp/daemon-root');
+    expect(reads).toBe(1);
+    expect(pending.has(987654)).toBe(true);
+    finish(null, 'p987654\nn/tmp/moved-root\n', '');
+    expect(pending.has(987654)).toBe(false);
+    expect(cachedProcessCwd(987654, { read, run: () => {}, cache, pending })).toBe('/tmp/moved-root');
+    expect(reads).toBe(1);
+  });
+  it('keeps the last observed cwd when a background refresh fails, and never caches an unknown one', () => {
+    const cache = new Map();
+    const pending = new Set();
+    expect(cachedProcessCwd(42, { read: () => null, run: () => { throw new Error('no refresh before a first observation'); }, cache, pending })).toBeNull();
+    expect(cache.has(42)).toBe(false);
+    cache.set(42, '/tmp/known');
+    expect(cachedProcessCwd(42, { read: () => null, run: (_b, _a, _o, callback) => callback(new Error('lsof failed')), cache, pending })).toBe('/tmp/known');
+    expect(readProcessCwd(42, { run: () => ({ status: 0, stdout: 'p42\nn/tmp/live\n' }) })).toBe('/tmp/live');
+  });
   it('reports both checkout paths and the repair command for a foreign server', async () => {
     const report = await startupHealth({ brainDir: '/missing', brainUrl: 'http://localhost:3000',
       identity: () => ({ status: 'conflict', entry: '/old/checkout/src/server/index.mjs' }), fetchImpl: fetchGood, run });
@@ -32,7 +58,7 @@ describe('startup health truth and boundaries', () => {
       await once(child.stdout, 'data');
       const pidFile = path.join(dir, 'daemon.pid');
       fs.writeFileSync(pidFile, String(child.pid));
-      expect(processIdentity(pidFile, entry)).toMatchObject({ status: 'running', pid: child.pid, entry: fs.realpathSync(entry) });
+      expect(processIdentity(pidFile, entry, { cwd: () => dir })).toMatchObject({ status: 'running', pid: child.pid, entry: fs.realpathSync(entry) });
       expect(observeDaemon(dir)).toMatchObject({ status: 'conflict', reason: 'foreign-pid', entry: fs.realpathSync(entry) });
     } finally {
       if (child && child.exitCode === null) { const closed = once(child, 'close'); child.kill(); await closed; }
