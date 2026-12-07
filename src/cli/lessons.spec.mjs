@@ -56,6 +56,37 @@ it('status counts failed lesson reviews in the queue as well as pending and in-p
 });
 it('prints help offline and fails invalid commands and intervals', () => {
   expect(run(['--help']).status).toBe(0);
+  expect(run(['curate', '--help']).status).toBe(0);
   expect(run(['unknown']).status).toBe(1);
   expect(run(['tick', '--session', 's', '--interval', '0']).status).toBe(1);
+  expect(run(['curate', '--bad-flag']).status).toBe(1);
+});
+it('previews and enqueues per-plugin and per-repo CLI curator runs through lessons curate', () => {
+  const brainDir = path.join(agent, 'skills/total-recall');
+  const pluginRepo = path.join(agent, 'tr-plugin-sample');
+  const appRepo = path.join(agent, 'sample-app');
+  fs.mkdirSync(path.join(brainDir, 'config'), { recursive: true });
+  fs.mkdirSync(path.join(pluginRepo, '.agent/skills/total-recall'), { recursive: true });
+  fs.mkdirSync(path.join(appRepo, '.agent/skills/total-recall'), { recursive: true });
+  fs.writeFileSync(path.join(pluginRepo, 'plugin.json'), JSON.stringify({ id: 'sample', name: 'Sample Plugin' }));
+  fs.writeFileSync(path.join(brainDir, 'config/project-registry.json'), JSON.stringify([
+    { name: 'tr-plugin-sample', path: pluginRepo, brainDir: path.join(pluginRepo, '.agent/skills/total-recall') },
+    { name: 'sample-app', path: appRepo, brainDir: path.join(appRepo, '.agent/skills/total-recall') },
+  ]));
+
+  const preview = run(['curate']);
+  expect(preview.status, preview.stderr).toBe(0);
+  const previewJson = JSON.parse(preview.stdout);
+  expect(previewJson.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, due: 2, pending: 0 });
+
+  const applied = run(['curate', '--apply', '--kind', 'plugin']);
+  expect(applied.status, applied.stderr).toBe(0);
+  const appliedJson = JSON.parse(applied.stdout);
+  expect(appliedJson.queued).toHaveLength(1);
+  expect(appliedJson.queued[0]).toMatchObject({ id: 'plugin:sample', kind: 'plugin' });
+
+  const status = run(['status']);
+  expect(status.status, status.stderr).toBe(0);
+  const statusJson = JSON.parse(status.stdout);
+  expect(statusJson.cliCurator).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, pending: 1 });
 });

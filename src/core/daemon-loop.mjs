@@ -259,6 +259,8 @@ let shuttingDown = false;
 let schedulerProtocolActive = false;
 let lastLessonScan = 0;
 let lastConciseScan = 0;
+let lastCliCuratorScan = 0;
+const CLI_CURATOR_SCAN_INTERVAL_MS = 15 * 60_000;
 
 // Upper bound on a graceful stop. A loop iteration can be mid-task, so the
 // signal cannot exit instantly — but it must exit *eventually*.
@@ -596,6 +598,17 @@ async function main() {
           const { queueMissingConciseRules } = await import('./rule-concise.mjs');
           queueMissingConciseRules({ activeProject: detectProjectBrain() });
         } catch (error) { logger.warn('daemon-loop', `Rule rewrite maintenance failed: ${error.message}`); }
+      }
+
+      if (BRAIN_DIR === globalBrainDirFor() && Date.now() - lastCliCuratorScan >= CLI_CURATOR_SCAN_INTERVAL_MS) {
+        lastCliCuratorScan = Date.now();
+        try {
+          const { enqueueCliCuratorRuns } = await import('./cli-curator.mjs');
+          const curated = enqueueCliCuratorRuns({ brainDir: BRAIN_DIR });
+          if (curated.queued?.length) {
+            logger.info('daemon-loop', `Queued ${curated.queued.length} CLI curator run(s): ${curated.queued.map(item => item.id).join(', ')}`);
+          }
+        } catch (error) { logger.warn('daemon-loop', `CLI curator scheduling failed: ${error.message}`); }
       }
 
       // Periodically recompile surfaces (LEADER ONLY)
