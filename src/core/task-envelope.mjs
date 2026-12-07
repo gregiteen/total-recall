@@ -302,11 +302,22 @@ export function getTask(queueDir, slug) {
 }
 
 /** Compare the observed envelope and commit through the same VFS path for every status change. */
-export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt } = {}) {
-  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt });
+export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit } = {}) {
+  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit });
 }
 
-async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt } = {}) {
+function applyAuditMetadata(data, audit) {
+  if (!audit || typeof audit !== 'object') return;
+  if (audit.status) data.audit_status = audit.status;
+  if (audit.verdict) data.audit_verdict = audit.verdict;
+  if (audit.commit) data.audit_commit = audit.commit;
+  if (audit.headCommit) data.audit_head_commit = audit.headCommit;
+  if (audit.reason) data.audit_reason = audit.reason;
+  if (audit.evidence) data.audit_evidence = audit.evidence;
+  if (audit.verifiedAt) data.audit_verified_at = audit.verifiedAt;
+}
+
+async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt, expiredAt, audit, reopenAudited } = {}) {
   if (!fs.existsSync(queueDir)) return { success: false, error: `Task not found: ${task.slug}` };
   const filepath = task._filepath || path.join(queueDir, `${task.slug}.md`);
   const relative = path.relative(path.resolve(queueDir), path.resolve(filepath));
@@ -321,11 +332,15 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
   if (expectedStatus !== undefined && observed !== expectedStatus) {
     return { success: false, error: `Task is ${observed}, expected ${expectedStatus}: ${task.slug}` };
   }
-  if (observed === 'completed' || (observed === 'cancelled' && !replaySource)) {
+  const recordingAuditOnCancelled = observed === 'cancelled' && status === 'cancelled' && Boolean(audit);
+  if (observed === 'completed' || (observed === 'cancelled' && !replaySource && !reopenAudited && !recordingAuditOnCancelled)) {
     return { success: false, error: `Task already ${observed}: ${task.slug}` };
   }
   if (replaySource && (data.cancelled_at !== task.cancelled_at || data.executor !== 'lesson-review')) {
     return { success: false, error: `Cancelled lesson review changed: ${task.slug}` };
+  }
+  if (reopenAudited && (observed !== 'cancelled' || data.executor !== 'lesson-review')) {
+    return { success: false, error: `Only expired/cancelled lesson reviews can be reopened by audit: ${task.slug}` };
   }
   data.status = status;
   data.updated_at = new Date().toISOString();
@@ -336,11 +351,13 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
     data.execution_attempt = executionAttempt;
     delete data.execution_job;
   }
-  if (status === 'cancelled') {
-    data.cancelled_at = data.updated_at;
+  if (status === 'cancelled' && !recordingAuditOnCancelled) {
+    data.cancelled_at = expiredAt || data.updated_at;
     data.cancellation_reason = cancellationReason?.trim() || 'Task cancellation requested';
+    if (expiredAt) data.expired_at = expiredAt;
   }
   if (status === 'completed') data.completed_at = data.updated_at;
+  applyAuditMetadata(data, audit);
   // The daemon records the error on the task object, then hands it here; reading only
   // the argument dropped both fields from a failed task's envelope.
   const error = lastError || task.last_error;
@@ -351,6 +368,10 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
     data.replay_source = replaySource;
     data.retry_count = 0;
   }
+  if (reopenAudited) {
+    data.audit_reopened_at = data.updated_at;
+    data.retry_count = 0;
+  }
   try {
     await vfs.writeAtomic(relative, Buffer.from(safeStringify(content, data)), { version: current.version });
   } catch (error) {
@@ -358,6 +379,17 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
     throw error;
   }
   return { success: true, task: normalizeTask({ ...data, slug: data.slug || task.slug, body: content, _filepath: filepath }) };
+}
+
+/** Persist HEAD-code audit metadata on a task envelope, optionally cancelling or reopening it. */
+export function recordTaskAudit(queueDir, task, audit, { status, expectedStatus, cancellationReason, reopen = false } = {}) {
+  const nextStatus = reopen ? 'pending' : (status || task.status);
+  return changeTaskStatus(queueDir, task, nextStatus, {
+    expectedStatus: expectedStatus ?? task.status,
+    cancellationReason,
+    audit,
+    reopenAudited: reopen,
+  });
 }
 
 /**

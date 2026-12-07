@@ -5,10 +5,12 @@ import { atomicWrite } from '../core/vault.mjs';
 import { parseLayerFlag, resolveBrainDir } from './agent-dir.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
-import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
+import { tickLessons, enqueueSessionReviews, replayCancelledReviews, expireStaleLessonReviews, isExpiredLessonReview, resolveLessonQueueMaxAgeMs, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
+import { expireStaleLessonQueues } from '../core/lesson-scheduling.mjs';
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
-import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
+import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit } from '../core/lesson-placement.mjs';
+import { loadRuntimeConfig } from '../core/runtime.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -19,9 +21,10 @@ async function containLessonQueue(brainDir, { cancel = false } = {}) {
   // longer pending and never appeared in this report. Count those separately.
   const failedTasks = listTasks(queueDir, { status: 'failed' }).filter(isAutomaticLessonTask)
     .map(task => ({ slug: task.slug, last_error: task.last_error ?? null, retry_count: task.retry_count ?? 0 }));
+  const expired = listTasks(queueDir, { status: 'cancelled' }).filter(isExpiredLessonReview).length;
   const result = { pending: tasks.filter(task => task.status === 'pending').length,
     inProgress: tasks.filter(task => task.status === 'in-progress').length,
-    failedCount: failedTasks.length, failedTasks, cancelled: 0, failed: [] };
+    expired, failedCount: failedTasks.length, failedTasks, cancelled: 0, failed: [] };
   if (!cancel) return result;
   for (const task of tasks.filter(item => item.status === 'pending')) {
     const outcome = await cancelTask(queueDir, task.slug, { expectedStatus: 'pending', reason: LESSON_PAUSE_CANCELLATION });
@@ -35,7 +38,45 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons expire [--max-age-hours N] [--all-brains] [--global|--project]\n       total-recall lessons audit [--limit N] [--all-brains] [--global|--project]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\nexpire archives stale pending lesson reviews older than lessonQueueMaxAgeHours (default 1h).\naudit runs capacity-gated HEAD-code verification for expired/pending lesson reviews and lesson fixes.');
+    return;
+  }
+  if (command === 'expire') {
+    let allBrains = false;
+    let maxAgeHours;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i] === '--all-brains') allBrains = true;
+      else if (flags[i] === '--max-age-hours' && flags[i + 1] && Number.isFinite(Number(flags[i + 1])) && Number(flags[i + 1]) > 0) {
+        maxAgeHours = Number(flags[++i]);
+      } else throw new Error(`Invalid lessons expire option: ${flags[i]}`);
+    }
+    const brainDir = resolveBrainDir(layer);
+    const result = allBrains
+      ? await expireStaleLessonQueues(brainDir, { maxAgeHours })
+      : await expireStaleLessonReviews(brainDir, { maxAgeHours });
+    console.log(JSON.stringify(result));
+    if (result.failed?.length) process.exitCode = 1;
+    return;
+  }
+  if (command === 'audit') {
+    let allBrains = false;
+    let limit = 5;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i] === '--all-brains') allBrains = true;
+      else if (flags[i] === '--limit' && /^[1-9][0-9]*$/.test(flags[i + 1] || '') && Number.isSafeInteger(Number(flags[i + 1]))) {
+        limit = Number(flags[++i]);
+      } else throw new Error(`Invalid lessons audit option: ${flags[i]}`);
+    }
+    const brainDir = resolveBrainDir(layer);
+    const runtimeConfig = await loadRuntimeConfig();
+    const result = await runCapacityGatedLessonAudit({
+      globalBrain: brainDir,
+      scopes: allBrains ? undefined : [],
+      runtimeConfig,
+      limit,
+    });
+    console.log(JSON.stringify(result));
+    if (result.failed?.length) process.exitCode = 1;
     return;
   }
   if (['hold-fixes', 'resume-fixes'].includes(command)) {
@@ -69,8 +110,9 @@ export default async function lessons(args) {
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
     const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir), operatorQuestions: lessonOperatorQuestions(brainDir) } : {};
+    const queueMaxAgeHours = resolveLessonQueueMaxAgeMs(brainDir) / 3_600_000;
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
-      fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
+      queueMaxAgeHours, fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
     if (queue.failed.length) process.exitCode = 1;
     return;
   }
