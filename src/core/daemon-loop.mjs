@@ -63,9 +63,9 @@ const EMPTY_SLEEP_MS = 30000;
 const CONCISE_TASK_INTERVAL = 4;
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
-export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], runtimeConfig, readyHarnesses, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const preferConcise = taskCount % CONCISE_TASK_INTERVAL === 0;
-  const review = () => nextProjectLessonReview(lessonScopes);
+  const review = () => nextProjectLessonReview(lessonScopes, { runtimeConfig, readyHarnesses });
   const earlyReview = !preferConcise && taskCount % 2 === 0 ? review() : undefined;
   if (earlyReview) return earlyReview;
   const next = scheduler.next({ localOnly, ...(preferConcise && { preferConcise }) });
@@ -645,11 +645,18 @@ async function main() {
         }
       }
 
+      let tickRuntimeConfig;
+      try {
+        const { loadRuntimeConfig } = await import('./runtime.mjs');
+        tickRuntimeConfig = await loadRuntimeConfig();
+      } catch { /* Non-fatal: scheduler still reconciles expired and oversized holds. */ }
+
       const scheduler = createScheduler({
         queueDir: QUEUE_DIR,
         vaultDir: VAULT_DIR,
         sessionsDir: SESSIONS_DIR,
         localOnly,
+        runtimeConfig: tickRuntimeConfig,
       });
 
       let lessonScopes = [];
@@ -659,7 +666,7 @@ async function main() {
       }
       const waitForReview = ms => waitForLessonQueueChange(ms, [QUEUE_DIR, ...lessonScopes.map(scope => scope.queueDir)]);
       const { task, source, brainDir: taskBrain, queueDir: taskQueue = QUEUE_DIR } =
-        await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, sleep: waitForReview });
+        await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, runtimeConfig: tickRuntimeConfig, sleep: waitForReview });
       if (!task) {
         if (localOnly) taskCount++;
         continue;

@@ -230,7 +230,11 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
     });
     // The reasoning owner held the call (usage threshold): nothing ran, so this is not a failure.
     return { patterns: [], facts: [], skill_gaps: [], violations: [], error: err.message,
-      ...(err.code === 'REASONING_DEFERRED' ? { deferred: true, retryAfterMs: err.retryAfterMs } : {}) };
+      ...(err.code === 'REASONING_DEFERRED' ? {
+        deferred: true,
+        retryAfterMs: err.retryAfterMs,
+        ...(Array.isArray(err.exhaustedHarnesses) ? { exhaustedHarnesses: err.exhaustedHarnesses } : {}),
+      } : {}) };
   }
 
   const { patterns, facts, skill_gaps: skillGaps, violations, rules: extractedRules,
@@ -253,7 +257,8 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
       if (['duplicate', 'conflict'].includes(receipt.status)) duplicates++;
     } catch (error) {
       if (error.code !== 'REASONING_DEFERRED') throw error;
-      return { ...summary, duplicates, error: error.message, deferred: true, retryAfterMs: error.retryAfterMs };
+      return { ...summary, duplicates, error: error.message, deferred: true, retryAfterMs: error.retryAfterMs,
+        ...(Array.isArray(error.exhaustedHarnesses) ? { exhaustedHarnesses: error.exhaustedHarnesses } : {}) };
     }
   }
 

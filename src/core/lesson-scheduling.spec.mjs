@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { projectLessonScopes, nextProjectLessonReview, waitForLessonQueueChange } from './lesson-scheduling.mjs';
 import { addTask, resolveQueueDir } from './task-envelope.mjs';
-import { setLessonsPaused } from './internal-sessions.mjs';
+import { holdLessons, setLessonsPaused } from './internal-sessions.mjs';
 
 let root, globalBrain, project;
 beforeEach(() => {
@@ -43,4 +43,18 @@ it('wakes the sleeping worker when the completed turn reaches the queue', async 
   addReview();
   await wake;
   expect(Date.now() - started).toBeLessThan(2500);
+});
+
+it('unblocks a held project brain as soon as an alternative harness or ready probe is available', () => {
+  addReview();
+  const now = Date.parse('2026-12-07T10:00:00Z');
+  const scopes = projectLessonScopes(globalBrain);
+  const codexOnly = { agents: [{ name: 'codex', model: 'gpt-6-luna' }] };
+  holdLessons(project, now + 5 * 24 * 60 * 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly });
+  expect(nextProjectLessonReview(scopes, { now: now + 1000, observe: () => ({ status: 'not-started' }), runtimeConfig: codexOnly })).toBeUndefined();
+  const withAgy = { agents: [{ name: 'codex', model: 'gpt-6-luna' }, { name: 'agy', model: 'gemini' }] };
+  expect(nextProjectLessonReview(scopes, { now: now + 2000, observe: () => ({ status: 'not-started' }), runtimeConfig: withAgy })).toMatchObject({
+    brainDir: project,
+    task: { executor: 'lesson-review' },
+  });
 });

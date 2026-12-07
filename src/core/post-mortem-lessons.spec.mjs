@@ -269,6 +269,29 @@ it('a held reasoning call is not a failure: the review stays queued and reviews 
   expect(callLocalRuntime).not.toHaveBeenCalled();
   expect(lessonsHeldUntil(dir, Date.now() + 120_000)).toBeNull();
 });
+it('caps a 5-day deferral hold and auto-clears it when an alternative harness becomes available', async () => {
+  const fiveDaysMs = 5 * 24 * 60 * 60_000;
+  const held = Object.assign(new Error('Codex weekly quota exhausted'), {
+    code: 'REASONING_DEFERRED',
+    retryAfterMs: fiveDaysMs,
+    exhaustedHarnesses: ['codex'],
+  });
+  callIncludedPlanRuntime.mockRejectedValueOnce(held);
+  const codexOnly = { agents: [{ name: 'codex', model: 'gpt-6-luna' }] };
+  const first = await dispatchTask({ slug: 'lesson-review-5day-1', executor: 'lesson-review', category: 'lesson-review',
+    payload: { sessionPath: file, fromTurn: 116, toTurn: 117, sessionId: 's' } }, { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig: codexOnly });
+  expect(first).toMatchObject({ success: false, skippedLLM: true });
+  const until = Date.parse(lessonsHeldUntil(dir));
+  expect(until - Date.now()).toBeLessThanOrEqual(30 * 60_000 + 5_000);
+
+  // Adding an alternative harness clears the hold and runs the next review immediately.
+  callIncludedPlanRuntime.mockResolvedValueOnce(JSON.stringify(emptyReview));
+  const withClaude = { agents: [{ name: 'codex', model: 'gpt-6-luna' }, { name: 'claude', model: 'haiku' }] };
+  const second = await dispatchTask({ slug: 'lesson-review-5day-2', executor: 'lesson-review', category: 'lesson-review',
+    payload: { sessionPath: file, fromTurn: 116, toTurn: 117, sessionId: 's' } }, { brainDir: dir, vaultDir: opts.vaultDir, runtimeConfig: withClaude });
+  expect(second).toMatchObject({ success: true, executor: 'lesson-review' });
+  expect(lessonsHeldUntil(dir)).toBeNull();
+});
 it('fails a review executor when its transcript is missing', async () => {
   const result = await dispatchTask({ slug: 'lesson-review-test', executor: 'lesson-review', payload: { sessionPath: path.join(dir, 'missing.jsonl') } },
     { brainDir: dir, vaultDir: opts.vaultDir });

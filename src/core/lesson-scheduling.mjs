@@ -20,10 +20,10 @@ export function projectLessonScopes(globalBrain) {
   return [...scopes.values()];
 }
 
-export function nextProjectLessonReview(scopes, { now = Date.now(), observe = observeDaemon } = {}) {
+export function nextProjectLessonReview(scopes, { now = Date.now(), observe = observeDaemon, runtimeConfig, readyHarnesses } = {}) {
   const candidates = [];
   for (const scope of scopes) {
-    if (isLessonWorkBlocked(scope.brainDir, now)) continue;
+    if (isLessonWorkBlocked(scope.brainDir, now, { runtimeConfig, readyHarnesses })) continue;
     const tasks = loadPendingTasks(scope.queueDir, name => name.startsWith('lesson-review-')).filter(task =>
       task.executor === 'lesson-review' && !(Date.parse(task.retry_at) > now));
     if (!tasks.length || !['not-started', 'stopped'].includes(observe(scope.brainDir).status)) continue;

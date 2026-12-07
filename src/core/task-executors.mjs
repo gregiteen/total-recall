@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { isRetiredResearchTask, normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
-import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
+import { clearLessonHold, hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { resolveLessonRuntime } from './lesson-models.mjs';
 
@@ -338,11 +338,21 @@ async function runLessonReview(task, ctx) {
     hold: task.payload?.hold === true,
   });
   if (result.deferred) {
-    // Nothing ran. Hold all reviews for a while so the loop does not ask again every tick.
-    holdLessons(ctx.brainDir, Date.now() + (Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : LESSON_HOLD_MS));
+    // Nothing ran. Hold reviews with a bounded ceiling and provenance so config/harness changes can clear it immediately.
+    const runtimeForHold = approvedRuntime || ctx.runtimeConfig;
+    const exhaustedHarnesses = Array.isArray(result.exhaustedHarnesses) && result.exhaustedHarnesses.length
+      ? result.exhaustedHarnesses
+      : (runtimeForHold?.agents || []).filter(agent => agent && agent.enabled !== false && agent.name).map(agent => agent.name);
+    const delay = Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : LESSON_HOLD_MS;
+    holdLessons(ctx.brainDir, Date.now() + delay, {
+      reason: result.error,
+      exhaustedHarnesses,
+      runtimeConfig: runtimeForHold,
+    });
     return { success: false, skippedLLM: true, error: result.error, executor: 'lesson-review' };
   }
   if (result.error) return { success: false, error: result.error, executor: 'lesson-review' };
+  clearLessonHold(ctx.brainDir);
   if (task.slug?.startsWith('lesson-review-')) {
     const dir = path.join(ctx.brainDir, 'lesson-reviews');
     fs.mkdirSync(dir, { recursive: true });
@@ -382,6 +392,13 @@ const loadLessonFixOwner = () => loadPluginModule('meta-harness', 'background-di
 const loadLessonReasoningOwner = () => loadPluginModule('meta-harness', 'reasoning-runtime', { activeRequired: true });
 
 const LESSON_FIX_ADMISSION_FAILURES = new Set(['quota', 'circuit-breaker', 'billing-policy', 'auth', 'not-ready', 'model']);
+export const MAX_LESSON_FIX_RETRY_MS = 60 * 60_000;
+
+function boundedLessonFixRetryAt(resetsAt, timestamp) {
+  const reset = Date.parse(resetsAt);
+  const requested = reset > timestamp ? reset : timestamp + LESSON_HOLD_MS;
+  return new Date(Math.min(requested, timestamp + MAX_LESSON_FIX_RETRY_MS)).toISOString();
+}
 
 /** Follow durable included-plan dispatches without keeping the daemon inside an agent turn. */
 export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner,
@@ -428,7 +445,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
       return reset > timestamp ? reset : timestamp + LESSON_HOLD_MS;
     });
     if (resets.length) {
-      return { success: false, error, retryAt: new Date(Math.min(...resets)).toISOString(), executionAttempt: attempt + 1 };
+      return { success: false, error, retryAt: new Date(Math.min(Math.min(...resets), timestamp + MAX_LESSON_FIX_RETRY_MS)).toISOString(), executionAttempt: attempt + 1 };
     }
     return { success: false, error: error || 'Configure a background reasoning harness before running lesson fixes', executor: 'lesson-fix' };
   }
@@ -443,9 +460,8 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   const selection = await selectLessonFixTarget(brief, { cwd, approvedPairs });
   if (selection?.deferred) {
     const timestamp = now();
-    const reset = Date.parse(selection.deferred.resetsAt);
     return { success: false, error: selection.deferred.reason || selection.error || 'Metaharness deferred Lesson Fix selection',
-      retryAt: new Date(reset > timestamp ? reset : timestamp + LESSON_HOLD_MS).toISOString() };
+      retryAt: boundedLessonFixRetryAt(selection.deferred.resetsAt, timestamp) };
   }
   if (selection?.ok !== true) {
     return { success: false, error: selection?.error || 'Metaharness refused Lesson Fix selection',
@@ -538,7 +554,7 @@ export async function dispatchTask(task, ctx) {
   }
 
   // A paused or held lesson review stays queued; the daemon returns skippedLLM work to pending.
-  if (ctx?.brainDir && !normalized.execution_job && isAutomaticLessonTask(normalized) && isLessonWorkBlocked(ctx.brainDir)) {
+  if (ctx?.brainDir && !normalized.execution_job && isAutomaticLessonTask(normalized) && isLessonWorkBlocked(ctx.brainDir, Date.now(), { runtimeConfig: ctx.runtimeConfig })) {
     return { success: false, skippedLLM: true, error: isLessonsPaused(ctx.brainDir) ? 'Lesson reviews are paused' : 'Lesson reviews are held by the usage threshold', executor: 'lesson-review' };
   }
   const executor = resolveExecutor(normalized);

@@ -151,6 +151,14 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     expect(lessonsHeldUntil(cwd)).toBeNull();
   });
 
+  it('caps a multi-day quota deferral retryAt so lesson-fix re-probes reactively', async () => {
+    const { calls, run, selectLessonFixTarget } = dispatchFixture();
+    selectLessonFixTarget.mockResolvedValue({ ok: false, selected: null, model: null,
+      deferred: { failureKind: 'quota', reason: 'Weekly quota exhausted', resetsAt: '2026-12-08T18:12:00Z' } });
+    expect(await run()).toEqual({ success: false, error: 'Weekly quota exhausted', retryAt: '2026-12-03T19:12:00.000Z' });
+    expect(calls).toEqual([]);
+  });
+
   it.each([
     [{ ok: false, selected: null, failureKind: 'decision', error: 'Decision abstained' }, 'Decision abstained'],
     [{ ok: true, selected: 'codex', model: 'haiku' }, 'ineligible Lesson Fix harness or model'],

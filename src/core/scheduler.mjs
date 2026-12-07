@@ -356,13 +356,13 @@ function makeFallbackTask(category, reason) {
  * @param {string} opts.sessionsDir  Path to .agent/skills/total-recall/sessions/
  * @returns {{ queue: TaskQueue, stats: object }}
  */
-export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = false, now = Date.now() }) {
+export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = false, now = Date.now(), runtimeConfig, readyHarnesses }) {
   const queue = new TaskQueue();
 
   // Load explicit tasks from disk
   // Paused or held lesson reviews are never selected, so the loop cannot spin returning them to pending.
   const queueBrain = path.dirname(path.dirname(queueDir));
-  const lessonsPaused = isLessonWorkBlocked(queueBrain, now);
+  const lessonsPaused = isLessonWorkBlocked(queueBrain, now, { runtimeConfig, readyHarnesses });
   const fixHolds = readLessonControl(queueBrain).fixHoldPaths || [];
   const pending = loadPendingTasks(queueDir);
   const activeFix = pending.find(task => task.executor === 'lesson-fix' && task.execution_job);

@@ -3,7 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { INTERNAL_JOB_MARKER, isInternalTranscript, setLessonsPaused, isLessonsPaused } from './internal-sessions.mjs';
+import {
+  INTERNAL_JOB_MARKER,
+  MAX_LESSON_HOLD_MS,
+  clearLessonHold,
+  holdLessons,
+  isInternalTranscript,
+  isLessonWorkBlocked,
+  isLessonsPaused,
+  lessonsHeldUntil,
+  readLessonControl,
+  readLessonHold,
+  reconcileLessonHold,
+  setLessonFixHolds,
+  setLessonsPaused,
+} from './internal-sessions.mjs';
 import { tickLessons, enqueueSessionReviews } from './lessons.mjs';
 import { addTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { dispatchTask } from './task-executors.mjs';
@@ -133,5 +147,77 @@ describe('lessons pause --cancel-pending', () => {
     expect(JSON.parse(cli(['status']).stdout)).toMatchObject({ paused: true, queue: { pending: 0 } });
     expect(JSON.parse(cli(['resume']).stdout).paused).toBe(false);
     expect(cli(['pause', '--bogus']).status).toBe(1);
+  });
+});
+
+describe('reactive self-reconciling lesson holds (REACTIVE-HOLDS-01)', () => {
+  it('caps a 5-day hold at MAX_LESSON_HOLD_MS and clamps legacy 5-day holds on disk', () => {
+    const now = Date.parse('2026-12-07T10:00:00Z');
+    const fiveDaysMs = 5 * 24 * 60 * 60_000;
+    const runtimeConfig = { agents: [{ name: 'codex', model: 'gpt-6-luna' }] };
+    holdLessons(brain, now + fiveDaysMs, {
+      now,
+      reason: 'Codex weekly quota exhausted',
+      exhaustedHarnesses: ['codex'],
+      runtimeConfig,
+    });
+    const hold = readLessonHold(brain);
+    expect(Date.parse(hold.heldUntil)).toBe(now + MAX_LESSON_HOLD_MS);
+    expect(hold.capped).toBe(true);
+    expect(hold.requestedUntil).toBe(new Date(now + fiveDaysMs).toISOString());
+    expect(hold.exhaustedHarnesses).toEqual(['codex']);
+    expect(hold.configFingerprint).toBe('codex:gpt-6-luna');
+
+    // Legacy 5-day heldUntil written without hold metadata is clamped immediately on reconciliation.
+    fs.writeFileSync(path.join(brain, 'config', 'lessons.json'), JSON.stringify({
+      heldUntil: new Date(now + fiveDaysMs).toISOString(),
+    }));
+    const clamped = reconcileLessonHold(brain, { now });
+    expect(clamped.action).toBe('clamped');
+    expect(Date.parse(clamped.heldUntil)).toBe(now + MAX_LESSON_HOLD_MS);
+    expect(Date.parse(readLessonControl(brain).heldUntil)).toBe(now + MAX_LESSON_HOLD_MS);
+  });
+
+  it('auto-clears holds when an alternative harness, config change, ready probe, or expiry occurs while preserving pause and fixHoldPaths', () => {
+    const now = Date.parse('2026-12-07T10:00:00Z');
+    const queueDir = resolveQueueDir(brain);
+    addTask({ slug: 'lesson-review-reactive-1-1', intent: 'Review', kind: 'memory', executor: 'lesson-review', category: 'lesson-review' }, queueDir);
+    setLessonFixHolds(brain, ['/work/repo'], true);
+
+    const codexOnly = { agents: [{ name: 'codex', model: 'gpt-6-luna' }] };
+    holdLessons(brain, now + 20 * 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly, reason: 'quota' });
+
+    // Still held when config is unchanged.
+    expect(isLessonWorkBlocked(brain, now + 1000, { runtimeConfig: codexOnly })).toBe(true);
+    expect(createScheduler({ queueDir, vaultDir: path.join(brain, 'vault'), sessionsDir: path.join(brain, 'sessions'), localOnly: true, now: now + 1000, runtimeConfig: codexOnly })
+      .queue.all().some(t => t.slug === 'lesson-review-reactive-1-1')).toBe(false);
+
+    // Adding an alternative harness clears the hold immediately and unblocks the scheduler.
+    const withClaude = { agents: [{ name: 'codex', model: 'gpt-6-luna' }, { name: 'claude', model: 'haiku' }] };
+    expect(createScheduler({ queueDir, vaultDir: path.join(brain, 'vault'), sessionsDir: path.join(brain, 'sessions'), localOnly: true, now: now + 2000, runtimeConfig: withClaude })
+      .queue.all().some(t => t.slug === 'lesson-review-reactive-1-1')).toBe(true);
+    expect(readLessonHold(brain)).toBeNull();
+    expect(readLessonControl(brain).fixHoldPaths).toEqual(['/work/repo']);
+
+    // Model change on the same harness also clears the hold via configFingerprint change.
+    holdLessons(brain, now + 20 * 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly });
+    const changedModel = { agents: [{ name: 'codex', model: 'gpt-6-fast' }] };
+    expect(reconcileLessonHold(brain, { now: now + 1000, runtimeConfig: changedModel })).toMatchObject({ action: 'cleared', reason: 'config-changed', heldUntil: null });
+
+    // Live readyHarnesses probe clears an active hold immediately.
+    holdLessons(brain, now + 20 * 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly });
+    expect(reconcileLessonHold(brain, { now: now + 1000, readyHarnesses: ['codex'] })).toMatchObject({ action: 'cleared', reason: 'harness-ready', heldUntil: null });
+
+    // Expired hold is removed from disk.
+    holdLessons(brain, now + 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly });
+    expect(lessonsHeldUntil(brain, now + 61_000)).toBeNull();
+    expect(readLessonControl(brain).heldUntil).toBeUndefined();
+
+    // Explicit pause stays intact even after clearing the automatic hold.
+    setLessonsPaused(brain, true);
+    holdLessons(brain, now + 60_000, { now, exhaustedHarnesses: ['codex'], runtimeConfig: codexOnly });
+    expect(clearLessonHold(brain).cleared).toBe(true);
+    expect(isLessonsPaused(brain)).toBe(true);
+    expect(isLessonWorkBlocked(brain, now + 1000, { readyHarnesses: ['claude'] })).toBe(true);
   });
 });
