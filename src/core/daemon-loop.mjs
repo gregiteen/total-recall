@@ -27,7 +27,7 @@ import { runCrons } from './crons.mjs';
 import { dispatchTask as registryDispatch } from './task-executors.mjs';
 import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
-import { nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { hasLessonBacklog, nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -63,12 +63,16 @@ const EMPTY_SLEEP_MS = 30000;
 const CONCISE_TASK_INTERVAL = 4;
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
-export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-  const preferConcise = taskCount % CONCISE_TASK_INTERVAL === 0;
-  const review = () => nextProjectLessonReview(lessonScopes);
-  const earlyReview = !preferConcise && taskCount % 2 === 0 ? review() : undefined;
+export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], readyHarnesses, backlogActive = false, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const preferConcise = !backlogActive && taskCount % CONCISE_TASK_INTERVAL === 0;
+  const review = () => nextProjectLessonReview(lessonScopes, { readyHarnesses });
+  const earlyReview = backlogActive ? review() : (!preferConcise && taskCount % 2 === 0 ? review() : undefined);
   if (earlyReview) return earlyReview;
-  const next = scheduler.next({ localOnly, ...(preferConcise && { preferConcise }) });
+  const next = scheduler.next({
+    localOnly,
+    ...(preferConcise && { preferConcise }),
+    ...(backlogActive && { preferLessonReview: true }),
+  });
   if (!next.task) {
     const pendingReview = review();
     if (pendingReview) return pendingReview;
@@ -79,7 +83,13 @@ export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, 
   return next;
 }
 
-function executorContext(runtimeConfig, scope = BRAIN_DIR) {
+function resolveReadyHarnesses(runtimeConfig) {
+  return (runtimeConfig?.agents || [])
+    .filter(agent => agent && agent.enabled !== false && typeof agent.name === 'string' && agent.name.trim())
+    .map(agent => agent.name);
+}
+
+function executorContext(runtimeConfig, scope = BRAIN_DIR, readyHarnesses = resolveReadyHarnesses(runtimeConfig)) {
   return {
     brainDir: scope,
     vaultDir: path.join(scope, 'memory-vault'),
@@ -90,6 +100,7 @@ function executorContext(runtimeConfig, scope = BRAIN_DIR) {
     conflictsDir: path.join(scope, 'memory-inbox', 'conflicts'),
     instructionsFile: INSTRUCTIONS_FILE,
     runtimeConfig,
+    readyHarnesses,
   };
 }
 
@@ -579,15 +590,32 @@ async function main() {
       }
 
       const localOnly = !await isLeader();
+      let readyHarnesses = [];
+      try {
+        const { loadRuntimeConfig } = await import('./runtime.mjs');
+        readyHarnesses = resolveReadyHarnesses(await loadRuntimeConfig());
+      } catch { /* Metaharness runtime config unavailable; proceed with empty harness list. */ }
 
-      // Local transcripts stay on their node. Followers also queue and run reviews.
+      // Local transcripts stay on their node. Followers also queue, recover, and run reviews.
       if (Date.now() - lastLessonScan >= 60_000) {
         lastLessonScan = Date.now();
         try {
           scanAndIngest(SESSIONS_DIR);
-          const { enqueueSessionReviews } = await import('./lessons.mjs');
+          const { enqueueSessionReviews, recoverLessonQueue } = await import('./lessons.mjs');
           enqueueSessionReviews({ brainDir: BRAIN_DIR });
-        } catch (error) { logger.warn('daemon-loop', `Local lesson ingest failed: ${error.message}`); }
+          const recovery = await recoverLessonQueue(BRAIN_DIR, { apply: true, readyHarnesses });
+          if (recovery.completed.length || recovery.requeuedStale.length || recovery.requeuedFailed.length || recovery.counts.holdCleared) {
+            logger.info({
+              subsystem: 'daemon-loop',
+              message: `Lesson queue recovery: completed=${recovery.completed.length} stale=${recovery.requeuedStale.length} failed=${recovery.requeuedFailed.length} holdCleared=${recovery.counts.holdCleared}`,
+            });
+          }
+          if (BRAIN_DIR === globalBrainDirFor()) {
+            for (const scope of projectLessonScopes(BRAIN_DIR)) {
+              await recoverLessonQueue(scope.brainDir, { apply: true, readyHarnesses });
+            }
+          }
+        } catch (error) { logger.warn('daemon-loop', `Local lesson ingest/recovery failed: ${error.message}`); }
       }
 
       if (Date.now() - lastConciseScan >= 5 * 60_000) {
@@ -650,6 +678,7 @@ async function main() {
         vaultDir: VAULT_DIR,
         sessionsDir: SESSIONS_DIR,
         localOnly,
+        readyHarnesses,
       });
 
       let lessonScopes = [];
@@ -657,9 +686,10 @@ async function main() {
         try { lessonScopes = projectLessonScopes(BRAIN_DIR); }
         catch (error) { logger.warn('daemon-loop', `Project lesson queues unavailable: ${error.message}`); }
       }
+      const backlogActive = hasLessonBacklog(BRAIN_DIR, lessonScopes, { readyHarnesses });
       const waitForReview = ms => waitForLessonQueueChange(ms, [QUEUE_DIR, ...lessonScopes.map(scope => scope.queueDir)]);
       const { task, source, brainDir: taskBrain, queueDir: taskQueue = QUEUE_DIR } =
-        await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, sleep: waitForReview });
+        await nextDaemonTask(scheduler, { localOnly, taskCount, lessonScopes, readyHarnesses, backlogActive, sleep: waitForReview });
       if (!task) {
         if (localOnly) taskCount++;
         continue;
@@ -728,7 +758,7 @@ async function main() {
         message: `Task #${taskCount} done: ${result.output || result.error || 'ok'}`,
       });
 
-      if (task.executor !== 'lesson-review' || result.skippedLLM) await waitForReview(TASK_SLEEP_MS);
+      if ((!backlogActive && task.executor !== 'lesson-review') || result.skippedLLM) await waitForReview(TASK_SLEEP_MS);
 
     } catch (loopErr) {
       logger.info({

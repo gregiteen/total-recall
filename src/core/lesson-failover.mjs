@@ -33,25 +33,46 @@ export function isFailoverEligibleError(error) {
  */
 export async function runWithLessonFailover(prompt, system, runtimeConfig, {
   invoke,
+  checkHealth,
+  onAttempt,
   maxHoldMs = MAX_LESSON_HOLD_MS,
 } = {}) {
   const agents = (runtimeConfig?.agents || []).filter(agent => agent && agent.enabled !== false && agent.name);
-  if (agents.length <= 1) {
+  if (!agents.length) {
     return invoke(prompt, system, { ...runtimeConfig, lessonReview: true });
   }
   const deferredHarnesses = [];
   const reasons = [];
   const delays = [];
   for (const agent of agents) {
+    if (typeof checkHealth === 'function') {
+      const health = await checkHealth(agent);
+      if (health === false || (health && health.ready === false)) {
+        const reason = health?.reason || 'not ready';
+        deferredHarnesses.push(agent.name);
+        reasons.push(`${agent.name}: ${reason}`);
+        if (Number.isFinite(health?.retryAfterMs) && health.retryAfterMs > 0) {
+          delays.push(health.retryAfterMs);
+        }
+        onAttempt?.({ harness: agent.name, model: agent.model || null, status: 'skipped', reason });
+        continue;
+      }
+    }
     try {
-      return await invoke(prompt, system, { ...runtimeConfig, agents: [agent], lessonReview: true });
+      const response = await invoke(prompt, system, { ...runtimeConfig, agents: [agent], lessonReview: true });
+      onAttempt?.({ harness: agent.name, model: agent.model || null, status: 'succeeded' });
+      return response;
     } catch (error) {
-      if (!isFailoverEligibleError(error)) throw error;
+      if (!isFailoverEligibleError(error)) {
+        onAttempt?.({ harness: agent.name, model: agent.model || null, status: 'failed', error: error.message });
+        throw error;
+      }
       deferredHarnesses.push(agent.name);
       reasons.push(`${agent.name}: ${error.message || 'deferred'}`);
       if (Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0) {
         delays.push(error.retryAfterMs);
       }
+      onAttempt?.({ harness: agent.name, model: agent.model || null, status: 'deferred', reason: error.message || 'deferred' });
     }
   }
   const retryAfterMs = delays.length ? Math.min(maxHoldMs, Math.min(...delays)) : maxHoldMs;

@@ -5,8 +5,8 @@ import { atomicWrite } from '../core/vault.mjs';
 import { parseLayerFlag, resolveBrainDir } from './agent-dir.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
-import { tickLessons, enqueueSessionReviews, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
-import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
+import { tickLessons, enqueueSessionReviews, evaluateLessonSla, recoverLessonQueue, replayCancelledReviews, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
+import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonHoldState, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
 
@@ -35,7 +35,7 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons recover [--apply] [--limit N] [--global|--project]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\nrecover previews recovery for completed .done, stale in-progress, and transiently failed lesson reviews, plus expired holds. --apply applies up to N recoveries (default 50).');
     return;
   }
   if (['hold-fixes', 'resume-fixes'].includes(command)) {
@@ -62,15 +62,35 @@ export default async function lessons(args) {
     if (result.failed.length) process.exitCode = 1;
     return;
   }
+  if (command === 'recover') {
+    let apply = false;
+    let limit = 50;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i] === '--apply') apply = true;
+      else if (flags[i] === '--limit' && /^[1-9][0-9]*$/.test(flags[i + 1] || '') && Number.isSafeInteger(Number(flags[i + 1]))) limit = Number(flags[++i]);
+      else throw new Error(`Invalid lessons recover option: ${flags[i]}`);
+    }
+    const result = await recoverLessonQueue(resolveBrainDir(layer), { apply, limit });
+    console.log(JSON.stringify(result));
+    if (result.failed.length) process.exitCode = 1;
+    return;
+  }
   if (['pause', 'resume', 'status'].includes(command)) {
     const unknown = flags.find(flag => !(command === 'pause' && flag === '--cancel-pending'));
     if (unknown) throw new Error(`Invalid lessons option: ${unknown}`);
     const brainDir = resolveBrainDir(layer);
     if (command !== 'status') setLessonsPaused(brainDir, command === 'pause');
     const queue = await containLessonQueue(brainDir, { cancel: flags.includes('--cancel-pending') });
-    const placements = command === 'status' ? { placements: lessonPlacementCounts(brainDir), operatorQuestions: lessonOperatorQuestions(brainDir) } : {};
+    const statusExtras = command === 'status'
+      ? {
+          hold: lessonHoldState(brainDir),
+          sla: evaluateLessonSla(brainDir),
+          placements: lessonPlacementCounts(brainDir),
+          operatorQuestions: lessonOperatorQuestions(brainDir),
+        }
+      : {};
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
-      fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...placements }));
+      fixHoldPaths: readLessonControl(brainDir).fixHoldPaths || [], queue, ...statusExtras }));
     if (queue.failed.length) process.exitCode = 1;
     return;
   }

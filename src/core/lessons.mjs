@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { atomicWrite } from './vault.mjs';
-import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueDir } from './task-envelope.mjs';
+import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueDir, transitionTaskStatus } from './task-envelope.mjs';
 import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson-sessions.mjs';
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
-import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
+import { clearLessonHold, hasReadyFailoverHarness, isInternalJobEnv, isInternalTranscript, isLessonsPaused, lessonHoldState, readLessonControl } from './internal-sessions.mjs';
+import { isFailoverEligibleError } from './lesson-failover.mjs';
 
 export const DEFAULT_LESSON_INTERVAL = 1;
 const INGEST_LESSON_INTERVAL = 10;
@@ -232,4 +233,221 @@ export function enqueueSessionReviews({ brainDir, now = Date.now(), quietMs = 5 
     return tickLessons({ brainDir, sessionId: key, transcriptPath, interval, hold, env: {},
       event: final ? 'SessionEnd' : 'Stop', harness: 'session-ingest' });
   });
+}
+
+/** Default no-backlog SLA thresholds for Lesson Review queues. */
+export const DEFAULT_LESSON_SLA = Object.freeze({
+  maxPendingAgeMs: 15 * 60_000,
+  maxPendingCount: 5,
+  maxStaleInProgressMs: 15 * 60_000,
+  maxRecoverableFailed: 0,
+});
+
+const PERMANENT_LESSON_ERROR = /\b(enoent|no such file|corrupt|invalid json|unexpected token|malformed|requires a session transcript|missing transcript|empty transcript|no turns)\b/i;
+const TRANSIENT_LESSON_ERROR = /\b(plugin\s+[a-z0-9_-]+\s+is\s+inactive|could not read the approved ai models|did not return the lessons model profile|ai models plugin must be available|metaharness reasoning is unavailable|usage|quota|rate[\s-]*limit|circuit[\s-]*breaker|timeout|timed?\s*out|econnrefused|econnreset|etimedout|socket hang up|502|503|504|temporarily unavailable|overloaded|capacity|held|deferred|auth|unauthorized|not\s+ready)\b/i;
+
+/** True when a failed Lesson Review error is transient and eligible for automatic recovery. */
+export function isTransientLessonError(error) {
+  if (!error) return false;
+  const message = typeof error === 'string' ? error : String(error.message || '');
+  if (!message.trim()) return false;
+  if (PERMANENT_LESSON_ERROR.test(message)) return false;
+  return isFailoverEligibleError(error) || TRANSIENT_LESSON_ERROR.test(message);
+}
+
+function safeReadEntries(file) {
+  try { return fs.lstatSync(file).isFile() ? readLessonEntries(file) : null; }
+  catch { return null; }
+}
+
+/** Evaluate no-backlog SLA status and breach metrics for a brain's Lesson Review queue. */
+export function evaluateLessonSla(brainDir, { now = Date.now(), thresholds = DEFAULT_LESSON_SLA, readyHarnesses } = {}) {
+  const sla = { ...DEFAULT_LESSON_SLA, ...thresholds };
+  const queueDir = resolveQueueDir(brainDir);
+  const root = path.join(brainDir, 'lesson-reviews');
+  const tasks = listTasks(queueDir, { status: 'all' }).filter(task => task.executor === 'lesson-review');
+  const pendingTasks = tasks.filter(task => task.status === 'pending');
+  const inProgressTasks = tasks.filter(task => task.status === 'in-progress');
+  const failedTasks = tasks.filter(task => task.status === 'failed');
+
+  let oldestPendingMs = 0;
+  for (const task of pendingTasks) {
+    const createdMs = Date.parse(task.created_at || task.updated_at || '');
+    if (Number.isFinite(createdMs)) oldestPendingMs = Math.max(oldestPendingMs, Math.max(0, now - createdMs));
+  }
+
+  let staleInProgressCount = 0;
+  for (const task of inProgressTasks) {
+    const updatedMs = Date.parse(task.updated_at || task.created_at || '');
+    if (Number.isFinite(updatedMs) && (now - updatedMs) >= sla.maxStaleInProgressMs) staleInProgressCount++;
+  }
+
+  let recoverableFailedCount = 0;
+  for (const task of failedTasks) {
+    if (fs.existsSync(path.join(root, `${task.slug}.done`)) || isTransientLessonError(task.last_error)) {
+      recoverableFailedCount++;
+    }
+  }
+
+  const paused = isLessonsPaused(brainDir);
+  const hold = lessonHoldState(brainDir, now);
+  const supersededHold = hasReadyFailoverHarness(hold, readyHarnesses);
+  const breaches = [];
+  if (pendingTasks.length > sla.maxPendingCount) breaches.push('pending-count');
+  if (oldestPendingMs > sla.maxPendingAgeMs) breaches.push('pending-age');
+  if (staleInProgressCount > 0) breaches.push('stale-in-progress');
+  if (recoverableFailedCount > sla.maxRecoverableFailed) breaches.push('recoverable-failed');
+  if (supersededHold) breaches.push('superseded-hold');
+
+  const backlog = !paused && (pendingTasks.length > sla.maxPendingCount || oldestPendingMs > sla.maxPendingAgeMs);
+  const status = paused ? 'paused' : breaches.length ? 'breached' : 'healthy';
+
+  return {
+    status,
+    paused,
+    backlog,
+    held: hold.held,
+    heldUntil: hold.heldUntil,
+    heldReason: hold.heldReason,
+    heldHarnesses: hold.heldHarnesses,
+    supersededHold,
+    pendingCount: pendingTasks.length,
+    inProgressCount: inProgressTasks.length,
+    failedCount: failedTasks.length,
+    oldestPendingMs,
+    staleInProgressCount,
+    recoverableFailedCount,
+    breaches,
+    thresholds: sla,
+  };
+}
+
+/**
+ * Recover stuck, already-completed, or transiently failed Lesson Review tasks and clear
+ * expired or superseded usage holds.
+ */
+export async function recoverLessonQueue(brainDir, {
+  apply = false,
+  limit = 50,
+  now = Date.now(),
+  staleMs = DEFAULT_LESSON_SLA.maxStaleInProgressMs,
+  readyHarnesses,
+} = {}) {
+  const queueDir = resolveQueueDir(brainDir);
+  const root = path.join(brainDir, 'lesson-reviews');
+  const tasks = listTasks(queueDir, { status: 'all' })
+    .filter(task => task.executor === 'lesson-review' && ['pending', 'in-progress', 'failed'].includes(task.status))
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')) || a.slug.localeCompare(b.slug));
+
+  const counts = {
+    scanned: tasks.length,
+    completedFromDone: 0,
+    staleInProgress: 0,
+    recoverableFailed: 0,
+    permanentFailed: 0,
+    snapshotsRestored: 0,
+    holdCleared: false,
+  };
+  const completed = [];
+  const requeuedStale = [];
+  const requeuedFailed = [];
+  const skippedPermanent = [];
+  const failed = [];
+  let applied = 0;
+
+  const hold = lessonHoldState(brainDir, now);
+  const rawControl = readLessonControl(brainDir);
+  const expiredHold = Boolean(rawControl.heldUntil && !hold.held);
+  const supersededHold = hasReadyFailoverHarness(hold, readyHarnesses);
+  if (expiredHold || supersededHold) {
+    if (apply) {
+      counts.holdCleared = clearLessonHold(brainDir);
+    } else {
+      counts.holdCleared = true;
+    }
+  }
+
+  let cachedSessionKey;
+  let cachedSessionEntries;
+
+  for (const task of tasks) {
+    if (fs.existsSync(path.join(root, `${task.slug}.done`))) {
+      counts.completedFromDone++;
+      if (apply && applied < limit) {
+        const result = await transitionTaskStatus(queueDir, task, 'completed', { expectedStatus: task.status });
+        if (result.success) { completed.push(task.slug); applied++; }
+        else failed.push({ slug: task.slug, error: result.error });
+      }
+      continue;
+    }
+
+    if (task.status === 'in-progress') {
+      const updatedMs = Date.parse(task.updated_at || task.created_at || '');
+      if (Number.isFinite(updatedMs) && (now - updatedMs) >= staleMs) {
+        counts.staleInProgress++;
+        if (apply && applied < limit) {
+          const result = await transitionTaskStatus(queueDir, task, 'pending', {
+            expectedStatus: 'in-progress',
+            lastError: 'Recovered stale in-progress lesson review',
+          });
+          if (result.success) { requeuedStale.push(task.slug); applied++; }
+          else failed.push({ slug: task.slug, error: result.error });
+        }
+      }
+      continue;
+    }
+
+    if (task.status === 'failed') {
+      if (!isTransientLessonError(task.last_error)) {
+        counts.permanentFailed++;
+        skippedPermanent.push({ slug: task.slug, reason: task.last_error || 'non-transient failure' });
+        continue;
+      }
+
+      const snapshotPath = task.payload?.sessionPath || path.join(root, `${task.slug}.jsonl`);
+      const windowEntries = snapshotPath ? safeReadEntries(snapshotPath) : null;
+      let needsRestore = !windowEntries || countLessonTurns(windowEntries) === 0;
+      let restoredBytes = null;
+
+      if (needsRestore) {
+        const match = /^lesson-review-([a-f0-9]{12})-(\d+)-(\d+)$/.exec(task.slug);
+        const fromTurn = task.payload?.fromTurn ?? (match ? Number(match[2]) : null);
+        const toTurn = task.payload?.toTurn ?? (match ? Number(match[3]) : null);
+        const sessionKey = match?.[1];
+        if (sessionKey && Number.isInteger(fromTurn) && Number.isInteger(toTurn) && fromTurn >= 1 && toTurn >= fromTurn) {
+          if (sessionKey !== cachedSessionKey) {
+            cachedSessionKey = sessionKey;
+            cachedSessionEntries = safeReadEntries(path.join(brainDir, 'sessions', `${sessionKey}.jsonl`));
+          }
+          if (cachedSessionEntries && countLessonTurns(cachedSessionEntries) >= toTurn) {
+            restoredBytes = selectLessonTurns(cachedSessionEntries, { fromTurn, toTurn })
+              .map(entry => JSON.stringify(entry)).join('\n') + '\n';
+            needsRestore = false;
+          }
+        }
+      }
+
+      if (needsRestore) {
+        counts.permanentFailed++;
+        skippedPermanent.push({ slug: task.slug, reason: 'missing or corrupt transcript' });
+        continue;
+      }
+
+      counts.recoverableFailed++;
+      if (apply && applied < limit) {
+        if (restoredBytes !== null) {
+          fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+          atomicWrite(snapshotPath, restoredBytes);
+          counts.snapshotsRestored++;
+        }
+        const result = await transitionTaskStatus(queueDir, { ...task, retry_count: 0 }, 'pending', {
+          expectedStatus: 'failed',
+        });
+        if (result.success) { requeuedFailed.push(task.slug); applied++; }
+        else failed.push({ slug: task.slug, error: result.error });
+      }
+    }
+  }
+
+  return { apply, counts, completed, requeuedStale, requeuedFailed, skippedPermanent, failed };
 }

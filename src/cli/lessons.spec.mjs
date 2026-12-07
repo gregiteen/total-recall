@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { addTask, listTasks, transitionTaskStatus } from '../core/task-envelope.mjs';
+import { addTask, listTasks, persistEnvelope, transitionTaskStatus } from '../core/task-envelope.mjs';
 let agent;
 beforeEach(() => { agent = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-cli-')); });
 afterEach(() => fs.rmSync(agent, { recursive: true, force: true }));
@@ -53,6 +53,50 @@ it('status counts failed lesson reviews in the queue as well as pending and in-p
   expect(report.queue.failedCount).toBe(3);
   expect(report.queue.failedTasks.map(task => task.slug).sort()).toEqual(['lesson-review-a', 'lesson-review-e', 'skill-gap-f']);
   expect(report.queue.failedTasks.find(task => task.slug === 'lesson-review-e')).toMatchObject({ last_error: 'Lesson remember failed: exited 1', retry_count: 3 });
+  expect(report.sla).toMatchObject({ pendingCount: 1, inProgressCount: 1, failedCount: 2 });
+  expect(report.hold).toMatchObject({ held: false });
+});
+it('recovers completed .done, stale in-progress, and transiently failed lesson reviews via CLI', async () => {
+  const brainDir = path.join(agent, 'skills/total-recall');
+  const queue = path.join(brainDir, 'scheduler/queue');
+  const reviewsDir = path.join(brainDir, 'lesson-reviews');
+  fs.mkdirSync(reviewsDir, { recursive: true });
+  const staleAt = new Date(Date.now() - 30 * 60_000).toISOString();
+
+  const doneSlug = 'lesson-review-aaaaaaaaaaaa-1-1';
+  addTask({ slug: doneSlug, intent: 'Done', kind: 'memory', executor: 'lesson-review', category: 'lesson-review',
+    priority: 40, payload: { sessionPath: path.join(reviewsDir, `${doneSlug}.jsonl`), fromTurn: 1, toTurn: 1 } }, queue);
+  fs.writeFileSync(path.join(reviewsDir, `${doneSlug}.done`), 'done\n');
+
+  const staleSlug = 'lesson-review-bbbbbbbbbbbb-1-1';
+  persistEnvelope({ slug: staleSlug, intent: 'Stale', kind: 'memory', executor: 'lesson-review', category: 'lesson-review',
+    priority: 40, status: 'in-progress', created_at: staleAt, updated_at: staleAt,
+    payload: { sessionPath: path.join(reviewsDir, `${staleSlug}.jsonl`), fromTurn: 1, toTurn: 1 } }, queue);
+
+  const failedSlug = 'lesson-review-cccccccccccc-1-1';
+  const snap = path.join(reviewsDir, `${failedSlug}.jsonl`);
+  fs.writeFileSync(snap, JSON.stringify({ role: 'user', content: 'Keep tests fast.' }) + '\n');
+  const failedTask = addTask({ slug: failedSlug, intent: 'Transient', kind: 'memory', executor: 'lesson-review',
+    category: 'lesson-review', priority: 40, payload: { sessionPath: snap, fromTurn: 1, toTurn: 1 } }, queue);
+  failedTask.retry_count = 3;
+  failedTask.last_error = 'Plugin meta-harness is inactive';
+  await transitionTaskStatus(queue, failedTask, 'failed', { expectedStatus: 'pending' });
+
+  const help = run(['recover', '--help']);
+  expect(help.status, help.stderr).toBe(0);
+  expect(help.stdout).toContain('lessons recover');
+
+  const preview = run(['recover']);
+  expect(preview.status, preview.stderr).toBe(0);
+  expect(JSON.parse(preview.stdout).counts).toMatchObject({ completedFromDone: 1, staleInProgress: 1, recoverableFailed: 1 });
+
+  const applied = run(['recover', '--apply']);
+  expect(applied.status, applied.stderr).toBe(0);
+  const report = JSON.parse(applied.stdout);
+  expect(report.completed).toEqual([doneSlug]);
+  expect(report.requeuedStale).toEqual([staleSlug]);
+  expect(report.requeuedFailed).toEqual([failedSlug]);
+  expect(run(['recover', '--bogus']).status).toBe(1);
 });
 it('prints help offline and fails invalid commands and intervals', () => {
   expect(run(['--help']).status).toBe(0);
