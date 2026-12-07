@@ -226,7 +226,7 @@ async function runLegacyCategoryDispatch(task, ctx) {
       const result = await runPostMortem(sessionPath, {
         vaultDir: VAULT_DIR,
         inboxDir: path.join(BRAIN_DIR, 'memory-inbox', 'pending'),
-        runtimeConfig,
+        reason: lessonReviewReason(runtimeConfig),
         fromTurn: 1,
       });
       if (result.error) return { success: false, error: result.error, executor: 'post-mortem' };
@@ -321,22 +321,31 @@ async function runSkillGap(task, ctx) {
     (session ? `session://${session}` : null), { projectRoot: ctx.projectRoot || process.cwd(), lessonModels });
 }
 
+function lessonReviewReason(runtimeConfig) {
+  let approvedRuntime;
+  return async (prompt, system) => {
+    const { callIncludedPlanRuntime } = await import('./runtime.mjs');
+    return callIncludedPlanRuntime(prompt, system, {
+      ...await (approvedRuntime ??= resolveLessonRuntime(runtimeConfig)), lessonReview: true,
+    });
+  };
+}
+
 async function runLessonReview(task, ctx) {
   const { runPostMortem } = await import('./post-mortem.mjs');
-  const { callIncludedPlanRuntime } = await import('./runtime.mjs');
-  const sessionPath = task.payload?.sessionPath || (task.target && path.join(ctx.sessionsDir, task.target));
+  const { sessionPath: snapshot, fromTurn, toTurn, sessionId, hold } = task.payload || {};
+  const sessionPath = snapshot || (task.target && path.join(ctx.sessionsDir, task.target));
   if (!sessionPath) return { success: false, error: 'Lesson review requires a session transcript and turn range' };
-  let approvedRuntime;
+  const hasRange = Number.isInteger(fromTurn) && Number.isInteger(toTurn) && fromTurn > 0 && toTurn >= fromTurn;
   const result = hasReconciledInternalSource(ctx.brainDir, task.slug) ? { skipped: 'internal-job' } : await runPostMortem(sessionPath, {
     vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'),
-    reason: async (prompt, system) => callIncludedPlanRuntime(prompt, system, {
-      ...await (approvedRuntime ??= resolveLessonRuntime(ctx.runtimeConfig)), lessonReview: true,
-    }),
-    // Scheduled snapshots already contain exactly the requested range.
-    fromTurn: task.payload?.sessionPath ? 1 : task.payload?.fromTurn,
-    toTurn: task.payload?.sessionPath ? Infinity : task.payload?.toTurn,
-    sourceRef: task.payload?.sessionId ? `${task.payload.sessionId}/turns/${task.payload.fromTurn}-${task.payload.toTurn}` : task.slug,
-    hold: task.payload?.hold === true,
+    reason: lessonReviewReason(ctx.runtimeConfig),
+    // The existing snapshots start at the first queued turn. Restore its absolute number for provenance.
+    fromTurn: snapshot ? 1 : fromTurn,
+    toTurn: snapshot ? (hasRange ? toTurn - fromTurn + 1 : Infinity) : toTurn,
+    snapshotFromTurn: snapshot && hasRange ? fromTurn : undefined,
+    sourceRef: sessionId && hasRange ? `${sessionId}/turns/${fromTurn}-${toTurn}` : task.slug,
+    hold: hold === true,
   });
   if (result.deferred) {
     // Nothing ran. Hold all reviews for a while so the loop does not ask again every tick.
@@ -355,7 +364,8 @@ async function runLessonReview(task, ctx) {
   }
   if (result.skipped === 'internal-job') return { success: true, output: 'Lesson review skipped: internal Total Recall job', executor: 'lesson-review' };
   const placements = (result.placements || []).map(({ id, status }) => `${status} ${id}`);
-  return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations, ${result.registrations?.length || 0} command registrations queued${placements.length ? `\nPlacements: ${placements.join(', ')}` : ''}`, executor: 'lesson-review' };
+  const rejected = result.rejectedRules ? `\nUnsupported rules skipped: ${result.rejectedRules}` : '';
+  return { success: true, output: `Lesson review: ${result.patterns?.length || 0} patterns, ${result.facts?.length || 0} facts, ${result.skill_gaps?.length || 0} skill gaps, ${result.violations?.length || 0} violations, ${result.registrations?.length || 0} command registrations queued${placements.length ? `\nPlacements: ${placements.join(', ')}` : ''}${rejected}`, executor: 'lesson-review' };
 }
 
 /** The brief a lesson-dispatched fix runs on (LESSON-FIX-01 and LESSON-FIX-03). */

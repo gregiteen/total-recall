@@ -14,8 +14,8 @@ priority order under the existing included-usage policy.
 A turn is something the person typed. Hook output, `<system-reminder>` text,
 slash-command output, interruption notes, compaction summaries, Codex
 instruction blocks and automatic goal checks are kept as context but never
-count. Each review window is bounded to 32,000 characters: every human prompt
-is kept, and tool output and injected context shrink first.
+count. The review passes visible chat and fixed tool outcomes to the reviewer
+in byte-bounded requests. Raw tool output and injected context stay out.
 
 When every eligible reviewer is out of capacity, `lessons status` displays the
 hold and the daemon tries again after the earliest reported reset or a short
@@ -40,9 +40,14 @@ a final partial review after five minutes; a later turn can resume the session.
 This is an inactivity boundary, not proof that a native session ended.
 
 Patterns, corrections, facts, conventions and violation reports enter the
-memory inbox. Explicit rule candidates require an exact user quote from the
-range. They use `remember`, including its length, duplicate and validated-write
-guards. A model response cannot request a long-rule exception. Skill gaps
+memory inbox. Reviewers can synthesize standing rules from several messages.
+They select supporting chat entries, including at least one human message.
+Core records the session, reviewed turn range and supporting message positions.
+For a review that spans several requests, source-linked notes carry earlier
+messages into the next request. The notes are discarded after the review.
+Unsupported rules are skipped individually. General rules use the shared
+memory writer with its length, duplicate and validated-write guards. Scoped
+skill rules pass through Skill Manager's placement flow. Skill gaps
 become `skill-engineering` tasks with session evidence. Their executor calls
 `total-recall skill-manager gap "<topic>" --evidence <ref>`. It fails clearly
 until the installed owner declares that operation.
