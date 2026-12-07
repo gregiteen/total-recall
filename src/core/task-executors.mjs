@@ -13,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { isRetiredResearchTask, normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
-import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
+import { clearLessonHold, hasReconciledInternalSource, hasReadyFailoverHarness, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS, lessonHoldState, MAX_LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { resolveLessonRuntime } from './lesson-models.mjs';
+import { isInactivePluginError, runWithLessonFailover } from './lesson-failover.mjs';
 
 /**
  * @typedef {object} ExecutorContext
@@ -326,11 +327,22 @@ async function runLessonReview(task, ctx) {
   const sessionPath = task.payload?.sessionPath || (task.target && path.join(ctx.sessionsDir, task.target));
   if (!sessionPath) return { success: false, error: 'Lesson review requires a session transcript and turn range' };
   let approvedRuntime;
+  const resolveApproved = async () => {
+    try {
+      return await (approvedRuntime ??= resolveLessonRuntime(ctx.runtimeConfig));
+    } catch (error) {
+      if (isInactivePluginError(error)) {
+        throw Object.assign(new Error(error.message), { code: 'REASONING_DEFERRED', retryAfterMs: MAX_LESSON_HOLD_MS });
+      }
+      throw error;
+    }
+  };
   const result = hasReconciledInternalSource(ctx.brainDir, task.slug) ? { skipped: 'internal-job' } : await runPostMortem(sessionPath, {
     vaultDir: ctx.vaultDir, inboxDir: path.join(ctx.brainDir, 'memory-inbox', 'pending'),
-    reason: async (prompt, system) => callIncludedPlanRuntime(prompt, system, {
-      ...await (approvedRuntime ??= resolveLessonRuntime(ctx.runtimeConfig)), lessonReview: true,
-    }),
+    reason: async (prompt, system) => {
+      const resolved = await resolveApproved();
+      return runWithLessonFailover(prompt, system, resolved, { invoke: callIncludedPlanRuntime });
+    },
     // Scheduled snapshots already contain exactly the requested range.
     fromTurn: task.payload?.sessionPath ? 1 : task.payload?.fromTurn,
     toTurn: task.payload?.sessionPath ? Infinity : task.payload?.toTurn,
@@ -338,11 +350,13 @@ async function runLessonReview(task, ctx) {
     hold: task.payload?.hold === true,
   });
   if (result.deferred) {
-    // Nothing ran. Hold all reviews for a while so the loop does not ask again every tick.
-    holdLessons(ctx.brainDir, Date.now() + (Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : LESSON_HOLD_MS));
+    // Every approved harness deferred. Hold reviews for a bounded window so another ready harness can resume promptly.
+    const delayMs = Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : MAX_LESSON_HOLD_MS;
+    holdLessons(ctx.brainDir, Date.now() + delayMs, { reason: result.error, harnesses: result.heldHarnesses });
     return { success: false, skippedLLM: true, error: result.error, executor: 'lesson-review' };
   }
   if (result.error) return { success: false, error: result.error, executor: 'lesson-review' };
+  clearLessonHold(ctx.brainDir);
   if (task.slug?.startsWith('lesson-review-')) {
     const dir = path.join(ctx.brainDir, 'lesson-reviews');
     fs.mkdirSync(dir, { recursive: true });
@@ -538,8 +552,14 @@ export async function dispatchTask(task, ctx) {
   }
 
   // A paused or held lesson review stays queued; the daemon returns skippedLLM work to pending.
-  if (ctx?.brainDir && !normalized.execution_job && isAutomaticLessonTask(normalized) && isLessonWorkBlocked(ctx.brainDir)) {
-    return { success: false, skippedLLM: true, error: isLessonsPaused(ctx.brainDir) ? 'Lesson reviews are paused' : 'Lesson reviews are held by the usage threshold', executor: 'lesson-review' };
+  if (ctx?.brainDir && !normalized.execution_job && isAutomaticLessonTask(normalized)) {
+    const blocked = isLessonWorkBlocked(ctx.brainDir, Date.now(), { readyHarnesses: ctx.readyHarnesses });
+    if (blocked) {
+      return { success: false, skippedLLM: true, error: isLessonsPaused(ctx.brainDir) ? 'Lesson reviews are paused' : 'Lesson reviews are held by the usage threshold', executor: 'lesson-review' };
+    }
+    if (ctx.readyHarnesses?.length && hasReadyFailoverHarness(lessonHoldState(ctx.brainDir), ctx.readyHarnesses)) {
+      clearLessonHold(ctx.brainDir);
+    }
   }
   const executor = resolveExecutor(normalized);
   if (!executor) {
