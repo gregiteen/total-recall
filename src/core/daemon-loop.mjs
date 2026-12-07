@@ -258,6 +258,8 @@ let vaultWatcher = null;
 let shuttingDown = false;
 let schedulerProtocolActive = false;
 let lastLessonScan = 0;
+let lastQueuePrune = 0;
+const QUEUE_PRUNE_INTERVAL_MS = 5 * 60_000;
 let lastConciseScan = 0;
 
 // Upper bound on a graceful stop. A loop iteration can be mid-task, so the
@@ -642,6 +644,19 @@ async function main() {
           }
         } catch (err) {
           logger.info({ subsystem: 'daemon-loop', message: `Provider usage refresh failed: ${err.message}` });
+        }
+      }
+
+      // Self-pruning queue: dedupe, expire and bound pending work before it is scheduled.
+      if (Date.now() - lastQueuePrune >= QUEUE_PRUNE_INTERVAL_MS) {
+        lastQueuePrune = Date.now();
+        try {
+          const { pruneQueue } = await import('./queue-hygiene.mjs');
+          const pruned = await pruneQueue(QUEUE_DIR, { apply: true });
+          if (pruned.planned) logger.info({ subsystem: 'daemon-loop', message: `Queue hygiene cancelled ${pruned.cancelled}/${pruned.planned} tasks (${JSON.stringify(pruned.counts)}); ${pruned.after.pendingCount} pending` });
+          if (pruned.failures.length) logger.warn('daemon-loop', `Queue hygiene could not cancel ${pruned.failures.length} tasks: ${pruned.failures[0].error}`);
+        } catch (err) {
+          logger.warn('daemon-loop', `Queue hygiene failed: ${err.message}`);
         }
       }
 
