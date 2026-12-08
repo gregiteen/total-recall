@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, saveLessonPlacement } from './lesson-placement.mjs';
+import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, saveLessonPlacement,
+  settleLessonPlacement } from './lesson-placement.mjs';
 import { loadNodes } from './vault.mjs';
 import { writeNodeValidatedAsync } from './validated-write.mjs';
 
@@ -109,4 +111,75 @@ it('keeps active rules in force when general lessons contradict them or have no 
   expect(loadNodes(vault).map(node => [node.status, node.x_contradicts])).toEqual(expect.arrayContaining([
     ['draft', ['older']], ['draft', []], ['active', undefined],
   ]));
+});
+
+function placeReceipt(receipt) {
+  const dir = path.join(brainDir, 'memory-inbox', 'lesson-placements');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${receipt.id}.json`), JSON.stringify(receipt));
+  return receipt;
+}
+
+const draftReceipt = (id, target) => placeReceipt({ id, status: 'draft', title: 'Operator question',
+  directive: 'Keep the approved section.', placement: { kind: 'general', reason: 'Cross-cutting' },
+  evidence: { sourceRef: 'session/turns/1-5', entry: 2 }, ...(target && { target }),
+  operatorQuestion: 'Which instruction should apply: draft or the existing instruction?' });
+
+it('rejects a draft with its reason and provenance, then never asks the operator again', async () => {
+  const id = 'd'.repeat(64);
+  const vault = path.join(brainDir, 'memory-vault');
+  expect((await writeNodeValidatedAsync({ slug: 'draft-rule', category: 'invariants', status: 'draft', body: 'Draft.' }, vault)).success).toBe(true);
+  draftReceipt(id, { brainDir, slug: 'draft-rule' });
+  expect(lessonOperatorQuestions(brainDir)).toHaveLength(1);
+  expect(() => settleLessonPlacement(brainDir, id, { decision: 'reject' })).toThrow(/reason and evidence/);
+  const settled = settleLessonPlacement(brainDir, id, { decision: 'reject', reason: 'Already covered by never-use-github-actions.' });
+  expect(settled).toMatchObject({ status: 'rejected', settled: { decision: 'reject',
+    reason: 'Already covered by never-use-github-actions.', sourceRef: 'session/turns/1-5', decidedBy: 'operator' } });
+  expect(readLessonPlacement(brainDir, id)).toEqual(settled);
+  expect(lessonPlacementCounts(brainDir)).toEqual({ rejected: 1 });
+  expect(lessonOperatorQuestions(brainDir)).toEqual([]);
+  // The same decision is idempotent, and a different one cannot overwrite a settled receipt.
+  expect(settleLessonPlacement(brainDir, id, { decision: 'reject', reason: 'Again.' })).toEqual(settled);
+  expect(() => settleLessonPlacement(brainDir, id, { decision: 'apply' })).toThrow(/already settled as reject/);
+});
+
+it('records a supersede with its successor and keeps a settled receipt final on replay', async () => {
+  const directive = 'Keep the approved section.';
+  const sourceRef = 'session/turns/1-5';
+  const id = createHash('sha256').update(JSON.stringify([sourceRef, directive])).digest('hex');
+  draftReceipt(id);
+  expect(() => settleLessonPlacement(brainDir, id, { decision: 'supersede' })).toThrow(/successor or its reason/);
+  const settled = settleLessonPlacement(brainDir, id, { decision: 'supersede', supersededBy: 'invariants-ba849978' });
+  expect(settled).toMatchObject({ status: 'superseded', settled: { decision: 'supersede', supersededBy: 'invariants-ba849978' } });
+  expect(lessonPlacementCounts(brainDir)).toEqual({ superseded: 1 });
+  const load = vi.fn();
+  expect(await saveLessonPlacement({ title: 'Operator question', description: directive,
+    provenance: { evidence: { sourceRef, entry: 2 } }, placement: { kind: 'general', reason: 'Cross-cutting' } },
+  { brainDir, sharedBrain: brainDir, skillOwner: { load } })).toEqual(settled);
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('applies a general placement only once its rule is active, and a skill placement only with owner evidence', async () => {
+  const generalId = 'e'.repeat(64);
+  const vault = path.join(brainDir, 'memory-vault');
+  placeReceipt({ id: generalId, status: 'conflict', directive: 'Keep the rule in force.',
+    placement: { kind: 'general', reason: 'Cross-cutting' }, target: { brainDir, slug: 'live-rule' }, evidence: { sourceRef: 'session/turns/1-5' } });
+  expect(() => settleLessonPlacement(brainDir, generalId, { decision: 'apply' })).toThrow(/not in the brain vault/);
+  expect((await writeNodeValidatedAsync({ slug: 'live-rule', category: 'invariants', status: 'draft', body: 'Keep the rule in force.' }, vault)).success).toBe(true);
+  expect(() => settleLessonPlacement(brainDir, generalId, { decision: 'apply' })).toThrow(/is draft, not active/);
+  expect((await writeNodeValidatedAsync({ slug: 'live-rule', category: 'invariants', status: 'active', body: 'Keep the rule in force.' }, vault)).success).toBe(true);
+  expect(settleLessonPlacement(brainDir, generalId, { decision: 'apply' })).toMatchObject({ status: 'applied',
+    settled: { decision: 'apply', verification: { ruleStatus: 'active', targetSlug: 'live-rule' } } });
+
+  const skillId = 'f'.repeat(64);
+  placeReceipt({ id: skillId, status: 'submitted', directive: 'Rewrite the guide section.',
+    placement: { kind: 'skill', reason: 'Guides the review', skillId: 'guide', scope: 'global' }, ownerReceipt: skillId,
+    target: { skillId: 'guide', scope: 'global', revision }, evidence: { sourceRef: 'session/turns/1-5', entry: 2 } });
+  expect(() => settleLessonPlacement(brainDir, skillId, { decision: 'apply' })).toThrow(/owner receipt/);
+  expect(settleLessonPlacement(brainDir, skillId, { decision: 'apply',
+    provenance: { ownerReceipt: skillId, appliedRevision: 'b'.repeat(64) } })).toMatchObject({ status: 'applied',
+    settled: { decision: 'apply', provenance: { ownerReceipt: skillId, appliedRevision: 'b'.repeat(64) } } });
+  expect(lessonPlacementCounts(brainDir)).toEqual({ applied: 2 });
+  expect(() => settleLessonPlacement(brainDir, 'not-an-id', { decision: 'reject', reason: 'x' })).toThrow(/receipt ID/);
+  expect(() => settleLessonPlacement(brainDir, 'a'.repeat(64), { decision: 'reject', reason: 'x' })).toThrow(/not found/);
 });

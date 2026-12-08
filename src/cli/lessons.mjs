@@ -10,6 +10,7 @@ import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUn
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement } from '../core/lesson-placement.mjs';
 import { enqueueCliCuratorRuns, getCliCuratorStatus } from '../core/cli-curator.mjs';
+import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS } from '../core/lesson-staleness.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -36,7 +37,7 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews per-plugin and per-repository CLI curation targets; --apply enqueues due CLI Curator runs.');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons sweep [--apply] [--max-age-minutes N] [--limit N] [--global]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nsweep cancels review work older than 30 minutes and re-queues it against the current code; preview by default.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews per-plugin and per-repository CLI curation targets; --apply enqueues due CLI Curator runs.');
     return;
   }
   if (command === 'curate') {
@@ -86,6 +87,26 @@ export default async function lessons(args) {
     const result = await replayCancelledReviews(resolveBrainDir(layer), { apply, limit });
     console.log(JSON.stringify(result));
     if (result.failed.length) process.exitCode = 1;
+    return;
+  }
+  if (command === 'sweep') {
+    let apply = false;
+    let limit = 25;
+    let maxAgeMs;
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i];
+      if (flag === '--apply') apply = true;
+      else if (flag === '--json') continue;
+      else if (flag === '--limit' && /^[1-9][0-9]*$/.test(flags[i + 1] || '')) limit = Number(flags[++i]);
+      else if (flag === '--max-age-minutes' && /^\d+(\.\d+)?$/.test(flags[i + 1] || '') && Number(flags[i + 1]) > 0) {
+        maxAgeMs = Math.round(Number(flags[++i]) * 60_000);
+      } else throw new Error(`Invalid lessons sweep option: ${flag}`);
+    }
+    // The operator's standing rule: review work older than the window is
+    // cancelled and re-reviewed against the current code. Preview by default.
+    const result = await sweepStaleLessonReviews(resolveBrainDir(layer), { apply, limit, maxAgeMs: maxAgeMs ?? LESSON_STALE_AFTER_MS });
+    console.log(JSON.stringify(result));
+    if (result.failures.length) process.exitCode = 1;
     return;
   }
   if (['pause', 'resume', 'status'].includes(command)) {

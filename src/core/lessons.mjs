@@ -6,6 +6,7 @@ import { addTask, getTask, listTasks, replayCancelledLessonReview, resolveQueueD
 import { readLessonEntries, countLessonTurns, selectLessonTurns } from './lesson-sessions.mjs';
 import { acquireBrainUpdateLock } from './brain-updates.mjs';
 import { isInternalJobEnv, isInternalTranscript, isLessonsPaused } from './internal-sessions.mjs';
+import { LESSON_STALE_REASON_PREFIX } from './lesson-staleness.mjs';
 
 export const DEFAULT_LESSON_INTERVAL = 1;
 const INGEST_LESSON_INTERVAL = 10;
@@ -142,8 +143,16 @@ export function lessonSnapshotGuard(brainDir, { orphanMs = LESSON_SNAPSHOT_ORPHA
     const task = tasks.get(slug);
     if (!task) return now() - file.mtime >= orphanMs;
     if (task.status === 'cancelled' && replayableCancellation(task)) return false;
+    // A review archived at the 30-minute limit keeps its evidence window: the
+    // batched audit still has to read it, so the snapshot is never a prune candidate.
+    if (task.status === 'cancelled' && isArchivedStaleReview(task)) return false;
     return !KEEP_FOR_STATUS.has(task.status);
   };
+}
+
+/** Archived by the 30-minute staleness rule, so its evidence must stay readable. */
+function isArchivedStaleReview(task) {
+  return String(task?.cancellation_reason || '').startsWith(LESSON_STALE_REASON_PREFIX);
 }
 
 function replayableCancellation(task) {

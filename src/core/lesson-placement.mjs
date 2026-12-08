@@ -14,7 +14,16 @@ import { readStoredNode } from './rule-sort.mjs';
 // These receipts contain private session evidence. The inbox is per-brain state
 // and the Dream reader only promotes its named pending and capture subtrees.
 const placementDir = brain => path.join(brain, 'memory-inbox', 'lesson-placements');
-const finalStates = new Set(['saved', 'duplicate', 'conflict', 'draft', 'applied', 'submitted', 'held']);
+const finalStates = new Set(['saved', 'duplicate', 'conflict', 'draft', 'applied', 'submitted', 'held', 'rejected', 'superseded']);
+
+/** Terminal decisions an owner or an operator records on a placement that cannot place itself. */
+export const PLACEMENT_DECISIONS = Object.freeze({ apply: 'applied', reject: 'rejected', supersede: 'superseded' });
+
+const PLACEMENT_SLUG = /^[a-z0-9][a-z0-9-]*$/;
+
+function placementFailure(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 function readReceipt(file) {
   try {
@@ -52,12 +61,66 @@ export function lessonPlacementCounts(brain) {
 
 export function lessonOperatorQuestions(brain) {
   const questions = new Map();
-  for (const { id, target, operatorQuestion } of placementReceipts(brain)) {
-    if (!operatorQuestion) continue;
+  for (const { id, target, operatorQuestion, status, settled } of placementReceipts(brain)) {
+    // A settled placement is decided: it never asks the operator again.
+    if (!operatorQuestion || settled || ['applied', 'rejected', 'superseded'].includes(status) || !target?.slug) continue;
     const draft = readStoredNode(target.slug, path.join(brain, 'memory-vault'));
     if (draft?.status === 'draft') questions.set(target.slug, { placementId: id, slug: target.slug, question: operatorQuestion });
   }
   return [...questions.values()];
+}
+
+/**
+ * Record the terminal decision for a placement the automatic path cannot settle by itself.
+ * The receipt keeps its evidence and gains the decision, its reason and its provenance, so a
+ * replay returns the settled receipt unchanged instead of re-deciding it.
+ */
+export function settleLessonPlacement(brainDir, id, { decision, reason, supersededBy, provenance, decidedBy = 'operator',
+  at = new Date().toISOString() } = {}) {
+  if (!/^[a-f0-9]{64}$/.test(id || '')) throw placementFailure('INVALID_REQUEST', 'Specify a lesson placement receipt ID');
+  const status = PLACEMENT_DECISIONS[decision];
+  if (!status) throw placementFailure('INVALID_REQUEST', 'Use decision apply, reject or supersede');
+  const note = typeof reason === 'string' ? reason.trim() : '';
+  if (decision === 'reject' && !note) throw placementFailure('PLACEMENT_REASON_REQUIRED', 'A rejection needs its reason and evidence');
+  if (decision === 'supersede' && !note && !supersededBy) throw placementFailure('PLACEMENT_REASON_REQUIRED', 'A supersede needs its successor or its reason');
+  if (supersededBy !== undefined && !PLACEMENT_SLUG.test(supersededBy || '')) throw placementFailure('INVALID_REQUEST', 'Name the successor with a rule slug');
+  const dir = placementDir(brainDir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = path.join(dir, `${id}.lock`);
+  const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
+  try {
+    const receipt = readLessonPlacement(brainDir, id);
+    if (receipt.settled) {
+      if (receipt.settled.decision === decision) return receipt;
+      throw placementFailure('PLACEMENT_ALREADY_SETTLED', `Placement ${id} was already settled as ${receipt.settled.decision}`);
+    }
+    if (decision === 'apply' && receipt.status === 'applied') return receipt;
+    // An applied general placement must prove its rule is genuinely in force; an applied skill
+    // placement must name the owner receipt or revision that landed it.
+    const verification = decision === 'apply' ? applyVerification(brainDir, receipt) : null;
+    if (decision === 'apply' && !verification && !note && !provenance) {
+      throw placementFailure('PLACEMENT_EVIDENCE_REQUIRED', 'Applying a skill placement needs the owner receipt, the applied revision or the reason');
+    }
+    const settled = { decision, at, decidedBy, sourceRef: receipt.evidence?.sourceRef ?? null,
+      ...(note && { reason: note }), ...(supersededBy && { supersededBy }),
+      ...(provenance && { provenance }), ...(verification && { verification }) };
+    const result = { ...receipt, status, settled };
+    writeReceipt(path.join(dir, `${id}.json`), result);
+    return result;
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+  }
+}
+
+function applyVerification(brainDir, receipt) {
+  if (receipt.placement?.kind !== 'general') return null;
+  const slug = receipt.target?.slug;
+  if (!slug) throw placementFailure('PLACEMENT_TARGET_MISSING', 'The applied placement has no target rule slug');
+  const node = readStoredNode(slug, path.join(brainDir, 'memory-vault'));
+  if (!node) throw placementFailure('PLACEMENT_TARGET_MISSING', `Target rule ${slug} is not in the brain vault`);
+  if (node.status !== 'active') throw placementFailure('PLACEMENT_TARGET_NOT_ACTIVE', `Target rule ${slug} is ${node.status}, not active`);
+  return { ruleStatus: node.status, targetSlug: slug };
 }
 
 export function readLessonPlacement(brain, id) {
@@ -198,7 +261,8 @@ export async function saveLessonPlacement(rule, { brainDir, hold, rememberRule =
   try {
     const prior = readReceipt(path.join(dir, `${id}.json`)) || placementReceipts(brainDir).find(receipt =>
       receipt.evidence?.quote && receipt.evidence.sourceRef === sourceRef && receipt.directive?.trim() === directive);
-    if (prior && (finalStates.has(prior.status) || prior.proposedRevision)) return prior;
+    // A settled receipt is decided for good: replay returns it instead of re-deciding it.
+    if (prior && (prior.settled || finalStates.has(prior.status) || prior.proposedRevision)) return prior;
     const receipt = prior || { id, evidence, title, directive, placement: parseLessonPlacement(rule.placement), status: 'pending' };
     const file = path.join(dir, `${receipt.id}.json`);
     if (!prior) writeReceipt(file, receipt);

@@ -260,6 +260,11 @@ let schedulerProtocolActive = false;
 let lastLessonScan = 0;
 let lastQueuePrune = 0;
 const QUEUE_PRUNE_INTERVAL_MS = 5 * 60_000;
+// The operator's standing rule: review work older than 30 minutes is cancelled
+// and re-reviewed against the current code. Sweeping more often than the window
+// keeps the queue honest without touching fresh items.
+let lastLessonStaleSweep = 0;
+const LESSON_STALE_SWEEP_INTERVAL_MS = 5 * 60_000;
 let lastConciseScan = 0;
 let lastCliCuratorScan = 0;
 const CLI_CURATOR_SCAN_INTERVAL_MS = 15 * 60_000;
@@ -670,6 +675,35 @@ async function main() {
           if (pruned.failures.length) logger.warn('daemon-loop', `Queue hygiene could not cancel ${pruned.failures.length} tasks: ${pruned.failures[0].error}`);
         } catch (err) {
           logger.warn('daemon-loop', `Queue hygiene failed: ${err.message}`);
+        }
+      }
+
+      // The operator's standing rule: review work older than 30 minutes is
+      // cancelled and re-reviewed against the current code, with no agent and no
+      // operator asking. Sweep this brain, and every project lesson scope when
+      // this is the global brain.
+      if (Date.now() - lastLessonStaleSweep >= LESSON_STALE_SWEEP_INTERVAL_MS) {
+        lastLessonStaleSweep = Date.now();
+        try {
+          const { sweepStaleLessonReviews, formatSweepResult } = await import('./lesson-staleness.mjs');
+          const targets = [BRAIN_DIR];
+          if (BRAIN_DIR === globalBrainDirFor()) {
+            try {
+              for (const scope of projectLessonScopes(BRAIN_DIR)) {
+                targets.push(scope.brainDir || path.resolve(scope.queueDir, '..', '..'));
+              }
+            } catch (error) {
+              logger.warn('daemon-loop', `Project lesson scopes unavailable for the staleness sweep: ${error.message}`);
+            }
+          }
+          for (const brain of new Set(targets)) {
+            const swept = await sweepStaleLessonReviews(brain, { apply: true });
+            if (swept.considered) logger.info({ subsystem: 'daemon-loop', message: `${formatSweepResult(swept)} [${brain}]` });
+            if (swept.exhausted.length) logger.warn('daemon-loop', `${swept.exhausted.length} stale review chain(s) reached the replacement limit in ${brain}: ${swept.exhausted.map(item => item.slug).join(', ')}`);
+            if (swept.failures.length) logger.warn('daemon-loop', `Staleness sweep could not cancel ${swept.failures.length} item(s) in ${brain}: ${swept.failures[0].error}`);
+          }
+        } catch (err) {
+          logger.warn('daemon-loop', `Lesson staleness sweep failed: ${err.message}`);
         }
       }
 
