@@ -33,17 +33,16 @@ export function loadContextNodes(layer) {
 }
 
 /**
- * Tells a later `ack` that this session already received the capsule, so it does not print it
- * again. Only the gate knows the session, and only for a command that ran alone.
+ * Records that this session received the capsule. Only the gate knows the session, and it leaves that
+ * knowledge in a note that lives for seconds: the caller claims that note when the command starts,
+ * because building a capsule can outlive it.
  */
-function noteDelivery(query, rulesHash, taskSkills, heldSkills) {
+function noteDelivery(session, query, rulesHash, taskSkills, heldSkills) {
   try {
+    if (!session) return;
     const root = findRoot();
-    const session = takeCaller(root, 'context', { task: query });
-    if (session) {
-      recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills });
-      if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
-    }
+    recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills });
+    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
   } catch { /* the only cost is one more printed capsule */ }
 }
 
@@ -93,6 +92,9 @@ Delivers each applicable rule as verified concise wording or its full original, 
     return deliverSkillRules(skills, layer);
   }
   const query = remainingArgs[0];
+  // The gate names the session that is about to run this command in a note that lives for seconds,
+  // and a capsule build can outlive it. Claim the note now, and record the delivery with it below.
+  const caller = takeCaller(findRoot(), 'context', { task: query });
   const configuredBudget = (() => {
     for (const candidate of [layer === 'global' ? 'global' : 'project', 'global']) {
       try {
@@ -145,5 +147,5 @@ Delivers each applicable rule as verified concise wording or its full original, 
     outputTokens: estimateTokens(wire), outputBytes: Buffer.byteLength(wire),
   } });
   if (!response.ready) process.exitCode = 2;
-  else if (!receiptMetadata) noteDelivery(query, result.stats.rules_hash, taskSkills, heldSkills);
+  else if (!receiptMetadata) noteDelivery(caller, query, result.stats.rules_hash, taskSkills, heldSkills);
 }

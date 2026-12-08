@@ -5,7 +5,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setBrainEnabled } from '../core/brain-registry.mjs';
-import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, lastSessionAck, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { callDirectory, normalizeNativeCall } from './preflight.mjs';
 
 // These run the real entry point in a child process, the way every hook does.
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
@@ -816,6 +817,50 @@ describe('an agent is not bound to one repo', () => {
       spawnSync(process.execPath, [BIN, 'preflight', 'session-start'], { cwd: other, input: JSON.stringify({ session_id: 'compacted', source: 'compact', cwd: other }), encoding: 'utf8', env: env() });
       ackIn(first, 'compacted');
       expect(gate(other, { ...READ, session_id: 'compacted' }).answer.warned).toEqual(['arrival']);
+    });
+    it('credits an acknowledgement to the repository the command runs in, not the session folder', () => {
+      const where = withSkills();
+      const session = 'workdir-ack';
+      // The harness reports the session workspace as the hook's `cwd` and names the directory the tool
+      // really runs in beside the call. A DSH shell call arrives that way: no `cwd` of its own, a
+      // `workdir` in its input. The acknowledgement belongs to `where`, where the command ran.
+      const payload = { tool_name: 'Bash', tool_input: { command: ACK, workdir: where }, session_id: session };
+      expect(normalizeNativeCall({ ...payload, cwd: first }).cwd).toBe(where);
+      const answer = spawnSync(process.execPath, [BIN, 'preflight', 'gate', '--harness', 'dsh'], { cwd: first, input: JSON.stringify(payload), encoding: 'utf8', env: env() });
+      expect(answer.status).toBe(0);
+      expect(lastSessionAck(session, { home })).toEqual(expect.objectContaining({ root: where }));
+      expect(acknowledge({ root: where, task: 'spec', home, session, run: ready }).ok).toBe(true);
+      expect(gate(where, { ...WORK, session_id: session }).code).toBe(0);
+    });
+    it('reads a relative working directory against the directory the payload reports', () => {
+      expect(normalizeNativeCall({ tool_name: 'Bash', tool_input: { command: 'ls', workdir: 'packages/one' }, cwd: home }).cwd).toBe(path.join(home, 'packages', 'one'));
+      expect(callDirectory({ tool_input: { command: 'ls' }, cwd: home })).toBeNull();
+    });
+    it('keeps one acknowledgement for one repository and still refuses a brain it never acknowledged', () => {
+      const acknowledged = withSkills();
+      const unacknowledged = withSkills();
+      ackIn(acknowledged, 'one-ack');
+      // The whole window is covered: no second acknowledgement is asked for inside it.
+      for (let call = 0; call < 3; call += 1) expect(gate(acknowledged, { ...WORK, session_id: 'one-ack' }).code).toBe(0);
+      const denied = gate(unacknowledged, { ...WORK, session_id: 'one-ack' });
+      expect(denied.code).toBe(2);
+      expect(denied.answer.rule).toBe('arrival');
+      expect(denied.answer.reason).toContain(unacknowledged);
+    });
+    it('never treats the harness state directory as a brain', () => {
+      // A run started inside the state folder left a nested brain below it. Reading a receipt there
+      // must not re-scope the session to that folder and demand its acknowledgement.
+      const state = path.join(home, '.agent');
+      fs.mkdirSync(path.join(state, '.agent', 'skills', 'total-recall', 'memory-vault'), { recursive: true });
+      const inside = path.join(state, 'tr-preflight');
+      fs.mkdirSync(inside, { recursive: true });
+      const receipt = path.join(inside, 'receipt.json');
+      fs.writeFileSync(receipt, '{}');
+      ackIn(first, 'state-dir');
+      const read = gate(inside, { tool: 'read', path: receipt, session_id: 'state-dir' });
+      expect(read.code).toBe(0);
+      expect(read.answer.warned).toBeUndefined();
+      expect(gate(inside, { ...WORK, session_id: 'state-dir' }).answer.rule).toBe('receipt:fresh');
     });
   });
   describe('an acknowledgement is for the work it named', () => {

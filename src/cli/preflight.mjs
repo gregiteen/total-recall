@@ -169,6 +169,38 @@ async function ack(args) {
 // Adapter loading never requires a fully valid manifest: an unrelated schema error in the
 // owner plugin would otherwise deny every tool call, including the edit that repairs it.
 
+/** The tool's own arguments in a native payload, however this harness names them. */
+function toolInputOf(input) {
+  for (const key of ['tool_input', 'toolInput', 'input', 'params', 'args']) {
+    const value = input?.[key];
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  }
+  return {};
+}
+
+/**
+ * The directory a call runs in, when the harness names one for the tool itself.
+ *
+ * A bridge reports the session workspace as the hook's `cwd` and puts the directory the tool really
+ * runs in beside the call (`workdir` for a shell). Those differ whenever an agent works outside its
+ * session workspace, and the tool's own directory is what decides which repository the call reads and
+ * writes. Resolving the session workspace instead booked the call under one repository while the
+ * command wrote another, so an acknowledgement made in the repository the agent worked in never
+ * reached it and the gate's own repair could not clear the arrival rule. Relative directories are
+ * resolved the way the harness resolves them, against the directory the payload reports.
+ *
+ * @returns {string|null} the directory, or null when the payload names none of its own.
+ */
+export function callDirectory(input, toolInput = toolInputOf(input)) {
+  // Only names that can mean nothing else: the payload's own `cwd` is the session workspace, and a
+  // tool argument that happens to be called `cwd` may belong to the tool rather than to the call.
+  const named = [toolInput?.workdir, toolInput?.working_directory, toolInput?.workingDirectory]
+    .find((value) => typeof value === 'string' && value.trim());
+  if (!named) return null;
+  const base = typeof input?.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  return path.resolve(base, named.trim().replace(/^~(?=$|\/)/, os.homedir()));
+}
+
 /**
  * Core's own reading of a native hook payload, used only when the adapter owner cannot load
  * (unparseable manifest, broken adapter code, plugin removed). The receipt still decides, so
@@ -178,8 +210,8 @@ async function ack(args) {
 export function normalizeNativeCall(input) {
   const name = input?.tool_name ?? input?.toolName;
   if (typeof name !== 'string' || !name) return null;
-  const toolInput = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : (input.toolInput && typeof input.toolInput === 'object' ? input.toolInput : {});
-  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+  const toolInput = toolInputOf(input);
+  const cwd = callDirectory(input, toolInput) || (typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd());
   const filePath = toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path;
   if (name === 'apply_patch') return { tool: 'write', path: filePath, cwd };
   if (typeof toolInput.command === 'string') return { tool: 'shell', command: toolInput.command, cwd };
@@ -227,9 +259,20 @@ async function gate(args) {
         return explain(`${answer.reason} ${cause}`, answer.fix || ACK_COMMAND);
       }
       const parsed = adapter.parse ? adapter.parse(call) : normalizeNativeCall(call);
+      const directory = callDirectory(call);
+      // The adapter owns the reading of its dialect, but the directory a tool runs in is a property of
+      // the call, not of the dialect. An adapter that reports only the session workspace — as the DSH
+      // one does, because the bridge sends no `cwd` — would book the call under the wrong repository,
+      // and the acknowledgement made in the repository the command ran in would never reach it. The
+      // adapter hands back its own reading through `decideWith`, so refine the call there.
+      if (parsed && typeof parsed === 'object' && directory) parsed.cwd = directory;
       const skillWrite = await skillWriteDecision(skillWritePaths(parsed, call), parsed?.cwd);
       let last = null;
-      const out = await adapter.run({ stdin: call, decideWith: (c) => (last = evaluate(c, { harness, ...identity, skillWrite, readablePaths: adapter.readablePaths })) });
+      const decideWith = (c) => {
+        last = evaluate(directory && c && typeof c === 'object' ? { ...c, cwd: directory } : c, { harness, ...identity, skillWrite, readablePaths: adapter.readablePaths });
+        return last;
+      };
+      const out = await adapter.run({ stdin: call, decideWith });
       if (out?.stdout) process.stdout.write(out.stdout);
       process.exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 2;
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
@@ -442,19 +485,37 @@ function rootOfWork(call, root) {
 }
 
 /**
+ * Whether a folder belongs to the machine's own Total Recall state. The harness keeps its receipts,
+ * stamps and shared skills under `~/.agent`, and `findRoot` resolves a path in there to that folder or
+ * to the home folder. Symlinks are resolved on both sides: on macOS a temporary home is reached through
+ * `/var`, which is `/private/var` in its real form, and a comparison that missed that would let the
+ * state folder through.
+ */
+function isHarnessStatePath(target) {
+  const real = (value) => { try { return fs.realpathSync(value); } catch { return path.resolve(value); } };
+  const home = real(os.homedir());
+  const state = real(path.join(os.homedir(), '.agent'));
+  const resolved = real(target);
+  return resolved === home || resolved === state || resolved.startsWith(state + path.sep);
+}
+
+/**
  * The root of the project brain a folder uses, which may be a parent's, or null when only the shared
  * brain applies. The shared brain is in every capsule already, so it is never news.
+ *
+ * Two kinds of folder are never a project brain, and naming one re-scopes a session to a brain it can
+ * never acknowledge. (1) The machine's own state folder: a run started inside `~/.agent` left a nested
+ * `.agent/skills/total-recall/memory-vault` behind, so reading a receipt in there demanded that
+ * folder's acknowledgement. (2) A folder that is neither a checkout nor the holder of the mandatory
+ * skill: a lone `memory-vault` directory is a stray artifact, not a brain with rules to deliver.
  */
 function projectBrainRoot(dir) {
-  const resolved = path.resolve(dir);
-  const state = path.join(os.homedir(), '.agent');
-  // The harness keeps its receipts, stamps and shared skills under `~/.agent`, and findRoot
-  // resolves a path there to the home folder. Neither owns a project brain: reading a receipt or
-  // a shared skill must never re-scope the session to a brain no repository can acknowledge. The
-  // shared brain is in every capsule already, so declining to name one here loses nothing.
-  if (resolved === os.homedir() || resolved === state || resolved.startsWith(state + path.sep)) return null;
+  if (isHarnessStatePath(dir)) return null;
   const brain = detectProjectBrain(dir);
-  return brain && isBrainEnabled(brain.brainDir) ? brain.projectRoot : null;
+  if (!brain || !isBrainEnabled(brain.brainDir)) return null;
+  const checkout = fs.existsSync(path.join(brain.projectRoot, '.git'));
+  const holdsSkill = fs.existsSync(path.join(brain.brainDir, 'SKILL.md'));
+  return checkout || holdsSkill ? brain.projectRoot : null;
 }
 
 /** The gate's answer to a call. Nothing here may throw, because an answer is all that keeps its repair reachable. */
@@ -508,11 +569,6 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       if (!brain || brain === projectBrainRoot(own.root)) return null;
       const delivered = lastCapsuleDelivery(brain, session);
       if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS) return null;
-      // One acknowledgement per repository covers that repository for the whole window. A session
-      // that has already acknowledged at this brain has received its rules, whatever else it has
-      // touched since — which is exactly what the denial promises: an acknowledgement made there
-      // clears it too. Without this, the remedy it prints can never satisfy it.
-      if (session && sessionHasStanding(brain, session, { limitMs: limit ?? CAPSULE_REFRESH_MS })) return null;
       // What clears this is a record, so it is not required where none can be kept.
       if (!canKeepStamps()) return null;
       arrivedAt = brain;

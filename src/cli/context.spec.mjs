@@ -17,18 +17,18 @@ vi.mock('../core/surface.mjs', () => ({
 vi.mock('../core/brain-registry.mjs', () => ({ isBrainEnabled: () => true }));
 vi.mock('../core/command-surface.mjs', () => ({ surfaceInputsHash: () => 'fixture' }));
 vi.mock('../core/context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
-vi.mock('../core/context-telemetry.mjs', () => ({ recordCapsule: vi.fn() }));
+vi.mock('../core/context-telemetry.mjs', () => ({ recordCapsule: vi.fn(() => { receipts.order.push('capsule'); }) }));
 vi.mock('../core/embeddings.mjs', async original => ({ ...await original(), getEmbedding: async () => { throw new Error('fixture provider unavailable'); } }));
-const receipts = vi.hoisted(() => ({ index: [], delivered: [], session: null }));
+const receipts = vi.hoisted(() => ({ index: [], delivered: [], capsules: [], order: [], session: null }));
 // The real ones write under the developer's home folder, where the live gate reads them.
 vi.mock('../core/preflight-receipt.mjs', async original => ({ ...await original(),
   writeSkillRuleIndex: (root, skills) => { receipts.index.push(skills); },
   recordSkillRuleDelivery: (root, session, hashes) => { receipts.delivered.push({ session, hashes }); },
-  recordCapsuleDelivery: () => {},
-  takeCaller: () => receipts.session }));
+  recordCapsuleDelivery: (root, session, delivery) => { receipts.order.push('delivery'); receipts.capsules.push({ root, session, delivery }); },
+  takeCaller: () => { receipts.order.push('claim'); return receipts.session; } }));
 import context, { skillRulesLine } from './context.mjs';
 const originalExitCode = process.exitCode;
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.session = null; });
+afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.capsules.length = 0; receipts.order.length = 0; receipts.session = null; });
 describe('context CLI', () => {
   it('delivers project rules and explicit shared rules while preserving global inspection', async () => {
     globalNodes.push(
@@ -110,6 +110,22 @@ describe('context CLI', () => {
     await context(['something else entirely', '--action', 'read']);
     expect(first).toBeTruthy();
     expect(log.mock.calls.at(-1)[0].split('\n')[0]).toContain(`rules_hash:${first}`);
+  });
+  it('claims the gate\'s session note before building the capsule, and records the delivery with it', async () => {
+    receipts.session = 's1';
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['deployment', '--action', 'read']);
+    // The note that names the session lives for seconds, and a capsule build outlives it in a real
+    // repository (17s measured), so the claim cannot wait for the end of the command.
+    expect(receipts.order[0]).toBe('claim');
+    expect(receipts.order).toContain('capsule');
+    expect(receipts.capsules).toEqual([{ root: expect.any(String), session: 's1', delivery: expect.objectContaining({ task: 'deployment' }) }]);
+  });
+  it('records no delivery for a session the gate never named', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['deployment', '--action', 'read']);
+    expect(receipts.order).not.toContain('delivery');
+    expect(receipts.capsules).toEqual([]);
   });
   it('accepts boolean flags without consuming the following option and preserves overflow', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
