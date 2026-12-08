@@ -27,6 +27,10 @@ export const LAYER_WEIGHTS = Object.freeze({
   'conscious-enforcement': 1.0,
   'system2-deliberation': 0.8,
   'cutoff-audit': 0.9,           // High weight — correctness beats most maintenance
+  // A cancelled stale review's audit is correctness work the operator's standing
+  // rule requires. Without an entry here the 0.5 default silently demoted it
+  // below ordinary backlog, and the queued audits never ran.
+  'lesson-audit': 0.9,
   'memory-maintenance': 0.6,
   'skill-engineering': 0.5,
   'self-evaluation': 0.3,
@@ -445,7 +449,14 @@ export function createScheduler({ queueDir, vaultDir, sessionsDir, localOnly = f
         if (oldest) return { task: queue._items.splice(queue._items.indexOf(oldest), 1)[0].task, source: 'explicit' };
       }
       if (opts.localOnly) {
-        const local = queue._items.findIndex(({ task }) => RULE_REVIEW_EXECUTORS.has(task.executor) || ['lesson-review', 'lesson-fix', 'skill-manager'].includes(task.executor) || ['lesson-review', 'lesson-fix', 'self-evaluation', 'skill-engineering'].includes(task.category));
+        // A follower node serves review-class work only. An audit of an archived
+        // review is review-class work: leaving it out of this list meant a queued
+        // audit could never be selected on any node that is not the leader, which
+        // is how five audit batches sat pending while the daemon reported an empty
+        // queue with 88 tasks loaded.
+        const local = queue._items.findIndex(({ task }) => RULE_REVIEW_EXECUTORS.has(task.executor)
+          || ['lesson-review', 'lesson-fix', 'lesson-audit', 'skill-manager'].includes(task.executor)
+          || ['lesson-review', 'lesson-fix', 'lesson-audit', 'self-evaluation', 'skill-engineering'].includes(task.category));
         return local < 0 ? { task: null, source: 'empty' } : { task: queue._items.splice(local, 1)[0].task, source: 'explicit' };
       }
       const explicit = queue.dequeue();

@@ -302,8 +302,8 @@ export function getTask(queueDir, slug) {
 }
 
 /** Compare the observed envelope and commit through the same VFS path for every status change. */
-export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit } = {}) {
-  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit });
+export function transitionTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit, priority } = {}) {
+  return changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, executionJob, executionAttempt, expiredAt, audit, priority });
 }
 
 function applyAuditMetadata(data, audit) {
@@ -317,7 +317,7 @@ function applyAuditMetadata(data, audit) {
   if (audit.verifiedAt) data.audit_verified_at = audit.verifiedAt;
 }
 
-async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt, expiredAt, audit, reopenAudited } = {}) {
+async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastError, retryAt, cancellationReason, replaySource, executionJob, executionAttempt, expiredAt, audit, reopenAudited, priority } = {}) {
   if (!fs.existsSync(queueDir)) return { success: false, error: `Task not found: ${task.slug}` };
   const filepath = task._filepath || path.join(queueDir, `${task.slug}.md`);
   const relative = path.relative(path.resolve(queueDir), path.resolve(filepath));
@@ -344,6 +344,7 @@ async function changeTaskStatus(queueDir, task, status, { expectedStatus, lastEr
   }
   data.status = status;
   data.updated_at = new Date().toISOString();
+  if (priority !== undefined) data.priority = normalizePriority(priority);
   if (['pending', 'in-progress'].includes(status) && retryAt) data.retry_at = retryAt;
   else delete data.retry_at;
   if (executionJob) data.execution_job = executionJob;
@@ -402,6 +403,23 @@ export async function retryTask(queueDir, slug) {
   if (!task) return { success: false, error: `Task not found: ${slug}` };
   if (task.status !== 'failed') return { success: false, error: `Task is ${task.status}, not failed: ${slug}` };
   return transitionTaskStatus(queueDir, { ...task, retry_count: 0 }, 'pending', { expectedStatus: 'failed' });
+}
+
+/**
+ * Change one queued item's scheduling priority without touching its state. The
+ * daemon drains by priority, so an operator or an owner agent needs a supported
+ * way to promote work that must run ahead of a backlog; before this existed the
+ * only options were to wait or to rewrite a queue file by hand.
+ */
+export async function setTaskPriority(queueDir, slug, priority) {
+  const task = getTask(queueDir, slug);
+  if (!task) return { success: false, error: `Task not found: ${slug}` };
+  const normalized = normalizePriority(priority);
+  if (!Number.isFinite(normalized)) return { success: false, error: `Invalid priority: ${priority}` };
+  // Re-commit the same status so the envelope keeps every other field, including
+  // a pending retry_at, and the VFS compare-and-set still guards concurrency.
+  return transitionTaskStatus(queueDir, { ...task, priority: normalized }, task.status,
+    { expectedStatus: task.status, priority: normalized, retryAt: task.retry_at });
 }
 
 /** Mark cancellation, optionally requiring the pending state at the VFS commit. */

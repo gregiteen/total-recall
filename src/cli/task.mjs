@@ -8,6 +8,7 @@
  *   npx total-recall task list [--status pending|all|completed|failed|cancelled]
  *   npx total-recall task show <slug>
  *   npx total-recall task cancel <slug>
+ *   npx total-recall task priority <slug> <value>
  *   npx total-recall task executors
  */
 
@@ -18,6 +19,7 @@ import {
   getTask,
   cancelTask,
   retryTask,
+  setTaskPriority,
   resolveQueueDir,
 } from '../core/task-envelope.mjs';
 
@@ -103,11 +105,13 @@ function parseArgs(args) {
   if (out.command === 'add' && args[i] && !args[i].startsWith('--')) {
     out.intent = args[i++];
   } else if (
-    (out.command === 'show' || out.command === 'cancel' || out.command === 'retry') &&
+    (out.command === 'show' || out.command === 'cancel' || out.command === 'retry' || out.command === 'priority') &&
     args[i] &&
     !args[i].startsWith('--')
   ) {
     out.slug = args[i++];
+    // `task priority <slug> <value>` takes the new priority as a second positional.
+    if (out.command === 'priority' && args[i] && !args[i].startsWith('--')) out.priority = args[i++];
   }
 
   while (i < args.length) {
@@ -282,6 +286,22 @@ export default async function taskCli(argv) {
       return;
     }
     console.log(`  Cancelled: ${opts.slug}`);
+    return;
+  }
+
+  if (opts.command === 'priority') {
+    if (!opts.slug || opts.priority === undefined) {
+      console.error('  Error: priority requires <slug> <value> (high | normal | low | absolute | 0-100)');
+      process.exitCode = 1;
+      return;
+    }
+    const result = await setTaskPriority(queueDir, opts.slug, opts.priority);
+    if (!result.success) {
+      console.error(`  ${result.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`  Priority ${result.task.priority}: ${opts.slug}`);
     return;
   }
 

@@ -16,6 +16,7 @@ import { atomicWrite, safeStringify } from './vault.mjs';
 import { hasReconciledInternalSource, holdLessons, isAutomaticLessonTask, isLessonsPaused, isLessonWorkBlocked, LESSON_HOLD_MS } from './internal-sessions.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { resolveLessonRuntime } from './lesson-models.mjs';
+import { currentCheckoutRevision } from './lesson-staleness.mjs';
 import { cliCuratorPrompt, recordCliCuratorOutcome } from './cli-curator.mjs';
 
 /**
@@ -484,7 +485,26 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   if (typeof selectLessonFixTarget !== 'function') {
     return { success: false, error: 'Update Metaharness to enable Lesson Fix target selection', executor: 'lesson-fix' };
   }
-  const brief = task.payload?.audit === true ? lessonAuditPrompt(task.payload) : [problem, ...(fix ? [`Suggested fix: ${fix}`] : []),
+  // An audit must read the code as it is when the audit runs, not as it was when the
+  // item was archived: the binding recorded at queue time is history, and the
+  // workspace may have moved several commits since. Re-resolve it here and record
+  // both, so the brief can never claim to audit the current code while using a
+  // stale revision.
+  let promptPayload = task.payload;
+  if (task.payload?.audit === true) {
+    const workspace = task.payload.bound_workspace;
+    const fresh = workspace ? currentCheckoutRevision(workspace) : { revision: null, reason: 'no-workspace' };
+    promptPayload = {
+      ...task.payload,
+      bound_revision: fresh.revision ?? task.payload.bound_revision,
+      bound_revision_source: fresh.reason,
+      archived_bound_revision: task.payload.bound_revision ?? null,
+      dispatch_revision: fresh.revision,
+      dispatch_workspace: workspace ?? null,
+      dispatch_at: new Date().toISOString(),
+    };
+  }
+  const brief = task.payload?.audit === true ? lessonAuditPrompt(promptPayload) : [problem, ...(fix ? [`Suggested fix: ${fix}`] : []),
     ...(commandName ? [`Register a workspace-scoped Composable CLI command named ${commandName}.`] : [])].join('\n');
   const selection = await selectLessonFixTarget(brief, { cwd, approvedPairs });
   if (selection?.deferred) {
@@ -506,7 +526,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
   // The detached job uses Metaharness's coding deadline.
   const input = JSON.stringify({ agent: harness, model, cwd,
-    prompt: lessonFixPrompt(task.payload), backgroundKey: makeKey(harness),
+    prompt: promptPayload === task.payload ? lessonFixPrompt(task.payload) : lessonAuditPrompt(promptPayload), backgroundKey: makeKey(harness),
     includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true } });
   const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
     { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });

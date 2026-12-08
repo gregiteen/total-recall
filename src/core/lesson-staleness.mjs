@@ -37,6 +37,11 @@ const REVIEW_EXECUTORS = new Set(['lesson-review', 'lesson-fix']);
 
 /** True for review work only: the reviews and the fixes they filed. */
 export function isLessonReviewWork(task) {
+  // An audit is not a review: it is the work the archive owes. Classifying it as
+  // review work archived the audits themselves while dispatch was gated, and the
+  // same pass then queued audits of audits. An audit is never stale review work.
+  if (task?.payload?.audit === true || task?.executor === 'lesson-audit' || task?.category === 'lesson-audit') return false;
+  if (/^lesson-audit-/.test(String(task?.slug || '')) || /-audit\d+$/.test(String(task?.slug || ''))) return false;
   const slug = String(task?.slug || '');
   if (REVIEW_EXECUTORS.has(task?.executor)) return true;
   return slug.startsWith('lesson-review-') || slug.startsWith('lesson-fix-');
@@ -120,6 +125,10 @@ export function archivalEntry(task, now = Date.now()) {
     age_ms: taskAgeMs(task, now),
     archived_at: task.cancelled_at || null,
     archived_reason: task.cancellation_reason || null,
+    // Why the item never ran. The audit must know, because a failure the archive
+    // did not repair is exactly what the audit is for.
+    last_error: task.last_error || null,
+    retry_count: task.retry_count ?? null,
     sessionPath: payload.sessionPath || null,
     fromTurn: payload.fromTurn ?? null,
     toTurn: payload.toTurn ?? null,
@@ -148,7 +157,9 @@ export function auditBatchFor(tasks, { revision = null, workspace = null, reason
     kind: 'maintenance',
     executor: 'lesson-audit',
     category: 'lesson-audit',
-    priority: 45,
+    // Audits carry the archive's own priority band: the operator's rule is that a
+    // stale review is audited, so the audit must not sit behind a long backlog.
+    priority: 70,
     capabilities: tasks[0]?.capabilities,
     // The origin is preserved on purpose: lesson work is classified as automatic
     // only while its origin stays the post-mortem engine, and that classification
@@ -204,7 +215,7 @@ export async function sweepStaleLessonReviews(brainDir, {
   );
   const result = {
     brainDir, queueDir, windowMs: maxAgeMs, considered: stale.length + all.filter(owesAudit).length,
-    archived: [], audits: [], exhausted: [], failures: [],
+    archived: [], audits: [], superseded: [], exhausted: [], failures: [],
   };
   if (!apply) return result;
 
@@ -222,17 +233,37 @@ export async function sweepStaleLessonReviews(brainDir, {
       continue;
     }
     result.archived.push({ slug: task.slug, ageMs: taskAgeMs(task, now), generation });
+    // A chain that has reached the audit limit stays archived and is reported as
+    // exhausted, so the daemon log names the item instead of folding it into the
+    // archived count where nobody sees that its chain has run out of attempts.
+    if (generation >= LESSON_STALE_MAX_GENERATIONS) {
+      result.exhausted.push({ slug: task.slug, ageMs: taskAgeMs(task, now), generation });
+    }
   }
 
   // Every archived item that still owes an audit, including ones archived by an
-  // earlier pass, is reviewed in batches so the evidence stays in use.
+  // earlier pass, is reviewed in batches so the evidence stays in use. Because the
+  // batch slug is a hash of its chunk, a changed owed set produces different
+  // slugs; any pending audit that no longer describes a current chunk is
+  // superseded, so the batches stay one clean partition instead of duplicates.
   const current = listTasks(queueDir, { status: 'all' });
   const owed = current.filter(owesAudit).sort((a, b) => a.slug.localeCompare(b.slug));
-  for (let index = 0; index < owed.length; index += batchSize) {
+  const chunks = [];
+  for (let index = 0; index < owed.length; index += batchSize) chunks.push(owed.slice(index, index + batchSize));
+  const desired = new Set(chunks.map(batch => auditBatchSlug(batch.map(item => item.slug))));
+  for (const task of current) {
+    if (!['pending', 'failed'].includes(task.status)) continue;
+    const looksLikeAudit = task.executor === 'lesson-audit' || task.category === 'lesson-audit'
+      || /^lesson-audit-/.test(String(task.slug)) || /-audit\d+$/.test(String(task.slug));
+    if (!looksLikeAudit || desired.has(task.slug)) continue;
+    const superseded = await cancelTask(queueDir, task.slug, { reason: 'Superseded audit: the owed set changed and a new partition was queued' });
+    if (superseded.success) result.superseded.push(task.slug);
+    else result.failures.push({ slug: task.slug, error: superseded.error });
+  }
+  for (const batch of chunks) {
     if (result.audits.length >= limit) break;
-    const batch = owed.slice(index, index + batchSize);
     const slug = auditBatchSlug(batch.map(item => item.slug));
-    if (current.some(task => task.slug === slug)) continue;
+    if (current.some(task => task.slug === slug && ['pending', 'in-progress'].includes(task.status))) continue;
     const bound = revisionFor(batch);
     const queued = addTask(auditBatchFor(batch, { ...bound, now }), queueDir);
     result.audits.push({ slug: queued.slug, items: batch.map(item => item.slug), revision: bound.revision, revisionSource: bound.reason, workspace: bound.workspace });
@@ -250,6 +281,7 @@ export function formatSweepResult(result) {
     `${result.audits.length} audit batch(es) queued against the current code`,
   ];
   if (result.exhausted.length) parts.push(`${result.exhausted.length} exhausted`);
+  if (result.superseded.length) parts.push(`${result.superseded.length} superseded audit(s) cancelled`);
   if (result.failures.length) parts.push(`${result.failures.length} could not be archived`);
   return `Lesson staleness sweep: ${parts.join(', ')}`;
 }

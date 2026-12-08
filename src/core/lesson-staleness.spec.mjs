@@ -4,19 +4,48 @@ import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { addTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 import {
-  LESSON_STALE_AFTER_MS, LESSON_STALE_MAX_GENERATIONS, isStaleLessonTask, staleLessonTasks,
-  taskAgeMs, replacementFor, replacementSlug, sweepStaleLessonReviews, formatSweepResult,
-  currentCheckoutRevision,
+  LESSON_STALE_AFTER_MS, LESSON_STALE_MAX_GENERATIONS, isStaleLessonTask, isLessonReviewWork,
+  staleLessonTasks, taskAgeMs, archivalEntry, auditBatchFor, auditBatchSlug,
+  sweepStaleLessonReviews, formatSweepResult, currentCheckoutRevision,
 } from './lesson-staleness.mjs';
 
 const iso = ms => new Date(ms).toISOString();
+const bound = () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' });
 
+/** An in-memory review task, for the pure predicates. */
 function reviewTask(slug, { createdAt, status = 'pending', payload = {} } = {}) {
   return {
     slug, status, executor: 'lesson-review', category: 'lesson-review', kind: 'memory', priority: 65,
     created_at: iso(createdAt), payload: { sessionPath: `/tmp/${slug}.jsonl`, fromTurn: 1, toTurn: 4, ...payload },
     intent: `Review ${slug}`, body: `Review ${slug}`,
   };
+}
+
+/**
+ * A queued review task backdated to `createdAt`. addTask always stamps the real
+ * clock, so the age has to be written into the envelope afterwards; the queue
+ * file is the authority the sweep reads.
+ */
+function seedReviewTask(brain, slug, { createdAt, status = 'pending', payload = {}, executor = 'lesson-review', category, lastError, retryCount } = {}) {
+  const queueDir = resolveQueueDir(brain);
+  const task = addTask({
+    slug, intent: `Review ${slug}`, body: `Review ${slug}`,
+    kind: executor === 'lesson-review' ? 'memory' : 'maintenance',
+    executor, category: category || executor, priority: 65, status,
+    payload: { sessionPath: `/tmp/${slug}.jsonl`, fromTurn: 1, toTurn: 4, ...payload },
+  }, queueDir);
+  let raw = fs.readFileSync(task._filepath, 'utf8');
+  if (createdAt) {
+    raw = raw.replace(/created_at: .*/g, `created_at: '${iso(createdAt)}'`)
+      .replace(/updated_at: .*/g, `updated_at: '${iso(createdAt)}'`);
+  }
+  // Why a task never ran is a top-level field written by whichever scheduler failed
+  // it, so addTask does not stamp it and the seed has to.
+  if (lastError) {
+    raw = raw.replace(/^slug: .*$/m, match => `${match}\nlast_error: '${String(lastError).replace(/'/g, "''")}'\nretry_count: ${retryCount ?? 0}`);
+  }
+  fs.writeFileSync(task._filepath, raw);
+  return getTask(queueDir, slug);
 }
 
 describe('lesson staleness', () => {
@@ -54,85 +83,120 @@ describe('lesson staleness', () => {
     expect(isStaleLessonTask(curator, { now })).toBe(false);
   });
 
-  it('cancels stale work, records the reason and the age, and re-queues it against the current revision', async () => {
-    const slug = 'lesson-review-ffffffffffff-1-4';
-    addTask(reviewTask(slug, { createdAt: now - 45 * 60_000 }), resolveQueueDir(brain));
+  it('never archives an audit as stale review work', () => {
+    // The archive owes audits. Treating an audit as review work archived the audits
+    // themselves and then queued audits of those audits.
+    const audit = {
+      slug: 'lesson-audit-batch-abc123abc123', executor: 'lesson-audit', category: 'lesson-audit',
+      status: 'pending', created_at: iso(now - 10 * 60 * 60_000), payload: { audit: true },
+    };
+    expect(isLessonReviewWork(audit)).toBe(false);
+    expect(isStaleLessonTask(audit, { now })).toBe(false);
+  });
 
-    const result = await sweepStaleLessonReviews(brain, {
-      now, apply: true, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }),
-    });
+  it('archives stale work with its reason and queues the one audit it owes', async () => {
+    const slug = 'lesson-review-ffffffffffff-1-4';
+    seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000 });
+
+    const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });
 
     expect(result.considered).toBe(1);
-    expect(result.cancelled).toEqual([{ slug, ageMs: 45 * 60_000, generation: 0 }]);
+    expect(result.archived).toEqual([{ slug, ageMs: 45 * 60_000, generation: 0 }]);
     expect(result.failures).toEqual([]);
 
     const queueDir = resolveQueueDir(brain);
-    const cancelled = getTask(queueDir, slug);
-    expect(cancelled.status).toBe('cancelled');
-    expect(cancelled.cancellation_reason).toContain('30-minute limit');
-    expect(cancelled.cancellation_reason).toContain(replacementSlug(slug, 1));
+    const archived = getTask(queueDir, slug);
+    expect(archived.status).toBe('cancelled');
+    expect(archived.cancellation_reason).toContain('30-minute limit');
 
-    const replacement = getTask(queueDir, replacementSlug(slug, 1));
-    expect(replacement.status).toBe('pending');
-    expect(replacement.payload.stale_generation).toBe(1);
-    expect(replacement.payload.stale_replaces).toBe(slug);
-    expect(replacement.payload.rebound_revision).toBe('abc1234');
-    expect(replacement.payload.rebound_workspace).toBe('/repo');
-    expect(replacement.payload.sessionPath).toBe(`/tmp/${slug}.jsonl`);
-    expect(replacement.created_at).toBeDefined();
+    // The review is never replayed: the archive owes exactly one batched audit, bound
+    // to the revision it will be read against, carrying the archived item's evidence.
+    const audit = getTask(queueDir, auditBatchSlug([slug]));
+    expect(audit.status).toBe('pending');
+    expect(audit.executor).toBe('lesson-audit');
+    expect(audit.payload.bound_revision).toBe('abc1234');
+    expect(audit.payload.bound_workspace).toBe('/repo');
+    expect(audit.payload.audit_batch.map(item => item.slug)).toEqual([slug]);
+    expect(audit.payload.audit_batch[0].sessionPath).toBe(`/tmp/${slug}.jsonl`);
+    expect(result.audits.map(item => item.slug)).toEqual([auditBatchSlug([slug])]);
+    expect(result.audits[0].revision).toBe('abc1234');
+    expect(result.audits[0].workspace).toBe('/repo');
   });
 
   it('previews without changing anything', async () => {
     const slug = 'lesson-review-111111111111-1-4';
-    addTask(reviewTask(slug, { createdAt: now - 45 * 60_000 }), resolveQueueDir(brain));
+    seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000 });
     const preview = await sweepStaleLessonReviews(brain, { now });
     expect(preview.considered).toBe(1);
-    expect(preview.cancelled).toEqual([]);
+    expect(preview.archived).toEqual([]);
+    expect(preview.audits).toEqual([]);
     expect(getTask(resolveQueueDir(brain), slug).status).toBe('pending');
   });
 
-  it('is idempotent: a second sweep leaves the fresh replacement alone', async () => {
+  it('is idempotent: a second sweep reuses the audit the archive already owes', async () => {
     const slug = 'lesson-review-222222222222-1-4';
-    addTask(reviewTask(slug, { createdAt: now - 45 * 60_000 }), resolveQueueDir(brain));
-    const first = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }) });
-    const second = await sweepStaleLessonReviews(brain, { now: now + 60_000, apply: true, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }) });
-    expect(first.replaced).toHaveLength(1);
-    expect(second.considered).toBe(0);
-    expect(listTasks(resolveQueueDir(brain), { status: 'pending' }).map(task => task.slug)).toEqual([replacementSlug(slug, 1)]);
+    seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000 });
+    const first = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });
+    const second = await sweepStaleLessonReviews(brain, { now: now + 60_000, apply: true, revisionFor: bound });
+    expect(first.archived).toHaveLength(1);
+    // Nothing new is stale, and the owed set is unchanged, so no second batch is queued.
+    expect(second.archived).toEqual([]);
+    expect(second.audits).toEqual([]);
+    expect(second.superseded).toEqual([]);
+    // The archive still owes its one audit, which is why it is still considered.
+    expect(second.considered).toBe(1);
+    expect(listTasks(resolveQueueDir(brain), { status: 'pending' }).map(task => task.slug)).toEqual([auditBatchSlug([slug])]);
   });
 
   it('stops at the generation limit and reports the chain as exhausted', async () => {
     const slug = 'lesson-review-333333333333-1-4';
-    const atLimit = reviewTask(slug, { createdAt: now - 90 * 60_000, payload: { stale_generation: LESSON_STALE_MAX_GENERATIONS } });
-    addTask(atLimit, resolveQueueDir(brain));
+    seedReviewTask(brain, slug, { createdAt: now - 90 * 60_000, payload: { audit_generation: LESSON_STALE_MAX_GENERATIONS } });
 
-    const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }) });
+    const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });
 
+    // A chain that reaches the audit limit stays archived and is reported as exhausted.
     expect(result.exhausted.map(item => item.slug)).toEqual([slug]);
-    expect(result.replaced).toEqual([]);
+    expect(result.superseded).toEqual([]);
     const queueDir = resolveQueueDir(brain);
-    expect(getTask(queueDir, slug).status).toBe('cancelled');
-    expect(getTask(queueDir, slug).cancellation_reason).toContain('replacement limit');
-    expect(getTask(queueDir, replacementSlug(slug, LESSON_STALE_MAX_GENERATIONS + 1))).toBeNull();
+    const archived = getTask(queueDir, slug);
+    expect(archived.status).toBe('cancelled');
+    expect(archived.cancellation_reason).toContain('audit limit is reached');
+    // An exhausted chain owes no further audit, so nothing new is queued for it.
+    expect(result.audits).toEqual([]);
+    expect(listTasks(queueDir, { status: 'pending' })).toEqual([]);
   });
 
-  it('carries the generation forward so a chain can be counted', () => {
-    const task = reviewTask('lesson-review-444444444444-1-4', { createdAt: now - 60 * 60_000, payload: { stale_generation: 1 } });
-    const replacement = replacementFor(task, { revision: 'def5678', workspace: '/repo', reason: 'read', now });
-    expect(replacement.slug).toBe('lesson-review-444444444444-1-4-r2');
-    expect(replacement.payload.stale_generation).toBe(2);
-    expect(replacement.payload.stale_replaces).toBe(task.slug);
+  it('carries the audit generation forward so a chain can be counted', () => {
+    const task = reviewTask('lesson-review-444444444444-1-4', { createdAt: now - 60 * 60_000, payload: { audit_generation: 1 } });
+    const batch = auditBatchFor([task], { ...bound(), now, generation: 2 });
+    expect(batch.slug).toBe(auditBatchSlug([task.slug]));
+    expect(batch.payload.audit_generation).toBe(2);
+    expect(batch.payload.bound_revision).toBe('abc1234');
+    expect(batch.payload.audit_batch.map(item => item.slug)).toEqual([task.slug]);
+  });
+
+  it('carries why the item never ran into the audit evidence', () => {
+    const failed = {
+      ...reviewTask('lesson-review-aaaaaaaaaaab-1-4', { createdAt: now - 60 * 60_000 }),
+      status: 'failed', last_error: 'Lessons needs an explicit Metaharness model', retry_count: 2,
+    };
+    const entry = archivalEntry(failed, now);
+    expect(entry.archived_status).toBe('failed');
+    expect(entry.last_error).toBe('Lessons needs an explicit Metaharness model');
+    expect(entry.retry_count).toBe(2);
   });
 
   it('respects a caller-set window and a sweep limit', async () => {
-    const a = 'lesson-review-555555555555-1-4';
-    const b = 'lesson-review-666666666666-1-4';
-    addTask(reviewTask(a, { createdAt: now - 20 * 60_000 }), resolveQueueDir(brain));
-    addTask(reviewTask(b, { createdAt: now - 20 * 60_000 }), resolveQueueDir(brain));
-    const wide = await sweepStaleLessonReviews(brain, { now, apply: true, maxAgeMs: 10 * 60_000, limit: 1, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }) });
-    expect(wide.cancelled).toHaveLength(1);
+    const a = 'lesson-review-888888888888-1-4';
+    const b = 'lesson-review-999999999999-1-4';
+    seedReviewTask(brain, a, { createdAt: now - 20 * 60_000 });
+    seedReviewTask(brain, b, { createdAt: now - 20 * 60_000 });
+    const wide = await sweepStaleLessonReviews(brain, { now, apply: true, maxAgeMs: 10 * 60_000, limit: 1, revisionFor: bound });
+    expect(wide.archived).toHaveLength(1);
+    // A 60-minute window leaves the 20-minute-old item alone; only the archive's debt remains.
     const narrow = await sweepStaleLessonReviews(brain, { now, apply: true, maxAgeMs: 60 * 60_000 });
-    expect(narrow.considered).toBe(0);
+    expect(narrow.archived).toEqual([]);
+    expect(narrow.considered).toBe(1);
   });
 
   it('reads a real revision from a checkout and refuses to invent one elsewhere', () => {
@@ -146,21 +210,26 @@ describe('lesson staleness', () => {
 
   it('re-reviews a failed item instead of leaving the terminal failure on the queue', async () => {
     const slug = 'lesson-review-777777777777-1-4';
-    const failed = { ...reviewTask(slug, { createdAt: now - 5 * 60 * 60_000 }), status: 'failed', retry_count: 3, last_error: 'Lessons needs an explicit Metaharness model approved' };
-    addTask(failed, resolveQueueDir(brain));
+    seedReviewTask(brain, slug, {
+      createdAt: now - 5 * 60 * 60_000, status: 'failed',
+      payload: { retry_count: 3, last_error: 'Lessons needs an explicit Metaharness model approved' },
+    });
 
-    const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: () => ({ workspace: '/repo', revision: 'abc1234', reason: 'read' }) });
+    const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });
 
-    expect(result.cancelled.map(item => item.slug)).toEqual([slug]);
+    expect(result.archived.map(item => item.slug)).toEqual([slug]);
     const queueDir = resolveQueueDir(brain);
     expect(getTask(queueDir, slug).status).toBe('cancelled');
     expect(getTask(queueDir, slug).cancellation_reason).toContain('was failed');
-    expect(getTask(queueDir, replacementSlug(slug, 1)).status).toBe('pending');
+    // The re-review the failure is owed is the batched audit, and the failure travels with it.
+    const audit = getTask(queueDir, auditBatchSlug([slug]));
+    expect(audit.status).toBe('pending');
+    expect(audit.payload.audit_batch[0].last_error).toContain('explicit Metaharness model');
   });
 
   it('describes the sweep in one line for the daemon log', () => {
     expect(formatSweepResult({ considered: 0, windowMs: LESSON_STALE_AFTER_MS })).toBe('Lesson staleness sweep: no stale review work');
-    expect(formatSweepResult({ considered: 3, windowMs: LESSON_STALE_AFTER_MS, cancelled: [1, 2], replaced: [1, 2], exhausted: [], failures: [] }))
-      .toBe('Lesson staleness sweep: 3 stale item(s) in the 30-minute window, 2 cancelled, 2 re-queued against the current code');
+    expect(formatSweepResult({ considered: 3, windowMs: LESSON_STALE_AFTER_MS, archived: [1, 2], audits: [1, 2], superseded: [], exhausted: [], failures: [] }))
+      .toBe('Lesson staleness sweep: 3 stale item(s) in the 30-minute window, 2 archived, 2 audit batch(es) queued against the current code');
   });
 });
