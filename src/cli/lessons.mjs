@@ -9,7 +9,7 @@ import { tickLessons, enqueueSessionReviews, replayCancelledReviews, expireStale
 import { expireStaleLessonQueues } from '../core/lesson-scheduling.mjs';
 import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
-import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit } from '../core/lesson-placement.mjs';
+import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit, settleLessonPlacement } from '../core/lesson-placement.mjs';
 import { loadRuntimeConfig } from '../core/runtime.mjs';
 import { enqueueCliCuratorRuns, getCliCuratorStatus } from '../core/cli-curator.mjs';
 import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS } from '../core/lesson-staleness.mjs';
@@ -113,8 +113,26 @@ export default async function lessons(args) {
     return;
   }
   if (command === 'placement') {
-    if (flags.length !== 1) throw new Error('Usage: total-recall lessons placement <id> [--global|--project]');
-    console.log(JSON.stringify(readLessonPlacement(resolveBrainDir(layer), flags[0])));
+    const id = flags.find(flag => !flag.startsWith('--'));
+    if (!id) throw new Error('Usage: total-recall lessons placement <id> [--apply|--reject|--supersede] [--reason <text>] [--superseded-by <slug>] [--provenance <json|text>] [--by <who>] [--global|--project]');
+    const decisionFlag = ['--apply', '--reject', '--supersede'].find(flag => flags.includes(flag));
+    const brainDir = resolveBrainDir(layer);
+    if (!decisionFlag) {
+      console.log(JSON.stringify(readLessonPlacement(brainDir, id)));
+      return;
+    }
+    const valueOf = flag => { const at = flags.indexOf(flag); return at >= 0 ? flags[at + 1] : undefined; };
+    const rawProvenance = valueOf('--provenance');
+    let provenance = rawProvenance;
+    if (rawProvenance) { try { provenance = JSON.parse(rawProvenance); } catch { provenance = rawProvenance; } }
+    const settled = settleLessonPlacement(brainDir, id, {
+      decision: decisionFlag.slice(2),
+      reason: valueOf('--reason'),
+      supersededBy: valueOf('--superseded-by'),
+      provenance,
+      decidedBy: valueOf('--by') || 'operator',
+    });
+    console.log(JSON.stringify(settled));
     return;
   }
   if (command === 'replay') {

@@ -10,7 +10,8 @@ import { isStaleArchiveReason } from './lesson-staleness.mjs';
 
 export const DEFAULT_LESSON_INTERVAL = 1;
 const INGEST_LESSON_INTERVAL = 10;
-export const DEFAULT_LESSON_QUEUE_MAX_AGE_HOURS = 1;
+// The operator's standing window: a review older than 30 minutes is archived and audited.
+export const DEFAULT_LESSON_QUEUE_MAX_AGE_HOURS = 0.5;
 export const LESSON_PAUSE_CANCELLATION = 'Automatic lesson work cancelled by lessons pause --cancel-pending';
 export const LESSON_STALE_EXPIRY_REASON = 'Expired stale pending lesson review (exceeded lessonQueueMaxAgeHours)';
 // Version of the turn count stored in each cursor. 2 counts only human prompts; 3 does so
