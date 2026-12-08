@@ -89,4 +89,35 @@ it('previews and enqueues per-plugin and per-repo CLI curator runs through lesso
   expect(status.status, status.stderr).toBe(0);
   const statusJson = JSON.parse(status.stdout);
   expect(statusJson.cliCurator).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, pending: 1 });
+  expect(run(['expire', '--max-age-hours', '0']).status).toBe(1);
+  expect(run(['audit', '--limit', '0']).status).toBe(1);
+});
+
+it('expires stale pending lesson reviews through the CLI and reports expired count in status', () => {
+  const queue = path.join(agent, 'skills/total-recall/scheduler/queue');
+  const stale = addTask({
+    slug: 'lesson-review-111122223333-1-2',
+    intent: 'Stale review',
+    kind: 'memory',
+    executor: 'lesson-review',
+    category: 'lesson-review',
+    priority: 40,
+    payload: { sessionPath: 's.jsonl', fromTurn: 1, toTurn: 2 },
+  }, queue);
+  const oldIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  fs.writeFileSync(stale._filepath, fs.readFileSync(stale._filepath, 'utf8')
+    .replace(/created_at: .*/g, `created_at: '${oldIso}'`)
+    .replace(/updated_at: .*/g, `updated_at: '${oldIso}'`));
+
+  const expired = run(['expire']);
+  expect(expired.status, expired.stderr).toBe(0);
+  const expiredReport = JSON.parse(expired.stdout);
+  expect(expiredReport.expired).toEqual(['lesson-review-111122223333-1-2']);
+
+  const status = run(['status']);
+  expect(status.status, status.stderr).toBe(0);
+  const statusReport = JSON.parse(status.stdout);
+  expect(statusReport.queueMaxAgeHours).toBe(1);
+  expect(statusReport.queue.expired).toBe(1);
+  expect(statusReport.queue.pending).toBe(0);
 });

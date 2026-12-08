@@ -6,7 +6,7 @@ vi.mock('./logger.mjs', async () => ({
 }));
 vi.mock('./leader-election.mjs', () => ({ releaseLease: vi.fn() }));
 
-import { writeInterrupt, acquirePidLock, releasePidLock, reassertPidLock, nextDaemonTask } from './daemon-loop.mjs';
+import { writeInterrupt, acquirePidLock, releasePidLock, reassertPidLock, nextDaemonTask, runLessonMaintenancePass } from './daemon-loop.mjs';
 import fs from 'fs';
 
 
@@ -154,6 +154,34 @@ describe('daemon-loop.mjs', () => {
       process.kill.mockReturnValue(true);
       expect(reassertPidLock()).toBe('duplicate');
       expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('runLessonMaintenancePass', () => {
+    it('expires stale queues and defers HEAD audits when capacity holds background work', async () => {
+      const expireQueues = vi.fn(async () => ({ totalExpired: 2, global: { expired: ['a'] }, projects: [{ expired: ['b'] }] }));
+      const runAudit = vi.fn(async () => ({ ok: true, deferred: true, reason: 'Host capacity verdict is hold', audited: [] }));
+      const result = await runLessonMaintenancePass({
+        brainDir: '/tmp/global-brain',
+        lessonScopes: [{ brainDir: '/tmp/project-brain', queueDir: '/tmp/project-brain/scheduler/queue' }],
+        runtimeConfig: { agents: [] },
+        expireQueues,
+        runAudit,
+        now: 1700000000000,
+      });
+      expect(expireQueues).toHaveBeenCalledWith('/tmp/global-brain', {
+        scopes: [{ brainDir: '/tmp/project-brain', queueDir: '/tmp/project-brain/scheduler/queue' }],
+        now: 1700000000000,
+      });
+      expect(runAudit).toHaveBeenCalledWith({
+        globalBrain: '/tmp/global-brain',
+        scopes: [{ brainDir: '/tmp/project-brain', queueDir: '/tmp/project-brain/scheduler/queue' }],
+        runtimeConfig: { agents: [] },
+        limit: 5,
+        now: 1700000000000,
+      });
+      expect(result.expiry.totalExpired).toBe(2);
+      expect(result.audit.deferred).toBe(true);
     });
   });
 });

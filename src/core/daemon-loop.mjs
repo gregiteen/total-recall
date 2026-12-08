@@ -27,7 +27,8 @@ import { runCrons } from './crons.mjs';
 import { dispatchTask as registryDispatch } from './task-executors.mjs';
 import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
-import { nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { expireStaleLessonQueues, nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
+import { runCapacityGatedLessonAudit } from './lesson-placement.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -61,6 +62,22 @@ const RECOMPILE_EVERY_N_TASKS = 20;
 const TASK_SLEEP_MS = 10000;
 const EMPTY_SLEEP_MS = 30000;
 const CONCISE_TASK_INTERVAL = 4;
+const LESSON_AUDIT_INTERVAL_MS = 5 * 60_000;
+
+/** Expire stale pending lesson reviews across global + project queues, then run capacity-gated HEAD audits. */
+export async function runLessonMaintenancePass({
+  brainDir: targetBrain = BRAIN_DIR,
+  lessonScopes,
+  runtimeConfig,
+  expireQueues = expireStaleLessonQueues,
+  runAudit = runCapacityGatedLessonAudit,
+  now = Date.now(),
+  limit = 5,
+} = {}) {
+  const expiry = await expireQueues(targetBrain, { scopes: lessonScopes, now });
+  const audit = await runAudit({ globalBrain: targetBrain, scopes: lessonScopes, runtimeConfig, limit, now });
+  return { expiry, audit };
+}
 
 /** An empty queue only sleeps. Plugin services own recurring task creation. */
 export async function nextDaemonTask(scheduler, { localOnly = false, taskCount, lessonScopes = [], sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
@@ -260,11 +277,12 @@ let schedulerProtocolActive = false;
 let lastLessonScan = 0;
 let lastQueuePrune = 0;
 const QUEUE_PRUNE_INTERVAL_MS = 5 * 60_000;
-// The operator's standing rule: review work older than 30 minutes is cancelled
-// and re-reviewed against the current code. Sweeping more often than the window
+// The operator's standing rule: review work older than the window is archived
+// and audited against the current code. Sweeping more often than the window
 // keeps the queue honest without touching fresh items.
 let lastLessonStaleSweep = 0;
 const LESSON_STALE_SWEEP_INTERVAL_MS = 5 * 60_000;
+let lastLessonAudit = 0;
 let lastConciseScan = 0;
 let lastCliCuratorScan = 0;
 const CLI_CURATOR_SCAN_INTERVAL_MS = 15 * 60_000;
@@ -597,6 +615,35 @@ async function main() {
           const { enqueueSessionReviews } = await import('./lessons.mjs');
           enqueueSessionReviews({ brainDir: BRAIN_DIR });
         } catch (error) { logger.warn('daemon-loop', `Local lesson ingest failed: ${error.message}`); }
+        try {
+          const scopesForExpiry = BRAIN_DIR === globalBrainDirFor()
+            ? projectLessonScopes(BRAIN_DIR, { includePaused: true }) : [];
+          const expired = await expireStaleLessonQueues(BRAIN_DIR, { scopes: scopesForExpiry });
+          if (expired.totalExpired > 0) {
+            logger.info('daemon-loop', `Expired ${expired.totalExpired} stale pending lesson review(s)`);
+          }
+        } catch (error) { logger.warn('daemon-loop', `Stale lesson queue expiry failed: ${error.message}`); }
+      }
+
+      // Capacity-gated HEAD-code audit of archived/pending lesson reviews and lesson fixes.
+      if (Date.now() - lastLessonAudit >= LESSON_AUDIT_INTERVAL_MS) {
+        lastLessonAudit = Date.now();
+        try {
+          const { loadRuntimeConfig } = await import('./runtime.mjs');
+          const runtimeConfig = await loadRuntimeConfig();
+          const scopesForAudit = BRAIN_DIR === globalBrainDirFor()
+            ? projectLessonScopes(BRAIN_DIR, { includePaused: true }) : [];
+          const audit = await runCapacityGatedLessonAudit({
+            globalBrain: BRAIN_DIR,
+            scopes: scopesForAudit,
+            runtimeConfig,
+          });
+          if (audit.deferred) {
+            logger.info('daemon-loop', `Lesson HEAD audit deferred: ${audit.reason}`);
+          } else if (audit.archived || audit.superseded || audit.reopened) {
+            logger.info('daemon-loop', `Lesson HEAD audit: archived=${audit.archived} superseded=${audit.superseded} reopened=${audit.reopened} valid=${audit.valid}`);
+          }
+        } catch (error) { logger.warn('daemon-loop', `Lesson HEAD audit failed: ${error.message}`); }
       }
 
       if (Date.now() - lastConciseScan >= 5 * 60_000) {
