@@ -119,6 +119,11 @@ export function discoverCliCuratorTargets({
   }
 
   for (const plugin of Array.isArray(plugins) ? plugins : []) {
+    // A bundled plugin is a pinned projection of an owner repository, not a
+    // repository of its own: curating it would edit the projection, and the
+    // next scaffold sync would overwrite that work. An installed copy shadows
+    // its bundled one, so a real owner still curates normally.
+    if (plugin?.scope === 'scaffold') continue;
     const id = typeof plugin?.id === 'string' ? plugin.id.trim() : '';
     const dir = typeof plugin?.dir === 'string' && path.isAbsolute(plugin.dir) ? path.resolve(plugin.dir) : '';
     if (!id || !dir || !fs.existsSync(dir) || isEphemeral(dir)) continue;

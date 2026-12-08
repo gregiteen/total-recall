@@ -372,6 +372,10 @@
     "path": "/api/mesh/leader"
   },
   {
+    "method": "POST",
+    "path": "/api/mesh/meta-harness/maintenance"
+  },
+  {
     "method": "GET",
     "path": "/api/mesh/nodes"
   },
@@ -449,6 +453,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/meta-harness/queue"
+  },
+  {
+    "method": "POST",
+    "path": "/api/meta-harness/queue/reorder"
+  },
+  {
+    "method": "GET",
     "path": "/api/network/audit"
   },
   {
@@ -498,6 +510,18 @@
   {
     "method": "GET",
     "path": "/api/openrouter-models"
+  },
+  {
+    "method": "GET",
+    "path": "/api/operator-alerts/push/key"
+  },
+  {
+    "method": "POST",
+    "path": "/api/operator-alerts/push/subscriptions"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/operator-alerts/push/subscriptions/:id"
   },
   {
     "method": "GET",

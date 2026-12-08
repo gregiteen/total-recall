@@ -12,7 +12,7 @@ import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mj
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit, settleLessonPlacement } from '../core/lesson-placement.mjs';
 import { loadRuntimeConfig } from '../core/runtime.mjs';
 import { enqueueCliCuratorRuns, getCliCuratorStatus } from '../core/cli-curator.mjs';
-import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS } from '../core/lesson-staleness.mjs';
+import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS, isStaleArchiveReason } from '../core/lesson-staleness.mjs';
 
 /** Count, and with cancel, cancel pending automatic lesson work. Sessions and memory are untouched. */
 async function containLessonQueue(brainDir, { cancel = false } = {}) {
@@ -24,9 +24,16 @@ async function containLessonQueue(brainDir, { cancel = false } = {}) {
   const failedTasks = listTasks(queueDir, { status: 'failed' }).filter(isAutomaticLessonTask)
     .map(task => ({ slug: task.slug, last_error: task.last_error ?? null, retry_count: task.retry_count ?? 0 }));
   const expired = listTasks(queueDir, { status: 'cancelled' }).filter(isExpiredLessonReview).length;
+  // Archived by the staleness rule: cancelled with the archive reason. Reported
+  // separately, because "cancelled: 0" hid 110 archived reviews from every reader.
+  const cancelledTasks = listTasks(queueDir, { status: 'cancelled' }).filter(isAutomaticLessonTask);
+  const archivedStale = cancelledTasks.filter(task => isStaleArchiveReason(task.cancellation_reason));
   const result = { pending: tasks.filter(task => task.status === 'pending').length,
     inProgress: tasks.filter(task => task.status === 'in-progress').length,
-    expired, failedCount: failedTasks.length, failedTasks, cancelled: 0, failed: [] };
+    expired, archived: archivedStale.length,
+    archivedSlugs: archivedStale.map(task => task.slug),
+    cancelledTotal: cancelledTasks.length,
+    failedCount: failedTasks.length, failedTasks, cancelled: 0, failed: [] };
   if (!cancel) return result;
   for (const task of tasks.filter(item => item.status === 'pending')) {
     const outcome = await cancelTask(queueDir, task.slug, { expectedStatus: 'pending', reason: LESSON_PAUSE_CANCELLATION });
@@ -40,7 +47,7 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons sweep [--apply] [--max-age-minutes N] [--limit N] [--global]\n       total-recall lessons expire [--max-age-hours N] [--all-brains] [--global|--project]\n       total-recall lessons audit [--limit N] [--all-brains] [--global|--project]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nsweep archives review work older than the window and queues its batched audit against the current code; preview by default.\nexpire archives stale pending lesson reviews older than lessonQueueMaxAgeHours (default 1h).\naudit runs capacity-gated HEAD-code verification for expired/pending lesson reviews and lesson fixes.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews per-plugin and per-repository CLI curation targets; --apply enqueues due CLI Curator runs.');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons sweep [--apply] [--max-age-minutes N] [--limit N] [--global]\n       total-recall lessons expire [--max-age-hours N] [--all-brains] [--global|--project]\n       total-recall lessons audit [--limit N] [--all-brains] [--global|--project]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nsweep archives review work older than the window and queues its batched audit against the current code; preview by default.\nexpire archives stale pending lesson reviews older than lessonQueueMaxAgeHours (default 30m).\naudit runs capacity-gated HEAD-code verification for expired/pending lesson reviews and lesson fixes.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews per-plugin and per-repository CLI curation targets; --apply enqueues due CLI Curator runs.');
     return;
   }
   if (command === 'curate') {

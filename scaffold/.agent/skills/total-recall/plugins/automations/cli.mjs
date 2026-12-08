@@ -1,5 +1,5 @@
 import { meshAutomationInventory, filterInventory } from './inventory.mjs';
-import { cancelAutomation, SOURCES } from './adapters.mjs';
+import { cancelAutomation, pruneQueues, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
 import { manageBinding } from './bindings.mjs';
@@ -15,6 +15,8 @@ Commands:
   status               Report node/source coverage and observed automation states
   show <id>            Inspect one source-owned automation record
   cancel <id>          Cancel a pending local durable task through its owner
+  queue prune          Plan durable-queue hygiene: dedupe, TTL expiry and depth bounds
+                        Preview by default; --apply cancels the planned tasks
   dream --all-brains   Run dream, including decay, for every brain on this node
                         Add --scheduled to advance the saved scheduled cycle
   schedule <command> --cron "<five fields>" [-- <command arguments>]
@@ -55,6 +57,20 @@ export function parseArgs(argv) {
     }
     if (command !== 'schedule' && (options.length || boundary >= 0)) throw new Error(command + ' accepts only a name or binding id and --json');
     return { command, name, schedule: options[1], ...(boundary >= 0 ? { args: args.slice(boundary + 1) } : {}) };
+  }
+  if (command === 'queue') {
+    const subcommand = args.shift();
+    if (subcommand !== 'prune') throw new Error(`queue supports only: prune${subcommand ? `, not ${subcommand}` : ''}`);
+    const result = { command, subcommand, apply: false, dryRun: false };
+    while (args.length) {
+      const flag = args.shift();
+      if (flag === '--json') continue;
+      if (flag === '--apply') { result.apply = true; continue; }
+      if (flag === '--dry-run') { result.dryRun = true; continue; }
+      throw new Error(`Unknown option: ${flag}`);
+    }
+    if (result.apply && result.dryRun) throw new Error('Choose --apply or --dry-run, not both');
+    return result;
   }
   if (!['list', 'activity', 'status', 'show', 'cancel', 'dream', 'place'].includes(command)) throw new Error(`Unknown command: ${command}`);
   if (command === 'place') {
@@ -156,6 +172,12 @@ export async function run(argv = [], dependencies = {}) {
   if (parsed.receipt && !process.stdin.isTTY) throw new Error('--receipt requires a local terminal');
   const root = dependencies.packageRoot || process.env.TR_PACKAGE_ROOT;
   if (!root) throw new Error('TR_PACKAGE_ROOT is required');
+  if (parsed.command === 'queue') {
+    const result = await (dependencies.pruneQueues || pruneQueues)(root, { apply: parsed.apply });
+    write(`${JSON.stringify(result)}\n`);
+    if (result.ok !== true) (dependencies.setExitCode || (code => { process.exitCode = code; }))(1);
+    return result;
+  }
   if (bindingCommands.includes(parsed.command)) {
     const result = await (dependencies.binding || manageBinding)(root, parsed);
     write(`${JSON.stringify(result)}\n`);

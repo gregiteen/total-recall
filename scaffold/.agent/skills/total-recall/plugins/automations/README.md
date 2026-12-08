@@ -12,6 +12,8 @@ total-recall automations list --source agent-platforms
 total-recall automations status --node <node>
 total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
+total-recall automations queue prune
+total-recall automations queue prune --apply
 total-recall automations dream --all-brains --json
 total-recall automations schedule <command> --cron "0 9 * * 1"
 total-recall automations run <command-or-binding-id>
@@ -31,6 +33,8 @@ Selected-node tasks report `selected_node` and `placement_state`. A task without
 Peer reads use Mesh's authenticated command transport. A request with `--source` selects the same collector locally and on each reachable peer, and reports coverage for that source. If a peer inventory is unavailable, the plugin requests mesh-authenticated plugin metadata and marks coverage partial. It never sends a mesh-sync token to the PAT-protected plugin-run route.
 
 The card and panel use the same CLI contracts. Cancellation requires a pending local durable task and an owner that supports a conditional pending-to-cancelled transition. The plugin checks the saved owner state before reporting success. Older hosts can still inventory automations. Mesh peers use the plugin's local inventory operation and can report incomplete coverage. [Owner acceptance tracker](docs/projects/in-progress/ALL_AUTOMATIONS/ALL_AUTOMATIONS_PROJECT_TRACKER.md)
+
+Durable queue hygiene belongs to Core, which owns the queue files. `automations queue prune` previews the plan for every active brain, and `--apply` cancels duplicate, expired and over-depth tasks through that owner, reporting per-brain counts and any cancel failure. Active work is never cancelled, and a preview never writes.
 
 ## Scheduled plugin tasks
 
@@ -85,6 +89,7 @@ total-recall automations list --json
 total-recall automations status --node <node>
 total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
+total-recall automations queue prune --apply
 ```
 
 Raw commands this plugin owns: `crontab -l` and `launchctl list`.

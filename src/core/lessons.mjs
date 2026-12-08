@@ -166,7 +166,7 @@ export function isExpiredLessonReview(task) {
     && task.cancellation_reason.startsWith(LESSON_STALE_EXPIRY_REASON);
 }
 
-/** Resolve lessonQueueMaxAgeHours (default 1 hour) from brain config, global fallback, or explicit override. */
+/** Resolve lessonQueueMaxAgeHours (default 0.5 hours) from brain config, global fallback, or explicit override. */
 export function resolveLessonQueueMaxAgeMs(brainDir, { maxAgeHours, globalBrainDir } = {}) {
   let hours = maxAgeHours;
   if (hours === undefined) {

@@ -117,7 +117,8 @@ it('expires stale pending lesson reviews through the CLI and reports expired cou
   const status = run(['status']);
   expect(status.status, status.stderr).toBe(0);
   const statusReport = JSON.parse(status.stdout);
-  expect(statusReport.queueMaxAgeHours).toBe(1);
+  // The default window is the operator's 30-minute archive window, not an hour.
+  expect(statusReport.queueMaxAgeHours).toBe(0.5);
   expect(statusReport.queue.expired).toBe(1);
   expect(statusReport.queue.pending).toBe(0);
 });

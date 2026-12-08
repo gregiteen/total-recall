@@ -92,6 +92,18 @@
         "args": []
       },
       {
+        "name": "queue",
+        "description": "Plan durable-queue hygiene (dedupe, TTL, depth) across active brains; --apply cancels the planned tasks",
+        "timeout_ms": 60000,
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "prune", "label": "The only queue subcommand", "type": "string", "positional": true, "required": true },
+          { "name": "apply", "flag": "--apply", "label": "Cancel the planned tasks", "type": "boolean" },
+          { "name": "dryRun", "flag": "--dry-run", "label": "Preview only (the default)", "type": "boolean" }
+        ]
+      },
+      {
         "name": "schedule",
         "description": "Schedule a registered composed command in its current workspace",
         "effect": "write",

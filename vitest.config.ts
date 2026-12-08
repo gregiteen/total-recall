@@ -54,14 +54,16 @@ const pluginPackages = discoverPlugins(fileURLToPath(new URL('.', import.meta.ur
   .filter(plugin => plugin.valid)
   .map(plugin => new RegExp('^' + fs.realpathSync(plugin.dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/'))
 
-// The bundled Auth owner is loaded from the scaffold by Core server modules.
-// Keep those server modules native ESM too, just like installed plugin roots,
-// so jsdom's asset transformer does not rewrite their file URLs.
-const bundledAuthDir = path.join(fileURLToPath(new URL('.', import.meta.url)), 'scaffold/.agent/skills/total-recall/plugins/auth')
+// Bundled plugin owners are loaded from the scaffold by Core server modules
+// whenever a brain has no installed copy of its own. Keep those modules native
+// ESM too, just like installed plugin roots, so jsdom's asset transformer does
+// not rewrite their file URLs: a bundled router that reads import.meta.url then
+// fails to import, and its routes silently vanish from the live router.
+const bundledPluginsDir = path.join(fileURLToPath(new URL('.', import.meta.url)), 'scaffold/.agent/skills/total-recall/plugins')
 const nativeEsmPluginPackages = [
   ...pluginPackages,
-  ...(fs.existsSync(bundledAuthDir)
-    ? [new RegExp('^' + fs.realpathSync(bundledAuthDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/')]
+  ...(fs.existsSync(bundledPluginsDir)
+    ? [new RegExp('^' + fs.realpathSync(bundledPluginsDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/')]
     : []),
 ]
 

@@ -432,6 +432,52 @@ export async function collectLocalAutomations(packageRoot, options = {}) {
   return { node_id: ctx.node_id, ...await collectSources({ sources, adapters, checkedAt: checked_at }) };
 }
 
+async function loadQueueOwners(ctx) {
+  return {
+    tasks: ctx.modules?.['task-envelope'] || await coreModule(ctx.packageRoot, 'task-envelope'),
+    hygiene: ctx.modules?.['queue-hygiene'] || await coreModule(ctx.packageRoot, 'queue-hygiene'),
+  };
+}
+
+/**
+ * Queue depth and hygiene for every active brain, read through the core queue owner.
+ * Depth policy and per-kind bounds stay in Core so every caller reports the same numbers.
+ */
+export async function queueStatus(packageRoot, options = {}) {
+  const ctx = await createContext(packageRoot, options);
+  const { tasks, hygiene } = await loadQueueOwners(ctx);
+  const brains = ctx.brains.map(brain => {
+    const queueDir = tasks.resolveQueueDir(brain.brainDir);
+    return { layer: brain.layer, brainDir: brain.brainDir, ...hygiene.queueHealth(queueDir) };
+  });
+  return {
+    schema_version: 1,
+    node_id: ctx.node_id,
+    pendingCount: brains.reduce((sum, brain) => sum + brain.pendingCount, 0),
+    queueDepthThreshold: brains.length ? brains[0].queueDepthThreshold : null,
+    queueDepthWarning: brains.some(brain => brain.queueDepthWarning),
+    brains,
+  };
+}
+
+/**
+ * Prune the durable queue of every active brain through the core queue owner.
+ * Previews by default; `apply` cancels planned duplicates, expired and over-depth
+ * tasks while never touching active work. A cancel failure makes `ok` false.
+ */
+export async function pruneQueues(packageRoot, options = {}) {
+  const ctx = await createContext(packageRoot, options);
+  const { tasks, hygiene } = await loadQueueOwners(ctx);
+  const apply = options.apply === true;
+  const brains = [];
+  for (const brain of ctx.brains) {
+    const queueDir = tasks.resolveQueueDir(brain.brainDir);
+    brains.push({ layer: brain.layer, brainDir: brain.brainDir, ...await hygiene.pruneQueue(queueDir, { apply }) });
+  }
+  const failures = brains.flatMap(brain => brain.failures || []);
+  return { schema_version: 1, node_id: ctx.node_id, ok: failures.length === 0, applied: apply, brains, failures };
+}
+
 export async function cancelAutomation(packageRoot, id, options = {}) {
   const ctx = await createContext(packageRoot, options);
   const tasks = ctx.modules?.['task-envelope'] || await coreModule(packageRoot, 'task-envelope');
