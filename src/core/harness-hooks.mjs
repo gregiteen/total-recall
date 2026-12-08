@@ -5,7 +5,10 @@
 export async function loadGateAdapters(projectRoot = process.cwd()) {
   const { loadPluginModule } = await import('./plugin-runtime.mjs');
   const failures = [];
-  for (const owner of ['meta-harness', 'cli-agents']) {
+  // `cli-agents` is the Metaharness plugin's CLI alias, never a plugin id (plugin.json:95).
+  // Listing it as a second owner could only ever add "Required plugin cli-agents is missing
+  // or invalid" after a real meta-harness failure, which hid the actual cause (A-032).
+  for (const owner of ['meta-harness']) {
     try {
       const adapters = await loadPluginModule(owner, 'gate-adapters', { requireValid: false, projectRoot });
       if (adapters) return { adapters, failures };
