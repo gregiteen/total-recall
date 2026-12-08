@@ -1,3 +1,17 @@
+## 3.52.24 — 2026-12-05
+
+- Bump the package to 3.52.24. Version 3.52.23 was staged on npm first.
+- Guard the plugin state store: the optional `kernel.recover` call and the idempotency prune are now safe on older `@ssss/cli` resolutions.
+- Carry the verified Core fixes from the preceding cycle into the release: preflight, disk-pressure update, startup health, and the skill-write gate.
+
+## 3.52.23 — 2026-12-05
+
+- Automatic durable task-queue hygiene: TTL expiry, deduplication, and depth pruning.
+- Lesson Review enforces a one-hour queue expiry and auto-batches archived reviews.
+- Sync the bundled plugins and add the web-push dependency.
+
+> **Unreleased after 3.52.24.** `bb641cdf` stops the daemon restart loop and reconciles the scaffold across preflight, OpenWiki and auto-pull; `b099b68b` makes preflight judge a command under the directory it actually runs in. Neither commit is in the published 3.52.24 tarball.
+
 ## 3.52.22 — 2026-12-04
 
 - Follow the recorded Git source for default plugins in manual and automatic updates. Automatic Git replacements pass the Security scan first. Stage replacements before switching the installed copy, keep the previous source tree, and refuse to replace linked or locally modified installs. Bundled refresh and record reconciliation preserve Git-owned defaults.
