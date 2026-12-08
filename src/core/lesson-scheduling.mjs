@@ -82,13 +82,19 @@ export async function checkLessonAuditCapacity({ discover = discoverPlugins, run
   if (capacity.saturated === true) {
     return { admitted: false, deferred: true, reason: 'Host capacity is saturated', capacity };
   }
-  if (Number.isFinite(capacity.loadPerCore) && Number.isFinite(capacity.limits?.maxLoadPerCore)
-    && capacity.loadPerCore >= capacity.limits.maxLoadPerCore) {
-    return { admitted: false, deferred: true, reason: `Host load per core ${capacity.loadPerCore} reached limit ${capacity.limits.maxLoadPerCore}`, capacity };
+  // A limit of zero means "no limit" everywhere else in this codebase
+  // (saveMetaharnessConfiguration validates zero as removing the limit), so the
+  // audit must not read it as a threshold of zero. Reading it that way deferred
+  // every audit on a busy host while the capacity verdict itself said "admit".
+  const loadLimit = Number(capacity.limits?.maxLoadPerCore);
+  if (Number.isFinite(capacity.loadPerCore) && Number.isFinite(loadLimit) && loadLimit > 0
+    && capacity.loadPerCore >= loadLimit) {
+    return { admitted: false, deferred: true, reason: `Host load per core ${capacity.loadPerCore} reached limit ${loadLimit}`, capacity };
   }
-  if (Number.isFinite(capacity.runningManagedJobs) && Number.isFinite(capacity.limits?.maxManagedJobs)
-    && capacity.runningManagedJobs >= capacity.limits.maxManagedJobs) {
-    return { admitted: false, deferred: true, reason: `Running managed jobs ${capacity.runningManagedJobs} reached limit ${capacity.limits.maxManagedJobs}`, capacity };
+  const jobLimit = Number(capacity.limits?.maxManagedJobs);
+  if (Number.isFinite(capacity.runningManagedJobs) && Number.isFinite(jobLimit) && jobLimit > 0
+    && capacity.runningManagedJobs >= jobLimit) {
+    return { admitted: false, deferred: true, reason: `Running managed jobs ${capacity.runningManagedJobs} reached limit ${jobLimit}`, capacity };
   }
   return { admitted: true, deferred: false, reason: null, capacity };
 }
