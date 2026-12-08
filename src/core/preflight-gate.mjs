@@ -646,7 +646,12 @@ export function whenGateFails(call, err) {
  */
 export function decide(call, deps) {
   try {
-    const tool = TOOL_CLASSES.includes(call?.tool) ? call.tool : 'other';
+    // Adapters hand the call over in their own shape, and a harness may name the tool natively
+    // ("bash") rather than by class. Normalize here, at the one point every adapter reaches, so a
+    // shell command is never mistaken for an unknown tool: the shell exemptions below are what keep
+    // a plain Total Recall command reachable and stop the gate locking an agent out of a repository.
+    const raw = String(call?.tool || '').toLowerCase();
+    const tool = TOOL_CLASSES.includes(call?.tool) ? call.tool : SHELLS.has(raw) ? 'shell' : 'other';
     if (tool === 'meta' || tool === 'ui') return allow(`class:${tool}`);
     if (tool === 'read') {
       const target = String(call.path || '');
