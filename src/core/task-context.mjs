@@ -42,7 +42,7 @@ export function extractTaskPassage(text, task, { maxChars = 1000, anchorLine } =
   return { text: passage.trim(), startLine: start + 1, endLine: end, ...(startColumn > 1 ? { startColumn } : {}) };
 }
 
-function renderEvidence(item) {
+export function renderTaskEvidence(item) {
   const source = item.source;
   const location = source.kind === 'vault' ? `memory ${source.layer}:${source.slug} (body)` : source.path;
   return `### Task evidence [${item.id}]\n${item.title}\nSource: ${location}:${source.startLine}-${source.endLine}; sha256:${source.hash}${source.stale === false ? '' : `; freshness:${source.stale === true ? 'stale' : 'unknown'}`}${source.relatedTo ? `; vicinity:${source.relatedTo}` : ''}\n\n${item.text}`;
@@ -50,7 +50,8 @@ function renderEvidence(item) {
 
 export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, indexScopes,
   projectRoot = process.cwd(), actions = [], semantic = true, budget = 1200, limit = 6,
-  embedding = getEmbedding, loadIndex = loadEmbeddingsIndex, providers = retrievePluginContext } = {}) {
+  minLexicalOverlap = 0, excludeGlobalRepoSync = false, embedding = getEmbedding, loadIndex = loadEmbeddingsIndex,
+  providers = retrievePluginContext } = {}) {
   const matchers = taskMatchers(query);
   if (!matchers.length) return { contributions: [], summary: { mode: 'none', selected: 0, diagnostics: [], coverage: [] }, queryVector: null };
   const diagnostics = [], indexes = new Map();
@@ -69,6 +70,7 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
   } else diagnostics.push('semantic retrieval disabled; lexical ranking');
   const eligible = nodes.filter(node => node.status === 'active' && !node.superseded_by &&
     !RULE_CATEGORIES.has(node.category) && !node.tags?.includes('context:policy') &&
+    !(excludeGlobalRepoSync && (node._layer || 'project') === 'global' && node.tags?.includes('repo-sync')) &&
     !(node.expires_at && Date.parse(node.expires_at) <= Date.now()) && ruleAppliesToRepo(node, path.basename(projectRoot)));
   let vectors = 0, staleVectors = 0;
   const candidates = eligible.map(node => {
@@ -81,7 +83,7 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
     const lexical = overlap(matchers, `${node.title || ''}\n${body}`);
     const similarity = valid ? cosineSimilarity(queryVector, entry.embedding) : 0;
     const score = valid ? Math.max(0, similarity) * .75 + lexical * .25 : lexical * .7;
-    return { node, layer, body, score, relevant: lexical > 0 || similarity >= .35 };
+    return { node, layer, body, score, relevant: lexical >= minLexicalOverlap && lexical > 0 || similarity >= .35 };
   }).filter(row => row.relevant).sort((a, b) => b.score - a.score || a.node.slug.localeCompare(b.node.slug));
   const evidence = candidates.slice(0, 4).map(row => ({ id: `vault:${row.layer}:${row.node.slug}`, provider: 'vault', title: row.node.title || row.node.slug,
     score: row.score, ...extractTaskPassage(row.body, query), source: { kind: 'vault', layer: row.layer, slug: row.node.slug, hash: hash(row.body), stale: false } }));
@@ -121,7 +123,7 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
     if (kept.length >= limit) break;
     const key = item.text.trim();
     if (seenPassages.has(key)) { duplicatePassages++; continue; }
-    const contribution = { id: item.id, required: false, text: renderEvidence(item) };
+    const contribution = { id: item.id, required: false, text: renderTaskEvidence(item) };
     if (estimateTokens([...contributions, contribution].map(row => row.text).join('\n\n---\n\n')) <= budget) {
       contributions.push(contribution);
       kept.push(item);
