@@ -269,6 +269,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/layout-profiles/:plugin"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/layout-profiles/:plugin"
+  },
+  {
+    "method": "GET",
     "path": "/api/layouts/:device/:plugin"
   },
   {
