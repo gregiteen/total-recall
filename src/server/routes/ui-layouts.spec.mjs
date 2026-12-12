@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import cookieParser from 'cookie-parser';
+import { signSessionToken } from '../auth.mjs';
+import { profileDevice } from '../../core/ui-layout-profiles.mjs';
 import request from 'supertest';
 import { exportBundle } from '@ssss/cli/bundle';
 import { ensureProjectId } from '../../core/project-id.mjs';
@@ -12,7 +15,7 @@ import { listVfsEvents } from '../../core/ssss-operation-service.mjs';
 import { issueKey } from '../keys.mjs';
 import router from './ui-layouts.mjs';
 
-const app = express().use(express.json()).use(router);
+const app = express().use(express.json(), cookieParser()).use(router);
 const endpoint = '/api/layouts/hall-tablet/example';
 const layout = { device_class: 'tablet', items: [
   { chunk: 'overview', size: 'wide', hidden: false },
@@ -94,4 +97,40 @@ it('validates identifiers, item shape and independent auth and brain scopes', as
   await save({ ...layout, items: [layout.items[0], { ...layout.items[0], chunk: 'example:overview' }] }).expect(400);
   await save({ ...layout, path: 'DESIGN.md' }).expect(400);
   await read().expect(200, { layout: null, version: null });
+});
+
+it('keeps verified profile documents in a private SSSS vault and isolates signed accounts', async () => {
+  const url='/api/layout-profiles/example';
+  const { loadPluginModule }=await import('../../core/plugin-runtime.mjs');
+  const { brainDir }=await import('../../core/config.mjs');
+  const { createSessionCredentials }=await loadPluginModule('auth','session-credentials');
+  vi.stubEnv('TR_SECRETS_PASSWORD','isolated-layout-fixture-master');
+  await createSessionCredentials({brainDir:process.env.TR_SECRETS_BRAIN || brainDir}).setDashboardPassword('layout-test-fixture-password');
+  const local=signSessionToken({user:'admin'});
+  const other=signSessionToken({user:'fixture@example.invalid',auth_type:'google_oauth2',google_sub:'fixture-other'});
+  const call=(method,token,body)=> {
+    const req=request(app)[method](url).set('Host','node.mesh.example.com').set('Cookie','session='+token);
+    return body===undefined?req:req.send(body);
+  };
+  const first=await call('get',local).expect(200);
+  expect(first.body).toEqual({activeProfile:'default',profiles:[{id:'default',label:'Default'}],layout:null,version:null});
+  await request(app).get(url).set('Host','node.mesh.example.com').expect(401);
+  await request(app).get(url).auth(reader.token,{type:'bearer'}).expect(403);
+  const saved=await call('put',local,{action:'save',profileId:'default',layout,version:null}).expect(200);
+  expect(saved.body.layout).toEqual(layout);
+  expect(saved.body.version).toMatch(/^sha256:/);
+  await call('get',other).expect(200,first.body);
+  const created=await call('put',local,{action:'create',label:'Evening',version:saved.body.version}).expect(200);
+  expect(created.body.layout).toBeNull();
+  await call('put',other,{action:'select',profileId:created.body.activeProfile,version:null}).expect(404);
+  await call('put',local,{action:'save',profileId:'default',layout,version:null}).expect(409);
+  const selected=await call('put',local,{action:'select',profileId:'default',version:created.body.version}).expect(200);
+  expect(selected.body.layout).toEqual(layout);
+  await call('get',local).expect(200,selected.body);
+  const device=profileDevice({type:'dashboard_session',profile_principal:'local:dashboard'});
+  await read('/api/layouts/'+device+'/example').expect(400);
+  expect(fs.existsSync(path.join(vault,'system/layouts',device,'example.md'))).toBe(false);
+  const privateRoot=path.join(path.dirname(vault),'state','ui-layout-profiles');
+  expect(fs.existsSync(path.join(privateRoot,'system/layouts',device,'example.md'))).toBe(true);
+  expect((await listVfsEvents({vaultRoot:privateRoot})).length).toBe(3);
 });
