@@ -26,6 +26,22 @@ function execFor(root, calls) {
 }
 
 describe('updateGlobalBrainPackages', () => {
+  it('refuses to install a competing global runtime when npm selects a different prefix', () => {
+    const { base, root } = fakeGlobalRoot();
+    try {
+      const canonical=path.join(root,'total-recall-brain');
+      const alternate=path.join(base,'alternate','lib','node_modules');
+      fs.mkdirSync(canonical,{recursive:true});
+      fs.mkdirSync(alternate,{recursive:true});
+      fs.writeFileSync(path.join(canonical,'package.json'),JSON.stringify({name:'total-recall-brain',version:'3.52.25'}));
+      const calls=[];
+      const result=updateGlobalBrainPackages({versions:{'total-recall-brain':'3.52.26'},runtimeRoot:canonical,exec:execFor(alternate,calls)});
+      expect(result.failed).toBe(1);
+      expect(result.results[0]).toMatchObject({status:'failed',expectedRoot:fs.realpathSync(root),error:expect.stringContaining('refusing a duplicate install')});
+      expect(calls.some(c=>c.includes('install'))).toBe(false);
+    } finally { fs.rmSync(base,{recursive:true,force:true}); }
+  });
+
   it('updates a source checkout linked under a legacy name instead of installing over it', () => {
     const { base, root, checkout } = fakeGlobalRoot();
     try {

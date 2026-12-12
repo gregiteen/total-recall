@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {acquireBrainUpdateLock,BRAIN_PACKAGES} from './brain-updates.mjs';
 import {comparePackageVersions} from './package-version.mjs';
 import {updateSourceBrainPackage} from './source-brain-updates.mjs';
@@ -159,10 +160,29 @@ function stageGlobalPackages(rows, root, exec, exchange) {
   }
 }
 
-export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages}={}) {
+// A managed package must update its own installation, never an unrelated
+// npm prefix selected by the caller's PATH. Source checkouts retain their
+// explicit linked-source update workflow.
+export function managedGlobalRoot(runtimeRoot) {
+  const root=fs.realpathSync(runtimeRoot);
+  const parent=path.dirname(root);
+  if(path.basename(root)!=='total-recall-brain' || path.basename(parent)!=='node_modules' ||
+    path.basename(path.dirname(parent))!=='lib' || fs.existsSync(path.join(root,'.git')))return null;
+  if(manifest(root).name!=='total-recall-brain')throw new Error('Unexpected managed runtime package identity');
+  return parent;
+}
+
+export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages,
+  runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
   const prefix=exec('npm',['root','--global'],{encoding:'utf8',timeout:15000});
   if(prefix.status!==0)return {failed:1,results:[{status:'failed',error:'Cannot resolve global npm root'}]};
   const root=prefix.stdout.trim();
+  try {
+    const managed=managedGlobalRoot(runtimeRoot);
+    if(managed && fs.realpathSync(root)!==managed){
+      return {failed:1,root,results:[{status:'failed',error:'Global npm prefix differs from the running managed Total Recall installation; refusing a duplicate install',expectedRoot:managed}]};
+    }
+  }catch(error){return {failed:1,root,results:[{status:'failed',error:error.message}]};}
   const results=[];
   const install=[];
   for(const name of BRAIN_PACKAGES){
