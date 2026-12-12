@@ -194,19 +194,18 @@ describe('CLI Curator executor (runCliCurator)', () => {
       const { harness, model } = approvedPairs.at(-1);
       return { ok: true, selected: harness, model };
     });
-    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget }));
+    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget, submitSelectedMaintenance }));
     const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
     const resolveRuntime = vi.fn(async config => selectLessonRuntime(config, profile));
-    const spawn = (_cmd, args, options) => {
-      const input = JSON.parse(options.input);
-      calls.push({ args, input, cwd: options.cwd });
-      return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
-    };
+    const submitSelectedMaintenance = vi.fn(async (input, selection) => {
+      calls.push({ input, selection, cwd: input.cwd });
+      return { ok: true, job: `request-${input.backgroundKey}` };
+    });
     const now = () => Date.parse('2026-12-07T04:10:00Z');
     const jobId = (...binding) => `request-${createHash('sha256')
       .update(JSON.stringify([task.slug, task.created_at, cwd, 0, ...binding])).digest('hex').slice(0, 32)}`;
     const run = (patch = {}) => runCliCurator({ ...task, ...patch }, ctx, {
-      spawn, loadOwner, loadReasoningOwner, resolveRuntime, now,
+      loadOwner, loadReasoningOwner, resolveRuntime, now,
     });
 
     const first = await run();

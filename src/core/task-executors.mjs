@@ -8,8 +8,6 @@
 import fs from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { isRetiredResearchTask, normalizeTask, FORBIDDEN_CAPABILITIES } from './task-envelope.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite, safeStringify } from './vault.mjs';
@@ -430,12 +428,24 @@ const loadLessonReasoningOwner = () => loadPluginModule('meta-harness', 'reasoni
 
 const LESSON_FIX_ADMISSION_FAILURES = new Set(['quota', 'circuit-breaker', 'billing-policy', 'auth', 'not-ready', 'model']);
 
+/** On an ambiguous handoff, inspect the same deterministic receipt before allowing another attempt. */
+async function submitMaintenanceOnce(submit, input, selection, inspect, job) {
+  try { return await submit(input, selection) || { ok: false, error: 'missing receipt' }; }
+  catch (error) {
+    const observed = await inspect(job);
+    if (['starting', 'running', 'finished'].includes(observed.state)) return { ok: true, job };
+    if (observed.state === 'orphaned') return { ok: false, error: `Metaharness job ${job} has no completion receipt` };
+    return { ok: false, error: error.message };
+  }
+}
+
 /** Follow durable included-plan dispatches without keeping the daemon inside an agent turn. */
-export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner,
+export async function runLessonFix(task, ctx, { loadOwner = loadLessonFixOwner,
   loadReasoningOwner = loadLessonReasoningOwner, resolveRuntime = resolveLessonRuntime, now = Date.now } = {}) {
   const { problem, evidence, cwd, fix, commandName } = task.payload || {};
   if (!problem || !evidence || !cwd || !path.isAbsolute(cwd)) return { success: false, error: 'Lesson fix requires a problem, evidence and an absolute working folder', executor: 'lesson-fix' };
-  const { inspectBackgroundDispatch } = await loadOwner();
+  const owner = await loadOwner();
+  const inspect = owner.inspectOwnedBackgroundDispatch || owner.inspectBackgroundDispatch;
   const attempt = task.execution_attempt || 0;
   const makeKey = (...parts) => createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt, ...parts])).digest('hex').slice(0, 32);
   const jobFor = name => `request-${makeKey(name)}`;
@@ -449,7 +459,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   const unattempted = new Set();
   // Recover receipts before asking for a target, even if the Lessons profile changed after launch.
   for (const [job, name] of jobs) {
-    const { state, result } = inspectBackgroundDispatch(job);
+    const { state, result } = await inspect(job);
     if (state === 'starting' || state === 'running') return waiting(job);
     if (state === 'orphaned' || (state === 'missing' && job === task.execution_job)) {
       return { success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job };
@@ -481,7 +491,7 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
   }
 
   if (!fs.existsSync(cwd)) return { success: false, terminal: true, error: `Lesson fix folder is gone: ${cwd}` };
-  const { selectLessonFixTarget } = await loadReasoningOwner();
+  const { selectLessonFixTarget, submitSelectedMaintenance } = await loadReasoningOwner();
   if (typeof selectLessonFixTarget !== 'function') {
     return { success: false, error: 'Update Metaharness to enable Lesson Fix target selection', executor: 'lesson-fix' };
   }
@@ -522,24 +532,24 @@ export async function runLessonFix(task, ctx, { spawn = spawnSync, loadOwner = l
     return { success: false, error: 'Metaharness selected an ineligible Lesson Fix harness or model', executor: 'lesson-fix' };
   }
   const job = jobFor(harness);
-  const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
-  const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
-  // The detached job uses Metaharness's coding deadline.
-  const input = JSON.stringify({ agent: harness, model, cwd,
-    prompt: promptPayload === task.payload ? lessonFixPrompt(task.payload) : lessonAuditPrompt(promptPayload), backgroundKey: makeKey(harness),
-    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true } });
-  const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
-    { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
-  let reply = null;
-  try { reply = JSON.parse(String(run.stdout || '').trim().split('\n').pop()); } catch { /* not JSON */ }
-  if (run.status !== 0 || reply?.ok !== true || reply.job !== job) {
-    return { success: false, error: `Metaharness did not accept the fix: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'lesson-fix' };
+  if (typeof submitSelectedMaintenance !== 'function') {
+    return { success: false, error: 'Update Metaharness to enable native Lesson Fix submission', executor: 'lesson-fix' };
+  }
+  // Included-plan admission is unchanged. The separate proposed paid fallback must first
+  // be implemented in the owning selector and verified against the operator's billing policy.
+  const input = { agent: harness, model, cwd,
+    prompt: promptPayload === task.payload ? lessonFixPrompt(task.payload) : lessonAuditPrompt(promptPayload),
+    backgroundKey: makeKey(harness), includedPlanOnly: true, queueIfExhausted: false,
+    permissions: { read: true, write: true } };
+  const reply = await submitMaintenanceOnce(submitSelectedMaintenance, input, selection, inspect, job);
+  if (reply.job !== job || (!reply.ok && !reply.held)) {
+    return { success: false, error: `Metaharness did not accept the fix: ${reply.error || reply.failureKind || 'invalid receipt'}`, executor: 'lesson-fix' };
   }
   return waiting(job);
 }
 
 /** Execute a per-plugin or per-repository CLI Curator pass through durable Metaharness dispatch. */
-export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = loadLessonFixOwner,
+export async function runCliCurator(task, ctx, { loadOwner = loadLessonFixOwner,
   loadReasoningOwner = loadLessonReasoningOwner, resolveRuntime = resolveLessonRuntime, now = Date.now } = {}) {
   const payload = task.payload || {};
   const target = payload.target || (payload.cwd ? {
@@ -559,7 +569,8 @@ export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = 
     } catch { /* derived state write must not mask task outcome */ }
     return outcome;
   };
-  const { inspectBackgroundDispatch } = await loadOwner();
+  const owner = await loadOwner();
+  const inspect = owner.inspectOwnedBackgroundDispatch || owner.inspectBackgroundDispatch;
   const attempt = task.execution_attempt || 0;
   const makeKey = (...parts) => createHash('sha256').update(JSON.stringify([task.slug, task.created_at, cwd, attempt, ...parts])).digest('hex').slice(0, 32);
   const jobFor = name => `request-${makeKey(name)}`;
@@ -572,7 +583,7 @@ export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = 
   const refused = [];
   const unattempted = new Set();
   for (const [job, name] of jobs) {
-    const { state, result } = inspectBackgroundDispatch(job);
+    const { state, result } = await inspect(job);
     if (state === 'starting' || state === 'running') return waiting(job);
     if (state === 'orphaned' || (state === 'missing' && job === task.execution_job)) {
       return recordTerminal({ success: false, terminal: true, error: `Metaharness job ${job} has no completion receipt`, job, executor: 'cli-curator' });
@@ -610,7 +621,7 @@ export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = 
   if (!fs.existsSync(cwd)) {
     return recordTerminal({ success: false, terminal: true, error: `CLI curator folder is gone: ${cwd}`, executor: 'cli-curator' });
   }
-  const { selectLessonFixTarget } = await loadReasoningOwner();
+  const { selectLessonFixTarget, submitSelectedMaintenance } = await loadReasoningOwner();
   if (typeof selectLessonFixTarget !== 'function') {
     return { success: false, error: 'Update Metaharness to enable CLI Curator target selection', executor: 'cli-curator' };
   }
@@ -631,18 +642,16 @@ export async function runCliCurator(task, ctx, { spawn = spawnSync, loadOwner = 
     return { success: false, error: 'Metaharness selected an ineligible CLI Curator harness or model', executor: 'cli-curator' };
   }
   const job = jobFor(harness);
-  const here = import.meta.dirname || path.dirname(fileURLToPath(import.meta.url));
-  const bin = path.join(here, '..', '..', 'bin', 'total-recall.mjs');
-  const input = JSON.stringify({ agent: harness, model, cwd,
+  if (typeof submitSelectedMaintenance !== 'function') {
+    return { success: false, error: 'Update Metaharness to enable native CLI Curator submission', executor: 'cli-curator' };
+  }
+  const input = { agent: harness, model, cwd,
     prompt: cliCuratorPrompt(target, { evidence: payload.evidence, stages: payload.stages }),
-    backgroundKey: makeKey(harness),
-    includedPlanOnly: true, queueIfExhausted: false, permissions: { read: true, write: true } });
-  const run = spawn(process.execPath, [bin, 'meta-harness', 'dispatch', '--stdin', '--background', '--json'],
-    { cwd, input, encoding: 'utf8', timeout: 15_000, env: process.env });
-  let reply = null;
-  try { reply = JSON.parse(String(run.stdout || '').trim().split('\n').pop()); } catch { /* not JSON */ }
-  if (run.status !== 0 || reply?.ok !== true || reply.job !== job) {
-    return { success: false, error: `Metaharness did not accept CLI curation: ${String(run.stderr || run.stdout || run.status).trim().split('\n').pop()}`, executor: 'cli-curator' };
+    backgroundKey: makeKey(harness), includedPlanOnly: true, queueIfExhausted: false,
+    permissions: { read: true, write: true } };
+  const reply = await submitMaintenanceOnce(submitSelectedMaintenance, input, selection, inspect, job);
+  if (reply.job !== job || (!reply.ok && !reply.held)) {
+    return { success: false, error: `Metaharness did not accept CLI curation: ${reply.error || reply.failureKind || 'invalid receipt'}`, executor: 'cli-curator' };
   }
   return waiting(job);
 }

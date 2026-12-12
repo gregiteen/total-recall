@@ -77,23 +77,22 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
       const { harness, model } = approvedPairs.at(-1);
       return { ok: true, selected: harness, model };
     });
-    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget }));
+    const loadReasoningOwner = vi.fn(async () => ({ selectLessonFixTarget, submitSelectedMaintenance }));
     const profile = { primary: { model: 'haiku' }, fallbacks: [{ model: 'gpt-6-luna' }] };
     const resolveRuntime = vi.fn(async config => selectLessonRuntime(config, profile));
-    const spawn = (_cmd, args, options) => {
-      const input = JSON.parse(options.input);
-      calls.push({ args, input, cwd: options.cwd });
-      return { status: 0, stdout: JSON.stringify({ ok: true, job: `request-${input.backgroundKey}` }) };
-    };
+    const submitSelectedMaintenance = vi.fn(async (input, selection) => {
+      calls.push({ input, selection, cwd: input.cwd });
+      return { ok: true, job: `request-${input.backgroundKey}` };
+    });
     const now = () => Date.parse('2026-12-03T18:12:00Z');
     const jobId = (...binding) => `request-${createHash('sha256')
       .update(JSON.stringify([task.slug, task.created_at, cwd, 0, ...binding])).digest('hex').slice(0, 32)}`;
     const run = (patch = {}) => runLessonFix({ ...task, ...patch }, ctx, {
-      spawn, loadOwner, loadReasoningOwner, now, resolveRuntime,
+      loadOwner, loadReasoningOwner, now, resolveRuntime,
     });
     const finish = (job, result) => outcomes.set(job, { state: 'finished', result });
     return { calls, cwd, finish, now, outcomes, run, jobId, inspectBackgroundDispatch, selectLessonFixTarget,
-      loadReasoningOwner, resolveRuntime };
+      loadReasoningOwner, resolveRuntime, submitSelectedMaintenance };
   }
 
   it('dispatches the exact selected pair and excludes its attempted binding after a quota refusal', async () => {
@@ -105,7 +104,7 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     });
     expect(calls[0]).toMatchObject({ cwd, input: { cwd, agent: 'codex', model: 'gpt-6-luna', includedPlanOnly: true,
       queueIfExhausted: false, permissions: { read: true, write: true }, prompt: expect.stringContaining('Original transcript quote') } });
-    expect(calls[0].args.slice(1)).toEqual(['meta-harness', 'dispatch', '--stdin', '--background', '--json']);
+    expect(calls[0].selection).toMatchObject({ ok: true, selected: 'codex', model: 'gpt-6-luna' });
     expect(calls[0].input).not.toHaveProperty('timeoutMs');
     finish(first.job, { ok: false, failureKind: 'quota', launchPrevented: true, error: 'Quota held' });
     const fallback = await run({ execution_job: first.job });
@@ -167,6 +166,23 @@ describe('lesson reviews queue fixes for unresolved problems (LESSON-FIX-01)', (
     loadReasoningOwner.mockResolvedValue({});
     expect(await run()).toMatchObject({ success: false, error: 'Update Metaharness to enable Lesson Fix target selection' });
     expect(calls).toEqual([]);
+  });
+
+  it('fails closed if the native submission API is missing, without falling back to CLI dispatch', async () => {
+    const { calls, run, loadReasoningOwner, selectLessonFixTarget } = dispatchFixture();
+    loadReasoningOwner.mockResolvedValue({ selectLessonFixTarget });
+    expect(await run()).toMatchObject({ success: false, error: 'Update Metaharness to enable native Lesson Fix submission' });
+    expect(calls).toEqual([]);
+  });
+
+  it('follows the same job after a held or ambiguous native handoff', async () => {
+    const { run, jobId, outcomes, submitSelectedMaintenance } = dispatchFixture();
+    const job = jobId('codex');
+    submitSelectedMaintenance.mockResolvedValueOnce({ ok: false, held: true, job });
+    expect(await run()).toMatchObject({ job, retryAt: expect.any(String) });
+    outcomes.set(job, { state: 'running' });
+    expect(await run({ execution_job: job })).toMatchObject({ job });
+    expect(submitSelectedMaintenance).toHaveBeenCalledTimes(1);
   });
 
   it('defers only the fix until the earliest reset when all approved harnesses are out of quota', async () => {
