@@ -223,6 +223,14 @@ try {
     const found = fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(text);
     check(`${harness} hook installed by init`, found, found ? '' : `nothing in ${parts.join('/')}`);
   }
+  const codexSettings = path.join(home, '.codex', 'hooks.json');
+  const codexCommands = () => Object.values(JSON.parse(fs.readFileSync(codexSettings, 'utf8')).hooks)
+    .flatMap(groups => groups.flatMap(group => group.hooks || []).map(hook => hook.command));
+  const delivery = [
+    'total-recall preflight session-start --harness codex --codex-delivery',
+    'total-recall preflight codex-ack-post --harness codex',
+  ];
+  check('Codex delivery hooks installed by init', delivery.every(command => codexCommands().includes(command)));
   const patch = path.join(home, '.dsh', 'cordis.patch.yml');
   check('dsh hook bridge mounted', fs.existsSync(patch) && fs.readFileSync(patch, 'utf8').includes('dsh-hooks-claude-code'));
 
@@ -269,12 +277,16 @@ try {
     check(`${harness} gate refuses work with no receipt`, answer.code === 2, answer.code === 2 ? '' : `exit ${answer.code}`);
   }
   verifyVaultsSurvive(bin);
+  check('Codex delivery hooks remain unique after reinstallation',
+    delivery.every(command => codexCommands().filter(entry => entry === command).length === 1));
 
   // Uninstall takes the gate out of every harness, so no fail-closed hook outlives Total Recall.
   // Only that step runs here: the rest of uninstall reaches this machine's crontab and processes.
   const hooksModule = pathToFileURL(path.join(fs.realpathSync(bin), '..', '..', 'src', 'core', 'harness-hooks.mjs')).href;
   const removal = run(process.execPath, ['--input-type=module', '-e', `const { removeHarnessHooks } = await import(${JSON.stringify(hooksModule)}); const result = await removeHarnessHooks({ projectRoot: process.cwd() }); process.exit(result.ok ? 0 : 1);`], { cwd: project });
   check('uninstall can remove every hook', removal.code === 0, removal.code === 0 ? '' : (removal.err || removal.out).trim().split('\n').slice(-3).join(' | '));
+  check('Codex delivery hooks removed for uninstall', !fs.existsSync(codexSettings)
+    || delivery.every(command => !codexCommands().includes(command)));
   for (const [harness, [parts, text]] of Object.entries(expected)) {
     const file = path.join(home, ...parts);
     const left = fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(text);

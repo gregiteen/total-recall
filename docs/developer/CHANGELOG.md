@@ -12,6 +12,8 @@
 
 > **Unreleased after 3.52.24.** `bb641cdf` stops the daemon restart loop and reconciles the scaffold across preflight, OpenWiki and auto-pull; `b099b68b` makes preflight judge a command under the directory it actually runs in. Neither commit is in the published 3.52.24 tarball.
 
+> **Pending integration:** Install native incremental acknowledgments for interactive Codex and migrate the scoped pilot hooks to the installed CLI. Unchanged rules carry forward and safe additions append in order. After compaction or a rule revision or removal, acknowledge again in the same session. The complete current acknowledgment supersedes earlier copies. The gate waits for Codex to confirm every part and checks the receipt for that session. Review and trust the installed hooks in Codex with `/hooks`.
+
 ## 3.52.22 — 2026-12-04
 
 - Follow the recorded Git source for default plugins in manual and automatic updates. Automatic Git replacements pass the Security scan first. Stage replacements before switching the installed copy, keep the previous source tree, and refuse to replace linked or locally modified installs. Bundled refresh and record reconciliation preserve Git-owned defaults.
