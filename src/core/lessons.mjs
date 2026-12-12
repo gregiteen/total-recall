@@ -8,8 +8,9 @@ import { acquireBrainUpdateLock } from './brain-updates.mjs';
 import { isInternalJobEnv, isInternalTranscript, isLessonsPaused, readLessonControl } from './internal-sessions.mjs';
 import { isStaleArchiveReason } from './lesson-staleness.mjs';
 
-export const DEFAULT_LESSON_INTERVAL = 1;
-const INGEST_LESSON_INTERVAL = 10;
+// Batch completed turns by default; SessionEnd/quiet ingest flushes the final partial window.
+export const DEFAULT_LESSON_INTERVAL = 10;
+const INGEST_LESSON_INTERVAL = DEFAULT_LESSON_INTERVAL;
 // The operator's standing window: a review older than 30 minutes is archived and audited.
 export const DEFAULT_LESSON_QUEUE_MAX_AGE_HOURS = 0.5;
 export const LESSON_PAUSE_CANCELLATION = 'Automatic lesson work cancelled by lessons pause --cancel-pending';

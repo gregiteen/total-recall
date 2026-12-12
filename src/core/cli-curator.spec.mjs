@@ -86,10 +86,11 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
     ];
     const discoverTargets = () => targets;
     const t0 = Date.parse('2026-12-07T00:00:00Z');
+    const evidenceByTarget = { 'plugin:gamma': [{name: 'gamma-check'}], 'repo:service-repo': [{name: 'service-check'}] };
 
     // Hold service-repo so only plugin:gamma is queued initially.
     setLessonFixHolds(brainDir, [repoDir], true);
-    const first = enqueueCliCuratorRuns({ brainDir, now: t0, discoverTargets });
+    const first = enqueueCliCuratorRuns({ brainDir, now: t0, discoverTargets, evidenceByTarget });
     expect(first.queued).toHaveLength(1);
     expect(first.queued[0]).toMatchObject({ id: 'plugin:gamma', kind: 'plugin', cwd: path.resolve(pluginDir) });
     expect(first.skipped).toEqual([{ id: 'repo:service-repo', cwd: path.resolve(repoDir), reason: 'fix-held' }]);
@@ -108,26 +109,39 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
     expect(lessonFixHeld(tasks[0], [pluginDir])).toBe(true);
 
     // Second tick immediately sees active task and does not double-queue.
-    const second = enqueueCliCuratorRuns({ brainDir, now: t0 + 60_000, discoverTargets });
+    const second = enqueueCliCuratorRuns({ brainDir, now: t0 + 60_000, discoverTargets, evidenceByTarget });
     expect(second.queued).toHaveLength(0);
     expect(second.skipped.find(s => s.id === 'plugin:gamma')).toMatchObject({ reason: 'already-active' });
 
     // Release hold and verify paused brain skips queueing.
     setLessonFixHolds(brainDir, [repoDir], false);
     setLessonsPaused(brainDir, true);
-    const paused = enqueueCliCuratorRuns({ brainDir, now: t0 + 120_000, discoverTargets });
+    const paused = enqueueCliCuratorRuns({ brainDir, now: t0 + 120_000, discoverTargets, evidenceByTarget });
     expect(paused.paused).toBe(true);
     expect(paused.queued).toHaveLength(0);
 
     // Resume and verify repoDir is now queued while plugin:gamma stays deduped.
     setLessonsPaused(brainDir, false);
-    const third = enqueueCliCuratorRuns({ brainDir, now: t0 + 180_000, discoverTargets });
+    const third = enqueueCliCuratorRuns({ brainDir, now: t0 + 180_000, discoverTargets, evidenceByTarget });
     expect(third.queued.map(q => q.id)).toEqual(['repo:service-repo']);
 
     // Status reflects both targets and queue counts.
     const status = getCliCuratorStatus({ brainDir, now: t0 + 180_000, discoverTargets });
     expect(status.intervalMs).toBe(DEFAULT_CLI_CURATOR_INTERVAL_MS);
     expect(status.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, pending: 2, due: 0 });
+  });
+
+  it('baselines existing targets without dispatching and schedules only on new evidence or revision', () => {
+    const brainDir = tmp();
+    const target = { id: 'repo:example', name: 'example', kind: 'repo', cwd: path.join(brainDir, 'repo') };
+    let revision = 'rev1';
+    const args = { brainDir, discoverTargets: () => [target], revisionForTarget: () => revision, intervalMs: 1000 };
+    expect(enqueueCliCuratorRuns({ ...args, now: 10000 }).queued).toHaveLength(0);
+    expect(enqueueCliCuratorRuns({ ...args, now: 20000 }).skipped[0].reason).toBe('no-new-evidence');
+    expect(getCliCuratorStatus({ ...args, now: 20000 }).counts.due).toBe(0);
+    revision = 'rev2';
+    expect(getCliCuratorStatus({ ...args, now: 30000 }).counts.due).toBe(1);
+    expect(enqueueCliCuratorRuns({ ...args, now: 30000 }).queued).toHaveLength(1);
   });
 
   it('builds a full-lifecycle prompt covering all seven stages and benchmark/audit recording', () => {

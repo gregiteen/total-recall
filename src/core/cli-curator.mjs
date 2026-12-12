@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { atomicWrite } from './vault.mjs';
 import { globalBrainDirFor, listLocalBrains } from './brain-registry.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
@@ -278,6 +279,31 @@ function activeCuratorTasksByCwd(queueDir) {
   return byCwd;
 }
 
+/** A read-only revision signal; ignore generated memory, instructions, and wiki churn. */
+export function curatorRevision(target) {
+  if (!fs.existsSync(path.join(target.cwd, '.git'))) return null;
+  const result = spawnSync('git', ['-C', target.cwd, 'log', '-1', '--format=%H', '--', '.',
+    ':(exclude).agent/**', ':(exclude).agents/**', ':(exclude).github/copilot-instructions.md',
+    ':(exclude)AGENTS.md', ':(exclude)CLAUDE.md', ':(exclude)openwiki/**',
+    ':(exclude).cursor/**', ':(exclude).hermes/**', ':(exclude).cursorrules'],
+  { encoding: 'utf8', timeout: 3000, windowsHide: true });
+  return result.status === 0 && /^[a-f0-9]{40,64}$/.test(result.stdout.trim()) ? result.stdout.trim() : null;
+}
+
+const evidenceFor = (target, evidenceByTarget) => {
+  const key = targetKey(target);
+  const evidence = evidenceByTarget?.get?.(key) || evidenceByTarget?.[key] || evidenceByTarget?.[target.id] || [];
+  return Array.isArray(evidence) ? evidence : [];
+};
+const evidenceDigest = evidence => evidence.length ? hash12(JSON.stringify(evidence)) : null;
+
+/** A new revision or new evidence is necessary; a cooldown alone never warrants a model call. */
+function curationSignal(record, revision, evidence) {
+  const digest = evidenceDigest(evidence);
+  return { digest, changed: Boolean((revision && record.observedRevision && revision !== record.observedRevision)
+    || (digest && digest !== record.lastEvidenceDigest)) };
+}
+
 /**
  * Enqueue due per-plugin and per-repository CLI Curator tasks into the durable queue.
  * Deduplicates against active tasks and enforces per-target cooldown intervals.
@@ -292,6 +318,7 @@ export function enqueueCliCuratorRuns({
   force = false,
   evidenceByTarget = null,
   discoverTargets = discoverCliCuratorTargets,
+  revisionForTarget = curatorRevision,
 } = {}) {
   const effectiveIntervalMs = resolveCuratorIntervalMs(brainDir, intervalMs);
   if (!force && isLessonsPaused(brainDir)) {
@@ -331,6 +358,17 @@ export function enqueueCliCuratorRuns({
     }
 
     const record = state.targets[key] || {};
+    const revision = revisionForTarget(target);
+    const evidence = evidenceFor(target, evidenceByTarget);
+    const signal = curationSignal(record, revision, evidence);
+    if (!force && !signal.changed) {
+      if (revision && !record.observedRevision) {
+        state.targets[key] = { ...record, observedRevision: revision };
+        stateChanged = true;
+      }
+      skipped.push({ id: target.id, cwd: key, reason: 'no-new-evidence' });
+      continue;
+    }
     const lastQueuedMs = Date.parse(record.lastQueuedAt || '');
     if (!force && Number.isFinite(lastQueuedMs) && now - lastQueuedMs < effectiveIntervalMs) {
       skipped.push({
@@ -345,8 +383,6 @@ export function enqueueCliCuratorRuns({
     const cycle = Math.floor(now / Math.max(effectiveIntervalMs, 1000));
     const slugSuffix = force ? `${cycle}-${now % 100000}` : `${cycle}`;
     const slug = `cli-curator-${hash12(key)}-${slugSuffix}`;
-    const evidence = evidenceByTarget?.get?.(key) || evidenceByTarget?.[key] || evidenceByTarget?.[target.id] || [];
-
     addTask({
       slug,
       kind: 'maintenance',
@@ -376,6 +412,8 @@ export function enqueueCliCuratorRuns({
       cwd: key,
       lastQueuedAt: new Date(now).toISOString(),
       lastSlug: slug,
+      observedRevision: revision || record.observedRevision || null,
+      lastEvidenceDigest: signal.digest || record.lastEvidenceDigest || null,
     };
     stateChanged = true;
     queued.push({ slug, id: target.id, name: target.name, kind: target.kind, cwd: key });
@@ -404,6 +442,8 @@ export function getCliCuratorStatus({
   targetFilter = null,
   kindFilter = null,
   discoverTargets = discoverCliCuratorTargets,
+  revisionForTarget = curatorRevision,
+  evidenceByTarget = null,
 } = {}) {
   const effectiveIntervalMs = resolveCuratorIntervalMs(brainDir, intervalMs);
   const queueDir = resolveQueueDir(brainDir);
@@ -424,7 +464,8 @@ export function getCliCuratorStatus({
     const lastQueuedMs = Date.parse(record.lastQueuedAt || '');
     const activeTask = activeByCwd.get(key) || null;
     const held = isHeldPath(key, holdPaths);
-    const due = !held && !activeTask && (!Number.isFinite(lastQueuedMs) || now - lastQueuedMs >= effectiveIntervalMs);
+    const signal = curationSignal(record, revisionForTarget(target), evidenceFor(target, evidenceByTarget));
+    const due = !held && !activeTask && signal.changed && (!Number.isFinite(lastQueuedMs) || now - lastQueuedMs >= effectiveIntervalMs);
     return {
       ...target,
       cwd: key,

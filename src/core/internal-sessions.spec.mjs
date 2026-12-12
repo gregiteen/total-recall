@@ -61,7 +61,7 @@ describe('lesson hook and ingest exclusion', () => {
     const ordinary = transcript('ordinary', [user('Use tabs.'), said('Done.'), user(`Quoting: ${LEGACY}`), said('ok')]);
     const { tasks } = tickLessons({ brainDir: brain, sessionId: 'o', transcriptPath: ordinary, event: 'SessionEnd', env: {} });
     expect(tasks.map(slug => getTask(resolveQueueDir(brain), slug).payload))
-      .toEqual([expect.objectContaining({ fromTurn: 1, toTurn: 1 }), expect.objectContaining({ fromTurn: 2, toTurn: 2 })]);
+      .toEqual([expect.objectContaining({ fromTurn: 1, toTurn: 2 })]);
   });
   it('daemon scans ignore the caller environment but honor pause', () => {
     fs.mkdirSync(path.join(brain, 'sessions'), { recursive: true });
