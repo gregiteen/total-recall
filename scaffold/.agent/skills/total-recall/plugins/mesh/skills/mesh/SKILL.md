@@ -1,7 +1,7 @@
 ---
 name: mesh
 description: "Control-server mesh administration, Tailscale SSH, and peer node discovery."
-version: 0.3.9
+version: 0.3.10
 repo_scoped: false
 ---
 

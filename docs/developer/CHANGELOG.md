@@ -1,3 +1,11 @@
+## 3.52.25 — 2026-12-11
+
+- Align the Core engine and all default plugin dependencies on SSSS 0.15.0; pin Skill Manager 1.2.9 and its exact public skill projection.
+- Preserve repository-bound lesson evidence when pruning queues; retire superseded synthetic batches and refuse unsafe apply on older Core.
+- Consolidate contiguous lesson reviews and require revision/evidence for CLI curation to reduce unnecessary background work.
+- Ship same-session Codex rule acknowledgments, authenticated Git visibility checks, manual Metaharness admission, and the OpenWiki orchestration migration.
+- Release checks cover the exact package, fresh install and update paths, harness hook setup/removal, vault preservation, public scaffold state, and dashboard build.
+
 ## 3.52.24 — 2026-12-05
 
 - Bump the package to 3.52.24. Version 3.52.23 was staged on npm first.

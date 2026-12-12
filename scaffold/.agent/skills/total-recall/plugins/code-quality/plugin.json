@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "code-quality",
   "name": "Code Quality",
-  "version": "0.4.4",
+  "version": "0.4.6",
   "description": "Repository quality status, gate coverage, lint rules, and test compliance reporting.",
   "author": "Total Recall contributors",
   "license": "MIT",

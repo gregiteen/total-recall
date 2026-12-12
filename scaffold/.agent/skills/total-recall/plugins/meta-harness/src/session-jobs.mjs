@@ -73,6 +73,7 @@ async function continueJobInContext(target, text, { fork = false, atTurn, dispat
   const stored = routedAttempt ? routedSession(job, routedAttempt) : readSavedSession(file);
   if (!stored) throw new Error('This job has no stored session.');
   const { saved, status } = stored;
+  if (saved.request?.ephemeral === true) throw new Error('This was an ephemeral planning session; resume the owning orchestration, not the disposed native thread.');
   if (recordedAttempt && (saved.workspace !== recordedAttempt.workspace ||
       saved.branch !== recordedAttempt.branch || status.session_id !== recordedAttempt.sessionId)) {
     throw new Error('The saved session does not match the orchestration attempt.');

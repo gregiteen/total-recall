@@ -26,8 +26,9 @@
  * the group id of every process, so the tree under test is exactly the set of
  * rows whose `pgid` equals the gate's pid. A load average counts tasks that are
  * RUNNABLE or in UNINTERRUPTIBLE sleep, so the tree's own contribution is the
- * number of its processes in state `R`, `D` or `U` — the same quantity the
- * kernel counts, in the same unit, attributed to the group the runner controls.
+ * number of its processes in state `R`, `D` or `U`. This instantaneous
+ * process count is only an estimate of contribution to the kernel’s one-minute
+ * average, which may include individual threads; it is not exact attribution.
  *
  * `ps -A -o pgid=,state=` is used deliberately instead of a group selector: on
  * macOS/BSD `ps -g` selects a process group, while on Linux/procps `-g` selects

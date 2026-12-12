@@ -6,7 +6,7 @@ import { stopOnTermination, finishCancellation } from './termination.mjs';
 import { reserveCapacity } from './capacity.mjs';
 import { isLocalExecutionNode } from './pool.mjs';
 import { holdHostJob } from './usage-queue.mjs';
-import { runInOrchestratorContext, submissionProvenance, submissionRecord } from './submission-guard.mjs';
+import { runInOrchestratorContext, submissionDetail } from './submission-guard.mjs';
 
 stopOnTermination();
 let payload = null;
@@ -22,7 +22,7 @@ const details = {
   task: payload?.request?.prompt,
   cwd: payload?.request?.cwd,
   // A detached child cannot hold the in-process marker, so its admission is recorded, never silent.
-  ...submissionRecord(submissionProvenance({ args: [], env: process.env })),
+  ...submissionDetail({ env: process.env }),
 };
 let job, result, reservation;
 try {

@@ -22,7 +22,7 @@ export function validateRuntimeOperation(agent, args = []) {
   const command = args.length ? args : [agent === 'dsh' ? 'status' : '--help'];
   const supported = [['--help'], ['-h'], ['--version'], ...(MAINTENANCE.get(agent) || [])];
   if (!supported.some(tuple => tuple.length === command.length && tuple.every((word, index) => word === command[index]))) {
-    throw new Error('Runtime accepts only supported maintenance commands. Use meta-harness dispatch or route --execute for agent work, or the owning plugin for service changes.');
+    throw new Error('Runtime accepts only supported maintenance commands. Use meta-harness orchestrate for agent work, or the owning plugin for service changes.');
   }
   return command;
 }

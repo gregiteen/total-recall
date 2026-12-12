@@ -196,6 +196,8 @@ To configure OpenRouter on this node, run `total-recall meta-harness openrouter-
 
 Use the Metaharness Config panel or `total-recall meta-harness configuration --stdin --json` to set operator-owned routing. The `routingProfiles` field is a JSON string. Each profile contains an ordered list of exact harness and model pairs. Supported profiles are `default`, `review`, `repair`, `quota` and `cloudroom`. A fresh install has no profiles. Runtime admission still checks the selected account, model and node.
 
+Set `manualOrchestrationOnly` to require `orchestrate --manual --execute` for new jobs. Automatic producers and the usage queue drain do not launch jobs in this mode. Status, cancellation, and routing previews remain available.
+
 Run `total-recall harness dispatch codex "Run pwd and report the output" --json` to see the final reply and `toolResults`. Codex, Claude, DSH, Pi, Hermes and OpenClaw report native tool outcomes, available exit codes and bounded output. OpenClaw reports `toolEvidenceError` if its gateway cannot return the run's tool results. For background jobs, run `total-recall meta-harness process logs <job-id> --json` and read `toolResults` in the completion record. Adoption receipts retain the outcomes without the output text.
 
 For Claude Max, sign in on the execution host with `claude auth login --claudeai`. Check that Usage credits are off in the account's Usage settings. Pass `{"organization":"<orgId from claude auth status>","usageCreditsEnabled":false}` to `included-bind-claude-plan --stdin`. Metaharness prefers the bound plan and checks the native login on every turn. Keep Usage credits off on that account. Claude manages that switch and enforces the plan limits. [Claude's subscription and SDK billing](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
@@ -236,9 +238,9 @@ The orchestrator is the only entry point for job submissions. `route --execute`,
 `coordinate --execute`, `dispatch`, `resume`, `fork` and `usage-retry` drive a worker
 directly, so the CLI refuses them outside an orchestration with
 `failureKind: submission-bypass` and exits non-zero. The refusal names the owning command.
-An operator who must submit outside the orchestrator repeats the command with the explicit
-`--operator-direct` flag (or `TR_METAHARNESS_OPERATOR_DIRECT=1`). The orchestrator issues
-`--orchestrator-issued` to a child process or mesh peer it owns. Both channels are recorded in
+The retired `--operator-direct` flag and `TR_METAHARNESS_OPERATOR_DIRECT=1` no longer admit a
+submission; they stay recognised only so the refusal can name them. The orchestrator issues
+`--orchestrator-issued` to a child process or mesh peer it owns, and that claim is recorded in
 the job receipt as `submission`, so a cross-process claim stays auditable and never silent.
 Planning reads (`route` and `coordinate` without `--execute`), status and control commands stay
 available.

@@ -21,7 +21,7 @@ const PUBLIC_FIELDS = [
   'agent', 'cwd', 'prompt', 'permissions', 'node', 'allowUnknownAuth', 'timeoutMs',
   'model', 'tools', 'settingSources', 'allowedTools',
   'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'approvalPolicy', 'questionTimeoutMs', 'effort', 'fallbackModel', 'name',
-  'internalReasoning', 'includedPlanOnly', 'backgroundKey', 'queueIfExhausted', 'allowMissingPaths', 'priority', 'role', 'offloaded',
+  'internalReasoning', 'ephemeral', 'includedPlanOnly', 'backgroundKey', 'queueIfExhausted', 'allowMissingPaths', 'priority', 'role', 'offloaded',
 ];
 
 /**

@@ -95,6 +95,7 @@ async function executeRoutedTaskInContext(task, options = {}) {
   if (!route.selected) return { ok: false, route, attempts: [], failureKind: route.failureKind || 'not-ready',
     error: route.error || 'No harness can take this task right now.',
     ...(route.launchPrevented === true ? { launchPrevented: true } : {}),
+    ...(route.reviewConstraint ? { reviewConstraint: route.reviewConstraint } : {}),
     ...(route.decisionAuth ? { decisionAuth: route.decisionAuth } : {}),
     ...(route.decisionUnavailable ? { decisionUnavailable: route.decisionUnavailable } : {}) };
   const node = localExecutionNode(options, route.placement);
@@ -267,9 +268,15 @@ async function executeRoutedTaskInContext(task, options = {}) {
   const couldNotStart = attempts.every(prior => prior.launchPrevented);
   if (lastAttempt?.failureKind === 'quota' || (couldNotStart && selectionFailure && (selectionFailure.deferred || walls.length))) {
     const resets = [...walls.map(prior => prior.resetsAt), selectionFailure?.deferred?.resetsAt].filter(value => Number.isFinite(Date.parse(value))).sort();
-    // Only the last attempt's own saved session can be continued by the caller.
-    return holdForUsage(resets[0], walls.at(-1)?.harness || selectionFailure?.deferred?.harness || lastAttempt.harness,
-      lastAttempt.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {});
+    // A fallback refused before launch must not erase the prior attempt's retained branch.
+    // Resume a native session only when its own receipt matches the preserved commit.
+    const retained = lastAttempt.branch ? lastAttempt : attempts.findLast(prior =>
+      prior.branch && !prior.keptWorktree && carried && (prior.commit === carried || prior.wip === carried));
+    const detail = retained ? { branch: retained.branch, commit: retained.commit || retained.wip,
+      ...(retained.sessionId && retained.progressFile && !retained.keptWorktree ? {
+        sessionId: retained.sessionId, progressFile: retained.progressFile,
+      } : {}) } : checkpoint ? { branch: checkpoint.branch, commit: checkpoint.commit } : {};
+    return holdForUsage(resets[0], walls.at(-1)?.harness || selectionFailure?.deferred?.harness || lastAttempt.harness, detail);
   }
   const terminalSelectionFailure = selectionFailure?.failureKind !== 'not-ready' ? selectionFailure : null;
   const error = terminalSelectionFailure?.error || lastAttempt?.error || lastAttempt?.gate?.summary || selectionFailure?.error || 'No attempt passed.';
@@ -277,5 +284,6 @@ async function executeRoutedTaskInContext(task, options = {}) {
     (lastAttempt?.gate?.passed === false ? 'gate' : selectionFailure?.failureKind);
   return { ok: false, route, gateApplied: Boolean(options.gate), attempts, alerts, error, baseCommit,
     ...(failureKind ? { failureKind } : {}), ...(selectionFailure ? { selectionFailure } : {}),
+    ...(selectionFailure?.reviewConstraint ? { reviewConstraint: selectionFailure.reviewConstraint } : {}),
     ...(lastAttempt?.branch ? { branch: lastAttempt.branch, commit: lastAttempt.commit || lastAttempt.wip } : {}) };
 }

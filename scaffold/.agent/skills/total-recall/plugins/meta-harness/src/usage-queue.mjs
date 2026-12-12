@@ -12,7 +12,7 @@ import { decisionAuthRecoveryPreview, inspectDecisionAuthParent, safeDecisionPla
 import { classifyFailure } from './failure-classification.mjs';
 import { exactJob, isProjectManagerTrackingTitle, jobDisplay, jobSuccessors, repoLabel, summarizeTaskTitle, validJobId } from './jobs.mjs';
 import { readProgress } from './worker.mjs';
-import { lessonQueueMaxAgeMs, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
+import { lessonQueueMaxAgeMs, manualOrchestrationRefusal, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
 import { runInOrchestratorContext } from './submission-guard.mjs';
 
 // Quota and capacity holds wait in the durable queue and retry automatically. Every other failure is bounded.
@@ -275,6 +275,8 @@ export async function finishOrchestrationJob(id, result, { notify, now = Date.no
       lastError: terminalResult.ok ? null : terminalResult.error || null,
       resetsAt: result.resetsAt || null,
       ...(result.executed === true ? { executed: true } : {}),
+      reviewConstraint: result.reviewConstraint || null,
+      plannerReceipt: result.plannerReceipt || job.replay?.checkpoint?.plannerReceipt || job.plannerReceipt || null,
       ...(recoveryBlocked ? { recoveryBlocked: true } : {}),
       decisionAuth: decisionAuthDiagnostic(result.decisionAuth) ||
         (result.failureKind === 'decision' ? decisionAuthDiagnostic(result.subtasks?.find(task => task.failureKind === 'decision')?.decisionAuth) : null),
@@ -320,6 +322,8 @@ export function orchestrationResult(job) {
     ...(job.recoveryBlocked ? { recoveryBlocked: true } : {}),
     error: job.lastError || null, failureKind: job.reason || null, subtasks: job.subtasks || [],
     ...(retained.length ? { retainedWork: retained } : {}),
+    ...(job.reviewConstraint ? { reviewConstraint: job.reviewConstraint } : {}),
+    ...(job.plannerReceipt ? { plannerReceipt: job.plannerReceipt } : {}),
     ...(job.lesson && job.status === 'completed' && job.subtasks?.[0]?.lessonOutcome ? { lessonOutcome: job.subtasks[0].lessonOutcome } : {}),
     ...(job.decisionAuth ? { decisionAuth: job.decisionAuth } : {}) };
 }
@@ -832,8 +836,10 @@ export async function addQueuedFollowUp(id, { type, text }) {
 /** Claim atomically before retry, so two callers cannot start the same job. */
 export async function retryIncludedJob(id, { dispatch, route, coordinate, orchestrate, resume,
   replayHostCommand, replayHostDispatch, recoverDispatch, retryJobId, notify, now = Date.now() } = {}) {
-  const included = (await readIncludedPolicy()).enabled;
   const configuration = await readMetaharnessConfiguration();
+  const refusal = await manualOrchestrationRefusal(false, configuration);
+  if (refusal) return refusal;
+  const included = (await readIncludedPolicy()).enabled;
   const maxAgeMs = lessonQueueMaxAgeMs(configuration);
   const policy = retryPolicy(configuration);
   const claimed = await mutateQueue(jobs => updateJob(jobs, id, job => {

@@ -214,7 +214,14 @@ async function runPipeline(task, poolInfo, options) {
     }
     result ||= { ok: false, failureKind: 'not-ready', error: verifying ? 'No independent verifier is available.' : 'No eligible provider can run this stage.', launchPrevented: true };
     if (result.resetsAt !== undefined) stage.resetsAt = result.resetsAt;
-    stage.status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'failed';
+    // A stage whose provider was never launched did not fail: it never ran. Only reached here with
+    // no attempt on the record, so it is skipped, matching what finish() already does for stages
+    // left planned. Marking it failed made "no independent verifier is available" read as a stage
+    // failure and failed test/coordinator.test.mjs:112.
+    stage.status = result.cancelled ? 'cancelled'
+      : result.ok ? 'completed'
+      : stage.attempts.length === 0 ? 'skipped'
+      : 'failed';
     stage.output = result.ok ? result.response || null : result.error || result.response || 'Provider failed without reporting a reason.';
     for (const key of ['goalCheck', 'structured', 'sessionId', 'progressFile', 'usage']) if (result[key] !== undefined) stage[key] = result[key];
     stage.failureKind = result.ok ? undefined : result.failureKind || 'agent';

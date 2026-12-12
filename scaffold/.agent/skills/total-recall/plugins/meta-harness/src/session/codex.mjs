@@ -474,6 +474,7 @@ export function createCodexDriver({ harness, binary = 'codex', args = [], cwd, e
   }
   function fork({ atTurn } = {}) {
     return control('fork', async () => {
+      if (options.ephemeral) throw new Error('An ephemeral Codex thread cannot fork.');
       const result = await rpc('thread/fork', { threadId: sessionId, excludeTurns: true, ...(atTurn ? { lastTurnId: atTurn } : {}) });
       if (!result?.thread?.id) throw new Error('Codex fork returned no thread ID.');
       return { sessionId: result.thread.id };

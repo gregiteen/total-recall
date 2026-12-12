@@ -1,7 +1,7 @@
 ---
 name: composable-cli
 description: "Total Recall composable CLI plugin: create, compose, register, test and safely run custom verbs; every command listed in the instruction surfaces."
-version: 0.4.4
+version: 0.4.6
 ---
 
 # Composable CLI

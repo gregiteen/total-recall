@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { configDir } from './paths.mjs';
 import { agentEnvironment, AGY_PAID_ENV, AGY_PLAN_ARGS, CODEX_PLAN_ARGS, findBinary, isAgyForbiddenModel, OPENROUTER_AGENTS, probeClaudeIncludedTurn, readClaudeMaxOrganization, readClaudeTokenAccount, claudeTokenAccepted, runProcess } from './worker.mjs';
-import { activeAgyBucketWalls, activeAuthWalls, activeQuotaWalls, includedBillingReceipts, quotaWallCanRecheck, quotaWallRecheckMs, readReceipts, recordRunReceipt, STORED_QUOTA_MESSAGE } from './learner.mjs';
+import { activeAgyBucketWalls, activeAuthWalls, activeQuotaWalls, AUTH_WALL_REPROBE_MS, includedBillingReceipts, quotaWallCanRecheck, quotaWallRecheckMs, readReceipts, recordRunReceipt, STORED_QUOTA_MESSAGE } from './learner.mjs';
 import { agyModelBucket, parseAgyUsage } from './telemetry.mjs';
 import { retryStoreBusyAsync, storeBusy } from './store-busy.mjs';
 
@@ -588,7 +588,7 @@ export async function reprobeQuotaWalls({ cwd = process.cwd(), force = false, no
   const billingReceipts = includedBillingReceipts(await receipts());
   const walls = activeQuotaWalls(billingReceipts, now);
   const authWalls = activeIncludedAuthWalls(billingReceipts, policy);
-  const walledHarnesses = INCLUDED_AGENTS.filter(harness => Boolean(walls[harness] || (force && authWalls[harness])));
+  const walledHarnesses = INCLUDED_AGENTS.filter(harness => Boolean(walls[harness] || authWalls[harness]));
   if (!walledHarnesses.length) return { ok: true, probed: {}, cleared: [], stillWalled: [] };
   const stateStore = probeStore ?? await probeStateStore();
   const state = stateStore.read({});
@@ -600,13 +600,14 @@ export async function reprobeQuotaWalls({ cwd = process.cwd(), force = false, no
 
   for (const harness of walledHarnesses) {
     const wall = walls[harness];
-    if (wall) {
-      const lastAttemptMs = Math.max(Date.parse(wall.observedAt) || 0, Date.parse(state[harness]?.attemptedAt) || 0);
-      const recheckMs = quotaWallRecheckMs(harness, wall);
-      if (!force && lastAttemptMs > now - recheckMs) {
-        probed[harness] = { skipped: true, reason: 'within-recheck-window', until: wall.until, observedAt: wall.observedAt };
-        continue;
-      }
+    const authWall = authWalls[harness];
+    const lastAttempt = Date.parse(state[harness]?.attemptedAt) || 0;
+    const quotaCooling = wall && Math.max(Date.parse(wall.observedAt) || 0, lastAttempt) > now - quotaWallRecheckMs(harness, wall);
+    const authCooling = authWall && Math.max(Date.parse(authWall.observedAt) || 0, lastAttempt) > now - AUTH_WALL_REPROBE_MS;
+    if (!force && (quotaCooling || authCooling)) {
+      const source = authCooling ? authWall : wall;
+      probed[harness] = { skipped: true, reason: 'within-recheck-window', until: source.until, observedAt: source.observedAt };
+      continue;
     }
     if (harness === 'agy' && !policy.agy) {
       probed[harness] = { skipped: true, reason: 'unbound' };

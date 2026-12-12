@@ -1,7 +1,7 @@
 ---
 name: openwiki
 description: "Multi-repo knowledge graph and documentation wiki engine for Total Recall."
-version: 0.5.4
+version: 0.5.6
 repo_scoped: false
 ---
 
@@ -21,7 +21,7 @@ Registering a repository with Total Recall gives it a brain. To start generating
 
 ## How wikis are written
 
-OpenWiki uses Metaharness for all model tasks. `generate`, `refresh --apply`, and nightly `auto-refresh` all start jobs with `total-recall meta-harness route "<task>" --execute --background --json`. Metaharness chooses the harness and the model on the included plans; OpenWiki names neither and keeps no ai-models profile. The job's receipt and commit message record what Metaharness chose.
+OpenWiki uses Metaharness for all model tasks. `generate`, `refresh --apply`, and nightly `auto-refresh` all start jobs with `total-recall meta-harness orchestrate "<task>" --execute --background --json`. Metaharness chooses the harness and the model on the included plans; OpenWiki names neither and keeps no ai-models profile. The job's receipt and commit message record what Metaharness chose.
 
 Source code and tests are the authority over a wiki page. A page is written from the repository's real files: a wiki job, and an agent asked to write or correct a page by hand, reads the files the page describes before writing and states only what they show.
 

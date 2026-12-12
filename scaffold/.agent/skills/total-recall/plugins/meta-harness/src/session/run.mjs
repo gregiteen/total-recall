@@ -50,11 +50,17 @@ export function lessonWorkerTools(agent) {
 export function sessionOptions(request) {
   const result = {};
   if (request.sessionId) result.resumeSession = true;
-  for (const key of ['goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'questionTimeoutMs', 'sessionId', 'forkSession', 'atTurn', 'name', 'effort', 'fallbackModel', 'reviewTarget', 'internalReasoning']) {
+  for (const key of ['goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'resultSchema', 'questionTimeoutMs', 'sessionId', 'forkSession', 'atTurn', 'name', 'effort', 'fallbackModel', 'reviewTarget', 'internalReasoning', 'ephemeral']) {
     if (request[key] !== undefined) result[key] = request[key];
   }
   for (const key of ['maxTurns', 'maxTokens', 'questionTimeoutMs']) if (result[key] !== undefined && (!Number.isSafeInteger(result[key]) || result[key] < 1)) throw new Error(`${key} must be a positive integer.`);
   if (result.maxBudgetUsd !== undefined && (!Number.isFinite(result.maxBudgetUsd) || result.maxBudgetUsd < 0)) throw new Error('maxBudgetUsd must be nonnegative.');
+  if (result.ephemeral !== undefined && typeof result.ephemeral !== 'boolean') throw new Error('ephemeral must be a boolean.');
+  if (result.ephemeral) {
+    if (request.agent && request.agent !== 'codex') throw new Error('Explicit ephemeral sessions require Codex.');
+    if (request.permissions?.write || request.permissions?.send || request.permissions?.destructive) throw new Error('Explicit ephemeral sessions must be read-only.');
+    if (result.sessionId || result.forkSession || result.reviewTarget) throw new Error('An ephemeral session cannot resume, fork or review.');
+  }
   if (result.internalReasoning !== undefined && typeof result.internalReasoning !== 'boolean') throw new Error('internalReasoning must be a boolean.');
   if (result.internalReasoning) {
     // Internal reasoning is read-only, single-turn and token bounded, so no coding task can use it to skip its goal check.
@@ -96,6 +102,7 @@ export function goalCheckPrompt(goal, request = {}) {
 export async function runSession({ request, adapter, binary, args, env, prompt, progress, register = () => () => {},
   driverFactory, controlToolsFactory = createMcpTools, onFrame = () => {}, runAs } = {}) {
   const options = sessionOptions(request);
+  if (options.ephemeral && adapter.id !== 'codex') throw new Error('Explicit ephemeral sessions require Codex.');
   if (request.exactModel) options.exactModel = request.exactModel;
   options.captureExecution = adapter.id === 'openclaw';
   options.trackTurns = true;

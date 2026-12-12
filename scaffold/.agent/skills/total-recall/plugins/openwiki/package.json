@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-openwiki",
-  "version": "0.5.4",
+  "version": "0.5.6",
   "type": "module",
   "description": "Multi-repo knowledge graph and documentation wiki engine for Total Recall",
   "scripts": {
@@ -21,7 +21,7 @@
     "skills/"
   ],
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.14.8"
+    "@gregiteen/ssss-cli": "0.15.0"
   },
   "overrides": {
     "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"

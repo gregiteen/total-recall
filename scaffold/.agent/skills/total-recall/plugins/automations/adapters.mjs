@@ -469,6 +469,10 @@ export async function pruneQueues(packageRoot, options = {}) {
   const ctx = await createContext(packageRoot, options);
   const { tasks, hygiene } = await loadQueueOwners(ctx);
   const apply = options.apply === true;
+  if (apply && hygiene.QUEUE_HYGIENE_AUDIT_OWNER !== 'lesson-staleness') {
+    return { schema_version:1, node_id:ctx.node_id, ok:false, applied:false, brains:[],
+      failures:[{error:'Core queue owner does not yet preserve repository-bound lesson archives; update Core before applying'}] };
+  }
   const brains = [];
   for (const brain of ctx.brains) {
     const queueDir = tasks.resolveQueueDir(brain.brainDir);

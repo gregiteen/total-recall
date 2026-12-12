@@ -1,13 +1,17 @@
 ---
 name: git
 description: "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change."
-version: 2.5.0
+version: 2.5.2
 repo_scoped: false
 ---
 
 # Git
 
 The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change.
+
+## Repository visibility
+
+Internal project records require live GitHub repository visibility from the shared Auth credential. The guard checks the actual push destination, rejects unknown providers or unavailable private visibility, and never relies on a local gh login.
 
 ## When to Use
 

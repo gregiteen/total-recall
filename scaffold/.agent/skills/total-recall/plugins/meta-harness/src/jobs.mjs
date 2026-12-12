@@ -130,7 +130,7 @@ export function jobDisplay(record, { queued, task, threadTitle } = {}) {
   return { title: summarizeTaskTitle(title, { repo, operation, explicit: record?.explicitTitle || formatted }), repo };
 }
 
-function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly, submission } = {}) {
+function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly, submission, migrationPending } = {}) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const explicitTitle = typeof title === 'string' && title.trim().length > 0;
   const resolvedTitle = summarizeTaskTitle(explicitTitle ? title : task, { repo, operation, explicit: explicitTitle });
@@ -146,8 +146,10 @@ function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLa
     ...(repo ? { repo } : {}),
     ...(validJobId(parentJob) ? { parentJob } : {}),
     ...(observerOnly ? { observerOnly: true } : {}),
-    // How a cross-process or operator submission was authorized. The in-process orchestrator adds nothing.
-    ...(submission === 'orchestrator-issued' || submission === 'operator-direct' ? { submission } : {}),
+    // How a cross-process or migration-pending submission was authorized. The in-process
+    // orchestrator adds nothing; a migration-pending row also names the producer that must still migrate.
+    ...(['orchestrator-issued', 'migration-pending'].includes(submission) ? { submission } : {}),
+    ...(submission === 'migration-pending' && typeof migrationPending === 'string' && migrationPending ? { migrationPending } : {}),
   };
 }
 
@@ -296,6 +298,23 @@ export function resolveJob(target) {
   const prefix = path.basename(target).replace(/\.(?:log|pid|events\.jsonl|status\.json)$/, '');
   const files = fs.existsSync(directory) ? fs.readdirSync(directory) : [];
   let names = files.filter(name => name.endsWith('.log') && name.startsWith(prefix));
+  if (!names.length && prefix.startsWith('route-')) {
+    // Historical timestamp-only aliases may belong to multiple repositories.
+    // Terminal job receipts survive even when the shared attempt file is gone.
+    const matching = files.filter(name => {
+      if (!name.endsWith('.log')) return false;
+      try {
+        const { record, result } = readJob(path.join(directory, name));
+        return record?.operation === 'route' && Array.isArray(result?.attempts) && result.attempts.some(attempt =>
+          typeof attempt.progressFile === 'string' && path.basename(attempt.progressFile).startsWith(prefix));
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    if (matching.length > 1) throw new Error(`More than one job matches ${target}. Use a job ID: ${matching.map(name => path.basename(name, '.log')).join(', ')}.`);
+    names = matching;
+  }
   if (!names.length) {
     const owner = jobForBranch(target, { directory });
     if (owner && files.includes(`${owner.id}.log`)) names = [`${owner.id}.log`];
@@ -396,7 +415,7 @@ export function recentJobs({ directory = jobsDir(), limit = 8, activeIds = new S
         branch,
         commit,
         error: errorText,
-        canResume: status !== 'completed' && Boolean(sessionId || hasSessionFile),
+        canResume: status !== 'completed' && result.ephemeral !== true && lastAttempt?.ephemeral !== true && Boolean(sessionId || hasSessionFile),
         startedAt: record?.startedAt || null,
         finishedAt: new Date(mtimeMs).toISOString(),
       });

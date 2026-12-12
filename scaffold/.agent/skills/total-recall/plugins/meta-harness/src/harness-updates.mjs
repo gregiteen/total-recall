@@ -7,8 +7,8 @@
  *
  * Every command here was read from the installed binary's own `--help` on 2026-11-16, never
  * guessed. A harness owns what an update does to its own services: `hermes update` drains and
- * restarts its gateway itself. DSH documents no update command and is an npm package, so it is
- * moved with npm, in the prefix it is already installed in, and only forward.
+ * restarts its gateway itself. DSH uses a custom build. No verified custom installer is configured, so
+ * never replace it with the stock package.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +27,7 @@ export const HARNESS_UPDATERS = Object.freeze({
   pi: { binary: 'pi', update: ['update', '--self'], idleOnly: true },
   cline: { binary: 'cline', update: ['update'], idleOnly: true },
   openclaw: { binary: 'openclaw', update: ['update', '--yes'], idleOnly: true },
-  dsh: { binary: 'dsh', npm: '@deepseek-ai/dsh', idleOnly: true },
+  dsh: { binary: 'dsh', owner: 'No supported custom DSH installer is configured; the installed build is left untouched.', noVersionProbe: true },
   goose: { binary: 'goose', update: ['update'], standalone: true, idleOnly: true },
   aider: { binary: 'aider', uv: 'aider-chat', idleOnly: true },
   openhands: { binary: 'openhands', uv: 'openhands', idleOnly: true },
@@ -138,6 +138,11 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
       if (real(binary).split(path.sep).includes('tr-harness-runtimes')) {
         row.status = 'managed';
         row.detail = 'Installed as a pinned runtime, which its installer moves. An update from inside it would leave the pin wrong.';
+        continue;
+      }
+      if (spec.noVersionProbe) {
+        row.status = 'failed';
+        row.detail = spec.owner;
         continue;
       }
       const version = async () => {

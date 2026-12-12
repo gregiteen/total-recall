@@ -264,11 +264,13 @@ export const dshAdapter = {
   },
 
   verify({ home = os.homedir(), env = process.env } = {}) {
+    // DSH reads hooks.json itself, so the gate runs from the PreToolUse and PostToolUse entries
+    // alone. The cordis bridge mount is only the fallback for a DSH that cannot do that; requiring
+    // it here made verify report installed:false on a machine where the gate demonstrably runs and
+    // denies calls, which reads as "the gate is not enforced" (PSM-052).
     const installed = dshHomes(home, env).all.every((dshHome) => {
       const hooks = readJsonQuietly(path.join(dshHome, 'hooks', 'hooks.json')).hooks;
-      const patch = path.join(dshHome, 'cordis.patch.yml');
-      return hasGate(hooks?.PreToolUse, 'dsh') && hasGate(hooks?.PostToolUse, 'dsh')
-        && fs.existsSync(patch) && MOUNT.test(fs.readFileSync(patch, 'utf8'));
+      return hasGate(hooks?.PreToolUse, 'dsh') && hasGate(hooks?.PostToolUse, 'dsh');
     });
     const out = this.emit({ decision: 'deny', reason: 'receipt missing', fix: ACK_COMMAND }, 'PreToolUse', '/nonexistent-directory-without-receipt');
     return {

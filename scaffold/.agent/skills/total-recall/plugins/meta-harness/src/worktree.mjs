@@ -143,17 +143,25 @@ export const deleteBranch = (cwd, branch) => git(cwd, ['branch', '-D', branch]).
 export function removeWorktree(cwd, directory) {
   if (!directory) return;
   const claim = ACTIVE_WORKTREES.get(directory);
-  ACTIVE_WORKTREES.delete(directory);
-  try {
-    for (const link of ['node_modules', PLANS]) {
-      try { if (fs.lstatSync(path.join(directory, link)).isSymbolicLink()) fs.rmSync(path.join(directory, link)); } catch { /* no link */ }
-    }
-    git(cwd, ['worktree', 'remove', '--force', directory], 60000);
-    fs.rmSync(directory, WORKTREE_REMOVAL);
-  } finally {
-    GIT_POINTERS.delete(path.resolve(directory));
-    claim?.release();
+  // Inspect registration from the trusted source repository, never from an agent-modified checkout.
+  // Git refusal (locked checkout, changed registration, etc.) must never become recursive deletion.
+  const report = git(cwd, ['worktree', 'list', '--porcelain', '-z']);
+  if (report.status !== 0) throw new Error('Cannot verify worktree registration before removal.');
+  const trees = report.stdout.split('\0\0').map(record => record.split('\0').find(line => line.startsWith('worktree '))?.slice(9)).filter(Boolean);
+  const canonical = value => { try { return fs.realpathSync(value); } catch { return path.resolve(value); } };
+  const target = canonical(directory);
+  if (!trees.slice(1).some(tree => canonical(tree) === target)) {
+    if (!fs.existsSync(directory)) { ACTIVE_WORKTREES.delete(directory); claim?.release(); return; }
+    throw new Error('Refusing to remove an unregistered or primary checkout.');
   }
+  if (fs.lstatSync(directory).isSymbolicLink()) throw new Error('Refusing to remove a symlinked checkout.');
+  const result = git(cwd, ['worktree', 'remove', '--force', directory], 60000);
+  if (result.status !== 0) throw new Error(`Removing a worktree failed: ${String(result.stderr || result.error || '').trim().slice(0, 300)}`);
+  // Git removed registration successfully; any residual directory belongs to this checkout only.
+  fs.rmSync(directory, WORKTREE_REMOVAL);
+  ACTIVE_WORKTREES.delete(directory);
+  GIT_POINTERS.delete(path.resolve(directory));
+  claim?.release();
 }
 /**
  * An agent user can write the checkout directory, so it can unlink or replace `<cwd>/.git` even though it

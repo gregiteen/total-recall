@@ -32,7 +32,8 @@ import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { placementOptions, workspaceProjectId } from './src/fleet-placement.mjs';
 import { continueJob } from './src/session-jobs.mjs';
-import { OPERATOR_DIRECT_FLAG, ORCHESTRATOR_ISSUED_FLAG, SUBMISSION, requireOrchestratorSubmission, runInOrchestratorContext, submissionProvenance, submissionRecord } from './src/submission-guard.mjs';
+import { manualOrchestrationRefusal } from './src/configuration.mjs';
+import { ORCHESTRATOR_ISSUED_FLAG, SUBMISSION, requireOrchestratorSubmission, runInOrchestratorContext, submissionDetail, submissionProvenance } from './src/submission-guard.mjs';
 
 import { chatTarget, setChatDefault } from './src/chat.mjs';
 
@@ -86,6 +87,7 @@ export function parseArguments(args) {
 const TASK_OPERATIONS = ['dispatch', 'fork', 'resume', 'usage-retry', 'review'];
 const PLAN_OPERATIONS = ['route', 'coordinate', 'orchestrate'];
 const WORKER_BLOCKED_OPERATIONS = new Set(['usage-drain', 'evaluation-run', 'profile-evaluation-run', 'profile-study-round']);
+const AUTOMATIC_JOB_OPERATIONS = new Set([...WORKER_BLOCKED_OPERATIONS, 'profile-study-regrade']);
 
 // A configuration write carries its values as repeatable `--set key=value`, so it can also run
 // through the peer transport, which has no stdin.
@@ -169,6 +171,18 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       error: 'A managed worker cannot submit Metaharness jobs. Continue the current assignment.' }));
     return;
   }
+  if (!help && (executes || command === 'orchestrate' || AUTOMATIC_JOB_OPERATIONS.has(command) ||
+      (command === 'process' && parseArguments(args).positional[0] === 'spawn'))) {
+    const refusal = await manualOrchestrationRefusal(command === 'orchestrate' && flagOn(args, '--manual'));
+    if (refusal) {
+      if (command === 'usage-drain') console.log(JSON.stringify({ ok: true, status: 'idle', reason: refusal.failureKind }));
+      else {
+        process.exitCode = 1;
+        console.log(JSON.stringify(refusal));
+      }
+      return;
+    }
+  }
   if (!backgroundJobId && executes && !detached && !['fork', 'resume'].includes(command) &&
       !args.some(arg => arg === '--help' || arg === '-h') &&
       (['dispatch', 'review'].includes(command) || parseArguments(args).positional.length > 0)) {
@@ -184,7 +198,7 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
         const refusal = isLocalExecutionNode(request.node) ? briefPathRefusal(request) : null;
         if (refusal) result = refusal;
         else {
-          launch = await launchBackgroundDispatch(request, { submission: submissionProvenance({ args, env: process.env }) });
+          launch = await launchBackgroundDispatch(request, { submission: submissionProvenance({ args, env: process.env, operation: command }) });
           if (!launch.held) console.error(JSON.stringify({ agent: request.agent,
             edits: request.permissions.write ? 'reviewed and pushed to the default branch on success'
               : 'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to preserve them' }));
@@ -216,7 +230,7 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       const task = preparedDispatch?.prompt || positional.join(' ');
       const parentJob = ['resume', 'fork', 'usage-retry'].includes(operation) ? positional[0] : undefined;
       details = { id: backgroundJobId || newJobId(), title: preparedDispatch?.title || value('--title'), task, cwd, parentJob,
-        ...submissionRecord(submissionProvenance({ args, env: process.env })),
+        ...submissionDetail({ args, env: process.env, operation }),
         ...(operation === 'orchestrate' ? { priority: priorityOption(value) } : preparedDispatch?.priority ? { priority: preparedDispatch.priority } : {}) };
       const retryQueue = operation === 'usage-retry' ? await import('./src/usage-queue.mjs') : null;
       if (retryQueue) {
@@ -327,8 +341,7 @@ async function detachRun(argv) {
   // A detached child cannot hold the in-process marker. The parent issues the named context it already
   // holds, so the child stays orchestrator-owned and records that provenance in its job receipt.
   const provenance = submissionProvenance({ args: command, env: process.env });
-  const issued = provenance === SUBMISSION.OPERATOR_DIRECT ? [...args, OPERATOR_DIRECT_FLAG]
-    : provenance === SUBMISSION.ORCHESTRATOR || provenance === SUBMISSION.ORCHESTRATOR_ISSUED ? [...args, ORCHESTRATOR_ISSUED_FLAG] : args;
+  const issued = provenance === SUBMISSION.ORCHESTRATOR || provenance === SUBMISSION.ORCHESTRATOR_ISSUED ? [...args, ORCHESTRATOR_ISSUED_FLAG] : args;
   return launchDetachedJob(id => ['--input-type=module', '-e',
     `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(issued)}, {backgroundJobId:${JSON.stringify(id)}}))`], { key });
 }
@@ -363,6 +376,7 @@ async function observeManagedJob(launch, operation) {
 
 export function orchestrationOptions(value, has) {
   return { ...commandControls(value), execute: has('--execute'), orchestrator: value('--orchestrator'),
+    ...(has('--manual') ? { manual: true } : {}),
     autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' },
     allowSameFamily: has('--allow-same-family'), node: value('--node') || 'local', cwd: value('--cwd'),
     allowUnknownAuth: has('--allow-unknown-auth'), model: value('--model'),

@@ -28,7 +28,7 @@ import { configDir } from './paths.mjs';
 import { sessionOptions } from './session/run.mjs';
 import { readOnlyDispatch } from './dispatch-request.mjs';
 import { allowedOpenRouterBinding, authValue, readIncludedPolicy } from './included-usage.mjs';
-import { readMetaharnessConfiguration } from './configuration.mjs';
+import { manualOrchestrationRefusal, readMetaharnessConfiguration } from './configuration.mjs';
 import { requestRoutingSelection } from './routing-decision.mjs';
 import { startOrchestrationJob, checkpointOrchestrationJob, finishOrchestrationJob,
   canInspectContinuation, retryableDecisionOutcome, retainedAttempts } from './usage-queue.mjs';
@@ -407,6 +407,8 @@ function buildPlannerPrompt(goal, cwd) {
  * 3. Runs event-driven recovery on failed subtasks and optional safe branch landing.
  */
 export async function orchestrateGoal(goal, options = {}) {
+  const refusal = await manualOrchestrationRefusal(options.manual === true && !options.retry && !options.lesson);
+  if (refusal) return { ...refusal, mode: 'orchestrate' };
   const targetCwd = path.resolve(options.cwd || process.cwd());
   if (options.execute === true && options.allowSelfRepo !== true && !options.dispatchFn && !options.routeFn && isMetaharnessSelfRepo(targetCwd)) {
     return {
@@ -584,8 +586,10 @@ async function runOrchestration(goal, options, save = async () => {}) {
       }
       planResult = await dispatchWithReceipt({
         agent: planner.selected, ...(planner.model !== null ? { model: planner.model } : {}),
-        node, cwd, contextCwd: cwd, contextTask: prompt, prompt, goal: PLAN_GOAL,
+        node, cwd, contextCwd: cwd, contextTask: goal, prompt, goal: PLAN_GOAL,
         ...limits, ...(currentLimits || {}), trackTurns: true,
+        // The durable orchestration checkpoint owns the plan, not a resumable native planning thread.
+        ...(planner.selected === 'codex' ? { ephemeral: true } : {}),
         permissions, timeoutMs, allowUnknownAuth: options.allowUnknownAuth === true,
       }, { node, role: 'Orchestrator', manageWrites: false, dispatchFn: options.dispatchFn, validateModel: options.modelValidator,
         usagePolicy: options.policy ? async () => options.policy : undefined, admit: options.admit, retryId: options.orchestrationId,
@@ -865,7 +869,9 @@ async function runOrchestration(goal, options, save = async () => {}) {
         continuation && LIMIT_FIELDS.every(field => options[field] === undefined);
       // A blocked continuation outranks every retry path: the same recovery can only throw the same error.
       const recoveryBlocked = recovery?.recoveryBlocked === true;
-      const recoverable = !recoveryBlocked && (retryInspection || (options.lesson && missingLessonOutcome && continuation) ||
+      const reviewConstraint = runResult?.reviewConstraint || runResult?.selectionFailure?.reviewConstraint;
+      const awaitingReviewApproval = Boolean(reviewConstraint && runResult?.launchPrevented && !branch);
+      const recoverable = !awaitingReviewApproval && !recoveryBlocked && (retryInspection || (options.lesson && missingLessonOutcome && continuation) ||
         (!runResult?.ok && !stalledContinuation && (pendingLanding ||
           (options.lesson && retryableDecisionOutcome(runResult)) ||
           continuation && (RETRYABLE_PLANNING.has(failureKind) || failureKind === 'gate') ||
@@ -887,6 +893,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
         ...(runResult?.goalCheck || lastAttempt?.goalCheck ? { goalCheck: runResult?.goalCheck || lastAttempt.goalCheck } : {}),
         ...(runResult?.gate || lastAttempt?.gate ? { gate: runResult?.gate || lastAttempt.gate } : {}),
         ...(review ? { review } : {}),
+        ...(reviewConstraint ? { reviewConstraint } : {}),
         ...(runResult?.publication ? { publication: runResult.publication } : {}),
         ...(runResult?.release ? { release: runResult.release } : {}),
         ...(lessonOutcome ? { lessonOutcome } : {}),
@@ -896,6 +903,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
           // A blocked recovery is the terminal reason: the saved attempt can never run again.
           error: recoveryBlocked ? `Recovery cannot proceed: ${recovery?.diagnosis || runResult?.error || 'the saved attempt no longer matches.'}`
             : stalledContinuation ? 'The saved session returned no completed result. Recover from the retained attempt and verify its prior effects.'
+            : awaitingReviewApproval ? `Planner completed; no worker launched. ${runResult.error} Explicit approval is required to use --allow-same-family.`
             : runResult?.error || recovery?.diagnosis || 'Subtask failed.',
           failureKind: retryInspection ? 'retained-attempt-check' : failureKind || (missingLessonOutcome ? 'command-unverified' : null),
           ...(runResult?.launchPrevented === true ? { launchPrevented: true,
@@ -967,6 +975,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
     waves: waves.map(w => w.map(s => s.id)),
     ...(failed.length ? { error: failed.find(r => !r.skipped)?.error || failed[0].error,
       failureKind: failed.find(r => !r.skipped)?.failureKind || 'execution', recoverable: pending.length > 0,
+      ...(failed.find(r => r.reviewConstraint)?.reviewConstraint ? { reviewConstraint: failed.find(r => r.reviewConstraint).reviewConstraint } : {}),
       ...(blocked.length && !pending.length ? { recoveryBlocked: true,
         recoveryError: blocked.map(r => `${r.title}: ${r.error}`).join('; ').slice(0, 600) } : {}),
       ...(pending.some(r => r.resetsAt) ? { resetsAt: pending.map(r => r.resetsAt).filter(Boolean).sort()[0] } : {}) } : {}),

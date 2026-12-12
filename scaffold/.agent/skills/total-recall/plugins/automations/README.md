@@ -34,7 +34,7 @@ Peer reads use Mesh's authenticated command transport. A request with `--source`
 
 The card and panel use the same CLI contracts. Cancellation requires a pending local durable task and an owner that supports a conditional pending-to-cancelled transition. The plugin checks the saved owner state before reporting success. Older hosts can still inventory automations. Mesh peers use the plugin's local inventory operation and can report incomplete coverage. [Owner acceptance tracker](docs/projects/in-progress/ALL_AUTOMATIONS/ALL_AUTOMATIONS_PROJECT_TRACKER.md)
 
-Durable queue hygiene belongs to Core, which owns the queue files. `automations queue prune` previews the plan for every active brain, and `--apply` cancels duplicate, expired and over-depth tasks through that owner, reporting per-brain counts and any cancel failure. Active work is never cancelled, and a preview never writes.
+Durable queue hygiene belongs to Core, which owns the queue files. `automations queue prune` previews the plan for the active global and project brains on this node, and `--apply` cancels duplicate, expired and over-depth tasks through that owner, reporting per-brain counts and any cancel failure. Active work is never cancelled, and a preview never writes. Applying requires Core with the repository-bound lesson archive contract.
 
 ## Scheduled plugin tasks
 

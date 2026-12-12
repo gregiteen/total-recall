@@ -1,13 +1,17 @@
 ---
 name: automations
 description: "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh."
-version: 1.4.9
+version: 1.4.12
 repo_scoped: false
 ---
 
 # Automations
 
 Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh.
+
+## Queue hygiene
+
+`total-recall automations queue prune` previews durable queue policy across the active global and project brains on this node; `--apply` explicitly authorizes cancellations through the Core queue owner. Inspect the preview before applying. Applying requires Core with the repository-bound lesson archive contract. It does not resume schedulers or change their enablement.
 
 ## When to Use
 

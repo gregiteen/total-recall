@@ -518,8 +518,14 @@ export async function routeTask(taskDescription, options = {}) {
     (!options.verifierHarness || row.harness === options.verifierHarness));
   const hasIndependentVerifier = row => verifierCandidates.some(peer => peer.family && row.family &&
     peer.harness !== row.harness && peer.family !== row.family);
-  const anyIndependentVerifier = options.requireIndependentVerifier &&
-    harnesses.some(row => !row.exclusion && hasIndependentVerifier(row));
+  // Whether an independent verifier is possible at all is decided by the operator's approved routing
+  // scope, not by what this stage happens to have excluded. A scope offering one model family keeps
+  // the documented fallback to a fresh same-family review (review.mjs); a scope offering two or more
+  // families requires every candidate to leave behind a verifier that is independent of it.
+  const approvedFamilies = new Set(harnesses
+    .filter(row => !approvedPairs || approvedPairs.some(pair => pair.harness === row.harness))
+    .map(row => row.family).filter(Boolean));
+  const noSecondFamily = approvedFamilies.size <= 1;
   const independentFrom = options.independentFrom;
   for (const row of harnesses) {
     if (row.exclusion) continue;
@@ -527,7 +533,11 @@ export async function routeTask(taskDescription, options = {}) {
     if (options.requiredHarness && row.harness !== options.requiredHarness) reason = 'outside the operator’s stage selection';
     else if (independentFrom && (row.harness === independentFrom || row.family === familyOf(independentFrom))) {
       reason = 'shares the author’s harness or model family';
-    } else if (anyIndependentVerifier && !hasIndependentVerifier(row)) {
+    // Judge independence per row. A global "some row has an independent verifier" gate let the last
+    // same-family harness through whenever every candidate would leave the verifier without a peer,
+    // so the implementer started work no independent verifier could finish. A single-family approved
+    // scope is the one case the fallback above covers, because no ordering of it could satisfy this.
+    } else if (options.requireIndependentVerifier && !noSecondFamily && !hasIndependentVerifier(row)) {
       reason = 'no admitted independent verifier has an exact model';
     }
     if (!reason && options.excludeModels?.length) {

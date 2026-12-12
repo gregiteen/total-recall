@@ -28,6 +28,17 @@ export async function readMetaharnessConfiguration(env = process.env) {
   return { ...defaults, ...values };
 }
 
+export async function manualOrchestrationRefusal(manual = false, configuration) {
+  if (manual || !(configuration ?? await readMetaharnessConfiguration()).manualOrchestrationOnly) return null;
+  return {
+    ok: false,
+    failureKind: 'manual-orchestration-only',
+    launchPrevented: true,
+    recoverable: false,
+    error: 'Automatic Metaharness jobs are off. Use orchestrate --manual --execute for an operator-requested job.',
+  };
+}
+
 export function routingProfiles(value) {
   if (!value) return {};
   const parsed = JSON.parse(value);

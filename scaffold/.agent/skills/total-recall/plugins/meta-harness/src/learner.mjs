@@ -176,6 +176,8 @@ export function proposalsFrom(scorecard, entries = []) {
   return proposals;
 }
 
+export const AUTH_WALL_REPROBE_MS = 60 * 60_000;
+
 /** Durable auth/subscription-failure walls: persists until a later success receipt clears it. */
 export function activeAuthWalls(entries = []) {
   const latest = new Map();

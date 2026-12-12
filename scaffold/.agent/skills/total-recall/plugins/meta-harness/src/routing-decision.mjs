@@ -81,7 +81,17 @@ export function observedPerformance(entries, harness, model) {
  */
 export async function requestRoutingSelection(state, { requestDecision, decisionTimeout, policySelection } = {}) {
   const pairs = state.harnesses.flatMap(({ harness, eligibleModels }) => eligibleModels.map(({ id }) => ({ harness, model: id })));
-  if (!pairs.length) return { ok: false, failureKind: 'not-ready', launchPrevented: true, error: NO_ADMITTED_MODEL };
+  if (!pairs.length) {
+    const excluded = state.constraints?.requireIndependentVerifier === true ? state.harnesses
+      .filter(row => row.exclusion?.reason === 'no admitted independent verifier has an exact model')
+      .map(({ harness, family, exclusion }) => ({ harness, family: family ?? null, reason: exclusion.reason })) : [];
+    const reviewConstraint = excluded.length ? { required: true, status: 'unavailable',
+      reason: 'no admitted independent verifier has an exact model', excluded,
+      approval: { option: '--allow-same-family', scope: 'this orchestration', required: true } } : null;
+    return { ok: false, failureKind: 'not-ready', launchPrevented: true,
+      error: reviewConstraint ? `${NO_ADMITTED_MODEL} Independent review requires a distinct admitted model family; same-family review requires explicit per-orchestration approval with --allow-same-family.` : NO_ADMITTED_MODEL,
+      ...(reviewConstraint ? { reviewConstraint } : {}) };
+  }
   const choices = new Map(pairs.map((pair, index) => [`option_${index + 1}`, pair]));
   const questions = {
     selection: {
