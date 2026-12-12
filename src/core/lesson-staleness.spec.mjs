@@ -134,6 +134,21 @@ describe('lesson staleness', () => {
     expect(getTask(resolveQueueDir(brain),c).status).toBe('cancelled');
   });
 
+  it('recovers queue-hygiene archives through the same owner-bound audit without replaying synthetic batches', async () => {
+    const slug = 'lesson-review-hygiene-1';
+    seedReviewTask(brain, slug, { createdAt: now - 60 * 60_000, payload: {cwd:'/repo'} });
+    const queueDir = resolveQueueDir(brain);
+    const {cancelTask} = await import('./task-envelope.mjs');
+    expect((await cancelTask(queueDir,slug,{expectedStatus:'pending',reason:'Queue hygiene: expired'})).success).toBe(true);
+    addTask({slug:'lesson-review-batch-legacy',intent:'Legacy batch',kind:'maintenance',executor:'lesson-review',category:'lesson-review-batch',payload:{batched:true,archivedSlugs:[slug]}},queueDir);
+    const result = await sweepStaleLessonReviews(brain,{now,apply:true,revisionFor:bound});
+    expect(result.audits).toHaveLength(1);
+    expect(result.audits[0].items).toEqual([slug]);
+    expect(result.superseded).toContain('lesson-review-batch-legacy');
+    expect(getTask(queueDir,'lesson-review-batch-legacy').status).toBe('cancelled');
+    expect((await sweepStaleLessonReviews(brain,{now,apply:true,revisionFor:bound})).audits).toHaveLength(0);
+  });
+
   it('previews without changing anything', async () => {
     const slug = 'lesson-review-111111111111-1-4';
     seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000 });

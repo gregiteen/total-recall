@@ -32,7 +32,7 @@ export const LESSON_AUDIT_BATCH_SIZE = 25;
 /** True when a cancellation reason is this rule's archive marker, in either wording. */
 export function isStaleArchiveReason(reason) {
   const text = String(reason || '');
-  return text.startsWith(LESSON_STALE_REASON_PREFIX) || LEGACY_STALE_REASON_PREFIXES.some(prefix => text.startsWith(prefix));
+  return text.startsWith(LESSON_STALE_REASON_PREFIX) || LEGACY_STALE_REASON_PREFIXES.some(prefix => text.startsWith(prefix)) || /^Queue hygiene: (expired|over-depth)$/.test(text);
 }
 
 const REVIEW_EXECUTORS = new Set(['lesson-review', 'lesson-fix']);
@@ -42,6 +42,7 @@ export function isLessonReviewWork(task) {
   // An audit is not a review: it is the work the archive owes. Classifying it as
   // review work archived the audits themselves while dispatch was gated, and the
   // same pass then queued audits of audits. An audit is never stale review work.
+  if (task?.category === 'lesson-review-batch' || /^lesson-review-batch-/.test(String(task?.slug || ''))) return false;
   if (task?.payload?.audit === true || task?.executor === 'lesson-audit' || task?.category === 'lesson-audit') return false;
   if (/^lesson-audit-/.test(String(task?.slug || '')) || /-audit\d+$/.test(String(task?.slug || ''))) return false;
   const slug = String(task?.slug || '');
@@ -285,6 +286,16 @@ export async function sweepStaleLessonReviews(brainDir, {
   // slugs; any pending audit that no longer describes a current chunk is
   // superseded, so the batches stay one clean partition instead of duplicates.
   const current = listTasks(queueDir, { status: 'all' });
+  const archivedBySlug = new Map(current.map(task => [task.slug,task]));
+  for (const task of current) {
+    if (task.category !== 'lesson-review-batch' || !task.payload?.batched ||
+        !['pending','failed'].includes(task.status) || task.execution_job) continue;
+    const slugs = task.payload.archivedSlugs;
+    if (!Array.isArray(slugs) || !slugs.length || !slugs.every(slug => owesAudit(archivedBySlug.get(slug)))) continue;
+    const retired = await cancelTask(queueDir, task.slug, {expectedStatus:task.status, reason:'Superseded legacy synthetic batch; original archives owned by repository-bound lesson audits'});
+    if (retired.success) result.superseded.push(task.slug);
+    else result.failures.push({slug:task.slug,error:retired.error});
+  }
   const owed = current.filter(owesAudit).sort((a, b) => a.slug.localeCompare(b.slug));
   const groups = new Map();
   result.unbound = [];

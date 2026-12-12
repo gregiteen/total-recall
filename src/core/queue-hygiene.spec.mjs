@@ -23,6 +23,7 @@ it('classifies managed kinds and leaves other work alone', () => {
   expect(queueKind(fix(1))).toBe('lesson-fix');
   expect(queueKind({ slug: 'onboarding-interview-1' })).toBe('onboarding-interview');
   expect(queueKind({ slug: 'leader-work', executor: 'custom' })).toBeNull();
+  expect(queueKind({ slug: 'lesson-fix-audit', executor: 'lesson-fix', payload: { audit:true } })).toBeNull();
 });
 
 it('derives a task key from the work, not the slug', () => {
@@ -73,6 +74,8 @@ it('prunes a large backlog below 100 and clears the warning', async () => {
   const cancelled = listTasks(queueDir, { status: 'cancelled' });
   expect(cancelled.length).toBeGreaterThan(0);
   expect(cancelled[0].cancellation_reason).toMatch(/^Queue hygiene: /);
+  expect(done.lessonArchives.length).toBeGreaterThan(50);
+  expect(listTasks(queueDir,{status:'all'}).some(t=>t.category==='lesson-review-batch')).toBe(false);
 });
 
 it('warns when one kind passes its bound even below the total threshold', () => {
