@@ -1,4 +1,6 @@
 import path from 'node:path';
+import fs from 'node:fs';
+import { readLessonEntries } from './lesson-sessions.mjs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { addTask, cancelTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
@@ -101,9 +103,44 @@ export function currentCheckoutRevision(dir) {
  * caller's own checkout. The revision is recorded either way, including when it
  * cannot be read, so a later reader sees why.
  */
-export function defaultRevisionFor(tasks, { cwd = process.cwd() } = {}) {
-  const named = (Array.isArray(tasks) ? tasks : [tasks]).map(task => task?.payload?.cwd).find(folder => typeof folder === 'string' && path.isAbsolute(folder));
-  const workspace = named || cwd;
+export function defaultRevisionFor(tasks, { brainDir } = {}) {
+  const items = Array.isArray(tasks) ? tasks : [tasks];
+  const roots = new Set();
+  function rootFor(dir) {
+    if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) return null;
+    try {
+      const root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+        encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      return path.isAbsolute(root) ? root : null;
+    } catch { return null; }
+  }
+  for (const task of items) {
+    const explicit = task?.payload?.cwd;
+    if (explicit) {
+      const root = rootFor(explicit);
+      if (!root) return { workspace: null, revision: null, reason: 'recorded-workspace-unavailable' };
+      roots.add(root);
+      continue;
+    }
+    const itemRoots = new Set();
+    if (task?.payload?.sessionPath) {
+      try {
+        for (const entry of readLessonEntries(task.payload.sessionPath)) {
+          const root = rootFor(entry.cwd);
+          if (root) itemRoots.add(root);
+        }
+      } catch { /* evidence may have been archived separately */ }
+    }
+    if (!itemRoots.size && brainDir) {
+      const root = rootFor(path.resolve(brainDir, '../../..'));
+      if (root) itemRoots.add(root);
+    }
+    if (itemRoots.size !== 1) return { workspace: null, revision: null, reason: itemRoots.size ? 'multiple-repositories' : 'no-repository-evidence' };
+    roots.add([...itemRoots][0]);
+  }
+  if (roots.size !== 1) return { workspace: null, revision: null, reason: roots.size ? 'multiple-repositories' : 'no-repository-evidence' };
+  const workspace = [...roots][0];
   return { workspace, ...currentCheckoutRevision(workspace) };
 }
 
@@ -187,6 +224,7 @@ function owesAudit(task) {
   if (task?.status !== 'cancelled') return false;
   if (!isLessonReviewWork(task)) return false;
   if (!isStaleArchiveReason(task.cancellation_reason)) return false;
+  if (['already-fixed', 'superseded'].includes(task.audit_verdict) && task.audit_commit && task.audit_evidence) return false;
   return (Number(task?.payload?.audit_generation) || 0) < LESSON_STALE_MAX_GENERATIONS;
 }
 
@@ -248,25 +286,53 @@ export async function sweepStaleLessonReviews(brainDir, {
   // superseded, so the batches stay one clean partition instead of duplicates.
   const current = listTasks(queueDir, { status: 'all' });
   const owed = current.filter(owesAudit).sort((a, b) => a.slug.localeCompare(b.slug));
+  const groups = new Map();
+  result.unbound = [];
+  result.unverifiedCompleted = [];
+  const cache = new Map();
+  for (const item of owed) {
+    const key = item.payload?.cwd || item.payload?.sessionPath || item.slug;
+    if (!cache.has(key)) cache.set(key, revisionFor([item], { brainDir }));
+    const bound = cache.get(key);
+    if (!bound?.workspace || !bound?.revision) {
+      result.unbound.push({ slug: item.slug, reason: bound?.reason || 'unresolved-owner' });
+      continue;
+    }
+    if (!groups.has(bound.workspace)) groups.set(bound.workspace, { bound, items: [] });
+    groups.get(bound.workspace).items.push(item);
+  }
   const chunks = [];
-  for (let index = 0; index < owed.length; index += batchSize) chunks.push(owed.slice(index, index + batchSize));
-  const desired = new Set(chunks.map(batch => auditBatchSlug(batch.map(item => item.slug))));
+  for (const { bound, items } of groups.values()) {
+    for (let index = 0; index < items.length; index += batchSize) chunks.push({ bound, items: items.slice(index, index + batchSize) });
+  }
+  const desired = new Map(chunks.map(({bound, items}) => [auditBatchSlug(items.map(item => item.slug)), bound.workspace]));
+  const existing = new Map(current.map(task => [task.slug, task]));
+  // Never overwrite a completed audit's receipt or claim its per-item results were verified.
+  for (const {bound, items: batch} of chunks) {
+    if (result.audits.length >= limit) break;
+    const slug = auditBatchSlug(batch.map(item => item.slug));
+    const prior = existing.get(slug);
+    if (prior?.status === 'completed') {
+      result.unverifiedCompleted.push({ slug, items: batch.map(item => item.slug) });
+      continue;
+    }
+    if (prior?.status === 'in-progress' || prior?.execution_job) continue;
+    if (prior?.status === 'pending' && prior.payload?.bound_workspace === bound.workspace) continue;
+    if (prior?.status === 'pending') {
+      const replaced = await cancelTask(queueDir, slug, {expectedStatus:'pending', reason:'Incorrect audit workspace; rebind to verified repository'});
+      if (!replaced.success) { result.failures.push({ slug, error: replaced.error }); continue; }
+    }
+    const queued = addTask(auditBatchFor(batch, { ...bound, now }), queueDir);
+    result.audits.push({ slug: queued.slug, items: batch.map(item => item.slug), revision: bound.revision, revisionSource: bound.reason, workspace: bound.workspace });
+  }
   for (const task of current) {
-    if (!['pending', 'failed'].includes(task.status)) continue;
+    if (!['pending', 'failed'].includes(task.status) || task.execution_job) continue;
     const looksLikeAudit = task.executor === 'lesson-audit' || task.category === 'lesson-audit'
       || /^lesson-audit-/.test(String(task.slug)) || /-audit\d+$/.test(String(task.slug));
     if (!looksLikeAudit || desired.has(task.slug)) continue;
-    const superseded = await cancelTask(queueDir, task.slug, { reason: 'Superseded audit: the owed set changed and a new partition was queued' });
+    const superseded = await cancelTask(queueDir, task.slug, { expectedStatus: task.status, reason: 'Superseded audit: repository-bound partition changed; original evidence retained' });
     if (superseded.success) result.superseded.push(task.slug);
     else result.failures.push({ slug: task.slug, error: superseded.error });
-  }
-  for (const batch of chunks) {
-    if (result.audits.length >= limit) break;
-    const slug = auditBatchSlug(batch.map(item => item.slug));
-    if (current.some(task => task.slug === slug && ['pending', 'in-progress'].includes(task.status))) continue;
-    const bound = revisionFor(batch);
-    const queued = addTask(auditBatchFor(batch, { ...bound, now }), queueDir);
-    result.audits.push({ slug: queued.slug, items: batch.map(item => item.slug), revision: bound.revision, revisionSource: bound.reason, workspace: bound.workspace });
   }
   return result;
 }
