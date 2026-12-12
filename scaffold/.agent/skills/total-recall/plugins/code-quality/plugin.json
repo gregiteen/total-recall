@@ -231,7 +231,8 @@
   ],
   "runtime": {
     "modules": {
-      "project-provision": "./core/provision.mjs"
+      "project-provision": "./core/provision.mjs",
+      "repair-owner": "./core/fleet-repair.mjs"
     }
   },
   "commands": [
