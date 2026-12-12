@@ -48,6 +48,7 @@ function request(type, extra, timeout=30000){return new Promise((resolve,reject)
 const host=Object.freeze({pluginId:${inlineJson(pluginId)},operations:Object.freeze(${inlineJson(operations)}),
  ...(${authInventory}?{readInventory:resource=>request('auth-inventory',{resource})}:{}),
  ...(${authChanges}?{changeCredential:change=>request('auth-credential-mutate',{change})}:{}),
+ ...(${inlineJson(pluginId === 'accounting')}?{readAccountingReport:report=>request('accounting-report',{report})}:{}),
  navigate(href){return request('navigate',{href});},
  run(subcommand,args=[],options={}){
  const declared=${inlineJson(commandTimeouts)}[subcommand];
@@ -137,4 +138,17 @@ export function allowedFrameCommand(value: unknown, allowed: Set<string>, secret
     Array.isArray(request.args) && request.args.length <= 64 &&
     request.args.every(arg => typeof arg === 'string' && arg.length <= 8192) &&
     request.args.reduce((sum, arg) => sum + arg.length, 0) <= 32768
+}
+
+
+/** Fixed owner route and exact schema; no URL, credential, path or arbitrary command from a frame. */
+export function accountingReportRequest(value: unknown): value is { entity?: string; action: string; asOf?: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  if (r.action === 'book-list') return Object.keys(r).length === 1
+  if (Object.keys(r).some(key => !['entity', 'action', 'asOf'].includes(key))) return false
+  if (typeof r.entity !== 'string' || r.entity.length > 63 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(r.entity)) return false
+  if (typeof r.action !== 'string') return false
+  if (['ceo-summary', 'trial-balance', 'journal-history'].includes(r.action)) return typeof r.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.asOf)
+  return ['payment-evidence-list', 'reconciliation-report'].includes(r.action) && r.asOf === undefined
 }
