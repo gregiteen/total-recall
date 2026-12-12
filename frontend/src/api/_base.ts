@@ -29,10 +29,12 @@ export function setApiBearerToken(token: string | null, deviceId?: string) {
 
 export function getApiDeviceId() { return bearer?.deviceId }
 
-export async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
+export async function apiFetch(url: string, options: RequestInit = {}, scope: 'brain' | 'host' = 'brain'): Promise<Response> {
   const activeBrain = localStorage.getItem('total-recall-active-brain');
   const headers = new Headers(options.headers || {});
-  if (activeBrain) {
+  if (scope === 'host') {
+    headers.delete('x-total-recall-brain');
+  } else if (activeBrain) {
     headers.set('x-total-recall-brain', activeBrain);
   }
   if (bearer && !headers.has('Authorization')) {
