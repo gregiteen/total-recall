@@ -18,7 +18,7 @@ describe('prompt-hook task memory retrieval', () => {
       '/workspace/cedar': [node('cedar-deploy', 'Cedar deploy notes', 'Cedar deploy uses the bluejay release window.'),
         node('generic-bird', 'Bird note', 'The bluejay is a bird.')],
       '/workspace/mariner': [node('mariner-tide', 'Mariner tide notes', 'Mariner tide checks the harbor gauge first.'),
-        { ...node('other-project', 'Other project notes', 'Mariner tide is mentioned in this unrelated import.'), _layer: 'global', tags: ['repo-sync', 'portfolio-site'] }],
+        { ...node('other-project', 'Other project notes', 'Mariner tide is mentioned in this unrelated import.'), _layer: 'global', tags: ['repo-sync', 'shared-notes'] }],
     };
     const loadNodes = cwd => ({ nodes: projects[cwd], projectRoot: cwd, derivedDirs: [], indexScopes: [] });
     const options = { loadNodes, knowledgeOptions: { semantic: false } };

@@ -212,7 +212,7 @@ describe('lesson staleness', () => {
     const slug = 'lesson-review-777777777777-1-4';
     seedReviewTask(brain, slug, {
       createdAt: now - 5 * 60 * 60_000, status: 'failed',
-      payload: { retry_count: 3, last_error: 'Lessons needs an explicit Metaharness model approved' },
+      lastError: 'Lessons needs an explicit Metaharness model approved', retryCount: 3,
     });
 
     const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });
