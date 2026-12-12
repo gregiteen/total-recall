@@ -123,6 +123,17 @@ describe('lesson staleness', () => {
     expect(result.audits[0].workspace).toBe('/repo');
   });
 
+  it('partitions archived work by its actual repository and preserves unresolved owner evidence', async () => {
+    const a = 'lesson-fix-owner-a', b = 'lesson-fix-owner-b', c = 'lesson-fix-owner-unknown';
+    for (const [slug,cwd] of [[a,'/repo/a'],[b,'/repo/b'],[c,'/repo/missing']]) seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000, executor:'lesson-fix', payload:{cwd,problem:slug} });
+    const revisionFor = ([task]) => task.payload.cwd.endsWith('missing') ? {workspace:null,revision:null,reason:'missing'} : {workspace:task.payload.cwd,revision:'abc1234',reason:'read'};
+    const result = await sweepStaleLessonReviews(brain,{now,apply:true,revisionFor});
+    expect(result.audits.map(item => item.workspace).sort()).toEqual(['/repo/a','/repo/b']);
+    expect(result.audits.every(item => item.items.length === 1)).toBe(true);
+    expect(result.unbound).toEqual([{slug:c,reason:'missing'}]);
+    expect(getTask(resolveQueueDir(brain),c).status).toBe('cancelled');
+  });
+
   it('previews without changing anything', async () => {
     const slug = 'lesson-review-111111111111-1-4';
     seedReviewTask(brain, slug, { createdAt: now - 45 * 60_000 });
@@ -212,7 +223,7 @@ describe('lesson staleness', () => {
     const slug = 'lesson-review-777777777777-1-4';
     seedReviewTask(brain, slug, {
       createdAt: now - 5 * 60 * 60_000, status: 'failed',
-      lastError: 'Lessons needs an explicit Metaharness model approved', retryCount: 3,
+      retryCount: 3, lastError: 'Lessons needs an explicit Metaharness model approved',
     });
 
     const result = await sweepStaleLessonReviews(brain, { now, apply: true, revisionFor: bound });

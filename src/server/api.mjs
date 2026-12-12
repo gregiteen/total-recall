@@ -17,6 +17,7 @@ import { removeSessionEmbeddingFromIndex } from '../core/embeddings.mjs';
 import path from 'path';
 import fs from 'fs';
 import matter from '../core/frontmatter.mjs';
+import { globalBrainDirFor } from '../core/brain-registry.mjs';
 import { agentDir, brainDir, surfaceDir, instructionsFilePath } from '../core/config.mjs';
 import { resolveVaultFromQuery } from './routes/_shared.mjs';
 
@@ -575,8 +576,8 @@ Use execute_code to call these endpoints with node's built-in fetch() — you ar
           const priorities = fs.readFileSync(prioritiesPath, 'utf8');
           baseSystemPrompt += `\n\n=== USER PRIORITIES & GOALS ===\n${priorities}`;
         }
-      } else if (fs.existsSync(interviewTaskPath)) {
-        // No profile yet — enter interview mode
+      } else if (path.resolve(BRAIN_DIR) === path.resolve(globalBrainDirFor()) && fs.existsSync(interviewTaskPath) && matter(fs.readFileSync(interviewTaskPath, 'utf8')).data.status === 'pending') {
+        // Personal onboarding is global and must not resurrect a cancelled interview.
         const interviewTask = fs.readFileSync(interviewTaskPath, 'utf8');
         baseSystemPrompt += `\n\n=== ONBOARDING INTERVIEW MODE ===
 This user has no user-profile yet. Conduct the portable-memory onboarding interview before unrelated work.

@@ -77,9 +77,12 @@ it('previews and enqueues per-plugin and per-repo CLI curator runs through lesso
   const preview = run(['curate']);
   expect(preview.status, preview.stderr).toBe(0);
   const previewJson = JSON.parse(preview.stdout);
-  expect(previewJson.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, due: 2, pending: 0 });
+  expect(previewJson.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, due: 0, pending: 0 });
 
-  const applied = run(['curate', '--apply', '--kind', 'plugin']);
+  const idle = run(['curate', '--apply', '--kind', 'plugin']);
+  expect(idle.status, idle.stderr).toBe(0);
+  expect(JSON.parse(idle.stdout).queued).toHaveLength(0);
+  const applied = run(['curate', '--apply', '--force', '--kind', 'plugin']);
   expect(applied.status, applied.stderr).toBe(0);
   const appliedJson = JSON.parse(applied.stdout);
   expect(appliedJson.queued).toHaveLength(1);
