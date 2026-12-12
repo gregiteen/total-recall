@@ -53,6 +53,48 @@ Instructions here.
     if (fs.existsSync(tmpSkillDir)) fs.rmSync(tmpSkillDir, { recursive: true, force: true });
   });
 
+  it('leaves offline scaffolds without a guessed origin', async () => {
+    const repo = path.join(tmpParent, 'offline-owner');
+    await createPlugin(['offline-owner', '--repo-dir', repo, '--no-install']);
+    const result = spawnSync('git', ['remote'], {cwd: repo, encoding: 'utf8'});
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe('');
+  });
+
+  it('provisions an exact verified private origin using an isolated GitHub CLI fixture', async () => {
+    const repo = path.join(tmpParent, 'verified-owner');
+    const bin = path.join(tmpParent, 'fixture-bin');
+    fs.mkdirSync(bin);
+    const gh = path.join(bin, 'gh');
+    fs.writeFileSync(gh, `#!/bin/sh
+case "$1 $2" in
+"api user") echo fixture-owner ;;
+"repo create") test "$3" = fixture-owner/tr-plugin-verified-owner && test "$4" = --private ;;
+"repo view") echo '{"nameWithOwner":"fixture-owner/tr-plugin-verified-owner","isPrivate":true,"url":"https://github.com/fixture-owner/tr-plugin-verified-owner"}' ;;
+*) exit 1 ;;
+esac
+`, {mode:0o755});
+    const oldPath = process.env.PATH;
+    try {
+      process.env.PATH = bin + path.delimiter + oldPath;
+      await createPlugin(['verified-owner','--repo-dir',repo,'--no-install','--github']);
+      expect(spawnSync('git',['remote','get-url','origin'],{cwd:repo,encoding:'utf8'}).stdout.trim()).toBe('https://github.com/fixture-owner/tr-plugin-verified-owner.git');
+    } finally { process.env.PATH = oldPath; }
+  });
+
+  it('refuses unauthenticated GitHub initialization before creating a scaffold', async () => {
+    const repo = path.join(tmpParent, 'missing-auth');
+    const bin = path.join(tmpParent, 'fixture-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin,'gh'), '#!/bin/sh\nexit 1\n', {mode:0o755});
+    const oldPath = process.env.PATH;
+    try {
+      process.env.PATH = bin + path.delimiter + oldPath;
+      await expect(createPlugin(['missing-auth','--repo-dir',repo,'--no-install','--github'])).rejects.toThrow('GitHub CLI identity unavailable');
+      expect(fs.existsSync(repo)).toBe(false);
+    } finally { process.env.PATH = oldPath; }
+  });
+
   it('exports createPlugin function', () => {
     expect(createPlugin).toBeDefined();
     expect(typeof createPlugin).toBe('function');

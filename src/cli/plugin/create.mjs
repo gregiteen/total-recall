@@ -198,6 +198,10 @@ export async function createPlugin(args = []) {
     throw new Error('--task-* options require --with-task');
   }
 
+  if (publicRepo && !createGithub) throw new Error('--public requires --github');
+  const owner = createGithub ? githubOwner() : null;
+  if (createGithub && !owner) throw new Error('GitHub CLI identity unavailable; no scaffold created');
+
   // Every plugin is its own repository (tr-plugin-<id>). The repo root IS the
   // plugin directory (plugin.json at the root); the project/global install is
   // a symlink to it, so edits in the repo are what runs.
@@ -537,8 +541,8 @@ test('every file the manifest references exists', () => {
 });
 `, 'utf8');
 
-  gitOutput(['init', '-q', '-b', 'main'], pluginDir);
-  gitOutput(['remote', 'add', 'origin', `https://github.com/${githubOwner() || 'OWNER'}/tr-plugin-${id}.git`], pluginDir);
+  const initialized = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: pluginDir, encoding: 'utf8' });
+  if (initialized.error || initialized.status !== 0) throw new Error('Local Git initialization failed');
   fs.renameSync(pluginDir, repoDir);
   } catch (err) {
     fs.rmSync(pluginDir, { recursive: true, force: true });
@@ -577,14 +581,26 @@ test('every file the manifest references exists', () => {
   // ── Optional GitHub repository (private unless --public) ────────────────
   let githubUrl = null;
   if (createGithub) {
-    // The local origin was already set. Creating a remote repository does not
-    // require gh to add a second origin or upload the scaffold.
-    const out = spawnSync('gh', ['repo', 'create', `tr-plugin-${id}`, publicRepo ? '--public' : '--private', '--description', pluginDesc], { encoding: 'utf8' });
+    const target = `${owner}/tr-plugin-${id}`;
+    const out = spawnSync('gh', ['repo', 'create', target, publicRepo ? '--public' : '--private', '--description', pluginDesc], { encoding: 'utf8', timeout: 30000 });
     if (out.error || out.status !== 0) {
-      console.error('❌ GitHub repository creation failed: ' + (out.error?.message || out.stderr || out.stdout || '').trim());
+      console.error('GitHub repository creation failed. Local scaffold retained; no origin configured.');
       process.exitCode = 1;
     } else {
-      githubUrl = (out.stdout || '').trim().split('\n').pop();
+      const readback = spawnSync('gh', ['repo', 'view', target, '--json', 'nameWithOwner,isPrivate,url'], { encoding: 'utf8', timeout: 15000 });
+      let repo;
+      try { if (readback.status === 0) repo = JSON.parse(readback.stdout); } catch { /* fail closed */ }
+      const url = `https://github.com/${target}`;
+      if (repo?.nameWithOwner?.toLowerCase() !== target.toLowerCase() || repo?.isPrivate !== !publicRepo || repo?.url?.toLowerCase() !== url.toLowerCase()) {
+        console.error('GitHub repository identity or visibility not verified. Local scaffold retained; no origin configured.');
+        process.exitCode = 1;
+      } else {
+        const remote = spawnSync('git', ['remote', 'add', 'origin', `${url}.git`], { cwd: pluginDir, encoding: 'utf8' });
+        if (remote.error || remote.status !== 0 || gitOutput(['remote', 'get-url', 'origin'], pluginDir) !== `${url}.git`) {
+          console.error('GitHub repository exists but origin setup was not verified. Local scaffold retained.');
+          process.exitCode = 1;
+        } else githubUrl = url;
+      }
     }
   }
 
@@ -595,7 +611,7 @@ test('every file the manifest references exists', () => {
     console.log(`   CLI Handler: \x1b[32m${path.join(pluginDir, "cli.mjs")}\x1b[0m`);
   }
   console.log(`   Installed:  ${installed ? `linked into the shared plugin folder` : 'no (--no-install)'}`);
-  console.log(`   GitHub:     ${githubUrl || (createGithub ? 'creation failed' : 'not created (re-run with --github, or: gh repo create tr-plugin-' + id + ' --private --source ' + pluginDir + ')')}`);
+  console.log(`   GitHub:     ${githubUrl || (createGithub ? 'creation failed' : 'not requested (local-only scaffold; no origin configured)')}`);
   console.log(`\nNext steps:`);
   console.log(`   Test:    \x1b[32mcd ${pluginDir} && npm test\x1b[0m`);
   console.log(`   Inspect: \x1b[32mnpx total-recall plugin info ${id}\x1b[0m`);
@@ -608,8 +624,9 @@ function gitOutput(gitArgs, cwd) {
 }
 
 function githubOwner() {
-  const out = spawnSync('gh', ['api', 'user', '--jq', '.login'], { encoding: 'utf8' });
-  return out.status === 0 ? (out.stdout || '').trim() : '';
+  const out = spawnSync('gh', ['api', 'user', '--jq', '.login'], { encoding: 'utf8', timeout: 15000 });
+  const login = (out.stdout || '').trim();
+  return out.status === 0 && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login) ? login : '';
 }
 
 function mitLicense(holder) {

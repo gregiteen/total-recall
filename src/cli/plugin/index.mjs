@@ -90,6 +90,8 @@ Commands:
                               --task-command <cmd>  Task CLI subcommand (requires --with-task)
                               --task-schedule <cron> Five-field local-time schedule
                               --task-intent <text>   Human description of the task
+                              --github              Create and verify private GitHub repo and origin
+                              --public              Explicit public visibility (requires --github)
                               --global, -g          Create machine-wide
 
 Examples:
