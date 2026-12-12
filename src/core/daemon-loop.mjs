@@ -29,6 +29,7 @@ import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
 import { expireStaleLessonQueues, nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
 import { runCapacityGatedLessonAudit } from './lesson-placement.mjs';
+import { daemonMode, memoryMaintenancePass, runMemoryMaintenanceLoop } from './daemon-memory-mode.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -361,8 +362,25 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 async function main() {
+  const mode = daemonMode(process.argv.includes('--memory-only') ? 'memory-only' : process.env.TR_DAEMON_MODE);
   // ─── PID Lock: prevent duplicate daemons ───
   acquirePidLock();
+  if (mode === 'memory-only') {
+    logger.info('daemon-loop', 'Starting memory-only daemon: no task dispatch, model inference, cron, plugin services or automatic updates.');
+    const { compileSurface } = await import('./surface.mjs');
+    await runMemoryMaintenanceLoop({
+      running: () => running,
+      assertOwner: reassertPidLock,
+      pass: () => memoryMaintenancePass({ ingest: scanAndIngest, sync: syncAllRepos, compile: compileSurface, running: () => running,
+        paths: { sessionsDir: SESSIONS_DIR, vaultDir: VAULT_DIR, skillsDir: SKILLS_DIR, derivedDir: DERIVED_DIR, instructionsFile: INSTRUCTIONS_FILE } }),
+      report: ({ ok, result, error }) => {
+        if (ok) logger.info('daemon-loop', 'Memory-only maintenance pass', { ingested: result.ingest?.ingested ?? 0, synced: result.sync?.totalIngested ?? 0, compiled: result.compile?.nodesProcessed ?? null, semantic: 'deferred' });
+        else logger.warn('daemon-loop', 'Memory-only maintenance failed: ' + error);
+      },
+    });
+    process.exit(0);
+    return;
+  }
   schedulerProtocolActive = true;
   try {
     publishTaskSchedulerProtocol(QUEUE_DIR);

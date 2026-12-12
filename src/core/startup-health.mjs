@@ -129,7 +129,7 @@ export function processIdentity(pidFile, hint, { alive = pid => { try { process.
       base = path.isAbsolute(script) ? null : cwd(pid);
       if (!path.isAbsolute(script) && !base) throw new Error('Missing process cwd');
       entry = fs.realpathSync(base ? path.resolve(base, script) : script);
-      if (entry === fs.realpathSync(hint)) return { status: 'running', pid, entry };
+      if (entry === fs.realpathSync(hint)) return { status: 'running', pid, entry, ...(path.basename(entry) === 'daemon-loop.mjs' && cmd.trim().split(/\s+/).includes('--memory-only') ? { mode: 'memory-only' } : {}) };
     } catch {
       if (retiredInstall(base, script, hint)) return { status: 'running', pid, entry: hint, retired: base };
       return { status: 'unknown', reason: 'process-entry-unavailable', pid };
@@ -257,7 +257,7 @@ async function probeLeader(url, fetchImpl, timeoutMs) {
     if (body.daemon_observation && (body.daemon_observation.source !== 'local-pid' || body.daemon_observation.status !== 'running')) {
       return failure('unknown', 'leader-daemon-unverified');
     }
-    return body.daemon === 'running' ? { status: 'running' } : failure('failed', 'leader-daemon-not-running');
+    return body.daemon === 'running' ? { status: 'running', ...(body.daemon_observation?.mode === 'memory-only' ? { mode: 'memory-only' } : {}) } : failure('failed', 'leader-daemon-not-running');
   } catch { return failure('offline', 'leader-health-unreachable'); }
 }
 

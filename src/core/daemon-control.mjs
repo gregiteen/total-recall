@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from './logger.mjs';
+import { daemonMode } from './daemon-memory-mode.mjs';
 import { agentDir, brainDir } from './config.mjs';
 import { observeDaemon, observeRuntimeDaemon, daemonStatusString } from './startup-health.mjs';
 
@@ -100,6 +101,7 @@ export function clearStaleDaemonLock({ observe = getDaemonObservation } = {}) {
  * @returns {number} The PID of the newly spawned daemon.
  */
 export function startDaemon() {
+  const mode = daemonMode();
   const observation = getDaemonObservation();
   if (['conflict', 'unknown'].includes(observation.status)) {
     throw new Error(`Daemon start refused: ${observation.reason || observation.status}; expected ${observation.expected_entry}${observation.entry ? `, observed ${observation.entry}` : ''}`);
@@ -127,7 +129,7 @@ export function startDaemon() {
   // instead of growing into swap. TR_DAEMON_MAX_HEAP_MB overrides; 0 disables.
   const heapMb = Number(process.env.TR_DAEMON_MAX_HEAP_MB ?? 768);
   const heapFlags = Number.isFinite(heapMb) && heapMb > 0 ? [`--max-old-space-size=${Math.floor(heapMb)}`] : [];
-  const child = spawn(process.execPath, [...heapFlags, dreamScript], {
+  const child = spawn(process.execPath, [...heapFlags, dreamScript, ...(mode === 'memory-only' ? ['--memory-only'] : [])], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     cwd: ROOT,

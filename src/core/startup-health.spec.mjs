@@ -322,3 +322,15 @@ describe('a daemon started by this host\'s server from another install', () => {
     expect(daemonOwnedByLocalServer({ ...foreign, entry: undefined }, { daemon_observation: served }).status).toBe('conflict');
   });
 });
+
+
+it('reports the explicitly restricted daemon process mode without exposing its command line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-memory-mode-'));
+  try {
+    const entry = path.join(dir, 'daemon-loop.mjs'), pidFile = path.join(dir, 'pid');
+    fs.writeFileSync(entry, ''); fs.writeFileSync(pidFile, '123');
+    expect(processIdentity(pidFile, entry, { alive: () => true, command: () => 'node ' + entry + ' --memory-only' }))
+      .toMatchObject({ status: 'running', mode: 'memory-only', pid: 123 });
+    expect(processIdentity(pidFile, entry, { alive: () => true, command: () => 'node ' + entry }).mode).toBeUndefined();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
