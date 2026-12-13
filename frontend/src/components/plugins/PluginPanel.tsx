@@ -6,7 +6,7 @@ import { readSavedPluginCredentials, savePluginCredential } from '../../api/plug
 import { changeAuthCredential, readAuthInventory } from '../../api/auth-inventory'
 import { runHomeProfile } from '../../api/home-profile'
 import { usePluginDesign } from '../workspace/usePluginDesign'
-import { pluginFrameDocument, allowedFrameCommand, allowedFrameNavigation, browserPluginOperations, pluginCommandTimeouts } from './plugin-frame'
+import { pluginFrameDocument, allowedFrameCommand, allowedFrameNavigation, browserPluginOperations, pluginCommandTimeouts, accountingReportRequest } from './plugin-frame'
 import { randomId, useDeviceClass } from '../../device'
 
 export interface PluginElement {
@@ -151,6 +151,28 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
         } catch {
           reply(undefined, data.type === 'credential-save' ? 'Could not verify and save the credential.' : 'Could not check saved credentials.')
         } finally { active-- }
+        return
+      }
+      if (data.type === 'accounting-report') {
+        if (plugin.id !== 'accounting' || active >= 12 || !accountingReportRequest(data.report) ||
+          typeof data.requestId !== 'string' || data.requestId.length > 64) {
+          reply(undefined, 'Accounting report is not available'); return
+        }
+        active++
+        try {
+          const response = await apiFetch(API_BASE + '/api/accounting/report', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data.report), cache: 'no-store', signal: controller.signal
+          })
+          if (!response.ok) {
+            reply(undefined, response.status === 403 ? 'Exact book report grant required' : response.status === 404 ? 'Book opening or report route unavailable' : 'Accounting report unavailable')
+            return
+          }
+          const result = await response.json()
+          if (result?.ok !== true || !result.report || typeof result.report !== 'object') { reply(undefined, 'Accounting report unavailable'); return }
+          reply(result.report)
+        } catch { reply(undefined, 'Accounting report unavailable') }
+        finally { active-- }
         return
       }
       if (data.type !== 'run') return

@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginPanel } from './PluginPanel'
 import type { PluginInfo } from '../../api/plugins'
 import { runPluginCommand } from '../../api/plugins'
+import { apiFetch } from '../../api/_base'
 import { readPluginDesign } from '../../api/workspace-drawers'
-import { allowedFrameCommand, allowedFrameNavigation, pluginCommandTimeouts, pluginFrameDocument } from './plugin-frame'
+import { allowedFrameCommand, allowedFrameNavigation, pluginCommandTimeouts, pluginFrameDocument, accountingReportRequest } from './plugin-frame'
 
 vi.mock('../../api/plugins', () => ({ runPluginCommand: vi.fn(async () => ({ success: true, output: '{"ok":true}' })) }))
 vi.mock('../../api/_base', () => ({ API_BASE: '', apiFetch: vi.fn(async () => ({ ok: true, text: async () => 'throw new Error("owner code must never execute in dashboard")' })) }))
@@ -205,3 +206,40 @@ describe('plugin UI boundary', () => {
     expect(post.mock.calls[1][0].error).toBe('Navigation target is not allowed')
   })
 });
+
+
+describe('Accounting owner read bridge', () => {
+  it('permits only exact report requests and rejects writes, credentials, paths and URLs', () => {
+    const valid = { entity: 'synthetic-company', action: 'trial-balance', asOf: '2026-11-03' }
+    expect(accountingReportRequest(valid)).toBe(true)
+    for (const request of [{ ...valid, authRef: 'SECRET' }, { ...valid, action: 'journal-post' }, { ...valid, entity: '../other' }, { ...valid, url: 'https://example.test' }, { ...valid, asOf: undefined }]) expect(accountingReportRequest(request)).toBe(false)
+    expect(accountingReportRequest({ entity: valid.entity, action: 'reconciliation-report' })).toBe(true)
+  })
+  it('exposes no direct network or report capability to other plugins', () => {
+    const a = frameHost(pluginFrameDocument('', 'audit-panel', 'fixture', {}, 'accounting'))
+    const b = frameHost(pluginFrameDocument('', 'audit-panel', 'fixture', {}, 'other'))
+    expect(a).toHaveProperty('readAccountingReport')
+    expect(b).not.toHaveProperty('readAccountingReport')
+    expect(pluginFrameDocument('', 'audit-panel', 'fixture', {}, 'accounting')).toContain("connect-src 'none'")
+  })
+})
+
+it('routes only Accounting report messages to the fixed owner endpoint', async () => {
+  const accounting = { ...plugin, id: 'accounting', name: 'Accounting' }
+  render(<PluginPanel plugin={accounting} />)
+  const frame = await screen.findByTitle('Accounting interface') as HTMLIFrameElement
+  const channel = JSON.parse(/const channel=("[^"]+")/.exec(frame.srcdoc)![1])
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+  const request = { action: 'book-list' }
+  const emit = (report: unknown, requestId: string) => window.dispatchEvent(new MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data: { channel, type: 'accounting-report', requestId, report }
+  }))
+  vi.mocked(apiFetch).mockClear()
+  emit({ action: 'journal-post', entity: 'synthetic' }, 'blocked')
+  expect(apiFetch).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'blocked', error: 'Accounting report is not available' }), '*')
+  vi.mocked(apiFetch).mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, report: { books: [] } }) } as Response)
+  emit(request, 'read')
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'read', result: { books: [] } }), '*'))
+  expect(apiFetch).toHaveBeenCalledWith('/api/accounting/report', expect.objectContaining({ method: 'POST', body: JSON.stringify(request), cache: 'no-store' }))
+})
