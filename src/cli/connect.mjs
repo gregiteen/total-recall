@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveAgentDir, getBothBrains, detectProjectBrain } from './agent-dir.mjs';
 import { discoverRepoSkills, projectSkillsAsCommands } from './skill-projection.mjs';
 import dotHandoff from './dot-handoff.mjs';
+import { loadHarnessProviders } from '../core/harness-providers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Resolve templates dir relative to this file (src/cli/ → ../../templates/)
@@ -716,6 +717,42 @@ export function readTokenStdin(opts = {}, readStdin = () => fs.readFileSync(0, '
   return token;
 }
 
+/**
+ * Resolve available connect client presets by overlaying plugin-provided
+ * `connectSurface` definitions onto built-in `CLIENTS` fallbacks.
+ * Plugin-provided surfaces take precedence for matching harness ids and aliases.
+ */
+export async function resolveConnectClients({ pluginDirs, env = process.env, bustCache = false } = {}) {
+  const clients = { ...CLIENTS };
+  const { providers, errors } = await loadHarnessProviders({ pluginDirs, env, bustCache });
+  for (const provider of providers) {
+    if (!provider.connectSurface) continue;
+    const surface = provider.connectSurface;
+    const preset = {
+      label: surface.label || provider.name || provider.id,
+      enforcement: surface.enforcement || 'advisory',
+      enforcementReason: surface.enforcementReason || null,
+      ...surface,
+      ...(surface.mode === 'file' && typeof surface.render !== 'function'
+        ? { render: (instructions) => instructions }
+        : {}),
+      fromPlugin: true,
+      pluginId: provider.pluginId,
+      providerId: provider.id,
+    };
+    clients[provider.id] = preset;
+    for (const alias of provider.aliases || []) {
+      clients[alias] = preset;
+    }
+  }
+  return { clients, providers, errors };
+}
+
+export async function resolveClientPreset(clientId, options = {}) {
+  const { clients } = await resolveConnectClients(options);
+  return clients[clientId] || clients[String(clientId || '').toLowerCase()] || null;
+}
+
 export default async function connect(args) {
   if (args[0] === 'dot') return dotHandoff(args.slice(1));
   const opts = parseArgs(args);
@@ -740,10 +777,11 @@ export default async function connect(args) {
     process.exit(1);
   }
 
-  const preset = CLIENTS[opts.client];
+  const { clients } = await resolveConnectClients();
+  const preset = clients[opts.client] || clients[String(opts.client).toLowerCase()];
   if (!preset) {
     console.error(`Unknown client: ${opts.client}`);
-    console.error(`Supported clients: ${Object.keys(CLIENTS).join(', ')}`);
+    console.error(`Supported clients: ${Object.keys(clients).join(', ')}`);
     process.exit(1);
   }
 
@@ -883,7 +921,7 @@ export default async function connect(args) {
       fs.symlinkSync(instructionsPath, targetPath);
       result.projection = { targetPath, action: 'symlinked' };
     }
-    result.notes.push(`  ~/.pi/agent/AGENTS.md → ${instructionsPath}`);
+    result.notes.push(`  ${targetPath} → ${instructionsPath}`);
   } else if (preset.mode === 'dsh') {
     // DeepSeek Harness: write global ~/.dsh/memory/MEMORY.md and symlink project AGENTS.md
     const instructions = readInstructions(cwd, agentDir);
