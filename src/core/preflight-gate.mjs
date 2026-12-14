@@ -678,6 +678,14 @@ export function decide(call, deps) {
     }
     if (tool === 'shell' && isSatisfyingCommand(call.command)) return allow('shell:satisfying-command');
 
+    const pending = tool !== 'agent' && deps.pendingDelivery ? deps.pendingDelivery() : null;
+    if (pending) {
+      return deny('receipt:pending-parts',
+        `TR-PREFLIGHT gate: this session has unread preflight capsule parts (part ${pending.nextPart} of ${pending.totalParts} remaining). `
+        + `Read every part before running other tools: ${pending.use}`,
+        pending.use);
+    }
+
     const receipt = deps.check();
     if (!receipt.ok) {
       return deny('receipt', `TR-PREFLIGHT gate: ${receipt.problems[0] || 'check failed'} (directory: ${call.cwd || 'unknown'}).${staleness(receipt)} `

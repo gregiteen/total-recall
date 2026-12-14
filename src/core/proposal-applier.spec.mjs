@@ -19,7 +19,19 @@ import {
   PROPOSAL_STATUSES,
   AUTO_APPLICABLE_TOPICS,
 } from './proposal-applier.mjs';
-import { evaluateProposalGate, createProposal, runSmartDecay, decayCandidates } from './optimizer.mjs';
+import {
+  evaluateProposalGate,
+  createProposal,
+  runSmartDecay,
+  decayCandidates,
+  isDecayProtected,
+  isRuleNode,
+  ruleDecayCandidates,
+  runRuleDecayLifecycle,
+  reconfirmRule,
+  summarizeRuleDecayState,
+  runRulePruning,
+} from './optimizer.mjs';
 import { recordAccess, readAccess } from './access-ledger.mjs';
 import { loadNodes } from './vault.mjs';
 import { pruneResolvedProposals } from './dream.mjs';
@@ -265,10 +277,10 @@ describe('daemon auto-apply', () => {
       fs.writeFileSync(file, JSON.stringify(ledger));
     };
 
-    it('deprecates an unused memory with an undo snapshot, and never touches rules or used memories', async () => {
+    it('deprecates an unused memory with an undo snapshot, and protects immutable rules and used memories', async () => {
       writeMemory({ slug: 'stale-fact', created: old, updated: old, last_accessed: old });
       writeMemory({ slug: 'used-fact', created: old, updated: old, last_accessed: old });
-      writeMemory({ slug: 'old-rule', category: 'invariants', created: old, updated: old, last_accessed: old });
+      writeMemory({ slug: 'immutable-rule', category: 'invariants', immutable: true, created: old, updated: old, last_accessed: old });
       activeFor(61);
       recordAccess(derived(), ['used-fact']);
 
@@ -287,10 +299,116 @@ describe('daemon auto-apply', () => {
       expect(decayed.x_decayed_by_proposal).toBe('prop_decay');
       expect(getProposal(vaultDir, 'prop_decay').status).toBe('applied');
       expect(fs.readdirSync(path.join(path.dirname(vaultDir)), { recursive: true }).some(f => String(f).includes('prop_decay'))).toBe(true);
-      expect(matter(fs.readFileSync(path.join(vaultDir, 'invariants', 'old-rule.md'), 'utf8')).data.status).toBe('active');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'invariants', 'immutable-rule.md'), 'utf8')).data.status).toBe('active');
 
       await revertProposal(vaultDir, 'prop_decay');
       expect(matter(fs.readFileSync(path.join(vaultDir, 'facts', 'stale-fact.md'), 'utf8')).data.status).toBe('active');
+    });
+
+    it('exempts only immutable:true rules and allows non-immutable invariants, preferences, anti-patterns, and lesson-rule-* to decay', async () => {
+      writeMemory({ slug: 'imm-inv', category: 'invariants', immutable: true, priority: 'absolute', importance: 5, created: old, updated: old, last_accessed: old });
+      writeMemory({ slug: 'mut-inv', category: 'invariants', priority: 'absolute', importance: 5, created: old, updated: old, last_accessed: old });
+      writeMemory({ slug: 'mut-pref', category: 'preferences', importance: 4, created: old, updated: old, last_accessed: old });
+      writeMemory({ slug: 'mut-anti', category: 'anti-patterns', importance: 5, created: old, updated: old, last_accessed: old });
+      writeMemory({ slug: 'lesson-rule-stale', category: 'invariants', importance: 5, created: old, updated: old, last_accessed: old });
+      activeFor(61);
+
+      const nodes = loadNodes(vaultDir);
+      expect(isRuleNode(nodes.find(n => n.slug === 'lesson-rule-stale'))).toBe(true);
+      expect(isDecayProtected(nodes.find(n => n.slug === 'imm-inv'))).toBe(true);
+      expect(isDecayProtected(nodes.find(n => n.slug === 'mut-inv'))).toBe(false);
+      expect(isDecayProtected(nodes.find(n => n.slug === 'mut-pref'))).toBe(false);
+      expect(isDecayProtected(nodes.find(n => n.slug === 'mut-anti'))).toBe(false);
+      expect(isDecayProtected(nodes.find(n => n.slug === 'lesson-rule-stale'))).toBe(false);
+
+      const candidates = ruleDecayCandidates(nodes, readAccess(derived())).map(n => n.slug).sort();
+      expect(candidates).toEqual(['lesson-rule-stale', 'mut-anti', 'mut-inv', 'mut-pref']);
+    });
+
+    it('runs a two-stage active-day renewal and decay lifecycle for non-immutable rules, even when passively read', async () => {
+      const longAgo = '2025-01-01T00:00:00.000Z';
+      writeMemory({ slug: 'unwanted-rule', category: 'invariants', priority: 'absolute', importance: 5, created: longAgo, updated: longAgo, last_accessed: longAgo });
+      writeMemory({ slug: 'kept-rule', category: 'preferences', created: longAgo, updated: longAgo, last_accessed: longAgo });
+      writeMemory({ slug: 'locked-rule', category: 'invariants', immutable: true, created: longAgo, updated: longAgo, last_accessed: longAgo });
+
+      // Simulate 65 active days starting 2025-02-01.
+      const ledgerFile = path.join(derived(), 'access-ledger.json');
+      fs.mkdirSync(derived(), { recursive: true });
+      const baseDays = Array.from({ length: 65 }, (_, i) => new Date(Date.UTC(2025, 1, 1 + i)).toISOString().slice(0, 10));
+      fs.writeFileSync(ledgerFile, JSON.stringify({
+        _active_days: baseDays,
+        // Passive capsule access on day 65 does NOT prevent re-confirmation lifecycle.
+        'unwanted-rule': { last_accessed: `${baseDays.at(-1)}T12:00:00.000Z`, count: 65 },
+      }));
+
+      // Stage 1: flag both non-immutable rules for renewal.
+      const noticeTime = new Date(`${baseDays.at(-1)}T18:00:00.000Z`);
+      const stage1 = await runRuleDecayLifecycle(vaultDir, { derivedDir: derived(), now: noticeTime });
+      expect(stage1.flaggedForRenewal.sort()).toEqual(['kept-rule', 'unwanted-rule']);
+      expect(stage1.proposals.every(p => p.category === 'rule-renewal')).toBe(true);
+      for (const p of stage1.proposals) {
+        expect(await evaluateProposalGate(p, null, vaultDir)).toBe(false);
+        expect(p.status).toBe('draft');
+      }
+
+      // Operator re-confirms kept-rule.
+      const reconfirm = await reconfirmRule(vaultDir, 'kept-rule', { actor: 'greg', now: new Date(`${baseDays.at(-1)}T19:00:00.000Z`) });
+      expect(reconfirm.ok).toBe(true);
+
+      // Advance by 5 active days (still within 14-day grace window): unwanted-rule stays pending renewal.
+      const midDays = [...baseDays, ...Array.from({ length: 5 }, (_, i) => new Date(Date.UTC(2025, 3, 10 + i)).toISOString().slice(0, 10))];
+      fs.writeFileSync(ledgerFile, JSON.stringify({ _active_days: midDays }));
+      const duringGrace = await runRuleDecayLifecycle(vaultDir, { derivedDir: derived() });
+      expect(duringGrace.stillPendingRenewal).toEqual(['unwanted-rule']);
+      expect(duringGrace.readyForDecay).toEqual([]);
+      for (const renewal of [{}, { decay_renewal_pending_at: longAgo }]) {
+        const premature = {
+          ...createProposal('smart-decay', 'Premature rule decay', 'unwanted-rule'),
+          decay_reason: 'unconfirmed',
+          ...renewal,
+        };
+        expect(await evaluateProposalGate(premature, null, vaultDir)).toBe(false);
+      }
+
+      // Advance past 14 active days after renewal notice: unwanted-rule becomes ready to decay.
+      const afterGraceDays = [...baseDays, ...Array.from({ length: 16 }, (_, i) => new Date(Date.UTC(2025, 3, 10 + i)).toISOString().slice(0, 10))];
+      fs.writeFileSync(ledgerFile, JSON.stringify({ _active_days: afterGraceDays }));
+      const stage2 = await runRuleDecayLifecycle(vaultDir, { derivedDir: derived() });
+      expect(stage2.readyForDecay).toEqual(['unwanted-rule']);
+      expect(stage2.proposals).toHaveLength(1);
+      expect(stage2.proposals[0].category).toBe('smart-decay');
+      expect(await evaluateProposalGate(stage2.proposals[0], null, vaultDir)).toBe(true);
+
+      // Write and apply the accepted smart-decay proposal.
+      const { writeNode } = await import('./vault.mjs');
+      await writeNode(stage2.proposals[0], vaultDir);
+      const applied = await applyAcceptedProposals(vaultDir, { actor: 'dream' });
+      expect(applied.applied).toBe(1);
+
+      const summary = summarizeRuleDecayState(vaultDir, { derivedDir: derived() });
+      expect(summary.decayed.map(r => r.slug)).toEqual(['unwanted-rule']);
+      expect(summary.pendingRenewal).toEqual([]);
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'invariants', 'unwanted-rule.md'), 'utf8')).data.status).toBe('deprecated');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'preferences', 'kept-rule.md'), 'utf8')).data.status).toBe('active');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'invariants', 'locked-rule.md'), 'utf8')).data.status).toBe('active');
+    });
+
+    it('prunes expired, superseded, and exact-duplicate rules cleanly', async () => {
+      writeMemory({ slug: 'exp-rule', category: 'preferences', expires_at: '2020-01-01T00:00:00.000Z' });
+      writeMemory({ slug: 'sup-rule', category: 'invariants', superseded_by: 'other-rule' });
+      writeMemory({ slug: 'dup-rule-a', category: 'anti-patterns', evidence_count: 5 });
+      writeMemory({ slug: 'dup-rule-b', category: 'anti-patterns', evidence_count: 1 });
+      writeMemory({ slug: 'time-limited-rule', category: 'anti-patterns', expires_at: '2099-01-01T00:00:00.000Z' });
+      writeMemory({ slug: 'absolute-rule', category: 'anti-patterns', priority: 'absolute' });
+
+      const pruned = await runRulePruning(vaultDir);
+      expect(pruned.expired).toEqual(['exp-rule']);
+      expect(pruned.superseded).toEqual(['sup-rule']);
+      expect(pruned.duplicates).toEqual(['dup-rule-b']);
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'preferences', 'exp-rule.md'), 'utf8')).data.status).toBe('archived');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'invariants', 'sup-rule.md'), 'utf8')).data.status).toBe('archived');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'anti-patterns', 'dup-rule-b.md'), 'utf8')).data.status).toBe('superseded');
+      expect(matter(fs.readFileSync(path.join(vaultDir, 'anti-patterns', 'dup-rule-a.md'), 'utf8')).data.status).toBe('active');
     });
 
     it('rejects decay for a memory used since it was judged, and supersedes it at apply time', async () => {

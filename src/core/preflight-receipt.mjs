@@ -214,7 +214,7 @@ const timedOutProblem = (command) => `total-recall ${command} timed out after ${
  * `run` is injectable so the specs need no child process.
  */
 export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf,
-  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false }) {
+  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false, deferReceipt = false }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
   const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root,
@@ -270,6 +270,14 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     receipt.capsule = delivery.mode;
     return { ok: true, problems: [], receipt, delivery, heldSkills, ...(notes.length && { notes }) };
   }
+  if (deferReceipt) {
+    return { ok: true, problems: [], receipt, file: null, skillFiles: files,
+      ...(deferSessionDelivery && { deferredSessionDelivery: { heldSkills, unchanged } }),
+      heldSkills,
+      capsule: unchanged ? null : context.out.replace(/^TASK-SKILL-RECEIPT: [\w-]+\n/m, '').replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
+      unchanged: unchanged ? { ageMs: now - last.at } : null,
+      ...(notes.length ? { notes } : {}) };
+  }
   // A sandboxed tool may not be able to write to the home folder, and that must not lock it out.
   const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 }));
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
@@ -286,13 +294,26 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     ...(notes.length ? { notes } : {}) };
 }
 
+/** Commit a receipt that was deferred while deciding whether paged delivery is needed. */
+export function commitDeferredReceipt(root, result, { home = os.homedir(), now = Date.now(), session = null, deferSessionDelivery = false } = {}) {
+  const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(result.receipt, null, 2)}\n`, { mode: 0o600 }));
+  if (!file) return { ok: false, file: null, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
+  pruneSessionStamps(home, now);
+  if (session && !result.unchanged && !deferSessionDelivery) {
+    const r = result.receipt;
+    recordCapsuleDelivery(root, session, { rulesHash: r.rules_hash, skills: r.skills, task: r.task, taskSkills: r.task_skills || [], sourceRevision: r.source_revision }, { home, now });
+    if (Object.keys(result.heldSkills || {}).length) recordSkillRuleDelivery(root, session, result.heldSkills, { home, now });
+  }
+  return { ok: true, file, problems: [] };
+}
+
 const SIZE_WARNING = /^⚠ rules for \S+ use \d+ tokens/;
 const sizeNotePath = (root, home) => path.join(stateDir(home), scoped('sizenote', root));
 
 // Hash the complete argv so raw task arguments never enter the scratch store.
 const callerKey = (root, verb, args) => crypto.createHash('sha256').update(JSON.stringify([root, verb, args])).digest('hex');
 
-export function noteCaller(root, session, verb, args, { home = os.homedir(), now = Date.now(), codexCall, codexNative } = {}) {
+export function noteCaller(root, session, verb, args, { home = os.homedir(), now = Date.now(), codexCall, codexNative, agyNative } = {}) {
   if (!Array.isArray(args)) return null;
   const key = callerKey(root, verb, args);
   return withCallerStore(home, db => {
@@ -302,7 +323,7 @@ export function noteCaller(root, session, verb, args, { home = os.homedir(), now
     // An ambiguous overlapping admission is never attributable to either caller.
     if (pending) writeCaller(db, key, { at: old.at, ambiguous: true });
     else writeCaller(db, key, { session, at: now, id: crypto.randomUUID(),
-      ...(codexCall && { codexCall }), ...(codexNative && { codexNative }) });
+      ...(codexCall && { codexCall }), ...(codexNative && { codexNative }), ...(agyNative && { agyNative }) });
     return true;
   });
 }
@@ -339,7 +360,7 @@ export function forgetCapsuleDeliveries(session, { home = os.homedir() } = {}) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
-      if (!/^(capsule|arrival|skillrules)-/.test(name) || !name.endsWith(suffix)) continue;
+      if (!/^(capsule|arrival|skillrules|agy-delivery)-/.test(name) || !name.endsWith(suffix)) continue;
       try { fs.rmSync(path.join(dir, name)); } catch { /* the capsule's own time limit still applies */ }
     }
   }
@@ -408,9 +429,9 @@ export function markSessionAck(root, session, { home = os.homedir(), now = Date.
 /** Admission is not acknowledgment. A pending session cannot borrow another
  * agent's receipt or retain standing from an earlier task if this attempt fails.
  */
-export function markSessionAckPending(root, session, { home = os.homedir(), now = Date.now() } = {}) {
+export function markSessionAckPending(root, session, { home = os.homedir(), now = Date.now(), reason = 'ack-pending' } = {}) {
   writeBookkeeping(sessionAckPath(session, home), target => fs.writeFileSync(target,
-    JSON.stringify({ at: now, root, voided: 'ack-pending' }), { mode: 0o600 }));
+    JSON.stringify({ at: now, root, voided: reason }), { mode: 0o600 }));
 }
 
 /** Non-native harnesses have no result hook: commit only after successful CLI
@@ -420,7 +441,7 @@ export function completeSessionAcknowledgment(root, caller, result, { home = os.
   if (!caller?.session || !result.ok || !result.deferredSessionDelivery) return false;
   const session = caller.session;
   const current = lastSessionAck(session, { home });
-  if (!current || current.voided !== 'ack-pending' || current.root !== root ||
+  if (!current || !['ack-pending', 'agy-ack-pending'].includes(current.voided) || current.root !== root ||
       current.at !== caller.at || lastPromptMs(session, { home }) > caller.at) return false;
   const sourceRevision = result.receipt.source_revision;
   if (sourceRevision && currentRuleRevision(root) !== sourceRevision) return false;
@@ -517,7 +538,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt|codex-delivery)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt|codex-delivery|agy-delivery)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { readOwnerSkill, resolveTaskSkills, taskSkillBindings } from './task-skills.mjs';
+import { matchesTaskSkillQuery, readOwnerSkill, resolveTaskSkills, taskSkillBindings } from './task-skills.mjs';
 import { capsuleResponse, compileContext } from './context-compiler.mjs';
 import { ensureRequiredPlugins } from './required-plugins.mjs';
 
@@ -65,6 +65,64 @@ it('requests JSON and preserves the structured failure code from the owner', asy
 it('rejects instruction text that differs from its revision proof', async () => {
   const run = vi.fn().mockResolvedValue({ ok: true, stdout: JSON.stringify({ ...example('Canonical'), content: 'Different text' }) });
   await expect(readOwnerSkill('guide', 'global', projectRoot, { discover: () => [plugin], run })).rejects.toThrow('did not match its source revision');
+});
+
+it('does not match unrelated global skills like hermes on generic messaging words in other plugin repos', async () => {
+  const makeSkill = (skillId, scope, description) => {
+    const content = `---\nname: ${skillId}\ndescription: ${description}\n---\n# ${skillId}\nInstructions.\n`;
+    const files = [{ path: 'SKILL.md', mode: 0o644, sha256: digest(content) }];
+    return {
+      skillId,
+      scope,
+      content,
+      source: { path: `/fixture/${scope}/${skillId}`, revision: digest(JSON.stringify(files)), files },
+    };
+  };
+  const hermes = makeSkill(
+    'hermes',
+    'global',
+    'Operate Hermes agent messaging platform, gateway channels, sessions, notifications, and CLI configuration.',
+  );
+  const owner = vi.fn().mockResolvedValue({ status: 'ready', skills: [hermes] });
+
+  // Generic messaging/session/plugin tasks in another plugin repo must NOT match global hermes.
+  for (const query of [
+    'Fix messaging delivery and session handling in notifications plugin',
+    'Update plugin messaging gateway channels and webhook routing',
+    'Debug agent messaging status and chat session config',
+  ]) {
+    const selection = await resolveTaskSkills(
+      { query, actions: ['read', 'edit', 'test'], projectRoot: '/tmp/tr-plugin-notifications' },
+      { discover: () => [runtimePlugin], load: async () => ({ resolveTaskSkills: owner }) },
+    );
+    expect(selection, query).toEqual({ status: 'ready', skills: [] });
+  }
+
+  // Explicitly naming hermes MUST still match.
+  const explicit = await resolveTaskSkills(
+    { query: 'Configure hermes gateway messaging', actions: ['read', 'edit'], projectRoot: '/tmp/tr-plugin-notifications' },
+    { discover: () => [runtimePlugin], load: async () => ({ resolveTaskSkills: owner }) },
+  );
+  expect(explicit.status).toBe('ready');
+  expect(explicit.skills.map(s => s.skillId)).toEqual(['hermes']);
+
+  // Specific domain overlap (>=3 non-generic terms) still matches a global skill without naming it.
+  const invoice = makeSkill(
+    'ledger-bookkeeper',
+    'global',
+    'Reconcile quarterly invoices using double entry bookkeeping ledgers.',
+  );
+  expect(matchesTaskSkillQuery(invoice, 'Reconcile quarterly invoices using double entry')).toBe(true);
+  expect(matchesTaskSkillQuery(invoice, 'Fix messaging delivery in plugin')).toBe(false);
+
+  // Repository-scoped skill matches on >=2 specific domain terms, but not on generic words alone.
+  const repoSkill = makeSkill(
+    'payroll-sync',
+    'repository',
+    'Reconcile biweekly payroll deductions and tax withholdings.',
+  );
+  expect(matchesTaskSkillQuery(repoSkill, 'Reconcile biweekly payroll')).toBe(true);
+  expect(matchesTaskSkillQuery(repoSkill, 'Fix plugin messaging sync config')).toBe(false);
 });
 
 it.runIf(process.env.TR_RRB10_VERIFY_OWNER === '1')('verifies real CLI skill delivery and abstention', () => {

@@ -58,6 +58,16 @@ async function previewDecay({ vaultDir, derivedDir }) {
   return decayCandidates(loadNodes(vaultDir), readAccess(derivedDir)).map(node => node.slug);
 }
 
+async function previewRuleDecay({ vaultDir, derivedDir }) {
+  const { summarizeRuleDecayState } = await import('../core/optimizer.mjs');
+  const summary = summarizeRuleDecayState(vaultDir, { derivedDir });
+  return {
+    pending_renewal: summary.pendingRenewal,
+    due_for_renewal: summary.dueForRenewal,
+    decayed: summary.decayed,
+  };
+}
+
 function printHelp() {
   console.log(`Usage: total-recall dream [--global | --project | --all-brains] [--vault <path>] [--dry-run] [--json]
   Dream consolidates memory and runs phase 4 decay.
@@ -89,7 +99,11 @@ export default async function dream(args = [], dependencies = {}) {
       try {
         if (!fs.existsSync(brain.vaultDir)) throw new Error(`Vault not found: ${brain.vaultDir}`);
         const result = opts.dryRun
-          ? { status: 'dry_run', decay_candidates: await (dependencies.preview || previewDecay)(brain) }
+          ? {
+            status: 'dry_run',
+            decay_candidates: await (dependencies.preview || previewDecay)(brain),
+            rule_decay: await (dependencies.previewRuleDecay || previewRuleDecay)(brain),
+          }
           : await run(brain);
         row = { ...brain, ...result };
       } catch (error) { row = { ...brain, status: 'failed', error: error.message }; }
@@ -97,6 +111,15 @@ export default async function dream(args = [], dependencies = {}) {
       if (!opts.json) {
         console.log(`${row.brainDir}: ${row.status}${row.error ? ` — ${row.error}` : ''}`);
         if (row.decay_candidates) console.log(`  Decay candidates: ${row.decay_candidates.join(', ') || 'none'}`);
+        if (row.rule_decay?.pending_renewal?.length) {
+          console.log(`  Rules pending renewal: ${row.rule_decay.pending_renewal.map(r => `${r.slug} (${r.grace_remaining_days} active days left)`).join(', ')}`);
+        }
+        if (row.rule_decay?.due_for_renewal?.length) {
+          console.log(`  Rules due for renewal: ${row.rule_decay.due_for_renewal.map(r => r.slug).join(', ')}`);
+        }
+        if (row.rule_decay?.decayed?.length) {
+          console.log(`  Decayed rules: ${row.rule_decay.decayed.map(r => r.slug).join(', ')}`);
+        }
         for (const error of row.errors || []) console.error(`  ${error}`);
       }
     }

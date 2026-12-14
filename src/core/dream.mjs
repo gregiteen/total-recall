@@ -228,13 +228,19 @@ export function autoPruneStorage(brainDir, vaultDir, conflictsDir) {
   }
 }
 
-import { 
+import {
+  createProposal,
   generateMemoryCleanupProposals,
   evaluateProposalGate,
   dedupeProposals,
   runSmartDecay,
+  runRulePruning,
+  runRuleDecayLifecycle,
+  summarizeRuleDecayState,
 } from './optimizer.mjs';
 import { applyAcceptedProposals } from './proposal-applier.mjs';
+import { activeConciseRule, conciseCoverage, runConciseRules } from './rule-concise.mjs';
+import { pendingRuleMergePairs, reviewRuleMergeBatch, ruleMergeReviewStatus, ruleVectors } from './rule-merge-review.mjs';
 
 const DREAM_PROMOTION_THRESHOLD = 0.7;
 
@@ -345,7 +351,7 @@ export function evaluateCandidates(candidates, existingNodes, conflictsDir) {
  * Main Dream Cycle execution.
  */
 export async function runDreamCycle({
-  vaultDir, skillsDir, derivedDir, conflictsDir, instructionsFile, runtimeConfig, scheduled = false,
+  vaultDir, skillsDir, derivedDir, conflictsDir, instructionsFile, runtimeConfig, scheduled = false, reason,
 }) {
   const cycleBrainDir = path.dirname(vaultDir);
   const sessionsDir = path.join(cycleBrainDir, 'sessions');
@@ -417,17 +423,141 @@ export async function runDreamCycle({
     logger.error('dream', `Deep Sleep compile failed: ${err.message}`);
   }
 
-  logger.info('dream', 'PHASE 4 — Lucid Dreaming (Optimizer Proposals)');
+  logger.info('dream', 'PHASE 4 — Lucid Dreaming (Optimizer & Rule Optimization)');
   let proposalCount = 0;
+  let phase4MutatedRules = false;
+  const ruleOptimization = {
+    pruned: { expired: [], superseded: [], duplicates: [], policyDropped: 0 },
+    concise: { total: 0, pending: 0, processed: 0, verified: 0, deferred: false },
+    near_duplicates: { reviewed: 0, total: 0, proposals: 0, deferred: false },
+    rule_decay: { flagged_for_renewal: [], still_pending_renewal: [], ready_for_decay: [] },
+  };
+  let decaySummary = { pendingRenewal: [], dueForRenewal: [], decayed: [] };
+
   try {
+    // 4a. Deterministic rule pruning (expired, already-superseded, exact duplicates, stale policy entries).
+    try {
+      const pruned = await runRulePruning(vaultDir);
+      ruleOptimization.pruned = pruned;
+      const prunedCount = pruned.expired.length + pruned.superseded.length + pruned.duplicates.length + pruned.policyDropped;
+      if (prunedCount > 0) {
+        phase4MutatedRules = true;
+        logger.info('dream', `Rule pruning: ${pruned.expired.length} expired, ${pruned.superseded.length} superseded, ${pruned.duplicates.length} exact duplicates, ${pruned.policyDropped} stale policy entries.`);
+      }
+    } catch (err) {
+      errors.push(`Rule pruning failed: ${err.message}`);
+      logger.error('dream', `Rule pruning failed: ${err.message}`);
+    }
+
+    // 4b. Concise rule refresh for active rules missing a current verified concise directive.
+    try {
+      const coverageBefore = conciseCoverage(getNodes(vaultDir));
+      ruleOptimization.concise = {
+        total: coverageBefore.total,
+        pending: coverageBefore.pending,
+        processed: 0,
+        verified: coverageBefore.verified,
+        deferred: false,
+      };
+      if (coverageBefore.pending > 0) {
+        const conciseResult = await runConciseRules(cycleBrainDir, {
+          limit: 24,
+          ...(reason ? { reason } : {}),
+        });
+        ruleOptimization.concise = {
+          total: conciseResult.total,
+          pending: conciseResult.pending,
+          processed: conciseResult.processed,
+          verified: conciseResult.verified,
+          deferred: false,
+        };
+        if (conciseResult.processed > 0) {
+          phase4MutatedRules = true;
+          logger.info('dream', `Concise rule refresh: processed ${conciseResult.processed} (${conciseResult.verified}/${conciseResult.total} verified).`);
+        }
+      }
+    } catch (err) {
+      if (err.code === 'REASONING_DEFERRED') {
+        ruleOptimization.concise.deferred = true;
+        logger.info('dream', `Concise rule refresh deferred: ${err.message}`);
+      } else {
+        errors.push(`Concise rule refresh failed: ${err.message}`);
+        logger.error('dream', `Concise rule refresh failed: ${err.message}`);
+      }
+    }
+
+    // 4c. Near-duplicate rule consolidation review and proposal generation.
+    const ruleMergeProposals = [];
+    try {
+      const activeRules = getNodes(vaultDir).filter(node => activeConciseRule(node));
+      const vector = ruleVectors(cycleBrainDir, null);
+      const pendingPairs = pendingRuleMergePairs(cycleBrainDir, activeRules, { vector });
+      if (pendingPairs.length > 0) {
+        const reviewReason = reason || (await import('./runtime.mjs')).callIncludedPlanRuntime;
+        await reviewRuleMergeBatch(cycleBrainDir, activeRules, { vector, reason: reviewReason });
+      }
+      const mergeStatus = ruleMergeReviewStatus(cycleBrainDir, activeRules);
+      ruleOptimization.near_duplicates = {
+        reviewed: mergeStatus.reviewed_pairs,
+        total: mergeStatus.candidate_pairs ?? 0,
+        proposals: mergeStatus.proposals.length,
+        deferred: false,
+      };
+      for (const item of mergeStatus.proposals) {
+        const targets = item.rules.map(r => r.id).sort().join(', ');
+        ruleMergeProposals.push({
+          ...createProposal(
+            'rule-merge',
+            `Consolidate near-duplicate rules [${targets}]`,
+            targets,
+            `Near-duplicate review suggested consolidating ${targets}. Proposed wording: ${item.suggested_wording}`,
+          ),
+          suggested_wording: item.suggested_wording,
+        });
+      }
+      if (mergeStatus.proposals.length > 0) {
+        logger.info('dream', `Near-duplicate rule consolidation: ${mergeStatus.proposals.length} merge proposal(s).`);
+      }
+    } catch (err) {
+      if (err.code === 'REASONING_DEFERRED') {
+        ruleOptimization.near_duplicates.deferred = true;
+        logger.info('dream', `Near-duplicate rule review deferred: ${err.message}`);
+      } else {
+        errors.push(`Near-duplicate rule review failed: ${err.message}`);
+        logger.error('dream', `Near-duplicate rule review failed: ${err.message}`);
+      }
+    }
+
+    // 4d. Non-immutable rule active-day decay & re-confirmation lifecycle.
+    let ruleDecayProposals = [];
+    try {
+      const lifecycle = await runRuleDecayLifecycle(vaultDir, { derivedDir });
+      ruleDecayProposals = lifecycle.proposals;
+      ruleOptimization.rule_decay = {
+        flagged_for_renewal: lifecycle.flaggedForRenewal,
+        still_pending_renewal: lifecycle.stillPendingRenewal,
+        ready_for_decay: lifecycle.readyForDecay,
+      };
+      if (lifecycle.flaggedForRenewal.length || lifecycle.readyForDecay.length) {
+        logger.info('dream', `Rule decay lifecycle: ${lifecycle.flaggedForRenewal.length} flagged for renewal, ${lifecycle.stillPendingRenewal.length} awaiting grace window, ${lifecycle.readyForDecay.length} ready to decay.`);
+      }
+    } catch (err) {
+      errors.push(`Rule decay lifecycle failed: ${err.message}`);
+      logger.error('dream', `Rule decay lifecycle failed: ${err.message}`);
+    }
+
     const cleanupProposals = await generateMemoryCleanupProposals(vaultDir);
 
-    // DECAY-01: memories the access ledger shows unused for the decay age are judged by the
-    // local reasoning runtime; the gate and applier below verify each one before it applies.
+    // DECAY-01: non-rule memories the access ledger shows unused for the decay age are judged by
+    // the local reasoning runtime; non-immutable rules are handled by the 2-stage lifecycle above.
     let decayProposals = [];
     try {
       const call = scheduled ? (await import('./runtime.mjs')).callIncludedPlanRuntime : undefined;
-      decayProposals = await runSmartDecay(vaultDir, runtimeConfig, undefined, { derivedDir, call });
+      decayProposals = await runSmartDecay(vaultDir, runtimeConfig, undefined, {
+        derivedDir,
+        ...(call ? { call } : {}),
+        includeRules: false,
+      });
       logger.info('dream', `Smart decay: ${decayProposals.length} proposal(s).`);
     } catch (err) {
       errors.push(`Smart decay failed: ${err.message}`);
@@ -440,7 +570,7 @@ export async function runDreamCycle({
     // random slugs; the global vault accumulated 16,401 proposals for 594 real
     // targets (~28 copies each, ~5k/day) until proposals were 95% of the vault.
     const { kept: allProposals, suppressed } = dedupeProposals(
-      [...cleanupProposals, ...decayProposals],
+      [...cleanupProposals, ...decayProposals, ...ruleDecayProposals, ...ruleMergeProposals],
       vaultDir,
     );
     if (suppressed > 0) {
@@ -465,8 +595,25 @@ export async function runDreamCycle({
     // Consume what the gate accepted. Without this the whole phase is write-only:
     // proposals accumulated for months and the 3-day pruner deleted every one.
     const applied = await applyAcceptedProposals(vaultDir, { actor: 'dream' });
+    if (applied.applied) phase4MutatedRules = true;
     if (applied.applied || applied.superseded || applied.failed) {
       logger.info('dream', `Applied ${applied.applied} proposals (${applied.superseded} superseded, ${applied.failed} failed).`);
+    }
+
+    decaySummary = summarizeRuleDecayState(vaultDir, { derivedDir });
+    if (decaySummary.pendingRenewal.length || decaySummary.decayed.length) {
+      logger.info('dream', `Rule decay status: ${decaySummary.pendingRenewal.length} pending renewal, ${decaySummary.decayed.length} decayed.`);
+    }
+
+    // If Phase 4 pruned, concise-refreshed, or decayed rules, refresh the compiled surface.
+    if (phase4MutatedRules) {
+      try {
+        await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic: false });
+        logger.info('dream', 'Surface recompiled after Phase 4 rule updates');
+      } catch (err) {
+        errors.push(`Post-Phase 4 surface compile failed: ${err.message}`);
+        logger.error('dream', `Post-Phase 4 surface compile failed: ${err.message}`);
+      }
     }
   } catch (err) {
     errors.push(`Optimizer failed: ${err.message}`);
@@ -476,11 +623,16 @@ export async function runDreamCycle({
   // Write daily note summary (native SSSS node; Obsidian Daily Notes reads it directly)
   try {
     const existingNodes = getNodes(vaultDir);
+    const pendingList = decaySummary.pendingRenewal.map(r => r.slug).join(', ') || 'none';
+    const decayedList = decaySummary.decayed.map(r => r.slug).join(', ') || 'none';
     await writeDailyNote(vaultDir, [
       `Modified vault files scanned: ${modified.length}`,
       `REM candidates: ${candidates.length} (promoted ${promotedCount}, conflicted ${conflictedCount})`,
       `Active nodes: ${existingNodes.filter(n => n.status === 'active').length}`,
       `Proposals accepted: ${proposalCount}`,
+      `Rule optimization: pruned ${ruleOptimization.pruned.expired.length + ruleOptimization.pruned.superseded.length + ruleOptimization.pruned.duplicates.length} rules (${ruleOptimization.pruned.policyDropped} policy entries), concise processed ${ruleOptimization.concise.processed} (${ruleOptimization.concise.verified}/${ruleOptimization.concise.total} verified${ruleOptimization.concise.deferred ? ', deferred' : ''}), near-duplicate proposals ${ruleOptimization.near_duplicates.proposals}${ruleOptimization.near_duplicates.deferred ? ' (deferred)' : ''}`,
+      `Rules pending renewal (${decaySummary.pendingRenewal.length}): ${pendingList}`,
+      `Rules decayed (${decaySummary.decayed.length}): ${decayedList}`,
     ]);
   } catch (err) {
     errors.push(`Daily note write failed: ${err.message}`);
@@ -496,7 +648,13 @@ export async function runDreamCycle({
     logger.error('dream', `Storage pruning failed: ${err.message}`);
   }
 
-  return errors.length ? { status: 'failed', errors } : { status: 'success' };
+  const rule_decay = {
+    pending_renewal: decaySummary.pendingRenewal,
+    decayed: decaySummary.decayed,
+  };
+  return errors.length
+    ? { status: 'failed', errors, rule_optimization: ruleOptimization, rule_decay }
+    : { status: 'success', rule_optimization: ruleOptimization, rule_decay };
 }
 
 // ─── Standalone Daemon Execution ────────────────────────────────────────────────

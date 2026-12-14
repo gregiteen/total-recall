@@ -20,7 +20,13 @@ router.post('/api/dream', requireAuth, requireScope('memory:recompile'), async (
       instructionsFile: paths.instructionsFile,
     });
 
-    res.json({ success: true, status: result.status, vault_dir: vaultDir });
+    res.json({
+      success: true,
+      status: result.status,
+      vault_dir: vaultDir,
+      rule_optimization: result.rule_optimization,
+      rule_decay: result.rule_decay,
+    });
   } catch (err) {
     serverError(res, err);
   }
