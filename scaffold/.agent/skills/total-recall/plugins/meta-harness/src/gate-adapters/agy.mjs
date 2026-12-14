@@ -32,7 +32,7 @@ export const agyAdapter = {
   ],
   limits: [
     'Hooks receive camelCase toolCall fields: toolCall.name and toolCall.args',
-    'PreToolUse blocks execution with decision: "deny" and exit code 2'
+    'PreToolUse blocks execution with decision: "deny" and exit code 0 (non-zero exit fails open in user/workspace hooks)'
   ],
 
   parse(input = {}) {
@@ -49,7 +49,7 @@ export const agyAdapter = {
     if (name === 'run_command' || name === 'Bash') {
       tool = 'shell';
       command = args.CommandLine || args.command || '';
-    } else if (name === 'read_file' || name === 'view_file' || /^(Read|Glob|Grep)$/.test(name)) {
+    } else if (name === 'read_file' || name === 'view_file' || name === 'list_resources' || name === 'read_resource' || /^(Read|Glob|Grep)$/.test(name)) {
       tool = 'read';
       filePath = args.Path || args.file_path || args.path || '';
     } else if (name === 'write_file' || name === 'edit_file' || /^(Edit|Write)$/.test(name)) {
@@ -57,10 +57,14 @@ export const agyAdapter = {
       filePath = args.Path || args.file_path || args.path || '';
     } else if (name === 'search_web' || /^(WebFetch|WebSearch)$/.test(name)) {
       tool = 'web';
-    } else if (/^(ask_question|show_message|manage_task)$/.test(name)) {
+    } else if (/^(update_focus|update_steps)$/.test(name)) {
+      tool = 'ui';
+    } else if (/^(ask_question|show_message|manage_task|list_plugin_accounts|search_marketplace|schedule)$/.test(name)) {
       tool = 'meta';
-    } else if (/^(invoke_subagent|send_message|manage_subagents)$/.test(name)) {
+    } else if (/^(invoke_subagent|define_subagent|send_message|manage_subagents|swarm|run_workflow)$/.test(name)) {
       tool = 'agent';
+    } else if (name === 'call_mcp_tool') {
+      tool = 'mcp';
     }
 
     return {
@@ -84,12 +88,14 @@ export const agyAdapter = {
     }
 
     const reason = decision?.reason || `TR-PREFLIGHT gate: action denied. Run: ${decision?.fix || ACK_COMMAND}`;
+    // Per agy-customizations/docs/hooks.md, user/workspace PreToolUse hooks must exit 0 with
+    // strict protojson {"decision":"deny","reason":"..."} (non-zero exit codes fail open, and
+    // unknown keys like `fix` fail strict protojson deserialization).
     const payload = {
       decision: 'deny',
-      reason,
-      fix: decision?.fix || ACK_COMMAND
+      reason
     };
-    return { stdout: `${JSON.stringify(payload)}\n`, exitCode: 2 };
+    return { stdout: `${JSON.stringify(payload)}\n`, exitCode: 0 };
   },
 
   async run({ stdin, decideWith }) {
@@ -145,7 +151,7 @@ export const agyAdapter = {
     const out = this.emit({ decision: 'deny', reason: 'receipt missing', fix: ACK_COMMAND }, 'PreToolUse', '/nonexistent-directory-without-receipt');
     return {
       installed,
-      exercised: out.exitCode === 2 && out.stdout.includes('"decision":"deny"'),
+      exercised: out.exitCode === 0 && out.stdout.includes('"decision":"deny"') && !out.stdout.includes('"fix"'),
       level: this.level,
       native: out.stdout.trim()
     };

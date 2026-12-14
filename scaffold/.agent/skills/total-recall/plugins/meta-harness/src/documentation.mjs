@@ -32,8 +32,21 @@ export const DOC_SOURCES = [
   { id: 'lovable', index: 'https://docs.lovable.dev/llms.txt', prefix: 'https://docs.lovable.dev/', catalog:true },
   { id: 'ollama', index: 'https://docs.ollama.com/llms.txt', prefix: 'https://docs.ollama.com/', catalog:true },
 ];
+const PLUGIN_DOC_SOURCES = new Map();
+
+export function registerPluginDocSources(sources = []) {
+  for (const source of sources) {
+    if (source?.id) PLUGIN_DOC_SOURCES.set(String(source.id).toLowerCase(), source);
+  }
+}
+
+export function clearPluginDocSources() {
+  PLUGIN_DOC_SOURCES.clear();
+}
+
 function sourcesFor(agent) {
   const sources = new Map(DOC_SOURCES.map(source => [source.id, source]));
+  for (const [id, source] of PLUGIN_DOC_SOURCES) sources.set(id, source);
   for (const adapter of loadCustomAdapters()) if (adapter.docs) {
     const url = new URL(adapter.docs);
     sources.set(adapter.id, { id: adapter.id, index: url.href, prefix: new URL('.', url).href, origin: url.hostname });

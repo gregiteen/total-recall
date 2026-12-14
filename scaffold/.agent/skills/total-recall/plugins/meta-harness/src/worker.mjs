@@ -301,11 +301,24 @@ export function loadCustomAdapters() {
   return custom;
 }
 
+const PLUGIN_EXECUTION_ADAPTERS = new Map();
+
+export function registerPluginExecutionAdapters(adapters = []) {
+  for (const adapter of adapters) {
+    if (adapter?.id) PLUGIN_EXECUTION_ADAPTERS.set(String(adapter.id).toLowerCase(), { ...adapter, fromPlugin: true });
+  }
+}
+
+export function clearPluginExecutionAdapters() {
+  PLUGIN_EXECUTION_ADAPTERS.clear();
+}
+
 export function getActiveAdapters() {
   const custom = loadCustomAdapters();
   const map = new Map();
   for (const a of ADAPTERS) map.set(a.id, a);
   for (const e of EXTENDED_ADAPTERS) map.set(e.id, e);
+  for (const [id, p] of PLUGIN_EXECUTION_ADAPTERS) map.set(id, { ...map.get(id), ...p });
   for (const c of custom) map.set(c.id, { ...map.get(c.id), ...c });
   return Array.from(map.values());
 }

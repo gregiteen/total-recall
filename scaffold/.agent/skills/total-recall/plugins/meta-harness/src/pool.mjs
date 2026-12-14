@@ -31,7 +31,17 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
   // A token bound from Total Recall Auth stands in for any per-machine login, so no native login is probed.
   const claudeToken = policy.enabled && claudeTokenCurrent(policy);
   const claudePlan = policy.enabled && !claudeToken ? policy.claudePlan?.organization : undefined;
-  const [{ agents = [] }, entries] = await Promise.all([inspect({ env: process.env, cwd, claudePlan }), receipts()]);
+  // Probe only harnesses that can actually be admitted under the active policy/scope.
+  // Spawning all 15 installed CLIs (including slow Python binaries like aider/openhands)
+  // on every route starves fast CLIs like agy past their version timeout and adds 20-40s latency.
+  const probeIds = policy.enabled
+    ? [...new Set([...INCLUDED_AGENTS, ...Object.keys(policy.openRouter || {})])]
+      .filter(id => !Array.isArray(availableHarnesses) || availableHarnesses.includes(id))
+    : (Array.isArray(availableHarnesses) && availableHarnesses.length ? [...new Set(availableHarnesses)] : undefined);
+  const [{ agents = [] }, entries] = await Promise.all([
+    inspect({ env: process.env, cwd, claudePlan, ...(probeIds ? { ids: probeIds } : {}) }),
+    receipts(),
+  ]);
   const billingEntries = policy.enabled ? includedBillingReceipts(entries) : entries;
   const walls = { ...activeQuotaWalls(billingEntries), ...(!policy.enabled ? measuredWalls() : {}) };
   const blocks = activeIncludedAuthWalls(billingEntries, policy.enabled ? policy : null);

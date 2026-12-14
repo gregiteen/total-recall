@@ -13,8 +13,9 @@ import { devinAdapter } from './devin.mjs';
 import { grokAdapter } from './grok.mjs';
 import { clineAdapter } from './cline.mjs';
 import { piAdapter } from './pi.mjs';
+import { loadHarnessProviders } from '../harness-providers.mjs';
 
-const ADAPTERS = new Map([
+const BUILT_IN_ADAPTERS = new Map([
   ['claude', claudeAdapter],
   ['claude-code', claudeAdapter],
   ['agy', agyAdapter],
@@ -30,6 +31,36 @@ const ADAPTERS = new Map([
   ['cline', clineAdapter],
   ['pi', piAdapter]
 ]);
+
+const ADAPTERS = new Map(BUILT_IN_ADAPTERS);
+
+/** Register a plugin-owned gate adapter, overriding any built-in fallback for its id and aliases. */
+export function registerGateAdapter(adapter, aliases = []) {
+  if (!adapter?.id) throw new Error('Gate adapter requires an id');
+  const id = String(adapter.id).toLowerCase();
+  ADAPTERS.set(id, adapter);
+  for (const alias of [...(adapter.aliases || []), ...aliases]) {
+    if (alias) ADAPTERS.set(String(alias).toLowerCase(), adapter);
+  }
+  return adapter;
+}
+
+export function resetGateAdapters() {
+  ADAPTERS.clear();
+  for (const [k, v] of BUILT_IN_ADAPTERS) ADAPTERS.set(k, v);
+}
+
+/** Discover and register gate adapters exported by installed per-harness plugins (`tr-plugin-*`). */
+export async function loadPluginGateAdapters(opts = {}) {
+  const { providers, errors } = await loadHarnessProviders(opts);
+  const registered = [];
+  for (const provider of providers) {
+    if (!provider.gateAdapter) continue;
+    registerGateAdapter(provider.gateAdapter, provider.aliases);
+    registered.push(provider.id);
+  }
+  return { registered, errors };
+}
 
 export function get(harnessId) {
   if (!harnessId) return null;
@@ -115,6 +146,9 @@ export default {
   installAll,
   removeAll,
   verify,
+  registerGateAdapter,
+  resetGateAdapters,
+  loadPluginGateAdapters,
   adapters: {
     claude: claudeAdapter,
     agy: agyAdapter,
