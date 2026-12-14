@@ -19,6 +19,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { BRAIN_PACKAGES, discoverBrainConsumers, installedBrainPackage, linkedPluginOwners, updateAllBrains } from '../core/brain-updates.mjs';
@@ -325,11 +326,49 @@ export async function verifyRunningServer(pkg, version, { check, explicitRoot = 
   return { checked: true, ok: !['stale', 'down'].includes(server.status), server };
 }
 
-function doPublish(dir, { otp, exec = spawnSync, timeoutMs } = {}) {
+async function defaultResolveNpmToken() {
+  try {
+    const authPluginStore = path.join(globalPluginsDir(), 'auth', 'src', 'secrets-store.mjs');
+    if (fs.existsSync(authPluginStore)) {
+      const { loadSecrets } = await import(authPluginStore);
+      const secrets = await loadSecrets();
+      const entry = secrets?.npm_token;
+      const val = typeof entry === 'string' ? entry : entry?.value;
+      if (val) return String(val);
+    }
+  } catch {
+    /* fall back to existing npm auth */
+  }
+  return null;
+}
+
+export async function doPublish(dir, { otp, exec = spawnSync, timeoutMs, resolveNpmToken = defaultResolveNpmToken } = {}) {
   const args = ['publish', '--ignore-scripts=false'];
   if (otp) args.push('--otp', otp);
-  const res = exec('npm', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: timeoutMs });
-  return { ok: res.status === 0, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
+
+  const token = await resolveNpmToken();
+  let userconfigPath = null;
+  let userconfigDir = null;
+  const execOpts = { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: timeoutMs };
+
+  try {
+    if (token) {
+      userconfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-npm-auth-'));
+      userconfigPath = path.join(userconfigDir, '.npmrc');
+      fs.writeFileSync(userconfigPath, `//registry.npmjs.org/:_authToken=${token}\n`, { mode: 0o600 });
+      fs.chmodSync(userconfigPath, 0o600);
+      execOpts.env = { ...process.env, NPM_CONFIG_USERCONFIG: userconfigPath };
+    }
+    const res = exec('npm', args, execOpts);
+    return { ok: res.status === 0, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
+  } finally {
+    if (userconfigPath) {
+      try { fs.rmSync(userconfigPath, { force: true }); } catch { /* ignore */ }
+    }
+    if (userconfigDir) {
+      try { fs.rmSync(userconfigDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
 }
 
 async function verifyRelease(entry, { consumerRoot, log, deps }) {
@@ -453,7 +492,12 @@ export async function run(argv = process.argv, deps = {}) {
         entry.published = 'already';
       } else {
         if (!opts.apply) return fail(`publish requires --apply (would publish ${pkg}@${version}).`);
-        const pub = doPublish(source.dir, { exec, otp: opts.otp, timeoutMs: opts.timeoutMs });
+        const pub = await doPublish(source.dir, {
+          exec,
+          otp: opts.otp,
+          timeoutMs: opts.timeoutMs,
+          ...(deps.resolveNpmToken ? { resolveNpmToken: deps.resolveNpmToken } : {}),
+        });
         entry.gate = pub.ok ? 'passed' : 'unverified';
         report.steps.push({ step: 'prepublish', pkg, ok: pub.ok, skipped: !source.pkgJson.scripts?.prepublishOnly });
         entry.publish_output = pub.output;

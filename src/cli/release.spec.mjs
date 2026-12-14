@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   parseArgs,
   run,
+  doPublish,
   readSourcePackage,
   publishedVersion,
   awaitPublished,
@@ -91,6 +92,83 @@ describe('release publication lifecycle', () => {
     } finally {
       process.exitCode = previousExitCode;
       log.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('injects Auth-backed npm_token via 0600 NPM_CONFIG_USERCONFIG and cleans up without leaking', async () => {
+    const root = tmp();
+    const secret = 'npm_secret_token_do_not_leak';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let seenUserconfig = null;
+    let seenMode = null;
+    let seenContent = null;
+    const exec = vi.fn((_cmd, _args, opts) => {
+      seenUserconfig = opts?.env?.NPM_CONFIG_USERCONFIG ?? null;
+      seenMode = fs.statSync(seenUserconfig).mode & 0o777;
+      seenContent = fs.readFileSync(seenUserconfig, 'utf8');
+      return { status: 0, stdout: '+ fixture-release@1.2.3\n', stderr: '' };
+    });
+
+    try {
+      const res = await doPublish(root, {
+        exec,
+        resolveNpmToken: async () => secret,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(seenUserconfig).toBeTruthy();
+      expect(seenMode).toBe(0o600);
+      expect(seenContent).toBe(`//registry.npmjs.org/:_authToken=${secret}\n`);
+      expect(fs.existsSync(seenUserconfig)).toBe(false);
+      expect(fs.existsSync(path.dirname(seenUserconfig))).toBe(false);
+      const [, args] = exec.mock.calls[0];
+      expect(args.join(' ')).not.toContain(secret);
+      expect(res.output).not.toContain(secret);
+      expect(log.mock.calls.flat().join(' ')).not.toContain(secret);
+      expect(errLog.mock.calls.flat().join(' ')).not.toContain(secret);
+    } finally {
+      log.mockRestore();
+      errLog.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up temporary userconfig even if npm exec throws', async () => {
+    const root = tmp();
+    let seenUserconfig = null;
+    const exec = vi.fn((_cmd, _args, opts) => {
+      seenUserconfig = opts?.env?.NPM_CONFIG_USERCONFIG ?? null;
+      throw new Error('spawn failed');
+    });
+
+    try {
+      await expect(doPublish(root, {
+        exec,
+        resolveNpmToken: async () => 'npm_secret_throw_case',
+      })).rejects.toThrow('spawn failed');
+      expect(seenUserconfig).toBeTruthy();
+      expect(fs.existsSync(seenUserconfig)).toBe(false);
+      expect(fs.existsSync(path.dirname(seenUserconfig))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to existing npm auth when npm_token is not stored', async () => {
+    const root = tmp();
+    const exec = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+
+    try {
+      const res = await doPublish(root, {
+        exec,
+        resolveNpmToken: async () => null,
+      });
+      expect(res.ok).toBe(true);
+      const [, , opts] = exec.mock.calls[0];
+      expect(opts.env).toBeUndefined();
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
