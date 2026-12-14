@@ -516,6 +516,10 @@ export async function run(argv = []) {
     case 'link-status':
     case 'link-connect':
     case 'link-disconnect': {
+      if (rest.includes('--help') || rest.includes('-h')) {
+        console.log(`Usage: total-recall auth ${command}\n\nNative Link wallet enrollment and local disconnect.`);
+        break;
+      }
       const { linkStatus, linkConnect, linkDisconnect } = await import('./src/link-wallet.mjs');
       if (rest.length !== 0) {
         console.log(JSON.stringify({ok:false,error:'invalid_arguments'}));

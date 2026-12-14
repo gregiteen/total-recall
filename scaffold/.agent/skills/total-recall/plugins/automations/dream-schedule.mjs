@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,8 +9,8 @@ import { minuteSlot } from './scheduler.mjs';
 
 const SKIPPED_LIFECYCLES = new Set(['archived', 'deprecated', 'side-project']);
 
-/** Filter out archived/deprecated/side-project brains using the canonical portfolio registry. */
-export function filterActiveDreamTargets(targets, registryPath = '/Users/gregoryiteen/github/iiiii-holdco/config/portfolio-registry.json') {
+/** Filter out archived/deprecated/side-project brains using an optional portfolio registry. */
+export function filterActiveDreamTargets(targets, registryPath = process.env.TR_PORTFOLIO_REGISTRY || path.join(os.homedir(), 'github', 'iiiii-holdco', 'config', 'portfolio-registry.json')) {
   let repos = null;
   try {
     repos = JSON.parse(fs.readFileSync(registryPath, 'utf8'))?.repositories || null;
