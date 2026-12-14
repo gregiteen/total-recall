@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FileLeaseStore } from '@ssss/cli/leases';
 import { globalPluginsDir, projectPluginsDir } from './plugin-loader.mjs';
+import { resolveRequiredInstallationPaths } from './required-plugins.mjs';
 
 /** Use only real directories below the repository, including any archive parents. */
 function directory(root, names, create = false) {
@@ -25,8 +26,10 @@ export async function withRepositoryPluginLifecycle(projectRoot, id, change) {
   if (!projectRoot) return change(null);
   if (!/^[a-z][a-z0-9-]{1,63}$/.test(id)) throw new Error('Invalid plugin identity');
   const root = fs.realpathSync(projectRoot);
-  const brainPath = path.dirname(projectPluginsDir(root));
-  const shared = path.dirname(globalPluginsDir());
+  const { brainDir: brainPath, sharedBrainDir: shared } = resolveRequiredInstallationPaths(
+    path.dirname(projectPluginsDir(root)),
+    path.dirname(globalPluginsDir())
+  );
   if (brainPath === path.resolve(shared) ||
       (fs.existsSync(brainPath) && fs.existsSync(shared) && fs.realpathSync(brainPath) === fs.realpathSync(shared))) {
     return change(null);
