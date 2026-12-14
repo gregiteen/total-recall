@@ -13,15 +13,17 @@ import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
+import { AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
                                                             A new task always prints the capsule. Prints one line instead only when this session
                                                             acknowledged the same task with the same rules and skills in the last 15 minutes
                                                             Restores missing or stale locked dependencies for edit/test actions
-  ack --continue                                            Read the next part of a native Codex acknowledgment
+  ack --continue                                            Read the next part of a native Codex or Antigravity acknowledgment
+  ack --part <n>                                            Read part <n> of a paged Antigravity acknowledgment in order
   check [--json]                                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
                                                             Run by hand, it reports this directory's receipt
   gate [--harness <id>]                                     Hook entry: read a call on stdin, answer allow or deny (exit 2 on deny)
@@ -86,6 +88,12 @@ function check(args) {
   const caller = takeCaller(root, 'check', { args: args.slice(1), details: true });
   const validate = caller?.codexNative ? checkCodexReceipt : checkAgentReceipt;
   const result = validate(root, caller?.session, { maxAgeMs: envMaxAgeMs() });
+  const agySession = caller?.session || agyEnvSession();
+  const agyPending = !caller?.codexNative && agySession ? readAgyPending(agySession) : null;
+  if (agyPending) {
+    result.ok = false;
+    result.problems = [`Antigravity preflight delivery is incomplete (part ${agyPending.nextPart} of ${agyPending.totalParts} unread). Run: total-recall tr-preflight --ack --part ${agyPending.nextPart}`];
+  }
   if (result.ok && caller?.session && !caller.codexNative) {
     const own = lastSessionAck(caller.session);
     if (!sessionHasStanding(root, caller.session, { limitMs: result.limitMs }) ||
@@ -133,11 +141,31 @@ export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query, p
 
 const CORE_CLI_REFERENCE = '  Core CLI & OpenWiki: project-manager, openwiki, recall, git, auth, meta-harness, release, composable-cli, flag, remember (use `total-recall <cmd> --help`).';
 
+function formatTaskCommands(commands) {
+  const lines = [CORE_CLI_REFERENCE];
+  if (!commands.length) return lines;
+  lines.push('  Commands for this task (CLI index; use these before building or hand-rolling anything):');
+  for (const c of commands) lines.push(`    ${c.verb} — ${String(c.description || '').split('\n')[0].slice(0, 160)}`);
+  return lines;
+}
+
 function printTaskCommands(commands) {
-  console.log(CORE_CLI_REFERENCE);
-  if (!commands.length) return;
-  console.log('  Commands for this task (CLI index; use these before building or hand-rolling anything):');
-  for (const c of commands) console.log(`    ${c.verb} — ${String(c.description || '').split('\n')[0].slice(0, 160)}`);
+  for (const line of formatTaskCommands(commands)) console.log(line);
+}
+
+function formatInlineAckBody({ root, task, result, commands }) {
+  const lines = [];
+  if (!task) lines.push('note: no --task given; receipt records an unspecified task');
+  lines.push(`✔ tr-preflight recorded — context ready:true, rules verify ${result.notes ? 'has notes' : 'clean'}.`);
+  for (const note of result.notes || []) lines.push(`  note: ${note}`);
+  for (const file of result.skillFiles || []) lines.push(`  read: ${file.startsWith(`${root}${path.sep}`) ? path.relative(root, file) : file}`);
+  if (result.file) lines.push(`  receipt: ${result.file}`);
+  const router = readGateDeclarations().router;
+  if (router) lines.push(`  next: ${router.use}`);
+  lines.push(...formatTaskCommands(commands));
+  lines.push('Your context capsule follows. Read all of it before any other tool call.');
+  lines.push(result.capsule || '');
+  return lines.join('\n');
 }
 
 async function ack(args) {
@@ -145,13 +173,46 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
+  const partArg = flag(args, '--part');
+  const wantsJson = args.includes('--json');
   const caller = takeCaller(root, 'ack', { args: args.slice(1), details: true });
   const codexCall = caller?.codexCall;
   const codexState = codexCall ? readCodexDelivery(caller.session) : null;
+  const agySession = caller?.session || agyEnvSession();
+  const agyPagedMode = Boolean((agyEnvSession() || caller?.agyNative) && agySession && !codexCall);
+  if (partArg !== undefined || (args[1] === '--continue' && !codexCall && agySession && readAgyPending(agySession))) {
+    if (!agySession) {
+      const problems = ['No Antigravity session id is active for paged preflight delivery. Run --ack again.'];
+      if (wantsJson) { console.log(JSON.stringify({ ok: false, problems })); process.exitCode = 1; }
+      else printFailure(problems);
+      return;
+    }
+    const delivery = deliverAgyPart({ root, session: agySession, requestedPart: partArg, continueNext: partArg === undefined });
+    if (!delivery.ok) {
+      if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: delivery.problems })); process.exitCode = 1; }
+      else printFailure(delivery.problems);
+      return;
+    }
+    if (wantsJson) {
+      console.log(JSON.stringify({
+        ok: true,
+        pending: !delivery.complete,
+        part: delivery.part,
+        totalParts: delivery.totalParts,
+        nextPart: delivery.nextPart,
+        nextCommand: delivery.nextPart ? `total-recall tr-preflight --ack --part ${delivery.nextPart} --json` : null,
+        receipt: delivery.file || null,
+        capsule: delivery.text,
+      }));
+    } else {
+      console.log(delivery.text);
+    }
+    return;
+  }
   if (args[1] === '--continue') {
     const block = codexCall && continueCodexAcknowledgment({ ...codexCall, session: caller.session });
     if (!block) return printFailure(['There is no verified Codex acknowledgment to continue. Run --ack again in this session.']);
-    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block }));
+    if (wantsJson) console.log(JSON.stringify({ ok: true, capsule: block }));
     else console.log(block);
     return;
   }
@@ -160,7 +221,9 @@ async function ack(args) {
   }
   if (caller?.codexNative && !codexCall) return printFailure(['Codex has no verified acknowledgment call in the current session.']);
   const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session, deferSessionDelivery: Boolean(caller?.session && !codexState),
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session || (agyPagedMode ? agySession : null),
+    deferSessionDelivery: Boolean(caller?.session && !codexState),
+    deferReceipt: agyPagedMode,
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
       planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
@@ -170,22 +233,73 @@ async function ack(args) {
   if (codexCall && ok) {
     const block = stageCodexAcknowledgment({ ...codexCall, session: caller.session, result });
     if (!block) return printFailure(['Codex could not stage the acknowledgment in the current context. Run it again.']);
-    if (args.includes('--json')) console.log(JSON.stringify({ ok: true, capsule: block, commands, dependencies }));
+    if (wantsJson) console.log(JSON.stringify({ ok: true, capsule: block, commands, dependencies }));
     else {
       printTaskCommands(commands);
       console.log(block);
     }
     return;
   }
+  if (agyPagedMode && result.ok) {
+    if (ok) {
+      const inlineBody = !result.unchanged && result.capsule ? formatInlineAckBody({ root, task, result, commands }) : '';
+      const inlinePayloadSize = wantsJson && !result.unchanged && result.capsule
+        ? Buffer.byteLength(JSON.stringify({ ok, problems: [], receipt: null, capsule: result.capsule, unchanged: false, dependencies, commands }), 'utf8')
+        : Buffer.byteLength(inlineBody, 'utf8');
+      if (!result.unchanged && result.capsule && inlinePayloadSize > AGY_MAX_INLINE_BYTES) {
+        const bodyBytes = Buffer.byteLength(inlineBody, 'utf8');
+        const maxChunkBytes = wantsJson ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2))) : undefined;
+        const staged = stageAgyAcknowledgment({ root, session: agySession, body: inlineBody, result, ...(maxChunkBytes && { maxChunkBytes }) });
+        if (!staged.ok) {
+          if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: staged.problems })); process.exitCode = 1; }
+          else printFailure(staged.problems);
+          return;
+        }
+        if (wantsJson) {
+          console.log(JSON.stringify({
+            ok: true,
+            pending: true,
+            part: staged.part,
+            totalParts: staged.totalParts,
+            nextPart: staged.nextPart,
+            nextCommand: `total-recall tr-preflight --ack --part ${staged.nextPart} --json`,
+            receipt: null,
+            capsule: staged.text,
+            unchanged: false,
+            dependencies,
+            commands,
+          }));
+        } else {
+          if (dependencies) {
+            const detail = dependencies.ok ? (dependencies.command?.join(' ') || dependencies.trigger) : dependencies.error;
+            console.log(`  dependencies: ${dependencies.status} — ${detail}`);
+          }
+          console.log(staged.text);
+        }
+        return;
+      }
+    }
+    clearAgyDelivery(agySession);
+    const committed = commitDeferredReceipt(root, result, {
+      session: caller?.session || agySession,
+      deferSessionDelivery: Boolean(caller?.session) || !ok,
+    });
+    if (!committed.ok) {
+      if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: committed.problems })); process.exitCode = 1; }
+      else printFailure(committed.problems);
+      return;
+    }
+    result.file = committed.file;
+  }
   const finishSession = () => {
     if (ok && caller?.session && !codexCall && !rulesOnly &&
         !completeSessionAcknowledgment(root, caller, result)) {
       const problems = ['Acknowledgment was superseded or could not record standing. Run it again.'];
-      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, problems }));
+      if (wantsJson) console.log(JSON.stringify({ ok: false, problems }));
       printFailure(problems);
     }
   };
-  if (args.includes('--json')) {
+  if (wantsJson) {
     console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
     else finishSession();
@@ -208,16 +322,7 @@ async function ack(args) {
     finishSession();
     return;
   }
-  if (!task) console.log('note: no --task given; receipt records an unspecified task');
-  console.log(`✔ tr-preflight recorded — context ready:true, rules verify ${result.notes ? 'has notes' : 'clean'}.`);
-  for (const note of result.notes || []) console.log(`  note: ${note}`);
-  for (const file of result.skillFiles) console.log(`  read: ${file.startsWith(`${root}${path.sep}`) ? path.relative(root, file) : file}`);
-  console.log(`  receipt: ${result.file}`);
-  const router = readGateDeclarations().router;
-  if (router) console.log(`  next: ${router.use}`);
-  printTaskCommands(commands);
-  console.log('Your context capsule follows. Read all of it before any other tool call.');
-  console.log(result.capsule);
+  console.log(formatInlineAckBody({ root, task, result, commands }));
   finishSession();
 }
 
@@ -624,13 +729,15 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
   let layers;
+  const agyPending = session && !delegated ? readAgyPending(session) : null;
   const decision = decide(call, {
     readablePaths,
     skillWrite,
     ownedCommands: () => declared.owned,
+    pendingDelivery: () => agyPending ? { nextPart: agyPending.nextPart, totalParts: agyPending.totalParts, use: `total-recall tr-preflight --ack --part ${agyPending.nextPart}` } : null,
     sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs, revision }),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
-    sessionLapsed: (result) => own?.voided && !['codex-ack-pending', 'ack-pending'].includes(own.voided) ? 'compacted' : own?.voided ? false : ownAck && Date.now() - ownAck >= (limit ?? result.limitMs) ? true : own?.source_revision ? 'sources-changed' : Boolean(ownAck),
+    sessionLapsed: (result) => own?.voided && !['codex-ack-pending', 'ack-pending', 'agy-ack-pending'].includes(own.voided) ? 'compacted' : own?.voided ? false : ownAck && Date.now() - ownAck >= (limit ?? result.limitMs) ? true : own?.source_revision ? 'sources-changed' : Boolean(ownAck),
     // The user's new instruction is newer than what this session acknowledged for.
     // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
     promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
@@ -688,8 +795,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
           ? beginCodexAcknowledgment(session, nativeToolUseId, { continuation: isAckContinuation(call.command) })
           : null;
         const now = Date.now();
+        const agyNative = Boolean(harness === 'agy' && session && !delegated);
         if (ackCommand && !codexNative && !delegated && verb === 'ack') markSessionAckPending(ackRoot, session, { now });
-        if (verb && noteCaller(ackRoot, session, verb, callerArguments(call.command, verb), { codexCall, codexNative, now }) !== true) {
+        if (verb && noteCaller(ackRoot, session, verb, callerArguments(call.command, verb), { codexCall, codexNative, agyNative, now }) !== true) {
           return {decision:'deny',rule:'caller-admission',reason:'Could not record this session’s caller identity. Retry the command after the caller store is available.',fix:'Retry the same command'};
         }
       }

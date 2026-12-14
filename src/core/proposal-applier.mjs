@@ -397,8 +397,9 @@ async function applyMemoryCleanup(vaultDir, proposal, { dryRun }) {
 }
 
 /**
- * Decay one unused memory (DECAY-01): re-verify against live state and the access ledger,
- * snapshot it for undo, then mark it `deprecated`. Reversible; rules are never touched.
+ * Decay one unused memory or expired non-immutable rule (DECAY-01): re-verify against live
+ * state and the access ledger, snapshot it for undo, then mark it `deprecated`. Reversible;
+ * `immutable: true` rules are never touched.
  */
 async function applySmartDecay(vaultDir, proposal, { dryRun }) {
   const reason = verifySmartDecay(proposal, vaultDir);
@@ -407,14 +408,16 @@ async function applySmartDecay(vaultDir, proposal, { dryRun }) {
   const node = loadNodes(vaultDir).find(n => n.slug === slug);
   if (dryRun) return { ok: true, dryRun: true, deprecated: slug };
   writeUndoSnapshot(vaultDir, proposal.proposal_id, [node._filePath]);
-  const { _filePath, _filepath, body, ...frontmatter } = node;
+  const { _filePath, _filepath, body, x_renewal_pending_at, x_renewal_reason, ...frontmatter } = node;
+  const nowIso = new Date().toISOString();
   await writeNode({
     ...frontmatter,
     body,
     status: 'deprecated',
     x_decayed_by_proposal: proposal.proposal_id,
-    updated: new Date().toISOString(),
-  }, vaultDir);
+    x_decayed_at: nowIso,
+    updated: nowIso,
+  }, vaultDir, { allowLong: true });
   return { ok: true, deprecated: slug };
 }
 

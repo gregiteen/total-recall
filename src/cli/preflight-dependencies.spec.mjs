@@ -193,6 +193,16 @@ fs.statfsSync = function (target, ...args) {
     fs.rmSync(path.join(repo, 'fail-install'));
     expect(parsed(ack())).toMatchObject({ ok: true, dependencies: { status: 'installed' } });
   });
+  it('commits the instruction receipt for repair when dependencies fail under ANTIGRAVITY_CONVERSATION_ID without caching session delivery', () => {
+    const agyEnv = { ...env, ANTIGRAVITY_CONVERSATION_ID: 'agy-dep-fail-session' };
+    write('fail-install', '');
+    const result = spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', 'dependency fixture', '--action', 'edit', '--json'], { cwd: repo, env: agyEnv, encoding: 'utf8', timeout: 15000 });
+    expect(result.status).toBe(1);
+    expect(parsed(result)).toMatchObject({ ok: false, receipt: expect.any(String), dependencies: { status: 'failed', exitCode: 6 } });
+    expect(lastCapsuleDelivery(fs.realpathSync(repo), 'agy-dep-fail-session', { home })).toBeNull();
+    const check = spawnSync(process.execPath, [BIN, 'tr-preflight', '--check', '--json'], { cwd: repo, env: agyEnv, encoding: 'utf8' });
+    expect(check.status, check.stderr).toBe(0);
+  });
   it('prints dependency status in text output without printing child output', () => {
     const result = ack('test', { json: false });
     expect(result.status, result.stderr).toBe(0);

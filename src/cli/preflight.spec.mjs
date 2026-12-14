@@ -1203,3 +1203,119 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     expect(gate(MESH).code).toBe(0);
   });
 });
+
+describe('Antigravity non-truncating paged tr-preflight delivery (real process)', () => {
+  it('pages >10KB capsules fail-closed under ANTIGRAVITY_CONVERSATION_ID until all parts are read in order', () => {
+    const isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-agy-paged-')));
+    const session = 'agy-conv-real-cli-01';
+    try {
+      const agent = path.join(isolated, '.agent');
+      const vault = path.join(agent, 'skills', 'total-recall', 'memory-vault', 'invariants');
+      fs.cpSync(path.join(repo, '.agent'), agent, { recursive: true });
+      fs.mkdirSync(vault, { recursive: true });
+      // Seed enough active invariant rules so the rendered capsule exceeds Antigravity's 10KB run_command truncation threshold.
+      for (let i = 1; i <= 40; i++) {
+        const slug = `agy-rule-${String(i).padStart(2, '0')}`;
+        const now = '2026-12-01T00:00:00.000Z';
+        fs.writeFileSync(path.join(vault, `${slug}.md`), [
+          '---',
+          'type: memory',
+          'category: invariants',
+          'status: active',
+          `slug: ${slug}`,
+          `title: Invariant ${i}`,
+          `created: ${now}`,
+          `updated: ${now}`,
+          `last_accessed: ${now}`,
+          'source: test',
+          'decay:',
+          '  half_life_days: 60',
+          '  access_count: 1',
+          '---',
+          '',
+          `Invariant ${i}: Preserve every single rule byte across paged Antigravity delivery without middle-truncation. Marker-${slug}-END. ${'Detail '.repeat(45)}`,
+          '',
+        ].join('\n'));
+      }
+      const env = {
+        ...process.env,
+        HOME: isolated,
+        TMPDIR: isolated,
+        AGENT_DIR: agent,
+        _TR_TEST_AGENT_DIR: '',
+        TR_META_HARNESS_RUN: '',
+        TR_PREFLIGHT_MAX_AGE_MIN: '',
+        ANTIGRAVITY_CONVERSATION_ID: session,
+      };
+      const cli = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: isolated, env, encoding: 'utf8' });
+      const agyGate = (call) => {
+        const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
+          cwd: isolated,
+          env,
+          input: JSON.stringify({ cwd: isolated, conversationId: session, ...call }),
+          encoding: 'utf8',
+        });
+        return { code: r.status, answer: JSON.parse(r.stdout.trim().split('\n').pop()), err: r.stderr };
+      };
+
+      const ackCmd = 'total-recall tr-preflight --ack --task "Verify Antigravity paged delivery" --action read --rules-only';
+      expect(agyGate({ tool: 'shell', command: ackCmd }).code).toBe(0);
+
+      const part1 = cli(['tr-preflight', '--ack', '--task', 'Verify Antigravity paged delivery', '--action', 'read', '--rules-only']);
+      expect(part1.status, part1.stderr).toBe(0);
+      expect(Buffer.byteLength(part1.stdout, 'utf8')).toBeLessThan(9500);
+      const headerMatch = /part 1 of (\d+)/.exec(part1.stdout);
+      expect(headerMatch, part1.stdout).not.toBeNull();
+      const totalParts = Number(headerMatch[1]);
+      expect(totalParts).toBeGreaterThanOrEqual(2);
+      expect(part1.stdout).toContain('total-recall tr-preflight --ack --part 2');
+
+      // Fail-closed: --check and working tools are denied until all parts are read.
+      const checkPending = cli(['tr-preflight', '--check', '--json']);
+      expect(checkPending.status).toBe(1);
+      expect(JSON.parse(checkPending.stdout).ok).toBe(false);
+
+      const deniedWork = agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') });
+      expect(deniedWork.code).toBe(2);
+      expect(deniedWork.answer).toMatchObject({
+        decision: 'deny',
+        rule: 'receipt:pending-parts',
+        fix: 'total-recall tr-preflight --ack --part 2',
+      });
+
+      // Skipping ahead fails closed.
+      if (totalParts >= 3) {
+        const skip = cli(['tr-preflight', '--ack', '--part', '3']);
+        expect(skip.status).toBe(1);
+        expect(skip.stderr).toContain('--part 2');
+      }
+
+      // Read all remaining parts in order; collect full output to prove no rule was dropped.
+      let combined = part1.stdout;
+      for (let part = 2; part <= totalParts; part++) {
+        const nextCmd = `total-recall tr-preflight --ack --part ${part}`;
+        expect(agyGate({ tool: 'shell', command: nextCmd }).code).toBe(0);
+        const res = cli(['tr-preflight', '--ack', '--part', String(part)]);
+        expect(res.status, res.stderr).toBe(0);
+        expect(Buffer.byteLength(res.stdout, 'utf8')).toBeLessThan(9500);
+        combined += `\n${res.stdout}`;
+        if (part < totalParts) {
+          expect(agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') }).code).toBe(2);
+        }
+      }
+
+      // Every seeded invariant marker was delivered across the parts.
+      expect(combined).toContain('Marker-agy-rule-01-END');
+      expect(combined).toContain('Marker-agy-rule-20-END');
+      expect(combined).toContain('Marker-agy-rule-40-END');
+
+      // After final part, --check and working tools are unlocked.
+      const checkDone = cli(['tr-preflight', '--check', '--json']);
+      expect(checkDone.status, checkDone.stderr || checkDone.stdout).toBe(0);
+      expect(JSON.parse(checkDone.stdout).ok).toBe(true);
+      expect(agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') }).code).toBe(0);
+    } finally {
+      fs.rmSync(isolated, { recursive: true, force: true });
+    }
+  });
+});

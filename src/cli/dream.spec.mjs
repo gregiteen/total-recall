@@ -75,7 +75,11 @@ describe('dream command', () => {
     const run = vi.fn();
     const result = await dream(['--all-brains', '--dry-run', '--json'], { discover, run });
     expect(result).toHaveLength(3);
-    expect(result[0]).toMatchObject({ status: 'dry_run', decay_candidates: ['old'] });
+    expect(result[0]).toMatchObject({
+      status: 'dry_run',
+      decay_candidates: ['old'],
+      rule_decay: { pending_renewal: [], due_for_renewal: [], decayed: [] },
+    });
     expect(result[1].decay_candidates).toEqual([]);
     expect(run).not.toHaveBeenCalled();
     expect(fs.readFileSync(path.join(global, 'memory-derived/access-ledger.json'), 'utf8')).toBe(before);

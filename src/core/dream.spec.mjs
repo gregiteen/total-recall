@@ -73,4 +73,13 @@ describe('Phase 4 proposal wiring', () => {
   it('gives the gate live vault state so it can verify, not just read its own prose', () => {
     expect(src()).toMatch(/evaluateProposalGate\(p, null, vaultDir\)/);
   });
+
+  it('wires rule pruning, concise refresh, near-duplicate consolidation, and rule decay into Phase 4', () => {
+    const text = src();
+    expect(text).toMatch(/await runRulePruning\(vaultDir\)/);
+    expect(text).toMatch(/await runConciseRules\(cycleBrainDir/);
+    expect(text).toMatch(/await reviewRuleMergeBatch\(cycleBrainDir/);
+    expect(text).toMatch(/await runRuleDecayLifecycle\(vaultDir/);
+    expect(text).toMatch(/summarizeRuleDecayState\(vaultDir/);
+  });
 });
