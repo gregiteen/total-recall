@@ -132,6 +132,70 @@ describe('checkReceipt', () => {
   });
 });
 
+describe('repo-owned SKILL.md enforcement', () => {
+  it('discovers and hashes repo-owned SKILL.md files and rejects when one changes after ack', () => {
+    const repoName = path.basename(root);
+    const rootSkill = 'SKILL.md';
+    const subSkill = 'skills/my-plugin/SKILL.md';
+    const agentSkill = `.agent/skills/${repoName}/SKILL.md`;
+    write(rootSkill, '# Root skill v1');
+    write(subSkill, '# Sub skill v1');
+    write('skills/my-plugin/nested/SKILL.md', '# Too deep to discover');
+    write('skills/README.md', '# Not a skill directory');
+    write(agentSkill, '# Repo agent skill v1');
+
+    const { hashes, missing, files } = skillHashes(root, home);
+    expect(missing).toEqual([]);
+    expect(Object.keys(hashes)).toEqual([
+      ...SKILLS,
+      rootSkill,
+      subSkill,
+      agentSkill,
+    ]);
+    expect(hashes['skills/my-plugin/nested/SKILL.md']).toBeUndefined();
+    expect(files).toContain(path.join(root, rootSkill));
+    expect(files).toContain(path.join(root, subSkill));
+    expect(files).toContain(path.join(root, agentSkill));
+
+    const ack = acknowledge({ root, task: 'repo-skill-test', run: run(), home });
+    expect(ack.ok).toBe(true);
+    expect(ack.skillFiles).toEqual(files);
+    expect(ack.receipt.skills).toEqual(hashes);
+    expect(checkReceipt(root, { home }).ok).toBe(true);
+
+    write(subSkill, '# Sub skill v2');
+    const afterSubEdit = checkReceipt(root, { home });
+    expect(afterSubEdit.ok).toBe(false);
+    expect(afterSubEdit.problems).toContain(`${subSkill} changed since the receipt; re-read and re-run --ack`);
+
+    write(subSkill, '# Sub skill v1');
+    write(rootSkill, '# Root skill v2');
+    const afterRootEdit = checkReceipt(root, { home });
+    expect(afterRootEdit.ok).toBe(false);
+    expect(afterRootEdit.problems).toContain(`${rootSkill} changed since the receipt; re-read and re-run --ack`);
+
+    write(rootSkill, '# Root skill v1');
+    write(agentSkill, '# Repo agent skill v2');
+    const afterAgentEdit = checkReceipt(root, { home });
+    expect(afterAgentEdit.ok).toBe(false);
+    expect(afterAgentEdit.problems).toContain(`${agentSkill} changed since the receipt; re-read and re-run --ack`);
+  });
+
+  it('does not duplicate mandatory skills when the repository basename is total-recall or ssss', () => {
+    for (const name of ['total-recall', 'ssss']) {
+      const namedRoot = path.join(root, name);
+      for (const rel of SKILLS) {
+        const f = path.join(namedRoot, rel);
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, `mandatory ${rel}`);
+      }
+      const { hashes, files } = skillHashes(namedRoot, home);
+      expect(Object.keys(hashes)).toEqual(SKILLS);
+      expect(files).toEqual(SKILLS.map((rel) => path.join(namedRoot, rel)));
+    }
+  });
+});
+
 describe('acknowledge', () => {
   it('refuses without a successful ready capsule', () => {
     const r = acknowledge({ root, run: run({ context: { ok: false, out: 'ready:false reason:budget-overflow', err: '', code: 2 } }), home });

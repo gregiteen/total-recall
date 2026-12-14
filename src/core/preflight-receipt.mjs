@@ -62,9 +62,41 @@ const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file
 /** A capsule belongs to a brain, so a subfolder or nested checkout shares its parent's. */
 const brainRootOf = (root) => detectProjectBrain(root)?.projectRoot || root;
 
+function isFile(file) {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+
 /**
- * Hashes of the mandatory skills, or the list of ones that are missing. A repository with no copy
- * of its own uses its brain's, then the machine's shared copy, so an agent can acknowledge anywhere.
+ * Discover repo-owned SKILL.md files under `root`:
+ * - `SKILL.md` at repo root
+ * - `skills/<name>/SKILL.md` (1 level deep under `skills/`)
+ * - `.agent/skills/<basename(root)>/SKILL.md` (excluding mandatory SKILLS)
+ */
+function repoOwnedSkillRels(root) {
+  const rels = [];
+  if (isFile(path.join(root, 'SKILL.md'))) rels.push('SKILL.md');
+  const skillsDir = path.join(root, 'skills');
+  try {
+    const entries = fs.readdirSync(skillsDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const rel = `skills/${entry.name}/SKILL.md`;
+      if (isFile(path.join(root, rel))) rels.push(rel);
+    }
+  } catch { /* no skills/ directory */ }
+  const repoName = path.basename(root);
+  if (repoName) {
+    const rel = `.agent/skills/${repoName}/SKILL.md`;
+    if (!SKILLS.includes(rel) && isFile(path.join(root, rel))) rels.push(rel);
+  }
+  return rels;
+}
+
+/**
+ * Hashes of the mandatory skills and any repo-owned SKILL.md files, or the list of mandatory ones
+ * that are missing. A repository with no copy of its own uses its brain's, then the machine's
+ * shared copy, so an agent can acknowledge anywhere.
  */
 export function skillHashes(root, home = os.homedir()) {
   const hashes = {};
@@ -74,6 +106,11 @@ export function skillHashes(root, home = os.homedir()) {
     const own = path.join(root, rel);
     const full = fs.existsSync(own) ? own : [brainRootOf(root), home].map((dir) => path.join(dir, rel)).find((candidate) => fs.existsSync(candidate));
     if (full) { hashes[rel] = sha256(full); files.push(full); } else missing.push(rel);
+  }
+  for (const rel of repoOwnedSkillRels(root)) {
+    const full = path.join(root, rel);
+    hashes[rel] = sha256(full);
+    files.push(full);
   }
   return { hashes, missing, files };
 }
