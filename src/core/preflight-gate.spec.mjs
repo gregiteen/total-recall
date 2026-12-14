@@ -240,7 +240,7 @@ describe('decide: with a fresh receipt', () => {
     const sweep = { tool: 'shell', command: 'find . -name "*.mjs"' };
     expect(decide(sweep, fresh({ recentConsult: () => false }))).toMatchObject({ decision: 'deny', rule: 'sweep' });
     expect(decide({ tool: 'search' }, fresh({ recentConsult: () => false }))).toMatchObject({ decision: 'deny', rule: 'sweep' });
-    expect(decide(sweep, fresh({ recentConsult: () => true })).decision).toBe('allow');
+    expect(decide(sweep, fresh({ recentConsult: () => true }))).toMatchObject({ decision: 'deny', rule: 'cli-first' });
     expect(decide({ tool: 'search' }, fresh({ recentConsult: () => true })).decision).toBe('allow');
     expect(decide(sweep, fresh()).decision).toBe('deny');
   });
@@ -288,7 +288,7 @@ describe('decide: commands a plugin owns', () => {
     for (const command of [
       "total-recall mesh exec 100.64.0.10 'git status'",
       'git commit -m "explain git status; ssh usage"',
-      "cat <<'EOF'\ngit status\nEOF",
+      "echo <<'EOF'\ngit status\nEOF",
       'echo git status',
       'git log -1',
     ]) {
@@ -477,7 +477,7 @@ describe('skill rules are delivered before the skill is used (R-RB10)', () => {
     expect(decide({ tool: 'shell', command: 'total-recall mesh nodes', cwd: '/repo' }, fresh({ skillRules: () => null })).decision).toBe('allow');
   });
   it('leaves help, the delivery command and unrelated work open while a command is what triggers it', () => {
-    for (const command of ['total-recall mesh --help', use, 'total-recall git status', 'ls']) {
+    for (const command of ['total-recall mesh --help', use, 'total-recall git status', 'npm test']) {
       expect(decide({ tool: 'shell', command, cwd: '/repo' }, owed(true)).decision, command).toBe('allow');
     }
     expect(decide({ tool: 'edit', path: '/repo/a.js', cwd: '/repo' }, owed(true)).decision).toBe('allow');
@@ -491,5 +491,86 @@ describe('skill rules are delivered before the skill is used (R-RB10)', () => {
   });
   it('asks for nothing without a receipt first, so the acknowledgement stays the first fix', () => {
     expect(decide({ tool: 'edit', cwd: '/repo' }, { ...noReceipt, skillRules: () => ({ skill: 'mesh', count: 1, command: false, use }) }).rule).toBe('receipt');
+  });
+});
+
+describe('env -C prefix support', () => {
+  it('supports env -C <dir> in isSatisfyingCommand, isPlainTotalRecall, and ackDirectory', () => {
+    expect(isSatisfyingCommand('env -C /Users/me/repo total-recall tr-preflight --check')).toBe(true);
+    expect(isSatisfyingCommand('env -C /Users/me/repo npx total-recall context "task"')).toBe(true);
+    expect(isSatisfyingCommand('env -C /Users/me/repo node /opt/tr/bin/total-recall.mjs rules verify')).toBe(true);
+    expect(isPlainTotalRecall('env -C /Users/me/repo total-recall context "task; ok"')).toBe(true);
+    expect(isPlainTotalRecall('env -C /Users/me/repo total-recall context "task" && rm -rf x')).toBe(false);
+    expect(ackDirectory('env -C /Users/me/repo total-recall tr-preflight --ack --task x', '/tmp')).toBe('/Users/me/repo');
+    expect(ackDirectory('env -C "/a path/repo" total-recall tr-preflight --ack --task x', '/tmp')).toBe('/a path/repo');
+  });
+});
+
+describe('decide: cli-first shell gate', () => {
+  it('allows plain total-recall, test/build runners, and git commands', () => {
+    for (const command of [
+      'total-recall plugin list',
+      'env -C /repo total-recall openwiki hubs --json',
+      'npx total-recall --help',
+      'node bin/total-recall.mjs status',
+      'npm test',
+      'npx vitest run',
+      'node script.mjs',
+      'vitest run',
+      'tsc --noEmit',
+      'eslint src/',
+      'ssss status',
+      'git status',
+      'cd /repo && npm test',
+      'env -C /repo git diff',
+    ]) {
+      expect(decide({ tool: 'shell', command }, fresh()).decision, command).toBe('allow');
+    }
+  });
+
+  it('denies raw ad-hoc shell commands with cli-first rule and steering message', () => {
+    for (const command of [
+      'ls -la',
+      'cat package.json',
+      'head -n 5 package.json',
+      'tail -n 5 package.json',
+      'sed -n "1p" a.txt',
+      'awk "{print}" a.txt',
+      'find . -name "*.mjs"',
+      'curl https://example.com',
+      'wget https://example.com',
+      'python script.py',
+      'python3 script.py',
+      'sh script.sh',
+      'bash script.sh',
+      'zsh script.sh',
+      'ssh host ls',
+      'scp a b',
+      'gh pr list',
+      'docker ps',
+      'pm2 list',
+      'cd /repo && ls',
+      'env -C /repo cat a.txt',
+    ]) {
+      const answer = decide({ tool: 'shell', command }, fresh({ recentConsult: () => true }));
+      expect(answer.decision, command).toBe('deny');
+      expect(answer.rule, command).toBe('cli-first');
+      expect(answer.reason, command).toContain('total-recall --help');
+      expect(answer.reason, command).toContain('total-recall openwiki');
+      expect(answer.reason, command).toContain('total-recall project-manager');
+      expect(answer.reason, command).toContain('total-recall composable-cli create');
+      expect(answer.reason, command).toContain('read_file');
+      expect(answer.reason, command).toContain('edit_file');
+    }
+  });
+
+  it('skips cli-first when an unhealthy-owner warning is already in notes', () => {
+    const deps = fresh({
+      ownedCommands: () => [{ plugin: 'ssh', pattern: '^ssh\\b', use: 'total-recall mesh exec' }],
+      ownerHealthy: () => false,
+    });
+    const answer = decide({ tool: 'shell', command: 'ssh host ls' }, deps);
+    expect(answer.decision).toBe('allow');
+    expect(answer.warned).toContain('owned:ssh');
   });
 });

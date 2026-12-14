@@ -56,7 +56,7 @@ export const SWEEP_CONSULT_MS = 15 * 60 * 1000;
 export const GATE_PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const SKILL_PATH = /\/\.(agent|claude)\/skills\//;
-const SATISFYING = /^(cd[ \t]+[^\s;&|`<>$()]+[ \t]*&&\s*)?(npx[ \t]+)?(total-recall|node[ \t]+[^\s;&|`<>$()]*bin\/total-recall\.mjs)[ \t]+(tr-preflight|preflight|context|compact|recall|rules|help|--help)([ \t]+[^;&|`<>$()\n]*)?$/;
+const SATISFYING = /^(?:cd[ \t]+[^\s;&|`<>$()]+[ \t]*&&\s*|env[ \t]+-C[ \t]+[^\s;&|`<>$()]+[ \t]+)?(npx[ \t]+)?(total-recall|node[ \t]+[^\s;&|`<>$()]*bin\/total-recall\.mjs)[ \t]+(tr-preflight|preflight|context|compact|recall|rules|help|--help)([ \t]+[^;&|`<>$()\n]*)?$/;
 const LIVE_IN_DOUBLE_QUOTES = /\$\(|\$\{(?!\w+\})|`/;
 
 /**
@@ -99,7 +99,7 @@ export function isSatisfyingCommand(command) {
   return SATISFYING.test(blankLiterals(String(command || '').trim()));
 }
 
-const PLAIN_TR = /^(cd\s+\S+\s*&&\s*)?(npx\s+)?(total-recall|node\s+\S*bin\/total-recall\.mjs)\s/;
+const PLAIN_TR = /^(?:cd\s+\S+\s*&&\s*|env\s+-C\s+\S+\s+)?(npx\s+)?(total-recall|node\s+\S*bin\/total-recall\.mjs)\s/;
 
 /** One Total Recall command with nothing chained after it. Quoted arguments may hold anything. */
 export function isPlainTotalRecall(command) {
@@ -154,7 +154,8 @@ export function isCheckCommand(command) {
 
 /** The folder an acknowledgement applies to, when it starts by changing into one. */
 export function ackDirectory(command, cwd) {
-  const target = /^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&/.exec(String(command || ''))?.[1];
+  const match = /^\s*(?:cd\s+("[^"]*"|'[^']*'|\S+)\s*&&|env\s+-C\s+("[^"]*"|'[^']*'|\S+)\s+)/.exec(String(command || ''));
+  const target = match?.[1] || match?.[2];
   return target ? path.resolve(cwd || process.cwd(), target.replace(/^(["'])([\s\S]*)\1$/, '$2')) : cwd;
 }
 
@@ -733,6 +734,30 @@ export function decide(call, deps) {
     if (tool === 'write' && deps.skillWrite?.allow === false) {
       return deny('skill-manager:write-guard', deps.skillWrite.message, deps.skillWrite.commands?.export || 'total-recall skill-manager --help');
     }
+const CLI_FIRST_BLOCKED = new Set([
+  'ls', 'cat', 'head', 'tail', 'sed', 'awk', 'find', 'curl', 'wget',
+  'python', 'python3', 'sh', 'bash', 'zsh', 'ssh', 'scp', 'gh', 'docker', 'pm2',
+]);
+
+function cliFirstDenial(command) {
+  if (isPlainTotalRecall(command)) return null;
+  const segments = runnableText(command).split(/(?:&&|\|\||[;|\n])+/);
+  for (const rawSegment of segments) {
+    const segment = rawSegment.trim().replace(/^(?:env\s+-C\s+\S+\s+)+/, '').replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
+    if (!segment) continue;
+    const token = segment.split(/\s+/)[0];
+    const base = path.basename(token);
+    if (CLI_FIRST_BLOCKED.has(base)) {
+      return deny(
+        'cli-first',
+        `TR-PREFLIGHT gate: raw ad-hoc shell command \`${base}\` is blocked by CLI-first policy. Use \`total-recall --help\`, \`total-recall openwiki\`, \`total-recall project-manager\`, \`total-recall composable-cli create\`, or \`read_file\`/\`edit_file\` instead.`,
+        'total-recall --help',
+      );
+    }
+  }
+  return null;
+}
+
     if (tool === 'shell') {
       const owner = findOwnedCommand(call.command, deps.ownedCommands ? deps.ownedCommands() : []);
       if (owner) {
@@ -746,6 +771,10 @@ export function decide(call, deps) {
         });
         if (result?.decision === 'deny') return result;
         if (result) notes.push(result);
+      }
+      if (!notes.some((n) => n.name?.startsWith('owned:'))) {
+        const cliFirst = cliFirstDenial(call.command);
+        if (cliFirst) return cliFirst;
       }
     }
     if (!notes.length) return allow('receipt:fresh');
