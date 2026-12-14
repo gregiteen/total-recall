@@ -56,7 +56,7 @@ export const SWEEP_CONSULT_MS = 15 * 60 * 1000;
 export const GATE_PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const SKILL_PATH = /\/\.(agent|claude)\/skills\//;
-const SATISFYING = /^(cd[ \t]+[^\s;&|`<>$()]+[ \t]*&&\s*)?(npx[ \t]+)?(total-recall|node[ \t]+[^\s;&|`<>$()]*bin\/total-recall\.mjs)[ \t]+(tr-preflight|preflight|context|compact|recall|rules|help|--help)([ \t]+[^;&|`<>$()\n]*)?$/;
+const SATISFYING = /^((cd[ \t]+[^\s;&|`<>$()]+[ \t]*&&|env[ \t]+-C[ \t]+[^\s;&|`<>$()]+)\s+)?(npx[ \t]+)?(total-recall|node[ \t]+[^\s;&|`<>$()]*bin\/total-recall\.mjs)[ \t]+(tr-preflight|preflight|context|compact|recall|rules|help|--help)([ \t]+[^;&|`<>$()\n]*)?$/;
 const LIVE_IN_DOUBLE_QUOTES = /\$\(|\$\{(?!\w+\})|`/;
 
 /**
@@ -99,12 +99,21 @@ export function isSatisfyingCommand(command) {
   return SATISFYING.test(blankLiterals(String(command || '').trim()));
 }
 
-const PLAIN_TR = /^(cd\s+\S+\s*&&\s*)?(npx\s+)?(total-recall|node\s+\S*bin\/total-recall\.mjs)\s/;
+const PLAIN_TR = /^(cd\s+\S+\s*&&\s*|env\s+-C\s+\S+\s+)?(npx\s+)?(total-recall|node\s+\S*bin\/total-recall\.mjs)\s/;
 
 /** One Total Recall command with nothing chained after it. Quoted arguments may hold anything. */
 export function isPlainTotalRecall(command) {
   const text = String(command || '').trim();
   return PLAIN_TR.test(text) && !/[;&|`\n<>]|\$\(/.test(runnableText(text).replace(PLAIN_TR, ''));
+}
+
+const CLI_FIRST_RUNNER = /^(?:(?:cd\s+\S+\s*&&|env\s+-C\s+\S+)\s+)?(?:npm|npx|vitest|tsc|eslint|ssss|node\s+--test)(?:\s|$)/;
+
+/** True when a shell command is either a plain Total Recall invocation or a direct repo test/build runner. */
+export function isAllowedCliFirstShell(command) {
+  if (isPlainTotalRecall(command)) return true;
+  const text = String(command || '').trim();
+  return CLI_FIRST_RUNNER.test(text);
 }
 
 /** The harness's session id from a raw hook payload, or null when it sends none. */
@@ -154,7 +163,8 @@ export function isCheckCommand(command) {
 
 /** The folder an acknowledgement applies to, when it starts by changing into one. */
 export function ackDirectory(command, cwd) {
-  const target = /^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&/.exec(String(command || ''))?.[1];
+  const match = /^\s*(?:cd\s+("[^"]*"|'[^']*'|\S+)\s*&&|env\s+-C\s+("[^"]*"|'[^']*'|\S+))/.exec(String(command || ''));
+  const target = match?.[1] || match?.[2];
   return target ? path.resolve(cwd || process.cwd(), target.replace(/^(["'])([\s\S]*)\1$/, '$2')) : cwd;
 }
 
@@ -746,6 +756,13 @@ export function decide(call, deps) {
         });
         if (result?.decision === 'deny') return result;
         if (result) notes.push(result);
+      }
+      if (!isAllowedCliFirstShell(call.command)) {
+        return deny(
+          'cli-first',
+          'TR-PREFLIGHT gate: raw ad-hoc shell commands are blocked. Use Total Recall CLIs (`total-recall --help`, `total-recall openwiki`, `total-recall git`, `total-recall project-manager`, `total-recall composable-cli create`) or native `read_file`/`edit_file` tools instead.',
+          'total-recall --help'
+        );
       }
     }
     if (!notes.length) return allow('receipt:fresh');
