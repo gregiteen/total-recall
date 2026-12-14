@@ -21,8 +21,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { BRAIN_PACKAGES, discoverBrainConsumers, installedBrainPackage, linkedPluginOwners, updateAllBrains } from '../core/brain-updates.mjs';
+import { globalBrainDir } from '../core/local-config.mjs';
 import { listUpdateRoots, rootsFromEnv } from '../core/package-auto-update.mjs';
 import { globalPluginsDir } from '../core/plugin-loader.mjs';
 
@@ -326,16 +328,19 @@ export async function verifyRunningServer(pkg, version, { check, explicitRoot = 
   return { checked: true, ok: !['stale', 'down'].includes(server.status), server };
 }
 
-async function defaultResolveNpmToken() {
+export async function defaultResolveNpmToken({ loadSecrets, brainDir, storePath } = {}) {
   try {
-    const authPluginStore = path.join(globalPluginsDir(), 'auth', 'src', 'secrets-store.mjs');
-    if (fs.existsSync(authPluginStore)) {
-      const { loadSecrets } = await import(authPluginStore);
-      const secrets = await loadSecrets();
-      const entry = secrets?.npm_token;
-      const val = typeof entry === 'string' ? entry : entry?.value;
-      if (val) return String(val);
+    const secretsBrainDir = brainDir || process.env.TR_SECRETS_BRAIN || globalBrainDir;
+    let loader = loadSecrets;
+    if (!loader) {
+      const authPluginStore = storePath || path.join(globalPluginsDir(), 'auth', 'src', 'secrets-store.mjs');
+      if (!fs.existsSync(authPluginStore)) return null;
+      ({ loadSecrets: loader } = await import(pathToFileURL(authPluginStore).href));
     }
+    const secrets = await loader(secretsBrainDir);
+    const entry = secrets?.npm_token || secrets?.NPM_TOKEN;
+    const val = typeof entry === 'string' ? entry : entry?.value;
+    if (val) return String(val);
   } catch {
     /* fall back to existing npm auth */
   }

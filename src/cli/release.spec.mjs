@@ -14,6 +14,7 @@ import {
   consumerState,
   verifyConsumers,
   verifyRunningServer,
+  defaultResolveNpmToken,
   REGISTRY_WAIT,
 } from './release.mjs';
 
@@ -547,5 +548,26 @@ describe('verifyConsumers', () => {
     const a = fakeRepo({ deps: { '@gregiteen/ssss-cli': '0.14.4' }, installed: '0.14.4' });
     const r = verifyConsumers('@gregiteen/ssss-cli', '0.14.4', { roots: [a] });
     expect(r.failing).toBe(0);
+  });
+});
+
+describe('defaultResolveNpmToken', () => {
+  it('passes a non-empty brainDir string to loadSecrets and resolves npm_token', async () => {
+    const loadSecrets = vi.fn(async (dir) => {
+      expect(typeof dir).toBe('string');
+      expect(dir.length).toBeGreaterThan(0);
+      return { npm_token: { value: 'npm_secret_123' } };
+    });
+
+    const token = await defaultResolveNpmToken({ loadSecrets });
+    expect(loadSecrets).toHaveBeenCalledTimes(1);
+    expect(token).toBe('npm_secret_123');
+  });
+
+  it('resolves NPM_TOKEN string fallback', async () => {
+    const loadSecrets = vi.fn(async () => ({ NPM_TOKEN: 'npm_upper_456' }));
+    const token = await defaultResolveNpmToken({ loadSecrets, brainDir: '/tmp/custom-brain' });
+    expect(loadSecrets).toHaveBeenCalledWith('/tmp/custom-brain');
+    expect(token).toBe('npm_upper_456');
   });
 });
