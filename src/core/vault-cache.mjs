@@ -36,7 +36,10 @@ export function isGeneratedVaultPath(relPath) {
  */
 export function getNodes(vaultDir) {
   const resolvedDir = vaultDir || path.join(brainDir, 'memory-vault');
-  start(resolvedDir);
+  if (!cacheMap.has(resolvedDir)) {
+    cacheMap.set(resolvedDir, { nodes: null, watcher: null, retryWatcherAt: 0 });
+  }
+  if (process.env.TR_LONG_LIVED === '1') startWatcher(resolvedDir);
   const entry = cacheMap.get(resolvedDir);
   if (entry.nodes !== null) {
     logger.debug('Vault cache hit', { vaultDir: resolvedDir });
@@ -44,7 +47,7 @@ export function getNodes(vaultDir) {
   }
   logger.debug('Vault cache miss, loading nodes from disk', { vaultDir: resolvedDir });
   const nodes = loadNodes(resolvedDir);
-  if (entry.watcher) entry.nodes = nodes;
+  entry.nodes = nodes;
   return nodes;
 }
 

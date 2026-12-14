@@ -22,7 +22,7 @@ import { fallbackFile, readStamp, rootKey, stateDir, writeBookkeeping, writeStam
 export { consultPath, findRoot, lastConsultMs, touchConsult } from './preflight-stamps.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
-export const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000;
+export const DEFAULT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const ACK_COMMAND = 'total-recall tr-preflight --ack --task "<task>" --action read,edit,test';
 /**
  * The longest `ack` trusts that a session still has a capsule it received. A harness can compact
@@ -38,7 +38,7 @@ export const CAPSULE_REFRESH_MS = 2 * 60 * 60 * 1000;
 export const SAME_TASK_MS = 15 * 60 * 1000;
 const sameTask = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 /** How long the gate's note about who is running a command stays usable. A later command gets no identity and prints its capsule. */
-const CALLER_WINDOW_MS = 15 * 1000;
+const CALLER_WINDOW_MS = 60 * 1000;
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
 

@@ -116,6 +116,20 @@ export async function resolveContradiction(candidate, {
     for (const source of skills) sources.set(source.slug, { ...source, skill: true });
     verdict = sources.size ? await judgeContradiction({ candidate, neighbours, skillText: skills }, { reason }) : { contradicts: [] };
   } catch (error) {
+    // Deterministic local fallback when included-plan LLM review is unavailable (e.g. breaker/hold):
+    // allow explicit operator saves with --supersedes or zero local semantic conflicts to activate.
+    if (!background && sources) {
+      const localActive = [...sources.values()].filter(s => !s.skill && s.node).map(s => s.node);
+      const localConflicts = detectSemanticConflicts(candidate, localActive);
+      const localSlugs = new Set(localConflicts.map(c => c.existing_slug));
+      const matched = [...sources.values()].filter(s => !s.skill && s.node && localSlugs.has(s.node.slug));
+      const choices = new Set(supersedes);
+      const archives = [...sources.values()].filter(s => !s.skill && s.node && (choices.has(s.slug) || choices.has(s.node.slug)));
+      if (localConflicts.length === 0 || (choices.size > 0 && matched.every(m => choices.has(m.slug) || choices.has(m.node.slug)))) {
+        return { action: 'active', archives, fallback: 'local-deterministic', reviewNote: error.message };
+      }
+      return { action: 'block', conflicts: matched, detail: `Local semantic contradiction check (LLM review unavailable: ${error.message})` };
+    }
     return { action: 'draft', detail: `Rule review unavailable (${error.message})`, conflicts: [] };
   }
   const conflicts = verdict.contradicts.map(item => ({ ...sources.get(item.slug), ...item }));

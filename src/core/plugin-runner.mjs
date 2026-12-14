@@ -65,7 +65,26 @@ export function runPluginCommand(plugin, options = {}) {
     return Promise.reject(new Error(`A stdin request must be a non-empty string of at most ${MAX_REQUEST_BYTES} bytes`));
   }
   const stdinPayload = stdinText ?? stdinRequest;
-  const operation = subcommand || args[0];
+  const subcommands = plugin?.manifest?.cli?.subcommands || [];
+  const resolveOperation = () => {
+    const tokens = [subcommand, ...args].filter(Boolean).map(String);
+    if (!tokens.length) return undefined;
+    if (!tokens[0].startsWith('-')) return tokens[0];
+    // Match declared subcommand past leading flags such as `total-recall git -C <repo> push`.
+    const declaredNames = new Set(subcommands.map(item => item.name));
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (tok === '-C' || tok === '-c' || tok === '--git-dir' || tok === '--work-tree' || tok === '--namespace') {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      if (declaredNames.has(tok)) return tok;
+      return tok;
+    }
+    return tokens[0];
+  };
+  const operation = resolveOperation();
   if (operation === 'on' || operation === 'off') {
     return setPluginActive(plugin.id, operation === 'on', { projectRoot: projectRoot ?? cwd }).then(result => ({
       ok: result.compilation.ok && result.cleanup?.ok !== false, exitCode: result.compilation.ok && result.cleanup?.ok !== false ? 0 : 1,
@@ -80,7 +99,7 @@ export function runPluginCommand(plugin, options = {}) {
   // timeout was ignored and each command fell back to DEFAULT_TIMEOUT_MS (30s). That killed work
   // that legitimately takes longer — `mesh nodes` and `tr-transcribe transcribe` (model load) both
   // died at 30s while their manifests asked for far more. Accept both spellings.
-  const declaration = plugin?.manifest?.cli?.subcommands?.find(item => item.name === operation);
+  const declaration = subcommands.find(item => item.name === operation);
   if (!pluginExecutionEnabled(plugin, { projectRoot }) && !passive) {
     if (options.activateOnUse && declaration && !args.includes('--help') && !args.includes('-h')) {
       return activatePluginOnUse(plugin.id, { projectRoot }).then(result => {

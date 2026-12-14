@@ -169,17 +169,20 @@ export function isBlockedGrep(command, options = {}) {
 const TRACKED_SEARCH = 'total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e';
 const TRACKED_SEARCH_USAGE = `${TRACKED_SEARCH} '<text>' -- [paths]`;
 
-/** Admit only a standalone, literal search of tracked files through the Git owner. */
+/** Admit only a standalone, literal search of tracked files through the Git owner (with optional -C <repo>). */
 function isTrackedSearch(command) {
   const text = String(command || '').trim();
-  if (!text.startsWith('total-recall git -c ') || !/^[\w./ =:\t'"-]+$/.test(blankLiterals(text, /[$`]/))) return false;
+  if (!/^total-recall git (?:-C \S+ )?-c /.test(text) || !/^[\w./ =:\t'"-]+$/.test(blankLiterals(text, /[$`]/))) return false;
   const commands = shellCommands(text);
   if (commands.length !== 1) return false;
   const prefix = TRACKED_SEARCH.split(' ');
   const { words } = commands[0];
-  const pattern = words[prefix.length];
-  return prefix.every((word, index) => words[index] === word)
-    && Boolean(pattern) && !/[\r\n]/.test(pattern) && words[prefix.length + 1] === '--';
+  const normalized = (words[0] === 'total-recall' && words[1] === 'git' && words[2] === '-C' && words[3])
+    ? [words[0], words[1], ...words.slice(4)]
+    : words;
+  const pattern = normalized[prefix.length];
+  return prefix.every((word, index) => normalized[index] === word)
+    && Boolean(pattern) && !/[\r\n]/.test(pattern) && normalized[prefix.length + 1] === '--';
 }
 
 /**
@@ -259,10 +262,21 @@ export function shellCommands(command, { keepDoubleQuotedBackslashes = false } =
 
 /** Match the actual handler argv, not a substring of a task. */
 export function callerArguments(command, verb) {
-  const words = shellCommands(command, { keepDoubleQuotedBackslashes: true }).at(-1)?.words || [];
-  let start = words[0] === 'npx' ? 1 : 0;
-  start += words[start] === 'node' ? 2 : 1;
-  return words.slice(start + (verb === 'context' ? 1 : 2));
+  const raw = shellCommands(command, { keepDoubleQuotedBackslashes: true }).at(-1)?.words || [];
+  let start = 0;
+  // Skip leading `env [-C <dir>] [VAR=VAL ...]` wrappers so `env -C <repo> total-recall context ...` matches.
+  if (raw[start] === 'env') {
+    start += 1;
+    while (start < raw.length) {
+      if (raw[start] === '-C' && start + 1 < raw.length) { start += 2; continue; }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(raw[start]) || raw[start].startsWith('-')) { start += 1; continue; }
+      break;
+    }
+  }
+  const words = raw.slice(start);
+  let offset = words[0] === 'npx' ? 1 : 0;
+  offset += words[offset] === 'node' ? 2 : 1;
+  return words.slice(offset + (verb === 'context' ? 1 : 2));
 }
 
 const SEARCH_TOOLS = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'zegrep', 'zfgrep', 'bzgrep', 'xzgrep', 'lzgrep', 'zstdgrep',
