@@ -110,7 +110,7 @@
   "automations/package-lock.json": "f00cb596397d0ff7a96ea8d5270a18b3ac7f6644d73cbfe5fa911d0ed0e45f4b",
   "automations/package.json": "4029f9e798361f8485f4718606c007c93ec33c3048a026f238c70d86c3211265",
   "automations/place.mjs": "fdcd78108054ebd04f1d1dddfbe51fe382f1316b3fc184ee8de98c2915493dc5",
-  "automations/plugin.json": "3dfbcb44c80d2bc3293ecebcc3f1139db35cdffb0b96944129ed690abeb12202",
+  "automations/plugin.json": "9e803e24983e48f459daee4e770b7bc862cca4ad7ddea4a5740ab3ebe4aa47cb",
   "automations/scheduler.mjs": "baef55c7988a0b4e490bdd92a7b822bf19393c11712bd5a81674fa0436b7d717",
   "automations/skills/automations/SKILL.md": "9a84121dece39c8d4c74d83d1619cbbac90d34c8199c6099e1fafbd4b51dfc8b",
   "automations/ui/automations.js": "0923d793d36dee14522f025e80e891ffaaaf2de24a3e2f87970f298c7a248065",
