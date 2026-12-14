@@ -76,5 +76,8 @@
   "src/core/frontmatter.mjs",
   "src/core/required-plugins.mjs",
   "src/core/cli-commands.mjs",
-  "src/core/default-plugins.mjs"
+  "src/core/default-plugins.mjs",
+  "src/core/brain-update-lock.mjs",
+  "src/core/source-runtime-guard.mjs",
+  "src/core/source-server-startup.mjs"
 ]

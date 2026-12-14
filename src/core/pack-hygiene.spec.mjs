@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PUBLIC_SCAFFOLD_VAULT_SEEDS } from './scaffold-vault.mjs';
+import { parseNpmPackInventory } from './npm-pack-inventory.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -26,8 +27,7 @@ describe('distribution pack hygiene (LR-4)', () => {
 
   it('excludes all private-state paths from npm pack output', () => {
     const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO_ROOT, encoding: 'utf8' });
-    const parsed = JSON.parse(raw);
-    const files = parsed[0]?.files || [];
+    const files = parseNpmPackInventory(raw, 'total-recall-brain').files;
     expect(files.length).toBeGreaterThan(0);
     const leaked = files
       .map(f => f.path)
@@ -37,7 +37,7 @@ describe('distribution pack hygiene (LR-4)', () => {
 
   it('ships only the exact public scaffold memory-vault seeds', () => {
     const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO_ROOT, encoding: 'utf8' });
-    const files = JSON.parse(raw)[0]?.files?.map(file => file.path) || [];
+    const files = parseNpmPackInventory(raw, 'total-recall-brain').files.map(file => file.path);
     const prefix = 'scaffold/.agent/skills/total-recall/memory-vault/';
     const shipped = files.filter(file => file.startsWith(prefix)).sort();
     const allowed = PUBLIC_SCAFFOLD_VAULT_SEEDS.map(file => `${prefix}${file}`).sort();

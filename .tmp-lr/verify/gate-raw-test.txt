@@ -1,0 +1,434 @@
+
+ code-quality — javascript — 1 finding(s) (1 error)
+   ran memory-package, dist-freshness, open-source-paths, shipped-package-paths, scaffold-brain-state, ssss-registry, security-dependencies, security-frontend-dependencies, test at tier=full on Gregorys-Mac-mini.local in 964.8s, 8min ago
+    Report status: failed
+    1 blocking finding(s)
+    HEAD moved from 441508da to 012d6446
+    STALE for 104 file(s) edited after the run started:
+      scaffold/.agent/skills/total-recall/plugins/automations/adapters.mjs
+      scaffold/.agent/skills/total-recall/plugins/automations/cli.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/cli.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/src/alerts.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/src/background-dispatch-worker.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/src/background-dispatch.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/src/capacity.mjs
+      scaffold/.agent/skills/total-recall/plugins/meta-harness/src/cascade.mjs
+      … and 96 more
+   Findings in those files may already be fixed. Re-run: node ../tr-plugin-code-quality/core/check.mjs
+
+# test
+","level":"warn","subsystem":"cli-index","message":"Failed embedding CLI verb plugin:ssss:export:validateDocument: No embedding provider available. Run Ollama with an embedding model (optionally set TR_OLLAMA_URL / TR_OLLAMA_EMBED_MODEL), or set OPENROUTER_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY."}
+{"timestamp":"2026-12-08T00:55:07.703Z","level":"warn","subsystem":"cli-index","message":"Failed embedding CLI verb plugin:ssss:export:verifyRegistry: No embedding provider available. Run Ollama with an embedding model (optionally set TR_OLLAMA_URL / TR_OLLAMA_EMBED_MODEL), or set OPENROUTER_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY."}
+{"timestamp":"2026-12-08T00:55:07.703Z","level":"warn","subsystem":"cli-index","message":"Failed embedding CLI verb plugin:ssss:module:installation: No embedding provider available. Run Ollama with an embedding model (optionally set TR_OLLAMA_URL / TR_OLLAMA_EMBED_MODEL), or set OPENROUTER_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY."}
+{"timestamp":"2026-12-08T00:55:07.703Z","level":"warn","subsystem":"cli-index","message":"Failed embedding CLI verb plugin:ssss:module:project-scaffold: No embedding provider available. Run Ollama with an embedding model (optionally set TR_OLLAMA_URL / TR_OLLAMA_EMBED_MODEL), or set OPENROUTER_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY."}
+
+stderr | src/cli/remember.spec.mjs > remember and recall CLI commands > performs semantic recall searches
+{"timestamp":"2026-12-08T00:55:07.718Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-remember-test-3HZdAZ/skills/total-recall/memory-vault"}}
+
+ ✓ src/cli/remember.spec.mjs (9 tests) 17951ms
+     ✓ exits with the duplicate code and writes nothing when the rule already exists  5847ms
+     ✓ refuses conflicting rules, stages unavailable reviews, and explicitly supersedes through the real CLI  11288ms
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > scaffolds capability plugin from existing skill via --from-skill
+{"timestamp":"2026-12-08T00:55:25.415Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-cSTqUu/shared-agent/skills/total-recall/memory-vault"}}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > scaffolds capability plugin from existing skill via --from-skill
+{"timestamp":"2026-12-08T00:55:31.385Z","level":"info","subsystem":"surface","message":"CLI semantic index: 472 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-cSTqUu/shared-agent/skills/total-recall/memory-derived"}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > scaffolds capability plugin from existing skill via --from-skill
+⚠️  code-quality could not provision this repository: Cannot find module 'file:///private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-cSTqUu/shared-agent/skills/total-recall/plugins/code-quality/core/provision.mjs' imported from /Users/gregoryiteen/github/total-recall/src/core/plugin-runtime.mjs
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > creates a scheduled plugin without generating the owner Home
+{"timestamp":"2026-12-08T00:55:31.854Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-clwZzU/shared-agent/skills/total-recall/memory-vault"}}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > creates a scheduled plugin without generating the owner Home
+{"timestamp":"2026-12-08T00:55:37.180Z","level":"info","subsystem":"surface","message":"CLI semantic index: 472 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-clwZzU/shared-agent/skills/total-recall/memory-derived"}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > creates a scheduled plugin without generating the owner Home
+⚠️  code-quality could not provision this repository: Cannot find module 'file:///private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-clwZzU/shared-agent/skills/total-recall/plugins/code-quality/core/provision.mjs' imported from /Users/gregoryiteen/github/total-recall/src/core/plugin-runtime.mjs
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > --api-key scaffolds a token CLI and a declared secret, but no generated face
+{"timestamp":"2026-12-08T00:55:37.583Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-JnBWZW/shared-agent/skills/total-recall/memory-vault"}}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > --api-key scaffolds a token CLI and a declared secret, but no generated face
+{"timestamp":"2026-12-08T00:55:43.830Z","level":"info","subsystem":"surface","message":"CLI semantic index: 473 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-JnBWZW/shared-agent/skills/total-recall/memory-derived"}
+
+stderr | src/cli/plugin/create.spec.mjs > Plugin Creation CLI (cli/plugin/create.mjs) > --api-key scaffolds a token CLI and a declared secret, but no generated face
+⚠️  code-quality could not provision this repository: Cannot find module 'file:///private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-create-JnBWZW/shared-agent/skills/total-recall/plugins/code-quality/core/provision.mjs' imported from /Users/gregoryiteen/github/total-recall/src/core/plugin-runtime.mjs
+
+ ✓ src/cli/plugin/create.spec.mjs (12 tests) 18831ms
+     ✓ scaffolds capability plugin from existing skill via --from-skill  6475ms
+     ✓ creates a scheduled plugin without generating the owner Home  5647ms
+     ✓ --api-key scaffolds a token CLI and a declared secret, but no generated face  6633ms
+ ✓ src/cli/startup.spec.mjs (11 tests) 6721ms
+     ✓ check is read-only and ensure explicit  6713ms
+node:internal/modules/helpers:87
+    modulesBinding.getNearestParentPackageJSON(checkPath),
+                   ^
+
+Error: Invalid package config /Users/gregoryiteen/github/total-recall/package.json.
+    at getNearestParentPackageJSON (node:internal/modules/helpers:87:20)
+    at Object.loaderMethodWrapper [as getNearestParentPackageJSON] (node:internal/modules/helpers:125:12)
+    at Object.getNearestParentPackageJSON (node:internal/modules/package_json_reader:202:34)
+    at trySelf (node:internal/modules/cjs/loader:673:33)
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1587:24)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)
+    at Module._load (node:internal/modules/cjs/loader:1370:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19) {
+  code: 'ERR_INVALID_PACKAGE_CONFIG'
+}
+
+Node.js v26.14.0
+stderr | src/server/memory-app.spec.mjs > memory-only HTTP lifecycle with real auth and vault operations > has no feature routers or worker startup and uses only its selected vault
+{"timestamp":"2026-12-08T00:56:52.524Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-memory-host-pIRZH0/skills/total-recall/memory-vault"}}
+
+stderr | src/server/memory-app.spec.mjs > memory-only HTTP lifecycle with real auth and vault operations > creates, reads, replaces and deletes actual canonical memory
+{"timestamp":"2026-12-08T00:56:59.956Z","level":"info","subsystem":"surface","message":"CLI semantic index: 470 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-memory-host-pIRZH0/skills/total-recall/memory-derived"}
+
+stderr | src/server/memory-app.spec.mjs > memory-only HTTP lifecycle with real auth and vault operations > keeps a registered project brain separate and never broadens a selected slug lookup
+{"timestamp":"2026-12-08T00:57:03.059Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-memory-host-pIRZH0/project-fixture/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/server/memory-app.spec.mjs > memory-only HTTP lifecycle with real auth and vault operations > keeps a registered project brain separate and never broadens a selected slug lookup
+{"timestamp":"2026-12-08T00:57:09.167Z","level":"info","subsystem":"surface","message":"CLI semantic index: 470 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-memory-host-pIRZH0/project-fixture/.agent/skills/total-recall/memory-derived"}
+
+ ✓ src/server/memory-app.spec.mjs (5 tests) 19047ms
+     ✓ requires authentication for memory and rules, and rejects a read-only mutation  850ms
+     ✓ creates, reads, replaces and deletes actual canonical memory  9319ms
+     ✓ keeps a registered project brain separate and never broadens a selected slug lookup  7972ms
+ ✓ src/server/routes/files.spec.mjs (9 tests) 19760ms
+     ✓ streams a binary round trip and writes a validated receipt and canonical event  1366ms
+     ✓ accepts arbitrary content types without parsing or re-encoding upload bytes  1993ms
+     ✓ requires credentials and independent read and write grants  1484ms
+     ✓ rejects missing or malformed digest, wrong digest and ambiguous conditions  2308ms
+     ✓ enforces the configured limit with and without a Content-Length header  831ms
+     ✓ refuses traversal, directory targets, symbolic links and private upload paths  5293ms
+     ✓ rejects stale replacements and serializes concurrent writers  3492ms
+     ✓ preserves existing files and accepts a replacement with their current hash  1762ms
+     ✓ does not expose a receipt before its canonical mutation event exists  914ms
+ ✓ src/server/routes/invoke.integration.spec.mjs (9 tests) 17750ms
+     ✓ retrieves its granted server brain and discovers only executable capabilities  1186ms
+     ✓ executes actual CLI work only with its explicitly granted full developer key  670ms
+     ✓ discovers and executes a real group workflow with literal argv and denies restricted continuation  2033ms
+     ✓ reports the actual composed child failure instead of success  744ms
+     ✓ creates and recalls a fact with real auth-owned restricted keys while denying read-only mutation  2489ms
+     ✓ denies escalation, foreign targets and unconfined mutations even for a broad restricted key  2934ms
+     ✓ enforces real auth-owned project scopes, roles and issuer ceilings through write/read children  4333ms
+     ✓ enforces actual auth-owner role ceilings and delegation ceilings  1487ms
+     ✓ rejects revoked and expired keys and revokes an active child when its issuer ends  1851ms
+stderr | src/cli/command.spec.mjs > plugin command generation > rejects unsafe legacy command names before creating a file
+Error: Command name must be lowercase kebab-case (1–64 characters)
+
+ ✓ src/cli/command.spec.mjs (7 tests) 16130ms
+     ✓ creates and dispatches through the real CLI while preserving handler exit codes  6507ms
+     ✓ plugin install registers its commands and remove unregisters them  8873ms
+     ✓ records a failed compile and reports it on the next command call  341ms
+ ✓ src/core/skill-config.spec.mjs (18 tests) 14121ms
+     ✓ initializes from schema defaults plus detection through the real CLI  324ms
+     ✓ validates every set and leaves config.json byte-identical on rejection  1029ms
+     ✓ exposes x-collection arrays as add/remove/list verbs  1138ms
+     ✓ detect proposes without writing and refuses to overwrite without --force  824ms
+     ✓ generates a per-skill command in the repo and dispatches it through the CLI  7255ms
+     ✓ commits a skill_config record through the operation service and projects config.json from it  470ms
+     ✓ reports a hand-edited config.json as drift and rebuilds it from the record  557ms
+     ✓ adopts an existing config.json with import  569ms
+     ✓ passes contract checks for a recorded, valid, in-sync config with resolvable gates  479ms
+     ✓ fails contract checks for unresolvable gates and drift, and warns on a changed core contract  524ms
+     ✓ surfaces the same contract check in skillStatus and app verify  365ms
+ ✓ src/cli/plugin/plugin.spec.mjs (9 tests) 12397ms
+     ✓ scaffolds a new plugin using createPlugin  5718ms
+     ✓ monetizes, publishes to the store, and manages licenses  6437ms
+{"timestamp":"2026-12-08T00:58:36.029Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-plugin-updates-fk5OUW/home-agent/skills/total-recall/memory-vault"}}
+{"timestamp":"2026-12-08T00:58:41.089Z","level":"info","subsystem":"surface","message":"CLI semantic index: 443 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-plugin-updates-fk5OUW/home-agent/skills/total-recall/memory-derived"}
+ ✓ src/core/plugin-updates.spec.mjs (23 tests) 11549ms
+     ✓ reinstalls a git plugin when its remote moves ahead, then reports it current  413ms
+     ✓ updates a default plugin from its recorded git remote after tagged releases  6079ms
+     ✓ automatically updates a behind Git default and archives its previous tree  354ms
+     ✓ keeps the live Git default if Security rejects the automatic candidate  319ms
+     ✓ leaves a package-sourced default on the package update path  469ms
+     ✓ keeps the Git-owned default during bundled provisioning  378ms
+       ✓ fast-forwards a clean checkout that is only behind its upstream  305ms
+       ✓ leaves a checkout with unpushed commits alone, even when it is also behind  316ms
+       ✓ leaves a checkout on another branch alone  301ms
+ ✓ src/server/invoke-durability.spec.mjs (13 tests) 11495ms
+     ✓ commits via the actual SSSS worker then indexes with no canonical write grant  511ms
+     ✓ kills a transaction waiting on an event lock: timeout; recovery rolls it back  10028ms
+ ✓ src/server/routes/config-credential-roundtrip.spec.mjs (24 tests) 12170ms
+     ✓ google_api_key round-trips through the real store and runtimeConfiguration  751ms
+     ✓ openai_api_key round-trips through the real store and runtimeConfiguration  820ms
+     ✓ openrouter_api_key round-trips through the real store and runtimeConfiguration  752ms
+     ✓ tavily_api_key round-trips through the real store and runtimeConfiguration  769ms
+     ✓ brave_api_key round-trips through the real store and runtimeConfiguration  1134ms
+     ✓ exa_api_key round-trips through the real store and runtimeConfiguration  864ms
+     ✓ serper_api_key round-trips through the real store and runtimeConfiguration  826ms
+     ✓ github_token round-trips through the real store and runtimeConfiguration  737ms
+     ✓ stores anthropic_api_key under ANTHROPIC_API_KEY  472ms
+     ✓ never exposes or copies a pre-existing lowercase value  942ms
+     ✓ the backend token lands on the key runtimeConfiguration exposes as totalRecallToken  343ms
+       ✓ a saved token follows only the endpoint it was saved for  346ms
+       ✓ a new token with a new URL binds to the new endpoint  756ms
+       ✓ rewriting the brain.json URL out of band does not rebind an Auth token  363ms
+       ✓ a failed brain.json write after the token was saved leaves the binding on the saved endpoint  684ms
+       ✓ a failed Auth write leaves the previous token and binding untouched  452ms
+       ✓ settings writes to TR_SECRETS_BRAIN, never the server brain directory, and consumers read the same store  709ms
+       ✓ connect/setup save an explicit token through Auth and keep brain.json public  337ms
+ ✓ src/cli/remember-brevity.spec.mjs (3 tests) 11731ms
+     ✓ warns on a rule over 300 characters but saves it  6235ms
+     ✓ does not limit facts  5490ms
+ ✓ src/cli/preflight-dependencies.spec.mjs (10 tests) 10930ms
+     ✓ restores dependencies for edit at the resolved project root  878ms
+     ✓ restores dependencies for test at the resolved project root  729ms
+     ✓ restores dependencies for read, edit,test at the resolved project root  721ms
+     ✓ does not install for read-only work or a similar action name  1818ms
+     ✓ reports the no-lockfile skip in preflight output  630ms
+     ✓ rechecks dependencies even when the capsule is unchanged, then restores a removed install  2214ms
+     ✓ reports failure and exits nonzero, but keeps the instruction receipt available for repair  1778ms
+     ✓ prints dependency status in text output without printing child output  1841ms
+ ✓ src/core/platform-skill-maintenance.spec.mjs (65 tests) 11273ms
+     ✓ retries actual CLI after abrupt first adoption crash before publication 1  769ms
+     ✓ retries actual CLI after abrupt first adoption crash before publication 2  813ms
+     ✓ retries actual CLI after abrupt first adoption crash before publication 3  806ms
+     ✓ retries actual CLI after abrupt first adoption crash after publication 1  504ms
+     ✓ retries actual CLI after abrupt first adoption crash after publication 2  515ms
+     ✓ retries actual CLI after abrupt first adoption crash after publication 3  516ms
+     ✓ retries actual CLI after abrupt update crash before publication 1  569ms
+     ✓ retries actual CLI after abrupt update crash before publication 2  547ms
+     ✓ retries actual CLI after abrupt update crash before publication 3  559ms
+     ✓ retries actual CLI after abrupt update crash after publication 1  540ms
+     ✓ retries actual CLI after abrupt update crash after publication 2  548ms
+     ✓ retries actual CLI after abrupt update crash after publication 3  506ms
+       ✓ lets exactly one of two reclaimers of the same dead lock proceed  416ms
+stderr | frontend/src/components/plugins/PluginWorkspace.spec.tsx > PluginWorkspace > opens declared operations from Home without executing or loading a legacy card
+An update to PluginDetail inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+stderr | frontend/src/components/plugins/PluginWorkspace.spec.tsx > PluginWorkspace > omits private output operations from Home and the generic command picker
+An update to PluginDetail inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+stderr | frontend/src/components/plugins/PluginWorkspace.spec.tsx > PluginWorkspace > keeps On use dormant until an explicit open in the selected project
+An update to PluginDetail inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+An update to PluginSettings inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+An update to PluginSettings inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+An update to PluginSettings inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+An update to PluginDetail inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+ ✓ frontend/src/components/plugins/PluginWorkspace.spec.tsx (28 tests) 7985ms
+     ✓ generates new design elements in the open Home when DESIGN.md changes  5007ms
+     ✓ shows a publication from another installed owner without a view prompt  2511ms
+ ✓ src/server/routes/ui-layouts.spec.mjs (2 tests) 7990ms
+   ✓ persists a versioned device and plugin override through SSSS without editing the owner or composition  3280ms
+   ✓ validates identifiers, item shape and independent auth and brain scopes  4440ms
+stderr | src/core/lesson-memory.spec.mjs > keeps the real remember hard limit and propagates its refusal without a canonical write
+{"timestamp":"2026-12-08T01:00:04.019Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/lesson-remember-gpDxJK/skills/total-recall/memory-vault"}}
+
+stderr | src/core/lesson-memory.spec.mjs > compares every active rule across admitted request windows
+{"timestamp":"2026-12-08T01:00:04.489Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/lesson-remember-CtT1pI/skills/total-recall/memory-vault"}}
+
+stderr | src/core/lesson-memory.spec.mjs > compares every active rule across admitted request windows
+{"timestamp":"2026-12-08T01:00:11.721Z","level":"info","subsystem":"surface","message":"CLI semantic index: 470 indexed, 0 skipped.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/lesson-remember-CtT1pI/skills/total-recall/memory-derived"}
+
+ ✓ src/core/lesson-memory.spec.mjs (4 tests) 7753ms
+   ✓ compares every active rule across admitted request windows  7628ms
+stderr | src/cli/memory-init.spec.mjs > memory-init writes a project surface at the repo root > places INSTRUCTIONS.md at the repo root, not inside .agent/
+{"timestamp":"2026-12-08T01:00:12.886Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-meminit-Ttib1Y/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/cli/memory-init.spec.mjs > memory-init writes a project surface at the repo root > places INSTRUCTIONS.md at the repo root, not inside .agent/
+Ignoring cli.command_directories for plugin composable-cli: could not load the declared plugin module.
+
+stderr | src/cli/memory-init.spec.mjs > memory-init writes a project surface at the repo root > places INSTRUCTIONS.md at the repo root, not inside .agent/
+{"timestamp":"2026-12-08T01:00:12.971Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-suite-brain-oMURrp/skills/total-recall/memory-vault"}}
+
+stderr | src/cli/memory-init.spec.mjs > memory-init writes a project surface at the repo root > places INSTRUCTIONS.md at the repo root, not inside .agent/
+{"timestamp":"2026-12-08T01:00:18.350Z","level":"info","subsystem":"surface","message":"CLI semantic index: 470 indexed, 0 skipped.","derivedDir":"/private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-meminit-Ttib1Y/.agent/skills/total-recall/memory-derived"}
+
+stdout | src/cli/memory-init.spec.mjs > memory-init writes a project surface at the repo root > places INSTRUCTIONS.md at the repo root, not inside .agent/
+Initialized project memory: /private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-meminit-Ttib1Y/.agent/skills/total-recall (0 nodes)
+
+ ✓ src/cli/memory-init.spec.mjs (1 test) 6261ms
+     ✓ places INSTRUCTIONS.md at the repo root, not inside .agent/  6203ms
+ ✓ src/core/plugin-state-store.spec.mjs (19 tests) 7671ms
+     ✓ keeps ledger records append-only and rejects replacement  372ms
+     ✓ recovers when a worker is killed holding the guard  405ms
+     ✓ rejects every queued row when its append cannot commit  5108ms
+ ✓ src/cli/brain-target.spec.mjs (5 tests) 9374ms
+     ✓ writes to, edits in and deletes from another repository brain without touching its own  8834ms
+     ✓ refuses a bad target before writing anywhere  524ms
+stderr | src/core/cli-change-sync.spec.mjs > cli-change-sync > records diffs, immediately updates the preflight CLI index, and triggers mesh reload on mutation
+{"timestamp":"2026-12-08T01:00:36.541Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-cli-sync-G8pU1S/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/cli-change-sync.spec.mjs > cli-change-sync > records diffs, immediately updates the preflight CLI index, and triggers mesh reload on mutation
+{"timestamp":"2026-12-08T01:00:36.656Z","level":"info","subsystem":"surface","message":"Semantic embeddings not requested for this compile; local indexes updated.","derivedDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-cli-sync-G8pU1S/.agent/skills/total-recall/memory-derived"}
+
+ ✓ src/core/cli-change-sync.spec.mjs (3 tests) 7076ms
+     ✓ records git-like diff history and updates cli-library/cli-semantic-index through the real CLI  6943ms
+ ✓ src/cli/server-free-memory.integration.spec.mjs (1 test) 6113ms
+   ✓ writes, recalls and loads ready context with no reachable HTTP server  6112ms
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > reports a fresh owner receipt with its method and time, passing the owner only the selected brain
+{"timestamp":"2026-12-08T01:00:50.915Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-ALtMmy/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > reports a fresh owner receipt with its method and time, passing the owner only the selected brain
+{"timestamp":"2026-12-08T01:00:51.099Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-ALtMmy/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > keeps an owner unknown with its known method and no time
+{"timestamp":"2026-12-08T01:00:51.266Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-sW3HOU/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > keeps an owner unknown with its known method and no time
+{"timestamp":"2026-12-08T01:00:51.391Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-sW3HOU/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > turns old evidence stale instead of repeating its status as current
+{"timestamp":"2026-12-08T01:00:51.569Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-u44pIA/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > turns old evidence stale instead of repeating its status as current
+{"timestamp":"2026-12-08T01:00:51.648Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-u44pIA/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > shows a curated failure message for a coded failure
+{"timestamp":"2026-12-08T01:00:51.783Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-AggVPQ/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > shows a curated failure message for a coded failure
+{"timestamp":"2026-12-08T01:00:51.889Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-AggVPQ/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a future time without echoing it
+{"timestamp":"2026-12-08T01:00:52.055Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-cIMveT/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a future time without echoing it
+{"timestamp":"2026-12-08T01:00:52.157Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-cIMveT/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a non-finite time without echoing it
+{"timestamp":"2026-12-08T01:00:52.311Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-H8KVBF/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a non-finite time without echoing it
+{"timestamp":"2026-12-08T01:00:52.461Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-H8KVBF/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a missing time without echoing it
+{"timestamp":"2026-12-08T01:00:52.593Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-TdNzIN/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a missing time without echoing it
+{"timestamp":"2026-12-08T01:00:52.707Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-TdNzIN/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a non-ISO time without echoing it
+{"timestamp":"2026-12-08T01:00:52.870Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-lKGlcv/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a non-ISO time without echoing it
+{"timestamp":"2026-12-08T01:00:52.958Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-lKGlcv/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an impossible calendar date without echoing it
+{"timestamp":"2026-12-08T01:00:53.088Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-nJBpjM/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an impossible calendar date without echoing it
+{"timestamp":"2026-12-08T01:00:53.160Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-nJBpjM/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an unknown status without echoing it
+{"timestamp":"2026-12-08T01:00:53.264Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-RNSZoS/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an unknown status without echoing it
+{"timestamp":"2026-12-08T01:00:53.338Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-RNSZoS/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an unknown method without echoing it
+{"timestamp":"2026-12-08T01:00:53.444Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-s5ZH4h/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an unknown method without echoing it
+{"timestamp":"2026-12-08T01:00:53.518Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-s5ZH4h/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an uncurated failure without echoing it
+{"timestamp":"2026-12-08T01:00:53.633Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-RXQC0j/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an uncurated failure without echoing it
+{"timestamp":"2026-12-08T01:00:53.723Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-RXQC0j/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a failure without a code without echoing it
+{"timestamp":"2026-12-08T01:00:53.831Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-AzBJJC/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a failure without a code without echoing it
+{"timestamp":"2026-12-08T01:00:53.916Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-AzBJJC/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a failure on a connected report without echoing it
+{"timestamp":"2026-12-08T01:00:54.029Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-Ak5c0V/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a failure on a connected report without echoing it
+{"timestamp":"2026-12-08T01:00:54.102Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-Ak5c0V/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a time on an unknown report without echoing it
+{"timestamp":"2026-12-08T01:00:54.217Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-k0EqNM/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a time on an unknown report without echoing it
+{"timestamp":"2026-12-08T01:00:54.302Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-k0EqNM/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an extra raw field without echoing it
+{"timestamp":"2026-12-08T01:00:54.427Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-mmrnnA/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an extra raw field without echoing it
+{"timestamp":"2026-12-08T01:00:54.504Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-mmrnnA/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an accessor property without echoing it
+{"timestamp":"2026-12-08T01:00:54.625Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-d2RGau/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects an accessor property without echoing it
+{"timestamp":"2026-12-08T01:00:54.717Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-d2RGau/.agent/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a symbol key without echoing it
+{"timestamp":"2026-12-08T01:00:54.833Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-1Rwq6C/global/skills/total-recall/memory-vault"}}
+
+stderr | src/core/plugin-connections.spec.mjs > owner connection reports > rejects a symbol key without echoing it
+{"timestamp":"2026-12-08T01:00:54.909Z","level":"info","subsystem":"Starting filesystem watcher for vault cache","message":{"vaultDir":"/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/tr-connections-1Rwq6C/.agent/skills/total-re

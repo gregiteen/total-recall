@@ -25,6 +25,8 @@
 
   <key>EnvironmentVariables</key>
   <dict>
+    <key>TR_MANAGED_NODE_BIN</key>
+    <string>__NODE__</string>
     <key>HOME</key>
     <string>__HOME__</string>
     <key>PATH</key>

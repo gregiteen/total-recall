@@ -302,6 +302,8 @@ export default async function statusCmd(args) {
   console.log(`  Remote Brain:     ${report.brain.url || '(none)'}`);
   console.log(`  Tunnel Process:   ${tunnelPid ? (tunnelAlive ? `🟢 Active (PID ${tunnelPid})` : '🔴 Stale PID file') : '⚪ Inactive'}`);
   console.log(`  Daemon Status:    ${daemonStatus === 'running' ? '🟢 Running' : daemonStatus === 'dead' ? '🔴 Dead' : daemonStatus === 'not_started' ? '⚪ Not Running' : `⚠️ ${daemonStatus} (${daemonObservation.reason || 'unverified'})`}`);
+  if (daemonObservation.mode) console.log(`  Daemon mode:      ${daemonObservation.mode} (${daemonObservation.mode_source || 'unverified source'})`);
+  if (daemonObservation.restriction) console.log(`  Mode restriction: ${daemonObservation.restriction}${daemonObservation.required_mode ? ' — ' + daemonObservation.required_mode : ''}`);
   if (daemonObservation.owner_url) console.log(`  Worker owner:     ${daemonObservation.owner_url} (${daemonObservation.scope})`);
   if (daemonObservation.verified_by === 'local-server-health') console.log(`  Daemon owner:     this host's server, from its own install (${daemonObservation.entry})`);
   if (daemonObservation.local) console.log(`  Local daemon:     ${daemonObservation.local.status}${daemonObservation.local.reason ? ` (${daemonObservation.local.reason})` : ''}`);

@@ -26,3 +26,33 @@ export function stableNodePath(env = process.env) {
   }
   throw new Error('No stable node executable on PATH. Add the node symlink directory to PATH.');
 }
+
+export const MANAGED_NODE_ENV = 'TR_MANAGED_NODE_BIN';
+
+function executableNode(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value) || isVersionedCellarPath(value)) return false;
+  try { fs.accessSync(value, fs.constants.X_OK); return fs.statSync(value).isFile(); }
+  catch { return false; }
+}
+
+/** Managed children inherit a stable launcher, never a removed Cellar executable.
+ * A legacy Homebrew service without the environment setting can recover from
+ * its own installation prefix rather than trusting an unrelated ambient PATH.
+ */
+export function resolveManagedNodePath({ env = process.env, argv0 = process.argv0,
+  execPath = process.execPath, interactive = false } = {}) {
+  const managed = env[MANAGED_NODE_ENV];
+  if (managed !== undefined) {
+    if (!executableNode(managed)) throw new Error(MANAGED_NODE_ENV + ' must name an absolute executable outside the versioned Cellar.');
+    return managed;
+  }
+  for (const candidate of [argv0, execPath]) if (executableNode(candidate)) return candidate;
+  for (const candidate of [argv0, execPath]) {
+    if (!isVersionedCellarPath(candidate) || !path.isAbsolute(candidate)) continue;
+    const prefix = candidate.slice(0, candidate.indexOf(path.sep + 'Cellar' + path.sep));
+    const stable = path.join(prefix, 'bin', 'node');
+    if (executableNode(stable)) return stable;
+  }
+  if (interactive) return stableNodePath(env);
+  throw new Error('Managed Node launch path is unavailable. Set ' + MANAGED_NODE_ENV + ' to the stable executable.');
+}

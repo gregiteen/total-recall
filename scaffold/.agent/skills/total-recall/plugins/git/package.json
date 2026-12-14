@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-git",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "type": "module",
   "description": "Reports the state of the current git repository: branch, dirty files, unpushed commits and stashes.",
   "scripts": {
@@ -22,9 +22,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.15.0"
+    "@gregiteen/ssss-cli": "0.15.1"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.15.1",
+    "@gregiteen/ssss-cli": "0.15.1"
   }
 }

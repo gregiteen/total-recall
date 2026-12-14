@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { isBrainState } from './brain-state.mjs';
 import { discoverPlugins } from './plugin-loader.mjs';
+import { parseNpmPackInventory } from './npm-pack-inventory.mjs';
 
 export const TEST_PATTERNS = [/^test\//, /^tests\//, /(^|\/)[^/]+\.(spec|test)\.[cm]?[jt]sx?$/, /^vitest\.config\.[cm]?[jt]s$/];
 
@@ -27,8 +28,8 @@ export function isReleaseFile(rel) {
 export function releaseFiles(pluginDir, run = spawnSync) {
   const r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: pluginDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`npm pack --dry-run failed in ${pluginDir}: ${(r.stderr || '').trim().split('\n').pop() || r.error?.message}`);
-  const text = String(r.stdout || '');
-  const packed = JSON.parse(text.slice(text.indexOf('[')))[0]?.files?.map((f) => f.path) || [];
+  const expectedName = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8')).name;
+  const packed = parseNpmPackInventory(r.stdout, expectedName).files.map(f => f.path);
   const files = new Set(packed.filter(isReleaseFile));
   for (const file of files) {
     if (path.isAbsolute(file) || file.split(/[\\/]/).some(part => ['..', '.agent', '.agents', '.ssss', '.tr'].includes(part)) || isBrainState(file)) throw new Error(`Plugin release contains private brain state or unsafe path: ${file}`);

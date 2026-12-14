@@ -28,8 +28,17 @@ const REPO_DISPLAY_NAMES = {
   'total-recall': 'Total Recall',
 };
 
-export function humanizeRepo(repo) {
+// Detached placements and private scratch directories are not repository identities.
+function displayRepo(repo) {
   if (typeof repo !== 'string' || !repo.trim()) return null;
+  const name = repo.trim();
+  if (/^request-[a-f0-9]{32}$/i.test(name) ||
+      /^(?:application-inference-mh-|publisher-(?:codex|claude|agy)-mh-|meta-harness-(?:readonly|dispatch)-)[A-Za-z0-9]{6}$/.test(name)) return null;
+  return name;
+}
+
+export function humanizeRepo(repo) {
+  if (!displayRepo(repo)) return null;
   const clean = repo.trim().replace(/^tr-plugin-/, '');
   if (REPO_DISPLAY_NAMES[clean]) return REPO_DISPLAY_NAMES[clean];
   return clean
@@ -92,7 +101,7 @@ export function repoLabel(cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
   const base = path.basename(path.resolve(cwd));
   if (!base || base === '/' || base === process.env.USER) return null;
-  return base;
+  return displayRepo(base);
 }
 
 // Project Manager uses this exact receipt title to recover an interrupted submission.
@@ -109,14 +118,14 @@ function projectManagerTitle(task, repo) {
 }
 
 export function jobDisplay(record, { queued, task, threadTitle } = {}) {
-  const repo = record?.repo ?? queued?.repo ?? null;
+  const repo = displayRepo(record?.repo) ?? displayRepo(queued?.repo);
   const operation = record?.operation || 'task';
   const title = record?.title || task;
   if (isProjectManagerTrackingTitle(title)) {
     const display = queued?.title || threadTitle || record?.displayTitle || projectManagerTitle(task, repo);
     return { title: summarizeTaskTitle(display, { repo, operation, explicit: true }), repo };
   }
-  if (operation === 'usage-retry' && queued) return { title: queued.title, repo: queued.repo };
+  if (operation === 'usage-retry' && queued) return { title: queued.title, repo: displayRepo(queued.repo) };
   if (operation === 'usage-retry' && !record.explicitTitle) {
     // Older retry receipts stored the parent ID as task text, sometimes with a project prefix.
     const parent = record.parentJob?.toLowerCase();
@@ -494,6 +503,59 @@ export function inspectBackgroundDispatch(id, { now = Date.now(), isAlive = pidA
   if (record?.job === id && Number.isSafeInteger(record.pid) && record.pid > 1 && fs.existsSync(path.join(directory, `${id}.pid`))
       && isAlive(record.pid)) return { state: 'running' };
   return { state: now - fs.statSync(log).mtimeMs < 15_000 ? 'starting' : 'orphaned' };
+}
+
+/** A settled queue row and its exact worker receipt are separate durable records.
+ * Never accept a result from an unrelated attempt or report success during the receipt-write gap.
+ */
+export function observeRecoveryAttempt(owner, { exact = exactJob, live = job => {
+  try {
+    const pid = Number(fs.readFileSync(path.join(jobsDir(), job.id + '.pid'), 'utf8').trim());
+    return pid === job.record.pid && processOwnsReceipt(pid, job.record.startedAt, { exact: true });
+  } catch { return false; }
+} } = {}) {
+  const settled = ['completed', 'failed'].includes(owner.status);
+  if (owner.status === 'cancelled' || owner.attemptJobId == null) return { attemptId: null, result: null };
+  if (!validJobId(owner.attemptJobId)) return { attemptId: null, result: null, ...(settled ? { missing: true } : {}) };
+  const owns = job => job?.id === owner.attemptJobId && job.record?.parentJob === owner.id &&
+    job.record?.operation === 'usage-retry';
+  const matches = job => owns(job) && job.result && !job.result.cancelled && !job.result.queued && !job.result.held &&
+    job.result.ok === (owner.status === 'completed');
+  const job = exact(owner.attemptJobId);
+  const attemptId = owns(job) ? job.id : null;
+  if (!settled) return { attemptId, result: null };
+  if (matches(job)) return { attemptId, result: job.result };
+  if (attemptId && !job.result && live(job)) return { attemptId, result: null, finalizing: true };
+  // The worker appends the result before removing its PID file. A reader can
+  // see the old log, then the removed PID; re-read before declaring it lost.
+  const final = exact(owner.attemptJobId);
+  if (matches(final)) return { attemptId: final.id, result: final.result };
+  return { attemptId: null, result: null, missing: true };
+}
+
+export function missingRecoveryReceipt(id, queueId) {
+  return { ok: false, job: id, queueId, failureKind: 'missing-result',
+    error: 'The settled recovery has no matching terminal worker receipt. Inspect the retained original work; do not retry blindly.',
+    needsReview: true };
+}
+
+/** Native callers follow the exact linked queue owner, not its initial hold log. */
+export async function inspectOwnedBackgroundDispatch(id, { inspect = inspectBackgroundDispatch,
+  lookup, outcome, exact = exactJob } = {}) {
+  const observed = inspect(id);
+  if (observed.state !== 'finished' || (!observed.result?.held && observed.result?.queued !== true)) return observed;
+  const queue = await import('./usage-queue.mjs');
+  const linked = observed.result.queued === true && validJobId(observed.result.queueId) ? observed.result.queueId : null;
+  const owned = await (lookup ? lookup(linked || id) : observed.result.held
+    ? queue.hostAdmissionJob(id) : linked ? queue.includedJob(linked) : null);
+  if (!owned) return { state: 'orphaned' };
+  if (['waiting', 'running'].includes(owned.status)) return { state: 'running' };
+  const attempt = observeRecoveryAttempt(owned, { exact });
+  if (attempt.finalizing) return { state: 'running' };
+  if (attempt.missing) return { state: 'finished', result: missingRecoveryReceipt(id, owned.id) };
+  const result = { ...(attempt.result || {}), ...(outcome || queue.hostAdmissionResult)(owned), job: id,
+    ...(owned.id !== id ? { queueId: owned.id } : {}) };
+  return { state: 'finished', result };
 }
 
 function jobRunning(directory, id, files, isAlive) {

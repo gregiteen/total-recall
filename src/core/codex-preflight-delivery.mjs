@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { changedTaskSkills } from './task-skills.mjs';
+import { currentRuleRevision } from './rule-source.mjs';
 import {
   checkReceipt, forgetCapsuleDeliveries, lastPromptMs, markSessionAck, receiptPath, recordCapsuleDelivery,
   recordSkillRuleDelivery, sessionKey, skillHashes, voidSessionAck,
@@ -138,6 +139,7 @@ export function confirmCodexAcknowledgment({ session, toolUseId, cwd, toolRespon
       state.activeToolUseId !== toolUseId || findRoot(cwd) !== pending.receipt.repo) return false;
   const { token, receipt, heldSkills, retained, bodyHash } = pending;
   if (lastPromptMs(session, { home }) > Date.parse(receipt.at) || changedTaskSkills(receipt.task_skills || []).length) return false;
+  if (receipt.source_revision && currentRuleRevision(receipt.repo) !== receipt.source_revision) return false;
   if (JSON.stringify(skillHashes(receipt.repo, home).hashes) !== JSON.stringify(receipt.skills)) return false;
   const output = responseText(toolResponse);
   const start = 'TR-ACK-BEGIN ' + token + '\n';
@@ -165,10 +167,10 @@ export function confirmCodexAcknowledgment({ session, toolUseId, cwd, toolRespon
   });
   if (!file) return false;
   recordCapsuleDelivery(receipt.repo, session, {
-    rulesHash: receipt.rules_hash, skills: receipt.skills, task: receipt.task, taskSkills: receipt.task_skills,
+    rulesHash: receipt.rules_hash, skills: receipt.skills, task: receipt.task, taskSkills: receipt.task_skills, sourceRevision: receipt.source_revision,
   }, { home });
   if (Object.keys(heldSkills).length) recordSkillRuleDelivery(receipt.repo, session, heldSkills, { home });
   if (!storeDelivery(session, { generation: state.generation, retained, receipt }, home)) return false;
-  markSessionAck(receipt.repo, session, { home });
+  markSessionAck(receipt.repo, session, { home, sourceRevision: receipt.source_revision });
   return true;
 }

@@ -207,6 +207,100 @@ export async function runInSandbox(scriptPath, timeoutMs = 5000, options = {}) {
 }
 
 /**
+ * Fail-closed restricted execution of fixed trusted checker modules.
+ * NOT an arbitrary-code sandbox. Node permissions and a targeted OS profile
+ * complement each other. The caller must supply trusted source pins, never
+ * accept source, permissions or executable selection from an untrusted request.
+ * No fallback to unrestricted execution on unsupported hosts.
+ */
+export function runRestrictedReplay({modules,entry,sourcePins,input,timeoutMs=5000}={}) {
+  const fail=(reason)=>({success:false,reason});
+  const darwin=process.platform==='darwin'&&fs.existsSync('/usr/bin/sandbox-exec');
+  // A trusted privileged coordinator is needed to create a transient system
+  // service. The checker itself runs as a dynamic, unprivileged service user.
+  const linux=process.platform==='linux'&&process.getuid?.()===0&&
+    fs.existsSync('/usr/bin/systemd-run')&&fs.existsSync('/usr/bin/systemctl')&&
+    fs.existsSync('/usr/bin/env')&&fs.existsSync('/run/systemd/system');
+  if(!darwin&&!linux)return fail('isolation_unavailable');
+  if(!Array.isArray(modules)||modules.length<1||modules.length>16||
+     !Buffer.isBuffer(input)||input.length>270000||
+     !Number.isInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000||
+     !sourcePins||Object.keys(sourcePins).length!==modules.length)return fail('invalid_request');
+  let scratch;
+  try {
+    const names=new Set();
+    const snapshot=[];
+    for(const module of modules){
+      const {name,bytes}=module??{};
+      if(typeof name!=='string'||! /^[A-Za-z0-9_-]+\.mjs$/.test(name)||names.has(name)||
+         !Buffer.isBuffer(bytes)||bytes.length>262144)return fail('invalid_module');
+      names.add(name);
+      const copy=Buffer.from(bytes);
+      if(sourcePins[name]!=='sha256:'+crypto.createHash('sha256').update(copy).digest('hex'))return fail('source_pin_mismatch');
+      snapshot.push({name,bytes:copy});
+    }
+    if(!names.has(entry))return fail('invalid_entry');
+    scratch=fs.mkdtempSync(path.join(linux?'/run':fs.realpathSync(os.tmpdir()),'tr-restricted-replay-'));
+    for(const {name,bytes} of snapshot)fs.writeFileSync(path.join(scratch,name),bytes,{mode:linux?0o444:0o400,flag:'wx'});
+    if(linux)fs.chmodSync(scratch,0o755);
+    const binary=fs.realpathSync(process.execPath);
+    if(linux){
+      // Only trusted source snapshots are shared with the transient service.
+      // Subject/evidence stay on stdin, never in arguments or unit metadata.
+      const unit='tr-restricted-replay-'+crypto.randomBytes(16).toString('hex')+'.service';
+      const props=['DynamicUser=yes','ProtectSystem=strict','ProtectHome=yes',
+        'PrivateNetwork=yes','PrivateDevices=yes','PrivateTmp=yes',
+        'NoNewPrivileges=yes','CapabilityBoundingSet=','RestrictAddressFamilies=AF_UNIX',
+        'RestrictNamespaces=yes','ProtectKernelTunables=yes','ProtectKernelModules=yes',
+        'ProtectKernelLogs=yes','ProtectControlGroups=yes','RestrictSUIDSGID=yes',
+        'LockPersonality=yes','MemoryMax=256M','MemorySwapMax=0','TasksMax=32',
+        'CPUQuota=100%','LimitCPU=2','RuntimeMaxSec='+timeoutMs+'ms',
+        'TimeoutStartSec='+timeoutMs+'ms','TimeoutStopSec=1s','KillMode=control-group',
+        'InaccessiblePaths=/tmp /var/tmp','WorkingDirectory='+scratch];
+      const args=['--quiet','--wait','--pipe','--collect','--service-type=exec',
+        '--unit='+unit,...props.map(p=>'--property='+p),'/usr/bin/env','-i','LANG=C','TZ=UTC',
+        binary,'--permission','--max-old-space-size=64',
+        ...snapshot.map(m=>'--allow-fs-read='+path.join(scratch,m.name)),path.join(scratch,entry)];
+      let r;
+      try{
+        r=spawnSync('/usr/bin/systemd-run',args,{cwd:scratch,env:{LANG:'C',TZ:'UTC'},
+          input,encoding:'utf8',maxBuffer:16384,timeout:timeoutMs+1500,killSignal:'SIGKILL'});
+      }finally{
+        // A killed CLI does not necessarily kill its service. Stop only the
+        // unique unit created for this invocation; never touch another unit.
+        if(!r||r.error||r.status!==0||r.signal!==null)
+          spawnSync('/usr/bin/systemctl',['stop',unit],{encoding:'utf8',timeout:3000,maxBuffer:4096});
+      }
+      if(r.error?.code==='ETIMEDOUT')return fail('timeout');
+      if(r.error||r.status!==0||r.signal!==null)return fail('isolated_worker_failed');
+      return {success:true,output:r.stdout,isolation:'linux-systemd-and-node-permissions'};
+    }
+    const literal=p=>'(literal "'+escapeSandboxPath(p)+'")';
+    const subpath=p=>'(subpath "'+escapeSandboxPath(p)+'")';
+    const paths=snapshot.map(m=>path.join(scratch,m.name));
+    // Darwin's targeted profile protects user-data locations. It is not a
+    // deny-default OS profile; Node additionally denies non-module file reads.
+    // Keep runtime/system library access available, without relying on a
+    // machine-specific Homebrew path or granting any write access.
+    const protectedRoots=[...new Set(['/Users','/Volumes','/private/var/folders','/private/tmp',fs.realpathSync(os.homedir())])];
+    const profile=['(version 1)','(allow default)','(deny network*)',
+      '(deny file-write*)','(deny process-fork)','(deny process-exec)',
+      '(allow process-exec '+literal(binary)+')',
+      '(deny file-read-data '+protectedRoots.map(subpath).join(' ')+')',
+      '(allow file-read-data '+[binary,...paths].map(literal).join(' ')+')'
+    ].join('\n');
+    const args=['-p',profile,binary,'--permission','--max-old-space-size=64',
+      ...paths.map(p=>'--allow-fs-read='+p),path.join(scratch,entry)];
+    const r=spawnSync('/usr/bin/sandbox-exec',args,{cwd:scratch,env:{LANG:'C',TZ:'UTC'},
+      input,encoding:'utf8',maxBuffer:16384,timeout:timeoutMs,killSignal:'SIGKILL'});
+    if(r.error?.code==='ETIMEDOUT')return fail('timeout');
+    if(r.error||r.status!==0||r.signal!==null)return fail('isolated_worker_failed');
+    return {success:true,output:r.stdout,isolation:'darwin-targeted-os-and-node-permissions'};
+  }catch{return fail('isolation_error');}
+  finally{if(scratch)fs.rmSync(scratch,{recursive:true,force:true});}
+}
+
+/**
  * Sandbox Execution Loop
  */
 export async function executeWithEscalation(task, scriptPath, maxRetries = 3, configPath) {

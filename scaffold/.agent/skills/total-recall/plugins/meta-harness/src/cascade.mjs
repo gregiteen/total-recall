@@ -156,6 +156,8 @@ async function executeRoutedTaskInContext(task, options = {}) {
       });
       attempt.observedModel = result.model ?? null;
       attempt.receiptId = result.receiptId ?? null;
+      attempt.node = result.execution?.node || node;
+      attempt.exitCode = result.exitCode ?? null;
       attempt.launchPrevented = result.launchPrevented === true;
       attempt.ok = result.ok === true;
       if (result.cancelled) stopped = result;

@@ -1,0 +1,6 @@
+{
+  "expectedRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provenance": "probe: does a skill-manager placement record exist for this receipt?",
+  "before": "__probe_marker_not_present_in_skill__",
+  "after": "__probe_marker_not_present_in_skill__"
+}

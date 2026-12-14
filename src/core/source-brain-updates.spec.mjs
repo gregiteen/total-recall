@@ -19,10 +19,12 @@ describe('published source checkout propagation',()=>{
       return {status:0,stdout};
     });
     try{
-      expect(updateSourceBrainPackage({directory,name,version,exec})).toMatchObject({ok:true,commit,installed:version});
+      const install=vi.fn((where,{commit})=>{exec('git',['merge','--ff-only',commit]);return {ok:true,commit};});
+      expect(updateSourceBrainPackage({directory,name,version,exec,serving:()=>false,install})).toMatchObject({ok:true,commit,installed:version});
       const calls=exec.mock.calls.map(([,args])=>args);
       expect(calls.find(args=>args[0]==='merge')).toEqual(['merge','--ff-only',commit]);
       expect(calls.findIndex(args=>args[0]==='show')).toBeLessThan(calls.findIndex(args=>args[0]==='merge'));
+      expect(install).toHaveBeenCalledWith(directory,expect.objectContaining({commit}));
     }finally{fs.rmSync(directory,{recursive:true,force:true});}
   });
   it('leaves dirty source checkouts untouched',()=>{
@@ -54,27 +56,22 @@ describe('published source checkout propagation',()=>{
       expect(report.results[0]).toMatchObject({status:'serving',installed:'3.40.1',latest:'3.40.2'});
     }finally{fs.rmSync(directory,{recursive:true,force:true});}
   });
-  it('installs without inheriting NODE_ENV, which would strip dev dependencies',()=>{
+  it('propagates a rejected staged install without fast-forwarding the checkout',()=>{
     const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tr-source-env-'));
     const file=path.join(directory,'package.json'),name='total-recall-brain',version='3.40.2',commit='b'.repeat(40);
     fs.writeFileSync(file,JSON.stringify({name,version:'3.40.1'}));
-    const envs={};
-    const exec=(binary,args,options)=>{
-      envs[args[0]]=options.env;
+    const exec=vi.fn((binary,args)=>{
       let stdout='';
       if(args[0]==='view')stdout=JSON.stringify(commit);
       if(args[0]==='remote')stdout='https://example.test/core.git';
       if(args[0]==='show')stdout=JSON.stringify({name,version});
-      if(args[0]==='rev-parse')stdout=commit;
-      if(args[0]==='merge')fs.writeFileSync(file,JSON.stringify({name,version}));
       return {status:0,stdout};
-    };
-    const before=process.env.NODE_ENV;process.env.NODE_ENV='production';
+    });
     try{
-      expect(updateSourceBrainPackage({directory,name,version,exec,serving:()=>false}).ok).toBe(true);
-      expect(envs.ci).toBeDefined();
-      expect(envs.ci.NODE_ENV).toBeUndefined();
-    }finally{process.env.NODE_ENV=before;fs.rmSync(directory,{recursive:true,force:true});}
+      expect(updateSourceBrainPackage({directory,name,version,exec,serving:()=>false,install:()=>({ok:false,error:'staging failed'})})).toEqual({ok:false,error:'staging failed'});
+      expect(JSON.parse(fs.readFileSync(file)).version).toBe('3.40.1');
+      expect(exec.mock.calls.some(([,args])=>args[0]==='merge')).toBe(false);
+    }finally{fs.rmSync(directory,{recursive:true,force:true});}
   });
 });
 
@@ -95,6 +92,10 @@ describe('serverRunsFrom',()=>{
   it('ignores a server running from another install, which is how a swap moves the checkout',()=>{
     expect(serverRunsFrom('/root/total-recall',{exec:listing([{pid:9,args:'/usr/local/bin/node /opt/global/total-recall-brain/src/server/index.mjs',cwd:'/root/total-recall'}]),platform:'linux'})).toBe(false);
     expect(serverRunsFrom('/root/total-recall',{exec:listing([]),platform:'linux'})).toBe(false);
+  });
+  it('finds an active daemon and fails closed when process listing is unavailable',()=>{
+    expect(serverRunsFrom('/repo',{exec:listing([{pid:12,args:'node src/core/daemon-loop.mjs --memory-only',cwd:'/repo'}]),platform:'darwin'})).toBe(true);
+    expect(serverRunsFrom('/repo',{exec:()=>({status:2}),platform:'darwin'})).toBe(true);
   });
   it('treats an unreadable process as serving, because the safe answer is to leave the files alone',()=>{
     const exec=(binary)=>binary==='pgrep'?{status:0,stdout:'10'}:{status:1,stdout:''};

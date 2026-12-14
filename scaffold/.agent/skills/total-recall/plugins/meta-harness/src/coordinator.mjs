@@ -205,6 +205,7 @@ async function runPipeline(task, poolInfo, options) {
       executedLive ||= result.launchPrevented !== true;
       stage.attempts.push({ harness, model: route.model, observedModel: result.model ?? null, receiptId: result.receiptId ?? null,
         stateHash: route.stateHash, decisionId: route.decisionId, decisionModel: route.decisionModel,
+        node: result.execution?.node || 'local', sessionId: result.sessionId ?? null, exitCode: result.exitCode ?? null,
         ok: result.ok, failureKind: result.failureKind, error: result.error, resetsAt: result.resetsAt, launchPrevented: result.launchPrevented });
       appendThreadTurn(thread.id, { role: stage.role.toLowerCase(), agent: harness, content: result.error || result.response || '' });
       const readOnlyIncomplete = !writing && result.failureKind === 'agent' && result.error === 'Agent returned no completed result.';

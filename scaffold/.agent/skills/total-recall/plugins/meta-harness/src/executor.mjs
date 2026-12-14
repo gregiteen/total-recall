@@ -6,7 +6,8 @@ import { dispatchWithReceipt } from './dispatch.mjs';
 import { commandPermissions, destinationDispatchRequest } from './dispatch-request.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { observeRemoteJob, remoteExchangeReply, remoteJobKey, REMOTE_EXCHANGE_MS } from './remote-job.mjs';
-import { ORCHESTRATOR_ISSUED_FLAG, isOrchestratorContext, orchestratorMarker, runInOrchestratorContext } from './submission-guard.mjs';
+import { isOrchestratorContext, orchestratorMarker, runInOrchestratorContext } from './submission-guard.mjs';
+import { issuePeerAdmission } from './peer-admission.mjs';
 
 export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs';
 
@@ -15,8 +16,7 @@ export { DEFAULT_PERMISSIONS, commandPermissions } from './dispatch-request.mjs'
  * orchestrator-owned launch carries the named orchestrator-issued context, which the peer records in its receipt.
  */
 export function peerMetaHarness(argv) {
-  return isOrchestratorContext() ? ['total-recall', 'meta-harness', ...argv, ORCHESTRATOR_ISSUED_FLAG]
-    : ['total-recall', 'meta-harness', ...argv];
+  return ['total-recall', 'meta-harness', ...argv];
 }
 
 export function hostPackageRoot() {
@@ -59,7 +59,7 @@ export async function listTargets() {
 export function workerProgram(request) {
   // Materialize a portable module graph. The stdin launcher imports only Node
   // built-ins. Relative imports resolve inside this owned bundle on the node.
-  const names = ['worker.mjs', 'failure-classification.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'workspace-ownership.mjs', 'ssss-store.mjs', 'test-alerts.mjs',
+  const names = ['worker.mjs', 'failure-classification.mjs', 'control.mjs', 'jobs.mjs', 'paths.mjs', 'mcp-server.mjs', 'agent-user.mjs', 'worktree.mjs', 'workspace-ownership.mjs', 'ssss-store.mjs', 'store-busy.mjs', 'execution-proof.mjs', 'test-alerts.mjs',
     ...(request.operation === 'evaluation' ? ['evaluation-cases.mjs'] : []),
     ...fs.readdirSync(new URL('./session/', import.meta.url)).filter(name => name.endsWith('.mjs')).map(name => `session/${name}`)];
   const files = Object.fromEntries(names.map(name => [name, fs.readFileSync(new URL(name, import.meta.url), 'utf8')]));
@@ -82,7 +82,7 @@ finally { fs.rmSync(directory, { recursive: true, force: true }); }
 
 }
 
-export async function executeOnNode(node, request, { worker = runWorker, processRunner = runProcess, mesh, access } = {}) {
+export async function executeOnNode(node, request, { worker = runWorker, processRunner = runProcess, mesh, access, issueAdmission = issuePeerAdmission } = {}) {
   if (!node || node === 'local') return worker(request);
   mesh ||= await hostModule('mesh');
   const target = mesh.findMeshNode(node);
@@ -95,7 +95,7 @@ export async function executeOnNode(node, request, { worker = runWorker, process
     }
     return JSON.parse(result.stdout);
   }
-  if (target.self && request.operation !== 'dispatch') return worker(request);
+  if (target.self && request.operation !== 'dispatch' && !(request.argv?.[1] === 'meta-harness' && request.requireRemoteJobReceipt)) return worker(request);
   if (request.operation === 'dispatch') {
     const destination = target.hostname || node;
     const workspace = request.cwd;
@@ -107,7 +107,7 @@ export async function executeOnNode(node, request, { worker = runWorker, process
     const exchange = async (argv, input) => remoteExchangeReply(await executeOnNode(node, {
       operation: 'direct', cwd: workspace, argv, input, timeoutMs: REMOTE_EXCHANGE_MS,
       ...(input === undefined ? {} : { requireRemoteJobReceipt: true }),
-    }, { worker, processRunner, mesh, access }));
+    }, { worker, processRunner, mesh, access, issueAdmission }));
     const result = await observeRemoteJob({ node: destination, workspace, operation, key,
       launch: () => exchange(peerMetaHarness(['dispatch', '--stdin', '--background', '--json']), input),
       read: job => exchange(['total-recall', 'meta-harness', 'watch', job, '--tail', '1', '--result', '--json']),
@@ -117,7 +117,17 @@ export async function executeOnNode(node, request, { worker = runWorker, process
   }
   let transport = request;
   const managed = transport.argv?.[1] === 'meta-harness' &&
-    ['dispatch', 'route', 'coordinate', 'review', 'process', 'run-command', 'usage-retry'].includes(transport.argv[2]);
+    ['dispatch', 'route', 'coordinate', 'review', 'process', 'run-command', 'usage-retry', 'resume', 'fork'].includes(transport.argv[2]);
+  const directLaunch = managed && (['dispatch', 'review', 'resume', 'fork', 'usage-retry'].includes(transport.argv[2]) ||
+    ['route', 'coordinate'].includes(transport.argv[2]) && transport.argv.includes('--execute') ||
+    transport.argv[2] === 'process' && transport.argv[3] === 'spawn');
+  if (directLaunch) {
+    if (!isOrchestratorContext()) throw new Error('Verified orchestration owner required for remote submission');
+    const argv = transport.argv.includes('--stdin') ? transport.argv : [...transport.argv, '--stdin'];
+    const peerAdmission = await issueAdmission({ target: target.hostname || node, argv, input: transport.input ?? '', cwd: transport.cwd });
+    transport = { ...transport, argv, peerAdmission };
+  }
+  if (target.self) return worker(transport);
   if (managed && (await readIncludedPolicy()).enabled) transport = { ...transport, requireIncluded: true };
   if (target.online === false) throw new Error('Selected mesh node is offline');
   access ||= await hostModule('mesh-access');

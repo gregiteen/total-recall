@@ -3,14 +3,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureDependencies, DEFAULT_INSTALL_TIMEOUT_MS } from './ensure-dependencies.mjs';
+import { brainUpdateLockPath } from './brain-update-lock.mjs';
+import { ensureDependencies, DEFAULT_INSTALL_TIMEOUT_MS, pnpmSharedTreeMatchesLock } from './ensure-dependencies.mjs';
 
 describe('ensureDependencies', () => {
   let root, run;
   const file = name => path.join(root, name);
   const write = (name, body) => fs.writeFileSync(file(name), typeof body === 'string' ? body : JSON.stringify(body));
   const marker = () => file('node_modules/.total-recall-install.json');
-  const ensure = options => ensureDependencies(root, { reason: 'fixture', run, ...options });
+  const ensure = options => ensureDependencies(root, { reason: 'fixture', run, diskPressure: () => null, ...options });
   const locked = (name = 'package-lock.json', packageManager) => {
     write('package.json', { name: 'dependency-fixture', version: '1.0.0', ...(packageManager ? { packageManager } : {}) });
     write(name, 'lock version one');
@@ -35,6 +36,30 @@ describe('ensureDependencies', () => {
     expect(run).toHaveBeenCalledWith('npm', ['ci'], { cwd: fs.realpathSync(root), timeoutMs: DEFAULT_INSTALL_TIMEOUT_MS });
     expect(JSON.parse(fs.readFileSync(marker(), 'utf8'))).toMatchObject({ version: 1, manager: 'npm', lockfile: 'package-lock.json', lockHash: expect.stringMatching(/^[a-f0-9]{64}$/), lockMtimeMs: fs.statSync(file('package-lock.json')).mtimeMs });
   });
+  it('refuses to modify a dependency tree when another updater holds the owner lock', async () => {
+    locked();
+    const lock = brainUpdateLockPath(fs.realpathSync(root));
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    try {
+      expect(await ensure()).toMatchObject({ ok: false, error: expect.stringContaining('still holds') });
+      expect(run).not.toHaveBeenCalled();
+      expect(fs.readFileSync(lock, 'utf8')).toBe(String(process.pid));
+    } finally { fs.unlinkSync(lock); }
+    expect((await ensure()).ok).toBe(true);
+  });
+
+  it('preserves the existing tree and marker when disk pressure blocks a changed lockfile', async () => {
+    locked();
+    await ensure();
+    const prior = fs.readFileSync(marker(), 'utf8');
+    write('package-lock.json', 'changed');
+    expect(await ensure({ diskPressure: () => ({ reason: 'disk-pressure' }) }))
+      .toMatchObject({ ok: false, trigger: 'disk-pressure' });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(marker(), 'utf8')).toBe(prior);
+    expect(fs.existsSync(brainUpdateLockPath(fs.realpathSync(root)))).toBe(false);
+  });
+
   it('does not reinstall a current install', async () => {
     locked();
     await ensure();
@@ -48,21 +73,23 @@ describe('ensureDependencies', () => {
     expect(await ensure()).toMatchObject({ status: 'installed', trigger: 'missing' });
     expect(run).toHaveBeenCalledTimes(2);
   });
-  it.each(['missing', 'invalid'])('reinstalls an existing directory with a %s marker', async kind => {
+  it.each(['missing', 'invalid'])('preserves an existing legacy directory with a %s marker', async kind => {
     locked();
     fs.mkdirSync(file('node_modules'));
     if (kind === 'invalid') fs.writeFileSync(marker(), '{bad json');
-    expect(await ensure()).toMatchObject({ status: 'installed', trigger: 'stale' });
+    expect(await ensure()).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable' });
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.existsSync(file('node_modules'))).toBe(true);
   });
-  it('reinstalls when only the lockfile mtime changes', async () => {
+  it('preserves legacy dependencies when only the lockfile mtime changes', async () => {
     locked();
     await ensure();
     const next = new Date(Date.now() + 5000);
     fs.utimesSync(file('package-lock.json'), next, next);
-    expect(await ensure()).toMatchObject({ status: 'installed', trigger: 'stale' });
-    expect((await ensure()).status).toBe('current');
+    expect(await ensure()).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable' });
+    expect(run).toHaveBeenCalledTimes(1);
   });
-  it('reinstalls when the hash changes even if the mtime is restored', async () => {
+  it('preserves legacy dependencies when the hash changes even if the mtime is restored', async () => {
     locked();
     const fixed = new Date('2026-01-01T00:00:00Z');
     fs.utimesSync(file('package-lock.json'), fixed, fixed);
@@ -70,7 +97,8 @@ describe('ensureDependencies', () => {
     write('package-lock.json', 'lock version two');
     fs.utimesSync(file('package-lock.json'), fixed, fixed);
     expect(fs.statSync(file('package-lock.json')).mtimeMs).toBe(JSON.parse(fs.readFileSync(marker(), 'utf8')).lockMtimeMs);
-    expect(await ensure()).toMatchObject({ status: 'installed', trigger: 'stale' });
+    expect(await ensure()).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable' });
+    expect(run).toHaveBeenCalledTimes(1);
   });
   it.each([
     ['npm-shrinkwrap.json', undefined, 'npm', ['ci']],
@@ -93,7 +121,60 @@ describe('ensureDependencies', () => {
     expect(fs.existsSync(file('node_modules'))).toBe(false);
     expect((await ensure()).status).toBe('current');
     fs.rmSync(file('.pnp.cjs'));
-    expect((await ensure()).status).toBe('installed');
+    expect(await ensure()).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ['package-lock.json', undefined, 'node_modules'],
+    ['pnpm-lock.yaml', 'pnpm@10.0.0', 'node_modules'],
+    ['yarn.lock', 'yarn@1.22.22', 'node_modules'],
+    ['yarn.lock', 'yarn@4.0.0', '.pnp.cjs'],
+    ['bun.lock', 'bun@1.3.0', 'node_modules'],
+  ])('does not run a destructive legacy repair for %s', async (lock, manager, artifact) => {
+    locked(lock, manager);
+    if (artifact === 'node_modules') {
+      fs.mkdirSync(file(artifact));
+      write('node_modules/precious.txt', 'preserve');
+    } else write(artifact, 'preserve');
+    const result = await ensure();
+    expect(result).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable', atomic: false });
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file(artifact === 'node_modules' ? 'node_modules/precious.txt' : artifact), 'utf8')).toBe('preserve');
+  });
+  it('recognizes a verified pnpm shared projection without invoking the installer, then refuses a broken link',async()=>{
+    const manifest={name:'dependency-fixture',version:'1.0.0',packageManager:'pnpm@12.4.1',dependencies:{dep:'1.2.3'}};
+    write('package.json',manifest);
+    write('pnpm-workspace.yaml','nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: auto\n');
+    const lock='lockfileVersion: "9.0"\nimporters:\n  .:\n    dependencies:\n      dep:\n        specifier: 1.2.3\n        version: 1.2.3\n';
+    write('pnpm-lock.yaml',lock);
+    const store=file('test-store/v11'), target=path.join(store,'links','dep','node_modules','dep');
+    fs.mkdirSync(target,{recursive:true});
+    fs.writeFileSync(path.join(target,'package.json'),JSON.stringify({name:'dep',version:'1.2.3'}));
+    fs.mkdirSync(file('node_modules/.pnpm'),{recursive:true});
+    fs.symlinkSync(target,file('node_modules/dep'),'dir');
+    write('node_modules/.pnpm/lock.yaml',lock);
+    write('node_modules/.modules.yaml',{packageManager:'pnpm@12.4.1',nodeLinker:'isolated',storeDir:store,virtualStoreDir:path.join(store,'links'),included:{dependencies:true,devDependencies:true,optionalDependencies:true},pendingBuilds:[]});
+    expect(await pnpmSharedTreeMatchesLock(root,manifest,()=>({configured:false}))).toBe(true);
+    // Native pnpm 12 strips its separate package-manager document from the installed lock.
+    write('pnpm-lock.yaml','---\nlockfileVersion: "9.0"\nimporters:\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.4.1\n        version: 12.4.1\n---\n'+lock);
+    expect(await pnpmSharedTreeMatchesLock(root,manifest,()=>({configured:false}))).toBe(true);
+    write('node_modules/.pnpm/lock.yaml',lock+'packages:\n  changed@1.0.0:\n    resolution: {integrity: changed}\n');
+    expect(await pnpmSharedTreeMatchesLock(root,manifest,()=>({configured:false}))).toBe(false);
+    write('node_modules/.pnpm/lock.yaml',lock);
+    expect(await ensure()).toMatchObject({status:'current',trigger:'pnpm-shared-tree-record'});
+    expect(run).not.toHaveBeenCalled();
+    fs.unlinkSync(file('node_modules/dep'));
+    expect(await ensure()).toMatchObject({ok:false,trigger:'atomic-repair-unavailable'});
+    expect(run).not.toHaveBeenCalled();
+  });
+  it('refuses an unverified workspace even if its root has no install tree', async () => {
+    locked('pnpm-lock.yaml', 'pnpm@10.0.0');
+    write('pnpm-workspace.yaml', 'packages: [frontend]');
+    fs.mkdirSync(file('frontend/node_modules'), { recursive: true });
+    write('frontend/node_modules/precious.txt', 'preserve');
+    expect(await ensure()).toMatchObject({ ok: false, trigger: 'atomic-repair-unavailable' });
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file('frontend/node_modules/precious.txt'), 'utf8')).toBe('preserve');
   });
   it('rejects ambiguous managers and a declared manager without its lockfile', async () => {
     locked();
@@ -117,10 +198,8 @@ describe('ensureDependencies', () => {
     { exitCode: 7, output: 'fixture install failed' },
     { exitCode: null, timedOut: true },
     { exitCode: null, error: 'spawn ENOENT' },
-  ])('reports failure without an install marker: %j', async failure => {
+  ])('reports a failed fresh install without a marker: %j', async failure => {
     locked();
-    await ensure();
-    write('package-lock.json', 'changed');
     run.mockResolvedValue(failure);
     expect(await ensure({ timeoutMs: 100 })).toMatchObject({ ok: false, status: 'failed', ...failure, error: expect.any(String) });
     expect(fs.existsSync(marker())).toBe(false);
@@ -167,7 +246,7 @@ describe('ensureDependencies', () => {
   it('bounds a real fixture process and kills it at its deadline', async () => {
     locked();
     executable('setInterval(() => {}, 1000);');
-    const result = await ensureDependencies(root, { timeoutMs: 100 });
+    const result = await ensureDependencies(root, { timeoutMs: 100, diskPressure: () => null });
     expect(result).toMatchObject({ ok: false, status: 'failed', timedOut: true });
     expect(result.durationMs).toBeLessThan(5000);
     expect(fs.existsSync(marker())).toBe(false);
@@ -175,12 +254,12 @@ describe('ensureDependencies', () => {
   it('handles a missing executable without an unhandled error event', async () => {
     locked();
     vi.stubEnv('PATH', root);
-    expect(await ensureDependencies(root)).toMatchObject({ ok: false, error: expect.stringContaining('ENOENT') });
+    expect(await ensureDependencies(root, { diskPressure: () => null })).toMatchObject({ ok: false, error: expect.stringContaining('ENOENT') });
   });
   it('caps child output and reports the actual exit code', async () => {
     locked();
     executable('console.log("x".repeat(100000)); process.exitCode = 9;');
-    const result = await ensureDependencies(root);
+    const result = await ensureDependencies(root, { diskPressure: () => null });
     expect(result).toMatchObject({ ok: false, exitCode: 9 });
     expect(result.output.length).toBe(65536);
   });
@@ -192,51 +271,70 @@ describe('ensureDependencies never wipes a working tree it can trust', () => {
     '': { name: 'fixture', version: '1.0.0' },
     'node_modules/zod': { version: '4.4.3' },
     'node_modules/fsevents': { version: '2.3.3', optional: true },
+    'frontend': { name: 'frontend', version: '1.0.0' },
     'node_modules/frontend': { resolved: 'frontend', link: true },
   };
   beforeEach(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-npm-tree-')));
-    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0' }));
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', workspaces: ['frontend'] }));
+    fs.mkdirSync(path.join(root, 'frontend'));
+    fs.writeFileSync(path.join(root, 'frontend', 'package.json'), JSON.stringify({ name: 'frontend', version: '1.0.0' }));
     fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }));
     fs.mkdirSync(path.join(root, 'node_modules'));
+    fs.symlinkSync('../frontend', path.join(root, 'node_modules', 'frontend'));
   });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
   const hidden = (packages) => fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages }));
-  const onDisk = (name, version) => {
-    fs.mkdirSync(path.join(root, 'node_modules', name), { recursive: true });
-    fs.writeFileSync(path.join(root, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+  const onDisk = (name, version, directory = root) => {
+    fs.mkdirSync(path.join(directory, 'node_modules', name), { recursive: true });
+    fs.writeFileSync(path.join(directory, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+  };
+  const install = async (_command, _args, { cwd }) => {
+    onDisk('zod', '4.4.3', cwd);
+    fs.symlinkSync('../frontend', path.join(cwd, 'node_modules', 'frontend'));
+    return { exitCode: 0 };
   };
 
   it('accepts a tree npm installed by hand and writes the marker, without reinstalling', async () => {
     hidden({ 'node_modules/zod': { version: '4.4.3' }, 'node_modules/frontend': { resolved: 'frontend', link: true } });
     onDisk('zod', '4.4.3');
     const run = vi.fn();
-    expect(await ensureDependencies(root, { run })).toMatchObject({ ok: true, status: 'current', trigger: 'npm-tree-record' });
+    expect(await ensureDependencies(root, { run, diskPressure: () => null })).toMatchObject({ ok: true, status: 'current', trigger: 'npm-tree-record' });
     expect(run).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(root, 'node_modules', '.total-recall-install.json'))).toBe(true);
+  });
+
+  it('rechecks actual packages even when a prior install marker still matches', async () => {
+    onDisk('zod', '4.4.3');
+    const run = vi.fn(install);
+    expect((await ensureDependencies(root, { run, diskPressure: () => null })).status).toBe('current');
+    expect(run).not.toHaveBeenCalled();
+    onDisk('zod', '3.0.0');
+    expect((await ensureDependencies(root, { run, diskPressure: () => null })).status).toBe('installed');
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('reinstalls a tree whose versions differ from the lockfile', async () => {
     hidden({ 'node_modules/zod': { version: '3.0.0' } });
     onDisk('zod', '3.0.0');
-    const run = vi.fn(async () => ({ exitCode: 0 }));
-    expect(await ensureDependencies(root, { run })).toMatchObject({ ok: true, status: 'installed' });
-    expect(run).toHaveBeenCalledWith('npm', ['ci'], expect.anything());
+    const run = vi.fn(install);
+    expect(await ensureDependencies(root, { run, diskPressure: () => null })).toMatchObject({ ok: true, status: 'installed' });
+    expect(run).toHaveBeenCalledWith('npm', ['ci', '--global=false', '--prefix', expect.any(String)], expect.anything());
   });
 
   it('never trusts npm\'s tree record over the packages on disk (2026-11-12)', async () => {
     // `npm install --package-lock-only` rewrote the record to the locked version; disk kept the old one.
     hidden({ 'node_modules/zod': { version: '4.4.3' } });
     onDisk('zod', '3.0.0');
-    const run = vi.fn(async () => ({ exitCode: 0 }));
-    expect(await ensureDependencies(root, { run })).toMatchObject({ ok: true, status: 'installed' });
-    expect(run).toHaveBeenCalledWith('npm', ['ci'], expect.anything());
+    const run = vi.fn(install);
+    expect(await ensureDependencies(root, { run, diskPressure: () => null })).toMatchObject({ ok: true, status: 'installed' });
+    expect(run).toHaveBeenCalledWith('npm', ['ci', '--global=false', '--prefix', expect.any(String)], expect.anything());
   });
 
   it('treats a required package missing from disk as stale even when the record lists it', async () => {
     hidden({ 'node_modules/zod': { version: '4.4.3' } });
-    const run = vi.fn(async () => ({ exitCode: 0 }));
-    expect(await ensureDependencies(root, { run })).toMatchObject({ ok: true, status: 'installed' });
+    const run = vi.fn(install);
+    expect(await ensureDependencies(root, { run, diskPressure: () => null })).toMatchObject({ ok: true, status: 'installed' });
   });
 
   it('never reinstalls the package it runs from, and says how to repair it', async () => {

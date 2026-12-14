@@ -1,3 +1,8 @@
+## 3.52.26 — 2026-12-11
+
+- Ship a restricted memory-only daemon that ingests sessions, syncs repository memory, and compiles without semantic inference. Skip task dispatch, cron, plugin services, and automatic updates in this mode.
+- Persist the daemon mode outside the package with `total-recall daemon mode memory-only`; an upgrade or a full-mode environment variable cannot clear the stored restriction. Explicitly set `daemon mode full` and restart when ready to resume.
+
 ## 3.52.25 — 2026-12-11
 
 - Align the Core engine and all default plugin dependencies on SSSS 0.15.0; pin Skill Manager 1.2.9 and its exact public skill projection.

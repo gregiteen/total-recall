@@ -1,7 +1,7 @@
 ---
 name: embeddings
 description: "Local embedding model management: provider/model status, benchmark, index build and coverage"
-version: 0.2.7
+version: 0.2.8
 repo_scoped: false
 ---
 

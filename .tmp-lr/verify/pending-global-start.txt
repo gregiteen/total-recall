@@ -1,0 +1,395 @@
+{"timestamp":"2026-12-08T01:13:15.320Z","level":"info","subsystem":"throttled-fetch","message":"Loaded network policy: 1 blocked, 0 allowed, 0 limits, 3 rate limits."}
+
+  Tasks (pending) — /Users/gregoryiteen/.agent/skills/total-recall/scheduler/queue
+
+  [pending] p45 lesson-audit-batch-03c8c92436b3
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit 25 archived stale Lesson Review item(s) against the current code at revision 441508da5bbe3e05a
+  [pending] p45 lesson-audit-batch-81c04f5a56d2
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit 25 archived stale Lesson Review item(s) against the current code at revision 441508da5bbe3e05a
+  [pending] p45 lesson-audit-batch-890645a40917
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit 25 archived stale Lesson Review item(s) against the current code at revision 887cc679bf89029ff
+  [pending] p45 lesson-audit-batch-bd32df062cac
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit 25 archived stale Lesson Review item(s) against the current code at revision 887cc679bf89029ff
+  [pending] p45 lesson-audit-batch-dc523474f7a0
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit 10 archived stale Lesson Review item(s) against the current code at revision 441508da5bbe3e05a
+  [pending] p40 lesson-fix-1eb7156a5e2f53a5-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Metaharness landing gate creates a temporary worktree (/tmp/meta-har
+  [pending] p40 lesson-fix-23fb0b2d4fabcb69-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: git fsmonitor--daemon segfaults repeatedly while parented by the Tot
+  [pending] p40 lesson-fix-257bcfdce6b17f47-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Headless agy orchestrator planner exited twice with 'Agent returned 
+  [pending] p40 lesson-fix-2d125f42001cdcd1-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: The tr-preflight grep gate blocks read-only structured JSON extracti
+  [pending] p40 lesson-fix-2dc4ce20e5b125a4-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Two live blockers remain on cloud after starting jsn-document-review
+  [pending] p40 lesson-fix-349e42d4f8cb63de-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: tr-preflight gate blocks the exact command it prescribes. The denial
+  [pending] p40 lesson-fix-3d79f21490b45b6e-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Claude Code failed immediately on launch because the organization di
+  [pending] p40 lesson-fix-41ae893e6e571698-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: portfolio-site: a 59-branch reconciliation was executed without the 
+  [pending] p40 lesson-fix-4b22d766813b1b69-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Metaharness orchestrate --orchestrator dsh runs the planner on dsh s
+  [pending] p40 lesson-fix-58d85d77bbe480d2-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: agy worker sandbox denies access to owning repo .git/worktrees/* and
+  [pending] p40 lesson-fix-5d7e4a2f875f19f2-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Every job submitted to the Metaharness Orchestrator must go through 
+  [pending] p40 lesson-fix-5e23e1d65fedf37a-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Metaharness deadlock: all non-DSH harnesses (claude, codex, agy) are
+  [pending] p40 lesson-fix-60b8539dae9b7b73-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: A concurrent agent session applied a blanket 'no GitHub Actions' swe
+  [pending] p40 lesson-fix-645130ebc76df548-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Concurrent teammates cannot satisfy the TR preflight gate because th
+  [pending] p40 lesson-fix-704651495d16a075-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: tr-plugin-meta-harness falsely reports claude as status=ready in quo
+  [pending] p40 lesson-fix-71d9217243cf31b2-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Document tailoring jobs stuck on cloud: Dec 6 release (portfolio-sit
+  [pending] p40 lesson-fix-728a6bc5f52b7dc8-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Stale authorization gates in portfolio-site skills and HANDOFF.md co
+  [pending] p40 lesson-fix-759f5c02762734cb-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Metaharness (tr-plugin-meta-harness 0.5.61) routes agy to Claude/GPT
+  [pending] p40 lesson-fix-80a666e03d76a2b1-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Bulk mirror pushes plus inherited Dependabot config make Greg's priv
+  [pending] p40 lesson-fix-819328331d79a1a1-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: tr-plugin-google-accounts declares a Jobs-specific scheduled task (j
+  [pending] p40 lesson-fix-83f52a14f3315d1f-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Total Recall daemon drives a filesystem-event storm that freezes thi
+  [pending] p40 lesson-fix-8efbed35e925869a-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: usage-queue retries non-quota failures indefinitely (817 attempts in
+  [pending] p40 lesson-fix-8f7455b49e53f385-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Jobs application submission and wake agents fail after document appr
+  [pending] p40 lesson-fix-8fcbbc7a85d09a8d-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: Composable CLI changes are not yet automatically tracked with git-li
+  [pending] p40 lesson-fix-957ee76f21438f5d-audit1
+      kind=maintenance exec=lesson-audit caps=vault:read
+      Audit against the current code: tr-plugin-openclaw reports a permanent false 'foreign_listener' for 
+  [in-progress] p40 skill-gap-19d67c4d083f0a17
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Verifying live harness quota state against cached Metaharness receipts" 
+  [pending] p40 skill-gap-2ad9e1aa381c0db6
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Cloudroom mesh configuration in Metaharness" during a conversation.
+  [pending] p40 skill-gap-2f72832f025c9aee
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Verifying repository activity from git history before classifying repos"
+  [pending] p40 skill-gap-538710fc9da36d66
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Applying the Metaharness direct-work exception" during a conversation.
+  [pending] p40 skill-gap-5b96236a7d72cf8d
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Metaharness background execution and host-capacity follow-up" during a c
+  [pending] p40 skill-gap-83f42052e0b5f762
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "agy headless streaming and stall detection" during a conversation.
+  [pending] p40 skill-gap-9017ba2e9a594ed5
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Resuming Metaharness agy jobs after temp worktree deletion" during a con
+  [pending] p40 skill-gap-a306d2be04ece7ec
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Direct HTTP/CLI inspection of public web forms before requiring Chrome" 
+  [pending] p40 skill-gap-c130e0de4352154b
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Attaching to an existing logged-in Chrome session via Chrome DevTools MC
+  [pending] p40 skill-gap-d0cc6d0cf28a2afa
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Direct website reading before browser automation" during a conversation.
+  [pending] p40 skill-gap-d1e5d1635407e1e1
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "meta-harness" during a conversation.
+  [pending] p40 skill-gap-d3080d5704892bdb
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Verifying real harness availability in Metaharness" during a conversatio
+  [pending] p40 skill-gap-d39f9b57a149b338
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Distinguishing reactive CLI creation from full CLI curation" during a co
+  [pending] p40 skill-gap-d666f570c2af4605
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Direct Metaharness remediation and reactive job tracking" during a conve
+  [pending] p40 skill-gap-db0aa4c0d34bca6f
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Metaharness and Lesson Review deadlock recovery" during a conversation.
+  [pending] p40 skill-gap-e088713cd615e265
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "total-recall" during a conversation.
+  [pending] p40 skill-gap-f42168c9d1157d4a
+      kind=maintenance exec=skill-manager caps=vault:read
+      Agent struggled with topic "Multi-repo selective Project Manager dispatch" during a conversation.
+  [pending] p35 cli-curator-0358f39c98cb-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-auth
+  [pending] p35 cli-curator-05df81d1543b-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-automations
+  [pending] p35 cli-curator-084292f81e4e-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Political activism
+  [pending] p35 cli-curator-13b67709d03e-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-domains
+  [pending] p35 cli-curator-1785ecdbcf3a-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo ultrachat-ai-powered
+  [pending] p35 cli-curator-19d8fce870b7-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-openwiki
+  [pending] p35 cli-curator-1aca7018f763-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo carbonx-dna
+  [pending] p35 cli-curator-1b6104db696b-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-page-notes
+  [pending] p35 cli-curator-1fcdbfce2161-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo iiiii-automation
+  [pending] p35 cli-curator-21b1ca83f22c-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo PAT
+  [pending] p35 cli-curator-22181b2bfcae-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-mesh
+  [pending] p35 cli-curator-234b1197a159-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-accounting
+  [pending] p35 cli-curator-28b6b14a122a-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-text
+  [pending] p35 cli-curator-29b8f464b52f-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-ai-models
+  [pending] p35 cli-curator-2e166f45984d-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-project-manager
+  [pending] p35 cli-curator-32c8436e0218-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo high-stakes-field-day
+  [pending] p35 cli-curator-36836a80e8da-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo chronosphere
+  [pending] p35 cli-curator-3c61828b43a0-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-okf
+  [pending] p35 cli-curator-3d74fd6abc6f-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Family and photos
+  [pending] p35 cli-curator-3ee905818d02-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo total-recall-store
+  [pending] p35 cli-curator-465d6ffc0b9d-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo iiiii-holdco
+  [pending] p35 cli-curator-4c1cf8259a42-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-openclaw
+  [pending] p35 cli-curator-4c4af3118838-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-meta-harness
+  [pending] p35 cli-curator-4e8b18f3e652-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Theoretical physics
+  [pending] p35 cli-curator-5021cf335ea1-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-tickets
+  [pending] p35 cli-curator-51d991f11cdb-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo dd
+  [pending] p35 cli-curator-5aa4e6a2947f-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-security
+  [pending] p35 cli-curator-5c3035ed4a35-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo headscale
+  [pending] p35 cli-curator-5d200f0b19cc-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo ssss
+  [pending] p35 cli-curator-5ee6add5e47a-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-google-accounts
+  [pending] p35 cli-curator-5f98a816794e-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo github
+  [pending] p35 cli-curator-60f62a1ab94f-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo total-recall
+  [pending] p35 cli-curator-631665b2257a-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-translator
+  [pending] p35 cli-curator-66389f50abc5-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-image-generator
+  [pending] p35 cli-curator-6859a5a5f8c7-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-phone
+  [pending] p35 cli-curator-68e8ee5004e3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo hunter-graham-band
+  [pending] p35 cli-curator-72d9c118de74-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin Apify
+  [pending] p35 cli-curator-792c5886c5a9-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-operator-alerts
+  [pending] p35 cli-curator-7a10ff117df1-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-phone-companion
+  [pending] p35 cli-curator-7ed79b077ca3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-collab
+  [pending] p35 cli-curator-7eed8523c52c-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-skill-manager
+  [pending] p35 cli-curator-7f4d85ae6ebf-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo festech.live
+  [pending] p35 cli-curator-8600bba78158-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-deploy
+  [pending] p35 cli-curator-86faef6c011d-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo total-recall-brain
+  [pending] p35 cli-curator-87c08208f8d2-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo deepseek-harness
+  [pending] p35 cli-curator-8d0055f9a78b-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-signing
+  [pending] p35 cli-curator-8dc73a0d0cd8-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-decision
+  [pending] p35 cli-curator-9095d061d441-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-plugin-manager
+  [pending] p35 cli-curator-911dce7b9ed3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-tr-transcribe
+  [pending] p35 cli-curator-91d490a17135-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin X (Twitter) API
+  [pending] p35 cli-curator-934a181619fe-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-design
+  [pending] p35 cli-curator-969350f69492-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-dsh
+  [pending] p35 cli-curator-9ed2b8041bf6-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo gro-crm
+  [pending] p35 cli-curator-a46128b6d5f3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-git
+  [pending] p35 cli-curator-a8c4d4949979-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-hermes
+  [pending] p35 cli-curator-b33838765678-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-embeddings
+  [pending] p35 cli-curator-b59ed51d4c9b-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-ssss
+  [pending] p35 cli-curator-c0a95ca14fa3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-marketing
+  [pending] p35 cli-curator-c20be8b163e9-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-stripe
+  [pending] p35 cli-curator-c50656e4ebbd-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo opencode
+  [pending] p35 cli-curator-c599bf1be730-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-vibebrain-remote
+  [pending] p35 cli-curator-c5e92294ed0a-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo tshirt
+  [pending] p35 cli-curator-c77b555f9817-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo hedgehog
+  [pending] p35 cli-curator-c8be31d16334-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-system-monitor
+  [pending] p35 cli-curator-c90c818c6656-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo documenso
+  [pending] p35 cli-curator-cad9c2dbae41-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Career
+  [pending] p35 cli-curator-cc8d7e5fe616-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-maps
+  [pending] p35 cli-curator-cd71f5f1fd34-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo openwiki
+  [pending] p35 cli-curator-d1feffe51aa7-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo videogenerator
+  [pending] p35 cli-curator-d78dcd60d048-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Personal settings
+  [pending] p35 cli-curator-d9e7cb4f44e3-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-composable-cli
+  [pending] p35 cli-curator-dacbdba2940d-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-cloudroom
+  [pending] p35 cli-curator-dba8381811e4-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin Wi-Fi
+  [pending] p35 cli-curator-e00ae2f73922-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-code-quality
+  [pending] p35 cli-curator-e14797fa1a68-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo portfolio-site
+  [pending] p35 cli-curator-e36efaddda08-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo visualizer
+  [pending] p35 cli-curator-e554cd850eda-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo the-workshop-collective
+  [pending] p35 cli-curator-e6acda9c6195-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Musical career
+  [pending] p35 cli-curator-ee7ebeb5afef-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-music-generator
+  [pending] p35 cli-curator-f06e398fe177-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-gro-crm
+  [pending] p35 cli-curator-f9e691ad9a40-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Media and streaming
+  [pending] p35 cli-curator-fc930ac7d70b-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for plugin tr-plugin-creative-search
+  [pending] p35 cli-curator-fe8d21224472-20795
+      kind=maintenance exec=cli-curator caps=vault:read
+      Curate CLI surface for repo Nostalgia
+

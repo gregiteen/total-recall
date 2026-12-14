@@ -5,7 +5,9 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {acquireBrainUpdateLock,BRAIN_PACKAGES} from './brain-updates.mjs';
 import {comparePackageVersions} from './package-version.mjs';
-import {updateSourceBrainPackage} from './source-brain-updates.mjs';
+import { verifyRestrictedRelease } from './restricted-release-admission.mjs';
+import { dependencyStorageEnv } from './dependency-storage.mjs';
+import {updateSourceBrainPackage,sourceNeedsDependencyRepair} from './source-brain-updates.mjs';
 
 /**
  * A global link that points at a source checkout of `name` under another
@@ -25,29 +27,8 @@ export function findLinkedSourceCheckout(root,name){
   return null;
 }
 
-// Node's rename cannot replace an existing nonempty directory. Use the filesystem's
-// exchange primitive so both the npm path and its existing bin links stay valid.
-const EXCHANGE_DIRECTORIES = `import ctypes, os, sys
-libc = ctypes.CDLL(None, use_errno=True)
-src, dst = map(os.fsencode, sys.argv[1:])
-if sys.platform == 'darwin':
-    swap = libc.renamex_np
-    swap.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-    status = swap(src, dst, 2)  # RENAME_SWAP
-elif sys.platform.startswith('linux'):
-    swap = libc.renameat2
-    swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    status = swap(-100, src, -100, dst, 2)  # AT_FDCWD, RENAME_EXCHANGE
-else:
-    raise RuntimeError('atomic directory exchange is unavailable on this platform')
-if status != 0:
-    err = ctypes.get_errno()
-    raise OSError(err, os.strerror(err))`;
-
-export function exchangeGlobalPackages(a, b) {
-  const result = spawnSync('python3', ['-I', '-c', EXCHANGE_DIRECTORIES, a, b], { encoding: 'utf8', timeout: 15_000 });
-  if (result.status !== 0) throw new Error(`Atomic global package exchange failed: ${result.error?.message || result.stderr?.trim() || result.signal || 'unknown failure'}`);
-}
+export { exchangeDirectories as exchangeGlobalPackages } from './atomic-directory.mjs';
+import { exchangeDirectories as exchangeGlobalPackages } from './atomic-directory.mjs';
 
 function manifest(directory) {
   return JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
@@ -128,7 +109,7 @@ function publishStagedPackage({ row, root, directory, bins, exchange }) {
   }
 }
 
-function stageGlobalPackages(rows, root, exec, exchange) {
+function stageGlobalPackages(rows, root, exec, exchange, brainDir) {
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, '.total-recall-global-update.lock');
   const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
@@ -138,14 +119,16 @@ function stageGlobalPackages(rows, root, exec, exchange) {
     stage = fs.mkdtempSync(path.join(root, '.total-recall-stage-'));
     const specs = rows.map(row => `${row.package}@${row.latest}`);
     const result = exec('npm', ['install', '--global', '--prefix', stage, '--install-strategy=nested', '--no-audit', '--no-fund', ...specs],
-      { encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024 });
+      { encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024, env: dependencyStorageEnv() });
     if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Global package staging failed');
     const staged = rows.map(row => {
       const directory = path.join(stage, 'lib', 'node_modules', row.package);
+      if(row.package==='total-recall-brain')verifyRestrictedRelease(directory,{brainDir});
       return { row, directory, bins: inspectStage(directory, row, exec) };
     });
     for (const item of staged) {
       try {
+        if(item.row.package==='total-recall-brain')verifyRestrictedRelease(item.directory,{brainDir});
         publishStagedPackage({ ...item, root, exchange });
         item.row.installed = item.row.latest;
         item.row.status = 'updated';
@@ -173,7 +156,7 @@ export function managedGlobalRoot(runtimeRoot) {
 }
 
 export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages,
-  runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
+  brainDir,runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
   const prefix=exec('npm',['root','--global'],{encoding:'utf8',timeout:15000});
   if(prefix.status!==0)return {failed:1,results:[{status:'failed',error:'Cannot resolve global npm root'}]};
   const root=prefix.stdout.trim();
@@ -191,11 +174,11 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
     const file=path.join(directory,'package.json');
     let installed;try{installed=JSON.parse(fs.readFileSync(file,'utf8')).version;}catch{}
     const row={package:name,installed:installed || null,latest:versions[name],status:'up_to_date'};results.push(row);
-    if(installed===versions[name])continue;
+    if(installed===versions[name] && !(fs.existsSync(path.join(directory,'.git')) && sourceNeedsDependencyRepair(directory)))continue;
     if(!versions[name]){row.status='failed';row.error='Published version is unavailable';continue;}
     if(installed && comparePackageVersions(installed,versions[name])===1){row.status='failed';row.error='Newer local/preview global package; refusing implicit downgrade';continue;}
     if(fs.existsSync(path.join(directory,'.git'))){
-      const result=sourceUpdate({directory:fs.realpathSync(directory),name,version:versions[name],exec});
+      const result=sourceUpdate({directory:fs.realpathSync(directory),name,version:versions[name],exec,brainDir});
       row.status=result.ok?'updated':result.serving?'serving':'failed';row.source=true;
       if(result.ok){row.installed=result.installed;row.commit=result.commit;}else if(result.serving)row.note=result.error;else row.error=`Source checkout update failed: ${result.error}`;
       continue;
@@ -203,7 +186,7 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
     row.status='pending';install.push(row);
   }
   if(install.length){
-    try { stageGlobalPackages(install,root,exec,exchange); }
+    try { stageGlobalPackages(install,root,exec,exchange,brainDir); }
     catch(error) {
       for(const row of install.filter(row=>row.status==='pending'))Object.assign(row,{status:'failed',error:error.message});
       if(!install.some(row=>row.status==='failed'))results.push({status:'failed',error:error.message});

@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dependencyStorageStatus } from "../../core/dependency-storage.mjs";
+import { packageManagerSpawnSync } from "../../core/pnpm-launcher.mjs";
 import { validatePluginManifest, isCronExpression } from "../../core/plugin-loader.mjs";
 import { installPlugin } from "../../core/plugin-store.mjs";
 import { readPluginEntries } from "../../core/plugin-bundle.mjs";
@@ -69,6 +72,19 @@ async function tokenCommand(args) {
 }
 
 `;
+}
+
+/** Portable shared-store preference, selected from the local operator policy.
+ * The workspace records only layout and package-manager version, not a volume path. */
+export function pluginDependencyLayout({ storage = dependencyStorageStatus, exec = packageManagerSpawnSync } = {}) {
+  if (!storage().configured) return null;
+  const result = exec('pnpm', ['--version'], {encoding:'utf8',timeout:10000});
+  const version = result.stdout?.trim();
+  if (result.status !== 0 || !/^12\.\d+\.\d+$/.test(version || '')) {
+    throw new Error('Configured shared dependency storage requires a verified pnpm 12 executable');
+  }
+  return { packageManager: 'pnpm@' + version,
+    workspace: 'nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: auto\n' };
 }
 
 export async function createPlugin(args = []) {
@@ -496,11 +512,14 @@ export default generateContext;
 
   // ── Standalone repository files ──────────────────────────────────────────
   const holder = gitOutput(['config', 'user.name']) || 'Plugin authors';
+  const core = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8'));
+  const layout = pluginDependencyLayout();
   fs.writeFileSync(path.join(pluginDir, 'package.json'), JSON.stringify({
     name: `tr-plugin-${id}`,
     version: '0.1.0',
     private: true,
     type: 'module',
+    ...(layout ? {packageManager:layout.packageManager} : {}),
     description: pluginDesc,
     scripts: {
       test: 'node --test test/*.test.mjs',
@@ -509,13 +528,17 @@ export default generateContext;
       validate: 'ssss conformance --engine'
     },
     dependencies: {
-      '@gregiteen/ssss-cli': '0.14.3'
+      '@gregiteen/ssss-cli': core.dependencies['@gregiteen/ssss-cli']
     },
     devDependencies: {
-      'total-recall-brain': '3.41.3'
+      'total-recall-brain': core.version
     },
     license: 'MIT'
   }, null, 2) + '\n', 'utf8');
+  if (layout) {
+    fs.writeFileSync(path.join(pluginDir, 'pnpm-workspace.yaml'), layout.workspace);
+    fs.appendFileSync(path.join(pluginDir, 'README.md'), '\n## Dependencies\n\nUse the declared pnpm version and `pnpm install` to create the initial lockfile. Commit the lockfile; subsequent installations use `pnpm install --frozen-lockfile`. Review any native build approvals before enabling scripts. The shared store is configured locally, never in this repository.\n');
+  }
   fs.writeFileSync(path.join(pluginDir, '.gitignore'), 'node_modules/\n.env*\n.agent/skills/total-recall/\ndist/\nreports/\n.DS_Store\nINSTRUCTIONS.md\nAGENTS.md\n', 'utf8');
   fs.writeFileSync(path.join(pluginDir, 'LICENSE'), mitLicense(holder), 'utf8');
 
@@ -613,7 +636,8 @@ test('every file the manifest references exists', () => {
   console.log(`   Installed:  ${installed ? `linked into the shared plugin folder` : 'no (--no-install)'}`);
   console.log(`   GitHub:     ${githubUrl || (createGithub ? 'creation failed' : 'not requested (local-only scaffold; no origin configured)')}`);
   console.log(`\nNext steps:`);
-  console.log(`   Test:    \x1b[32mcd ${pluginDir} && npm test\x1b[0m`);
+  const testManager = JSON.parse(fs.readFileSync(path.join(pluginDir,'package.json'),'utf8')).packageManager?.startsWith('pnpm@') ? 'pnpm' : 'npm';
+  console.log(`   Test:    \x1b[32mcd ${pluginDir} && ${testManager} test\x1b[0m`);
   console.log(`   Inspect: \x1b[32mnpx total-recall plugin info ${id}\x1b[0m`);
   console.log(`   List:    \x1b[32mnpx total-recall plugin list\x1b[0m\n`);
 }

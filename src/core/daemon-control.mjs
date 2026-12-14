@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from './logger.mjs';
-import { daemonMode } from './daemon-memory-mode.mjs';
+import { resolveDaemonMode } from './daemon-memory-mode.mjs';
 import { agentDir, brainDir } from './config.mjs';
 import { observeDaemon, observeRuntimeDaemon, daemonStatusString } from './startup-health.mjs';
 
@@ -101,7 +101,7 @@ export function clearStaleDaemonLock({ observe = getDaemonObservation } = {}) {
  * @returns {number} The PID of the newly spawned daemon.
  */
 export function startDaemon() {
-  const mode = daemonMode();
+  const mode = resolveDaemonMode(brainDir);
   const observation = getDaemonObservation();
   if (['conflict', 'unknown'].includes(observation.status)) {
     throw new Error(`Daemon start refused: ${observation.reason || observation.status}; expected ${observation.expected_entry}${observation.entry ? `, observed ${observation.entry}` : ''}`);

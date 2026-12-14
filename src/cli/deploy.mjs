@@ -1533,6 +1533,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
       if (opts.dryRun) {
         log(`  Would install launchd Obsidian backup job → ${dest}`);
       } else {
+        const backupNode = stableNodePath();
         const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1541,7 +1542,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   <string>com.totalrecall.obsidian-backup</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${stableNodePath()}</string>
+    <string>${backupNode}</string>
     <string>${path.join(ROOT, 'bin', 'total-recall.mjs')}</string>
     <string>backup</string>
     <string>--obsidian</string>
@@ -1556,6 +1557,8 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   </dict>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>TR_MANAGED_NODE_BIN</key>
+    <string>${backupNode}</string>
     <key>HOME</key>
     <string>${os.homedir()}</string>
     <key>PATH</key>

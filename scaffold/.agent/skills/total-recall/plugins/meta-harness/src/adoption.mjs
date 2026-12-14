@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { executeOnNode, listTargets } from './executor.mjs';
 import { readReceipts } from './learner.mjs';
+import { liveReceipts, nativeCompletion } from './execution-proof.mjs';
 import { agentEnvironment, findBinary, inspectAgents, runProcess } from './worker.mjs';
 
 const { version } = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
@@ -18,6 +19,8 @@ async function readPreflight(args) {
 
 const describeRun = run => run ? {
   id: run.id, at: run.timestamp, success: run.success === true, exitCode: run.exitCode ?? null,
+  node: run.node, ...(run.role ? { role: run.role } : {}),
+  ...(run.sessionId ? { sessionId: run.sessionId } : {}), ...(run.jobId ? { jobId: run.jobId } : {}),
   failureKind: run.failureKind ?? null,
   ...(run.billingMode ? { billingMode: run.billingMode } : {}),
   ...(run.tools?.length ? { tools: run.tools } : {}),
@@ -25,12 +28,12 @@ const describeRun = run => run ? {
 
 function latestRuns(receipts) {
   const runs = new Map();
-  for (const row of receipts) {
+  for (const row of liveReceipts(receipts)) {
     const time = Date.parse(row.timestamp);
-    if (row.node !== 'local' || !Number.isFinite(time)) continue;
+    if (row.node !== 'local' || !Number.isFinite(time) || typeof row.harness !== 'string' || String(row.role || '').toLowerCase() === 'gate') continue;
     const state = runs.get(row.harness) || {};
     if (!state.attempt || time >= Date.parse(state.attempt.timestamp)) state.attempt = row;
-    if (row.success === true && row.exitCode === 0 && (!state.completed || time >= Date.parse(state.completed.timestamp))) state.completed = row;
+    if (nativeCompletion(row) && (!state.completed || time >= Date.parse(state.completed.timestamp))) state.completed = row;
     runs.set(row.harness, state);
   }
   return runs;

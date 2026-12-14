@@ -6,7 +6,10 @@ import { retryStoreBusy, retryStoreBusyAsync } from './store-busy.mjs';
 
 function resolveStateStoreSource() {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [process.env.TR_PACKAGE_ROOT, path.resolve(here, '..', '..', 'total-recall'), path.resolve(process.cwd(), '..', 'total-recall'), process.cwd()].filter(Boolean);
+  const binRoots = (process.env.PATH || '').split(path.delimiter).filter(Boolean).flatMap(dir => {
+    try { return [path.dirname(path.dirname(fs.realpathSync(path.join(dir, 'total-recall'))))]; } catch { return []; }
+  });
+  const candidates = [process.env.TR_PACKAGE_ROOT, path.resolve(here, '..', '..', 'total-recall'), path.resolve(process.cwd(), '..', 'total-recall'), ...binRoots, process.cwd()].filter(Boolean);
   for (const root of candidates) {
     try {
       if (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name !== 'total-recall-brain') continue;

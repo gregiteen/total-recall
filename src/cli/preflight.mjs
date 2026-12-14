@@ -6,13 +6,14 @@ import tty from 'node:tty';
 import { readStdinSync } from '../core/stdin-sync.mjs';
 import { skillWritePaths, skillWriteDecision } from '../core/skill-write-gate.mjs';
 import { ensureDependencies } from '../core/ensure-dependencies.mjs';
+import { currentRuleRevision } from '../core/rule-source.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
@@ -82,9 +83,17 @@ function printFailure(problems) {
 function check(args) {
   const root = findRoot();
   // The gate names the session that is asking. Run by hand, this directory's receipt decides.
-  const caller = takeCaller(root, 'check', { details: true });
+  const caller = takeCaller(root, 'check', { args: args.slice(1), details: true });
   const validate = caller?.codexNative ? checkCodexReceipt : checkAgentReceipt;
   const result = validate(root, caller?.session, { maxAgeMs: envMaxAgeMs() });
+  if (result.ok && caller?.session && !caller.codexNative) {
+    const own = lastSessionAck(caller.session);
+    if (!sessionHasStanding(root, caller.session, { limitMs: result.limitMs }) ||
+        (own && lastPromptMs(caller.session) > own.at && canKeepStamps())) {
+      result.ok = false;
+      result.problems = ['this session needs a successful acknowledgment for the current prompt'];
+    }
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: result.ok, problems: result.problems, root, task: result.receipt?.task ?? null, ageMs: result.ageMs, fix: result.ok ? null : ACK_COMMAND }));
     if (!result.ok) process.exitCode = 1;
@@ -133,7 +142,7 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
-  const caller = takeCaller(root, 'ack', { task, details: true });
+  const caller = takeCaller(root, 'ack', { args: args.slice(1), details: true });
   const codexCall = caller?.codexCall;
   const codexState = codexCall ? readCodexDelivery(caller.session) : null;
   if (args[1] === '--continue') {
@@ -146,8 +155,9 @@ async function ack(args) {
   if (codexCall && (!codexCall.toolUseId || codexState?.generation !== codexCall.generation)) {
     return printFailure(['Codex changed context before the acknowledgment. Run it again in the current session.']);
   }
+  if (caller?.codexNative && !codexCall) return printFailure(['Codex has no verified acknowledgment call in the current session.']);
   const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session,
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session, deferSessionDelivery: Boolean(caller?.session && !codexState),
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
       planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
@@ -164,9 +174,18 @@ async function ack(args) {
     }
     return;
   }
+  const finishSession = () => {
+    if (ok && caller?.session && !codexCall && !rulesOnly &&
+        !completeSessionAcknowledgment(root, caller, result)) {
+      const problems = ['Acknowledgment was superseded or could not record standing. Run it again.'];
+      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, problems }));
+      printFailure(problems);
+    }
+  };
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok, problems: [...result.problems, ...(dependencies?.ok === false ? [`dependencies: ${dependencies.error}`] : [])], receipt: result.file || null, capsule: result.capsule ?? null, unchanged: Boolean(result.unchanged), dependencies, commands }));
     if (!ok) process.exitCode = 1;
+    else finishSession();
     return;
   }
   if (!result.ok) return printFailure(result.problems);
@@ -183,6 +202,7 @@ async function ack(args) {
     console.log(`✔ tr-preflight recorded: this session received the capsule for this same task ${age}, and its rules and skills are unchanged, so it is not printed again.`);
     for (const note of result.notes || []) console.log(`  note: ${note}`);
     printTaskCommands(commands);
+    finishSession();
     return;
   }
   if (!task) console.log('note: no --task given; receipt records an unspecified task');
@@ -195,6 +215,7 @@ async function ack(args) {
   printTaskCommands(commands);
   console.log('Your context capsule follows. Read all of it before any other tool call.');
   console.log(result.capsule);
+  finishSession();
 }
 
 // Adapter loading never requires a fully valid manifest: an unrelated schema error in the
@@ -583,10 +604,19 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   const ownAck = own?.voided ? 0 : (own?.at || 0);
   const codexNative = Boolean(harness === 'codex' && session && !delegated &&
     (nativeToolUseId || readCodexDelivery(session)));
+  // This gate process can ask the same root several times; share one read-only
+  // rule snapshot per invocation, never cache it across tool calls.
+  const revisions = new Map();
+  const revision = source => {
+    if (!revisions.has(source)) revisions.set(source, currentRuleRevision(source));
+    return revisions.get(source);
+  };
+  let checked;
   const check = () => {
-    if (delegated) return checkAnyReceipt(root, { maxAgeMs: limit });
+    if (checked) return checked;
+    if (delegated) return checked = checkAnyReceipt(root, { maxAgeMs: limit, revision });
     const validate = codexNative ? checkCodexReceipt : checkAgentReceipt;
-    return validate(root, session, { maxAgeMs: limit });
+    return checked = validate(root, session, { maxAgeMs: limit, revision });
   };
   const working = own && !delegated ? rootOfWork(call, root) : null;
   let arrivedAt = null;
@@ -595,9 +625,9 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
     readablePaths,
     skillWrite,
     ownedCommands: () => declared.owned,
-    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs }),
+    sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs, revision }),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
-    sessionLapsed: () => (own?.voided && own.voided !== 'codex-ack-pending' ? 'compacted' : Boolean(own)),
+    sessionLapsed: (result) => own?.voided && !['codex-ack-pending', 'ack-pending'].includes(own.voided) ? 'compacted' : own?.voided ? false : ownAck && Date.now() - ownAck >= (limit ?? result.limitMs) ? true : own?.source_revision ? 'sources-changed' : Boolean(ownAck),
     // The user's new instruction is newer than what this session acknowledged for.
     // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
     promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
@@ -606,7 +636,7 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       const brain = projectBrainRoot(working);
       if (!brain || brain === projectBrainRoot(own.root)) return null;
       const delivered = lastCapsuleDelivery(brain, session);
-      if (delivered && Date.now() - delivered.at < CAPSULE_REFRESH_MS) return null;
+      if (delivered && delivered.full_scope !== false && Date.now() - delivered.at < CAPSULE_REFRESH_MS && (!delivered.source_revision || revision(brain) === delivered.source_revision)) return null;
       // What clears this is a record, so it is not required where none can be kept.
       if (!canKeepStamps()) return null;
       arrivedAt = brain;
@@ -642,7 +672,8 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       return Boolean(receipt && now - Date.parse(receipt.at) < SWEEP_CONSULT_MS);
     },
   });
-  // The decision is made. Nothing after this line may change it, so keep all bookkeeping in this block.
+  // Caller identity is admission, not optional bookkeeping. An allowed
+  // shell call must not claim a previous session's note if the new write fails.
   try {
     if (decision.decision === 'allow' && call.tool === 'shell') {
       const ackCommand = session && isAckCommand(call.command);
@@ -653,15 +684,27 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
         const codexCall = ackCommand && codexNative
           ? beginCodexAcknowledgment(session, nativeToolUseId, { continuation: isAckContinuation(call.command) })
           : null;
-        if (ackCommand && !codexCall) markSessionAck(ackRoot, session);
-        if (verb) noteCaller(ackRoot, session, verb, call.command, { codexCall, codexNative });
+        const now = Date.now();
+        if (ackCommand && !codexNative && !delegated && verb === 'ack') markSessionAckPending(ackRoot, session, { now });
+        if (verb && noteCaller(ackRoot, session, verb, callerArguments(call.command, verb), { codexCall, codexNative, now }) !== true) {
+          return {decision:'deny',rule:'caller-admission',reason:'Could not record this session’s caller identity. Retry the command after the caller store is available.',fix:'Retry the same command'};
+        }
       }
     }
+  } catch {
+    return {decision:'deny',rule:'caller-admission',reason:'Could not establish this session’s caller identity. Retry the command.',fix:'Retry the same command'};
+  }
+  // Optional bookkeeping does not decide admission.
+  try {
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
     const loaded = session && !delegated && decision.decision === 'allow' ? (loadedSkill || (call.tool === 'read' ? skillOfPath(call.path) : null)) : null;
     if (loaded && readSkillRuleIndex(root)?.[loaded] && !skillRuleState(root, session).loaded[loaded]) markSkillLoaded(root, session, loaded);
-    if (decision.decision === 'allow' && call.tool === 'agent' && !subagent && (!session || ownAck)) markDelegated(root);
+    if (decision.decision === 'allow' && call.tool === 'agent' && !subagent &&
+        (!session || (ownAck && !arrivedAt && lastPromptMs(session) <= ownAck &&
+          sessionHasStanding(root, session, { limitMs: check().limitMs, revision })))) {
+      markDelegated(root, { sourceRevision: own?.source_revision ? revision(root) : undefined });
+    }
     recordDecision({
       harness: harness || call.harness || 'generic',
       session: session ? sessionKey(session) : null,

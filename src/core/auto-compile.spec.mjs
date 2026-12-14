@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,11 +13,14 @@ import { autoCompileSurfaces } from './auto-compile.mjs';
  * `<repo>/INSTRUCTIONS.md`. The call still reported success.
  */
 describe('autoCompileSurfaces writes the surface where the harness reads it', () => {
-  let root, previous;
+  let root, previous, previousAgent, previousFanout;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-autocompile-'));
     previous = process.env._TR_TEST_AGENT_DIR;
+    previousAgent = process.env.AGENT_DIR;
+    previousFanout = process.env.TR_COMPILE_PROJECTS;
+    delete process.env.TR_COMPILE_PROJECTS;
     delete process.env._TR_TEST_AGENT_DIR;
     delete process.env.AGENT_DIR;
     const brainDir = path.join(root, '.agent', 'skills', 'total-recall');
@@ -51,6 +54,10 @@ describe('autoCompileSurfaces writes the surface where the harness reads it', ()
   afterEach(() => {
     if (previous === undefined) delete process.env._TR_TEST_AGENT_DIR;
     else process.env._TR_TEST_AGENT_DIR = previous;
+    if (previousAgent === undefined) delete process.env.AGENT_DIR;
+    else process.env.AGENT_DIR = previousAgent;
+    if (previousFanout === undefined) delete process.env.TR_COMPILE_PROJECTS;
+    else process.env.TR_COMPILE_PROJECTS = previousFanout;
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -77,4 +84,31 @@ describe('autoCompileSurfaces writes the surface where the harness reads it', ()
       'surface must not be buried in .agent/',
     ).toBe(false);
   });
+
+  it.each(['stale-surface-code', 'unknown-skip'])('does not report %s as a successful activation', async reason => {
+    process.env.AGENT_DIR = path.join(root, '.agent');
+    const compile = vi.fn().mockResolvedValue({ skipped: true, reason });
+    const compileProjects = vi.fn();
+    process.env.TR_COMPILE_PROJECTS = '1';
+    expect(await autoCompileSurfaces({ layer: 'global', semantic: false, silent: true }, { compile, compileProjects })).toBe(false);
+    expect(compileProjects).not.toHaveBeenCalled();
+  });
+
+  it('accepts a verified unchanged projection without project fanout', async () => {
+    process.env.AGENT_DIR = path.join(root, '.agent');
+    const compile = vi.fn().mockResolvedValue({ skipped: true, reason: 'vault-hash-unchanged' });
+    const compileProjects = vi.fn();
+    expect(await autoCompileSurfaces({ layer: 'global', semantic: false, force: false, silent: true }, { compile, compileProjects })).toBe(true);
+    expect(compileProjects).not.toHaveBeenCalled();
+  });
+
+  it.each([[0, true], [1, false], [3, false]])('reports requested fanout result (%s failed)', async (failures, expected) => {
+    process.env.AGENT_DIR = path.join(root, '.agent');
+    process.env.TR_COMPILE_PROJECTS = '1';
+    const compile = vi.fn().mockResolvedValue({ skipped: false });
+    const compileProjects = vi.fn().mockResolvedValue(failures);
+    expect(await autoCompileSurfaces({ layer: 'global', semantic: false, silent: true }, { compile, compileProjects })).toBe(expected);
+    expect(compileProjects).toHaveBeenCalledOnce();
+  });
+
 });

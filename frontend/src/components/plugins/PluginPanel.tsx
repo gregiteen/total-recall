@@ -5,6 +5,7 @@ import { apiFetch, API_BASE } from '../../api/_base'
 import { readSavedPluginCredentials, savePluginCredential } from '../../api/plugin-credentials'
 import { changeAuthCredential, readAuthInventory } from '../../api/auth-inventory'
 import { runHomeProfile } from '../../api/home-profile'
+import { runPaymentsProfile } from '../../api/payments-profile'
 import { usePluginDesign } from '../workspace/usePluginDesign'
 import { pluginFrameDocument, allowedFrameCommand, allowedFrameNavigation, browserPluginOperations, pluginCommandTimeouts, accountingReportRequest } from './plugin-frame'
 import { randomId, useDeviceClass } from '../../device'
@@ -86,6 +87,7 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
     const authInventory = plugin.id === 'auth' && element?.events?.includes('auth-inventory') === true
     const authChanges = authInventory && !readOnly && element?.events?.includes('auth-credential-mutate') === true
     const homeProfiles = !readOnly && plugin.id === 'vibebrain-remote' && element?.id === 'node-overview' && element.tag === 'tr-vibebrain-remote-home'
+    const paymentsProfile = plugin.id === 'payments' && element?.events?.includes('payments-profile') === true
     let active = 0
     let changingCredential = false
     const message = async (event: MessageEvent) => {
@@ -100,6 +102,16 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
         if (onNavigate) onNavigate(data.href)
         else window.location.assign(data.href)
         reply({ ok: true, href: data.href })
+        return
+      }
+      if (data.type === 'payments-profile') {
+        if (!paymentsProfile || active >= 4) { reply(undefined, 'Payments profile is unavailable'); return }
+        active++
+        try {
+          reply(await runPaymentsProfile(data.operation, readOnly, controller.signal))
+        } catch (error) {
+          reply(undefined, error instanceof Error ? error.message : 'Payments operation unavailable')
+        } finally { active-- }
         return
       }
       if (data.type === 'home-profile') {
@@ -218,7 +230,7 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
       const styles = getComputedStyle(window.document.documentElement)
       const theme: Record<string, string> = {}
       for (const name of ['--text-primary', '--text-secondary', '--text-tertiary', '--bg-primary', '--bg-secondary', '--border', '--accent', '--font-sans', '--color-text', '--color-surface', '--color-border', '--spacing-md', '--radius-md']) theme[name] = styles.getPropertyValue(name)
-      setDocument(pluginFrameDocument(source, element.tag, channel, theme, plugin.id, pluginCommandTimeouts(plugin.manifest), [...allowed], credentialPanel, authInventory, authChanges, activeDevice.current, homeProfiles))
+      setDocument(pluginFrameDocument(source, element.tag, channel, theme, plugin.id, pluginCommandTimeouts(plugin.manifest), [...allowed], credentialPanel, authInventory, authChanges, activeDevice.current, homeProfiles, paymentsProfile))
     }
     load().catch(err => { if (!disposed) setError(err.message) })
     return dispose

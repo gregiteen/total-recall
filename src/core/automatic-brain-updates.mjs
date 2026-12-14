@@ -82,7 +82,7 @@ export async function runAutomaticBrainUpdates({brainDir,fleet=false,force=false
       const summary=await update({brainDir,dryRun:false,ensureDefaults:true,automatic:true,diskPressure});
       hold=pressureHold();
       if(hold)return {...hold,results:summary.results};
-      const global=summary.versions?await globalUpdate({versions:summary.versions}):{failed:1,results:[],error:'Cannot maintain global packages without verified published versions'};
+      const global=summary.versions?await globalUpdate({versions:summary.versions,brainDir}):{failed:1,results:[],error:'Cannot maintain global packages without verified published versions'};
       hold=pressureHold();
       if(hold)return {...hold,results:summary.results,global};
       const sources=summary.versions?await sourceUpdate({brainDir,versions:summary.versions}):{failed:1,results:[]};

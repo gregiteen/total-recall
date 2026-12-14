@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -6,6 +6,7 @@ import { listWorktrees, within } from './_worktree-inspection.mjs';
 import { failure, gitText, invocation, output } from './_support.mjs';
 
 const ROOT_KEY = 'totalrecall.worktreeRoot';
+const EXTERNAL_KEY = 'totalrecall.worktreeRequireExternal';
 
 /** Resolve new paths as well as existing ones. A dangling symlink is not a new path. */
 export function physicalPath(file) {
@@ -31,6 +32,15 @@ export function worktreeRoot(ctx) {
   try {
     if (!lstatSync(root).isDirectory()) throw new Error('The worktree root is not a directory');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const external = ctx.git(['config', '--global', '--no-includes', '--bool', '--get', EXTERNAL_KEY]);
+  if (external.error || ![0, 1].includes(external.status)) throw new Error('Cannot read the external worktree requirement');
+  if (external.status === 0 && external.stdout.trim() === 'true') {
+    if (!configured) throw new Error('An external worktree root must be explicitly configured');
+    try {
+      if (!statSync(root).isDirectory() || statSync(root).dev === statSync(os.homedir()).dev) throw new Error('not external');
+    } catch { throw new Error('External worktree volume is unavailable; refusing to use internal storage'); }
+    return { root, source: ROOT_KEY, requireExternal: true };
+  }
   return { root, source: configured ? ROOT_KEY : 'default' };
 }
 
@@ -75,14 +85,18 @@ function create(args, ctx) {
   }
   const [primary] = listWorktrees(ctx);
   if (!primary) throw new Error('Cannot identify the primary checkout');
-  const { root } = worktreeRoot(ctx);
+  const { root, requireExternal } = worktreeRoot(ctx);
   const target = namedWorktreePath(root, primary.path, positionals[0]);
   const branch = existing ?? values.branch;
   if (branch !== undefined && (!branch || branch.startsWith('-')
     || ctx.git(['check-ref-format', 'refs/heads/' + branch]).status !== 0)) throw new Error('Invalid worktree branch');
   if (existing !== undefined) gitText(ctx, ['show-ref', '--verify', 'refs/heads/' + existing]);
   const ref = existing ?? gitText(ctx, ['rev-parse', '--verify', '--end-of-options', (values.base ?? 'HEAD') + '^{commit}']).trim();
-  mkdirSync(path.dirname(target), { recursive: true });
+  if (requireExternal) {
+    worktreeRoot(ctx);
+    try { mkdirSync(path.dirname(target)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    worktreeRoot(ctx);
+  } else mkdirSync(path.dirname(target), { recursive: true });
   if (namedWorktreePath(root, primary.path, positionals[0]) !== target) throw new Error('Worktree destination changed');
   const flags = values.branch !== undefined ? ['-b', values.branch] : existing === undefined ? ['--detach'] : [];
   gitText(ctx, ['worktree', 'add', ...flags, '--', target, ref], { timeout: 120000 });

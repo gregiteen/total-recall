@@ -22,7 +22,7 @@ total-recall automations place <plugin> --node <hostname|self> [--task "<command
 total-recall automations place <plugin> --off [--task "<command>"]
 ```
 
-Inventory includes plugin schedules, durable tasks, research queue work, daemon maintenance/watchers, SSSS workflow/trigger declarations, reusable composed commands, and operating-system automation declarations. macOS reads user/system launchd definitions and the current user’s crontab. Linux reads installed and loaded system/user timer units and the current user’s crontab. Commands, environment variables, queued payloads and secret values are excluded from OS summaries.
+Inventory includes plugin schedules, durable tasks, legacy research queue work (disabled on Core 3.52.21 and later), daemon maintenance/watchers, SSSS workflow/trigger declarations, reusable composed commands, and operating-system automation declarations. macOS reads user/system launchd definitions and the current user’s crontab. Linux reads installed and loaded system/user timer units and the current user’s crontab. Commands, environment variables, queued payloads and secret values are excluded from OS summaries.
 
 Each source reports its own coverage. A missing integration, unreadable definition, denied peer, offline node or old collector remains explicit. The agent-platforms source reads locally owned managed MetaHarness process states and timestamps. Its coverage remains partial because other agent activity is outside that contract. Task prompts, logs and file paths are excluded.
 
@@ -93,3 +93,11 @@ total-recall automations queue prune --apply
 ```
 
 Raw commands this plugin owns: `crontab -l` and `launchctl list`.
+
+## Link Agent Wallet integration — 2026-12-12
+
+Planned payment schedules delegate to the Stripe owner and require explicit scope and budget approval; no direct wallet credential access or unauthorized recurring charges. No payment automation has been enabled.
+
+## December 12 — Payments owner implementation and verified Link approval boundary
+
+Architecture decision approved by operator: the new dedicated Payments plugin (tr-plugin-payments / PAYMENTS_PLUGIN) owns provider-independent purchase requests, policy, approval orchestration and operational settlement state. Stripe remains provider-specific Link execution owner, Auth retains grants, Accounting retains evidence/books, AI Models requests replenishment, Automations schedules only explicitly approved policy. This supersedes earlier Stripe-owned orchestration language. Link native authorization is verified on Mac mini. Payments request/quote and provider approval foundation implemented; no merchant checkout execution, live charge, accounting posting or automatic recharge completed.

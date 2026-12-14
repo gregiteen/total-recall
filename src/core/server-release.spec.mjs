@@ -348,6 +348,35 @@ describe('the whole swap', () => {
     second.exec('iptables-restore', ['--noflush'], { input: swapOffRules() });
     expect(second.gaps).toHaveLength(1);
   });
+  it('rejects an incompatible staged release on a host with a persisted memory-only restriction', async () => {
+    const { host, ctx } = setup();
+    const config = path.join(host.agentDir,'skills/total-recall/config');
+    fs.mkdirSync(config,{recursive:true});fs.writeFileSync(path.join(config,'daemon-mode'),'memory-only');
+    fs.mkdirSync(path.join(ctx.packageRoot,'src/core'),{recursive:true});
+    fs.writeFileSync(path.join(ctx.packageRoot,'src/core/daemon-loop.mjs'),'// incompatible old daemon');
+    await expect(stage(stageInput,ctx)).rejects.toThrow(/lacks runtime mode integration/);
+    expect(host.bridge.active).toBe(false);expect(host.home.active).toBe(true);
+  });
+  it('keeps traffic on the staged server until the new daemon actually proves the restriction', async () => {
+    const { host, ctx } = setup();
+    const config = path.join(host.agentDir,'skills/total-recall/config');
+    fs.mkdirSync(config,{recursive:true});fs.writeFileSync(path.join(config,'daemon-mode'),'memory-only');
+    fs.mkdirSync(path.join(ctx.packageRoot,'src/core'),{recursive:true});
+    for (const file of ['daemon-loop.mjs','daemon-memory-mode.mjs']) {
+      fs.copyFileSync(new URL('./'+file,import.meta.url),path.join(ctx.packageRoot,'src/core',file));
+    }
+    await stageAndSwitch(ctx);
+    await retire(retireInput,ctx);
+    await expect(converge(ctx)).rejects.toThrow(/daemon running under the new server/);
+    expect(host.rule).toBe(true);expect(host.bridge.active).toBe(true);expect(host.gaps).toEqual([]);
+    const probe=async request=>{
+      const response=await host.probe(request);
+      if(request.port===3900 && request.path==='/health')response.body.daemon_observation={status:'running',mode:'memory-only',mode_source:'runtime-receipt'};
+      return response;
+    };
+    await converge({...ctx,probe});
+    expect(host.rule).toBe(false);expect(host.bridge.active).toBe(false);
+  });
   it('never leaves a new client without a server, and ends as it began', async () => {
     const { host, ctx } = setup();
     await stageAndSwitch(ctx);

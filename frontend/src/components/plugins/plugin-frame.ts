@@ -11,7 +11,7 @@ export function browserPluginOperations(plugin: PluginInfo) {
 }
 
 /** Owner code runs in an opaque origin, with no dashboard DOM/storage or direct network. */
-export function pluginFrameDocument(source: string, tag: string, channel: string, theme: Record<string, string> = {}, pluginId = '', commandTimeouts: Record<string, number> = {}, operations: readonly string[] = [], credentialPanel = false, authInventory = false, authChanges = false, device: DeviceClass = 'desktop', homeProfiles = false) {
+export function pluginFrameDocument(source: string, tag: string, channel: string, theme: Record<string, string> = {}, pluginId = '', commandTimeouts: Record<string, number> = {}, operations: readonly string[] = [], credentialPanel = false, authInventory = false, authChanges = false, device: DeviceClass = 'desktop', homeProfiles = false, paymentsProfile = false) {
   return `<!doctype html><html data-device="${device}"><head>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${channel}' blob:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src data:${authChanges ? '' : ' https:'}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -50,6 +50,7 @@ const host=Object.freeze({pluginId:${inlineJson(pluginId)},operations:Object.fre
  ...(${authChanges}?{changeCredential:change=>request('auth-credential-mutate',{change})}:{}),
  ...(${homeProfiles}?{layout:(action,input)=>request('home-profile',{action,input})}:{}),
  ...(${inlineJson(pluginId === 'accounting')}?{readAccountingReport:report=>request('accounting-report',{report})}:{}),
+ ...(${paymentsProfile}?{paymentsProfile:operation=>request('payments-profile',{operation})}:{}),
  navigate(href){return request('navigate',{href});},
  run(subcommand,args=[],options={}){
  const declared=${inlineJson(commandTimeouts)}[subcommand];

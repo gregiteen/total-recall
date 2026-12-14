@@ -34,6 +34,26 @@ describe('configured Mesh daemon placement', () => {
     expect(owner.getLeaderInfo).not.toHaveBeenCalled();
   });
 
+  it('awaits the cold mesh cache before deciding local or delegated placement', async () => {
+    for (const ip of [endpoint.ip, '100.64.0.20']) {
+      const { owner } = meshFixture();
+      let self = null;
+      const ensureMeshStatus = vi.fn(async () => { await Promise.resolve(); self = { ip }; });
+      const getMeshSelf = vi.fn(() => self);
+      const load = async (_id, module) => module === 'leader-election' ? owner : { ensureMeshStatus, getMeshSelf };
+      expect(await configuredDaemonPlacement('/brain', { load })).toEqual(ip === endpoint.ip ? { mode: 'local' } : endpoint);
+      expect(ensureMeshStatus).toHaveBeenCalledOnce();
+      expect(getMeshSelf).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('does not infer a mesh identity if the initial refresh finds none', async () => {
+    const { owner } = meshFixture();
+    const load = async (_id, module) => module === 'leader-election' ? owner : { ensureMeshStatus: async () => null, getMeshSelf: () => null };
+    expect(await configuredDaemonPlacement('/brain', { load })).toEqual({ mode: 'unknown', reason: 'mesh-self-unverified' });
+    expect(owner.getLeaderInfo).not.toHaveBeenCalled();
+  });
+
   it('requires a local daemon on the pinned owner itself', async () => {
     const { load } = meshFixture({ self: endpoint.ip });
     expect(await configuredDaemonPlacement('/brain', { load })).toEqual({ mode: 'local' });

@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createJobTransport } from './jobs-mesh.mjs';
+import { runInOrchestratorContext } from './submission-guard.mjs';
 import { jobBody, jobError, jobText } from './jobs-service.mjs';
 
 const jobs = '/api/meta-harness/jobs';
@@ -146,7 +147,8 @@ export function createJobsRouter({ Router, requireAuth, requireScope, transport 
   }));
   router.post(jobs, requireAuth, write, handle(async (req, res) => {
     const { node, ...body } = jobBody(req.body, ['prompt', 'node', 'brain', 'agent', 'model', 'cwd']);
-    const value = await transport('create', body, node);
+    // The authenticated jobs:write intake is a bounded owner entry; callers cannot set the scope themselves.
+    const value = await runInOrchestratorContext(() => transport('create', body, node));
     res.location(`${jobs}/${value.job_id}`).status(202).json(value);
   }));
   router.get(jobs, requireAuth, read, handle(async (req, res) => {

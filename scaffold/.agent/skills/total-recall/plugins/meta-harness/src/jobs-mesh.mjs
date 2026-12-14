@@ -1,6 +1,7 @@
 import { hostModule } from './executor.mjs';
 import { validJobId } from './jobs.mjs';
 import { jobError, jobText, runJobAction } from './jobs-service.mjs';
+import { issuePeerJobAdmission, peerJobActionRequiresAdmission } from './peer-admission.mjs';
 
 // Resolve the peer's installed host and plugin without invoking the Total Recall CLI.
 const launcher = String.raw`
@@ -20,9 +21,11 @@ try {
   if (!root) throw new Error('Native Total Recall host unavailable');
   process.env.TR_PACKAGE_ROOT = root;
   const { loadPluginModule } = await import(pathToFileURL(path.join(root, 'src/core/plugin-runtime.mjs')).href);
-  const { runJobAction } = await loadPluginModule('meta-harness', 'jobs-service', { activeRequired: true });
-  const { action, args } = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const value = await runJobAction(action, args);
+  const service = await loadPluginModule('meta-harness', 'jobs-service', { activeRequired: true });
+  const { action, args, admission } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const requiresAdmission = ['create', 'orchestrate-placement'].includes(action);
+  if (requiresAdmission && typeof service.runVerifiedPeerJobAction !== 'function') throw Object.assign(new Error('Peer does not support verified job admission.'), { status: 403 });
+  const value = requiresAdmission ? await service.runVerifiedPeerJobAction(action, args, admission) : await service.runJobAction(action, args);
   console.log(JSON.stringify({ value }));
 } catch (error) {
   const status = [400, 403, 404, 409, 503].includes(error.status) ? error.status : 503;
@@ -60,11 +63,12 @@ async function resolvePeer(node, loadMesh) {
   return { mesh, hostname: target.hostname };
 }
 
-async function forward({ mesh, hostname }, action, args) {
+async function forward({ mesh, hostname }, action, args, issueAdmission) {
+  const admission = peerJobActionRequiresAdmission(action) ? await issueAdmission(hostname, action, args) : undefined;
   let result;
   let report;
   try {
-    const input = JSON.stringify({ action, args: action === 'events' && args.follow ? { ...args, waitMs: 8000 } : args });
+    const input = JSON.stringify({ action, args: action === 'events' && args.follow ? { ...args, waitMs: 8000 } : args, ...(admission ? { admission } : {}) });
     result = await mesh.execMeshCommand(hostname, peerJobCommand, { input, timeoutMs: action === 'cancel' ? 75_000 : 20_000 });
     if (result.success) report = JSON.parse(result.stdout);
   } catch { /* A peer that cannot answer must fail explicitly. */ }
@@ -80,10 +84,10 @@ async function forward({ mesh, hostname }, action, args) {
   return ['create', 'get'].includes(action) ? qualify(value) : value;
 }
 
-export function createJobTransport({ local = runJobAction, loadMesh = () => hostModule('mesh') } = {}) {
+export function createJobTransport({ local = runJobAction, loadMesh = () => hostModule('mesh'), issueAdmission = issuePeerJobAdmission } = {}) {
   return async (action, args, node) => {
     if (args.id) ({ id: args.id, node } = parseId(args.id));
     const peer = await resolvePeer(node, loadMesh);
-    return peer ? forward(peer, action, args) : local(action, args);
+    return peer ? forward(peer, action, args, issueAdmission) : local(action, args);
   };
 }

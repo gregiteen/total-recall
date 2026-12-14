@@ -77,3 +77,7 @@ total-recall auth secret revoke <KEY> --yes
 `revoke` ends a key at its provider using the key itself, where the provider's catalog entry declares how. It removes the store entry only once the provider rejects the key, and refuses a value another store key shares. Without `--yes` it reports the plan and sends nothing.
 
 Raw command this plugin owns: `security find-generic-password`.
+
+### Explicit dashboard profile grants
+
+The Auth owner maintains an append-only, tenant-private SSSS ledger of literal profile scopes, expiry and revocation. A verified dashboard session or verified profile-bound device may exercise an explicitly granted scope through an owner-defined route. A wildcard session, local unauthenticated session or unrelated device never grants access. Use the protected Auth key profile-list, profile-grant and profile-revoke commands; mutations require explicit approval and a grant expiry. No actual profile or credentials belong in source.

@@ -1,0 +1,15 @@
+{
+  "node": "macmini.mesh.ultrachat.app",
+  "autoApply": false,
+  "maxTokens": 4000,
+  "roots": [
+    { "path": "/Users/gregoryiteen/github/.total-recall-global/skills", "scope": "global" },
+    { "path": "/Users/gregoryiteen/github/tr-plugin-skill-manager/skills", "scope": "global" },
+    { "path": "/Users/gregoryiteen/github/deepseek-harness/.agent/skills", "scope": "global" },
+    { "path": "/Users/gregoryiteen/github/.total-recall-global/skills/total-recall/plugins/meta-harness/skills", "scope": "global" }
+  ],
+  "gap": {
+    "agent": "dsh",
+    "workspace": "/Users/gregoryiteen/github"
+  }
+}

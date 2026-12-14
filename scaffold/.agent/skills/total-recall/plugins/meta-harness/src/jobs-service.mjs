@@ -10,13 +10,16 @@ import { allowsIncludedDispatch } from './dispatch.mjs';
 import { validateDispatchRequest } from './dispatch-request.mjs';
 import { hostModule } from './executor.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
-import { cancelJob, exactJob, jobDisplay, jobPage } from './jobs.mjs';
+import { cancelJob, exactJob, jobDisplay, jobPage, validJobId, observeRecoveryAttempt, missingRecoveryReceipt } from './jobs.mjs';
 import { readProgressStatus } from './worker.mjs';
-import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, includedJobDisplay, orchestrationJob, orchestrationResult } from './usage-queue.mjs';
+import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, includedJobDisplay, includedJob, orchestrationJob, orchestrationResult } from './usage-queue.mjs';
 import { headCommit, isDirty, isGitRepo } from './worktree.mjs';
 import { heldForCapacity } from './capacity.mjs';
 import { meshCheckoutPath, validPlacementRepository } from './mesh-checkout.mjs';
 import { manualOrchestrationRefusal } from './configuration.mjs';
+import { reservedGateRepair } from './gate-repair-owner.mjs';
+import { isOrchestratorContext, runInOrchestratorContext, SUBMISSION } from './submission-guard.mjs';
+import { verifyPeerJobAdmission, peerJobActionRequiresAdmission } from './peer-admission.mjs';
 
 export function jobError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -107,13 +110,18 @@ async function createPlacedOrchestration(body) {
   const identity = { projectId, revision, ...(provision ? { repository } : {}) };
   const argv = ['node', 'total-recall', 'meta-harness', ...replayArguments(args, cwd), '--node', 'local'];
   const entry = new URL('../cli.mjs', import.meta.url).href;
-  return launchDetachedJob(id => ['--input-type=module', '-e',
-    `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(argv)},${JSON.stringify({ backgroundJobId: id, placementAdmission: identity })}))`],
-  { key });
+  const child = new URL('./detached-admission.mjs', import.meta.url).href;
+  return runInOrchestratorContext(() => launchDetachedJob(id => ['--input-type=module', '-e',
+    `Promise.all([import(${JSON.stringify(entry)}),import(${JSON.stringify(child)})]).then(([m,a])=>a.runDetachedCommand(${JSON.stringify(argv)},${JSON.stringify(id)},${JSON.stringify(identity)},m.run)).catch(e=>{console.error(e.message);process.exitCode=1})`],
+  { key, admission: { purpose: 'placement', request: [argv, identity] } }));
 }
 
 function recoveryReason(recovery) {
-  if (recovery?.failureKind !== 'host-capacity') return null;
+  if (recovery?.needsReview && recovery?.canRetry === false) return 'The original job requires an owner review before it can resume.';
+  if (['quota', 'included-usage-exhausted'].includes(recovery?.failureKind)) return 'The original job is waiting for included provider usage.';
+  if (recovery?.failureKind === 'billing-policy') return 'The original job is waiting for an eligible billing policy.';
+  if (recovery?.failureKind === 'auth') return 'The original job is waiting for provider authentication.';
+  if (recovery?.failureKind !== 'host-capacity') return recovery?.queued ? 'The original job is retained in the recovery queue.' : null;
   const reasons = recovery.capacity?.reasons ?? [];
   const descriptions = [];
   if (reasons.includes('load-per-core-limit')) descriptions.push('The selected node is under heavy load.');
@@ -155,10 +163,39 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
     // An invalid request is a refusal the caller can act on, never a server failure.
     throw error.status ? error : jobError(400, error.message);
   }
-  const launchResult = await launch(request, { selection });
+  const launchResult = await runInOrchestratorContext(() => launch(request, { selection }));
   if (!launchResult.held) return { job_id: launchResult.job };
   const recovery = heldForCapacity(launchResult.job, launchResult.capacity);
   return { job_id: launchResult.job, state: 'queued', recovery, hold_reason: recoveryReason(recovery) };
+}
+
+/** Only the canonical Code Quality reservation can launch an isolated, retained repair. */
+export async function submitGateRepair(caseId, { load = reservedGateRepair, launch = launchBackgroundDispatch,
+  lookup = exactJob, manualRefusal = manualOrchestrationRefusal, route } = {}) {
+  const refusal = await manualRefusal();
+  if (refusal) return refusal;
+  if (process.env.TR_META_HARNESS_RUN || !/^[a-f0-9]{24}$/.test(caseId || '')) {
+    return { ok: false, failureKind: 'submission-bypass', launchPrevented: true };
+  }
+  let contract;
+  try { contract = await load(caseId); }
+  catch (error) { return { ok: false, failureKind: 'workspace', launchPrevented: true, error: error.message }; }
+  const { cwd, key, goal, revision, branch } = contract;
+  if (contract.caseId !== caseId || !/^[a-f0-9]{32}$/.test(key || '') ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision || '') || branch !== 'codex/quality-' + caseId) {
+    return { ok: false, failureKind: 'workspace', launchPrevented: true, error: 'Invalid canonical repair reservation.' };
+  }
+  const job = 'request-' + key;
+  if (lookup(job)) return { ok: true, job, reused: true };
+  route ??= (await import('./router.mjs')).routeTask;
+  const selected = await route(goal, { cwd, role: 'Repair', node: 'local', includedPlanOnly: true,
+    permissions: { read: true, write: true } });
+  if (!selected?.ok || !selected.selected || !selected.model) return { ...selected, ok: false, launchPrevented: true };
+  const request = validateDispatchRequest({ agent: selected.selected, model: selected.model, cwd, prompt: goal, backgroundKey: key,
+    timeoutMs: 480_000, maxTurns: 20, maxTokens: 24000, includedPlanOnly: true, queueIfExhausted: false, role: 'Repair',
+    permissions: { read: true, write: true, send: false, destructive: false } }, { background: true });
+  return runInOrchestratorContext(() => launch(request, { selection: { cwd, exactModel: request.model,
+    gateRepair: { caseId, cwd, revision, branch, goal } } }));
 }
 
 /** In-process owner operation for durable, scoped Lesson Review follow-ups. */
@@ -189,10 +226,11 @@ export async function submitLessonOrchestration(body, {
     return { ok: true, job, reused: true };
   }
   const worker = fileURLToPath(new URL('./lesson-orchestration-worker.mjs', import.meta.url));
-  return launch(id => [worker, id], { key, input: JSON.stringify({ cwd: workdir, goal, lesson: { commandName, fingerprint } }) });
+  const input = JSON.stringify({ cwd: workdir, goal, lesson: { commandName, fingerprint } });
+  return runInOrchestratorContext(() => launch(id => [worker, id], { key, input, admission: { purpose: 'lesson', request: JSON.parse(input) } }));
 }
 
-async function loadJob(id, job = exactJob(id)) {
+export async function loadJob(id, job = exactJob(id)) {
   const possibleLesson = /^request-[a-f0-9]{32}$/.test(id);
   const orchestration = job?.record.operation === 'orchestrate' || (!job && possibleLesson)
     ? await orchestrationJob(id) : null;
@@ -203,21 +241,38 @@ async function loadJob(id, job = exactJob(id)) {
   if (!job) throw jobError(404, 'Job not found.');
   const status = readProgressStatus(jobPaths(id).events);
   const hostJob = job.result?.held || orchestration?.hostCapacity ? await hostAdmissionJob(id) : null;
-  if (hostJob) {
-    const recovery = hostAdmissionResult(hostJob);
-    const state = { waiting: 'queued', completed: 'finished' }[hostJob.status] || hostJob.status;
-    const attempt = hostJob.attemptJobId && readProgressStatus(jobPaths(hostJob.attemptJobId).events);
-    const attemptResult = hostJob.attemptJobId && exactJob(hostJob.attemptJobId)?.result;
-    const result = ['finished', 'cancelled', 'failed'].includes(state)
-      ? { ...(attemptResult || {}), ...recovery } : null;
-    return { job, status: attempt || status, state: state === 'running' && attempt?.state === 'stalled' ? 'stalled' : state,
-      result, recovery, orchestration, attemptId: hostJob.attemptJobId };
+  // The submitting job's initial result is a handoff, not a terminal failure. Ordinary quota
+  // holds may have a separate durable queue ID; follow only the exact link in that receipt.
+  const linked = !orchestration && job.result?.queued === true && validJobId(job.result.queueId)
+    ? job.result.queueId : null;
+  const owner = hostJob || (linked ? await includedJob(linked) : null);
+  if (owner) {
+    const recovery = { ...hostAdmissionResult(owner), ...(owner.status === 'waiting' ? {
+      queued: true, queueId: owner.id, needsReview: owner.needsReview === true, canRetry: owner.canRetry === true,
+    } : {}) };
+    const state = { waiting: 'queued', completed: 'finished' }[owner.status] || owner.status;
+    const receipt = observeRecoveryAttempt(owner);
+    const attemptId = receipt.attemptId;
+    const attempt = attemptId && readProgressStatus(jobPaths(attemptId).events);
+    const terminal = ['finished', 'cancelled', 'failed'].includes(state);
+    const result = receipt.missing ? missingRecoveryReceipt(id, owner.id) : terminal && !receipt.finalizing ? {
+      ...(receipt.result || {}), ...recovery, job: id,
+      ...(owner.id !== id ? { queueId: owner.id } : {}),
+    } : null;
+    const observedState = receipt.missing ? 'failed' : receipt.finalizing ? 'running'
+      : state === 'running' && attempt?.state === 'stalled' ? 'stalled' : state;
+    return { job, status: attempt || status, state: observedState, finalizing: receipt.finalizing === true,
+      result, recovery, orchestration, attemptId, queueId: owner.id, hostAdmission: hostJob || undefined };
   }
   if (orchestration) {
     const state = orchestration.lesson && orchestration.needsReview ? 'failed'
       : { waiting: 'queued', completed: 'finished' }[orchestration.status] || orchestration.status;
-    const result = ['finished', 'cancelled', 'failed'].includes(state) ? orchestrationResult(orchestration) : null;
-    return { job, status, state, result, orchestration };
+    const recovery = { ...orchestrationResult(orchestration), canRetry: orchestration.canRetry === true };
+    const single = orchestration.subtasks?.length === 1 ? orchestration.subtasks[0] : null;
+    const deliverable = single ? Object.fromEntries(['branch', 'commit', 'harness', 'structured', 'attempts']
+      .filter(key => single[key] !== undefined).map(key => [key, single[key]])) : {};
+    const result = ['finished', 'cancelled', 'failed'].includes(state) ? { ...recovery, ...deliverable } : null;
+    return { job, status, state, result, recovery, orchestration, queueId: orchestration.id };
   }
   const result = job.result || (status?.result?.failureKind === 'lost' ? status.result : null);
   const state = result ? (result.cancelled ? 'cancelled' : result.ok ? 'finished' : 'failed')
@@ -270,16 +325,28 @@ function readJournal(file, cursor) {
     const events = [];
     for (let from = 0; from <= end;) {
       const to = data.indexOf(10, from);
-      if (to > from) events.push({ seq: cursor + to + 1, entry: JSON.parse(data.toString('utf8', from, to)) });
+      if (to > from) {
+        let entry;
+        try {
+          entry = JSON.parse(data.toString('utf8', from, to));
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.kind !== 'string') throw new Error('Invalid event');
+        } catch {
+          // A failed append can be followed by another writer. Report the corrupt
+          // complete record explicitly and advance only across its newline.
+          entry = { kind: 'journal-warning', text: 'An unreadable journal record was omitted.', journalIncomplete: true };
+        }
+        events.push({ seq: cursor + to + 1, entry });
+      }
       from = to + 1;
     }
-    return { events, end: cursor + bytes >= size, size };
+    const atEnd = cursor + bytes >= size;
+    return { events, end: atEnd, size, incompleteTail: atEnd && bytes > end + 1 };
   } finally { fs.closeSync(fd); }
 }
 
 function eventBatch(snapshot, cursor) {
   const { job, status, result, state } = snapshot;
-  const { events, end, size = 0 } = readJournal(jobPaths(job.id).events, cursor);
+  const { events, end, size = 0, incompleteTail } = readJournal(jobPaths(job.id).events, cursor);
   if (cursor > size + (result ? 2 : 0)) throw jobError(400, 'Invalid job event cursor.');
   const timestamp = status?.last_event_at || job.record.startedAt;
   const frame = (type, seq, data, at = timestamp) => ({
@@ -298,14 +365,21 @@ function eventBatch(snapshot, cursor) {
     }
   });
   if (end && result) {
-    if (cursor < size + 1) frames.push(frame('status', size + 1, { state }));
+    if (cursor < size + 1) frames.push(frame('status', size + 1, { state,
+      ...(incompleteTail ? { journalIncomplete: true, journalWarning: 'The terminal journal contains an incomplete final record.' } : {}) }));
     if (cursor < size + 2) frames.push(frame('result', size + 2, { result }));
   }
   return { frames, more: !end, done: end && Boolean(result), snapshot: jobSnapshot(snapshot) };
 }
 
 /** This exact owner operation runs locally and on a selected Mesh peer. */
+export async function runVerifiedPeerJobAction(action, args, packet) {
+  await verifyPeerJobAdmission(action, args, packet);
+  return runInOrchestratorContext(() => runJobAction(action, args), SUBMISSION.ORCHESTRATOR_ISSUED);
+}
+
 export async function runJobAction(action, args) {
+  if (peerJobActionRequiresAdmission(action) && !isOrchestratorContext()) throw jobError(403, 'Verified orchestration owner required for job creation.');
   if (action === 'create') return createDispatchJob(args);
   if (action === 'orchestrate-placement') return createPlacedOrchestration(args);
   if (action === 'workspace') {
@@ -331,7 +405,8 @@ export async function runJobAction(action, args) {
   const snapshot = await loadJob(args.id);
   switch (action) {
     case 'get':
-      return { ...summary(snapshot), ...jobSnapshot(snapshot), result: snapshot.result, waiting: snapshot.result ? [] : waitingRequests(snapshot.attemptId || args.id),
+      return { ...summary(snapshot), ...jobSnapshot(snapshot), result: snapshot.result, waiting: snapshot.result || snapshot.finalizing ? [] : waitingRequests(snapshot.attemptId || args.id),
+        ...(snapshot.finalizing ? { finalizing: true } : {}),
         ...(snapshot.state === 'queued' ? { recovery: snapshot.recovery || orchestrationResult(snapshot.orchestration) } : {}) };
     case 'events': {
       // A short destination-side wait avoids opening an SSH session on every idle tick.
@@ -348,10 +423,11 @@ export async function runJobAction(action, args) {
     case 'reply':
     case 'approve':
     case 'cancel':
+      if (snapshot.finalizing) throw jobError(409, 'The recovery is finalizing its terminal receipt.');
       if (snapshot.result) throw jobError(409, 'The job has finished.');
       try {
         if (action === 'cancel') {
-          if (snapshot.state === 'queued') await cancelIncludedJob(args.id);
+          if (snapshot.state === 'queued') await cancelIncludedJob(snapshot.queueId || args.id);
           else await cancelJob(snapshot.attemptId || args.id, { exact: true });
           return { ok: true, state: 'cancelled' };
         }

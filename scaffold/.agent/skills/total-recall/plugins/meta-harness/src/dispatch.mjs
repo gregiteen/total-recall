@@ -6,7 +6,7 @@ import { executeOnNode } from './executor.mjs';
 import { classifyFailure, INCLUDED_BILLING, READ_ONLY_ADAPTERS, cancellationResult, readClaudeAccountModels } from './worker.mjs';
 import { codexModelRefusal } from './codex-models.mjs';
 import { recordRunReceipt } from './learner.mjs';
-import { isGitRepo, createWorktree, removeWorktree, commitAll, deleteBranch, gitPointerProblem, headCommit } from './worktree.mjs';
+import { isGitRepo, createWorktree, removeWorktree, commitAll, deleteBranch, gitPointerProblem, headCommit, isDirtySource } from './worktree.mjs';
 import { closeOutJob } from './closeout.mjs';
 import { sweepAfterJob } from './job-branches.mjs';
 import { randomUUID } from 'node:crypto';
@@ -18,6 +18,8 @@ import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 import { roleModelRefusal, routingProfileName } from './model-policy.mjs';
 import { readMetaharnessConfiguration, routingProfiles } from './configuration.mjs';
 import { commandPermissions } from './dispatch-request.mjs';
+import { publisherInputs } from './publisher-inputs.mjs';
+import { applicationInputs } from './application-inputs.mjs';
 import { ORCHESTRATION_COMMAND, SUBMISSION_BYPASS, requireDispatchAdmission } from './submission-guard.mjs';
 
 export function allowsIncludedDispatch(agent, policy) {
@@ -32,7 +34,7 @@ async function findIncludedRoute(request) {
 export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node = request.node || 'local', role, complexityScore, escalatedFrom, includedUsageOnly = false,
   record = recordRunReceipt, replay, retryId, manageWrites = false, validateModel, usagePolicy = readIncludedPolicy, admit = includedAdmission,
   admitOpenRouter = openRouterAdmission, enforceBreaker = enforceVelocityCircuitBreaker, includedRoute = findIncludedRoute,
-  configuration, selection, exactModel, orchestratorMarker: marker } = {}) {
+  configuration, selection, exactModel, publisherScratch = false, applicationScratch = false, retainOnly = false, expectedBase, verifyReservation, orchestratorMarker: marker } = {}) {
   const started = Date.now();
   // Metaharness orchestrates every job. A submission without the module-private orchestrator marker is a
   // direct bypass; the shared guard refuses it at the tool layer with a distinct failureKind and names the command.
@@ -98,6 +100,19 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
   if (request.backgroundKey && request.permissions?.write === true && !ownWrites) {
     return { ok: false, failureKind: 'workspace', error: 'Keyed background writes require an isolated Git workspace.', launchPrevented: true };
   }
+  if (expectedBase !== undefined && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedBase) ||
+      !ownWrites || !retainOnly || typeof verifyReservation !== 'function')) {
+    return { ok: false, failureKind: 'workspace', launchPrevented: true, error: 'A pinned repair requires a verified retained local write reservation.' };
+  }
+  const checkReservation = async (checkout) => {
+    if (expectedBase === undefined) return true;
+    try {
+      return await verifyReservation() === true && headCommit(request.cwd) === expectedBase &&
+        (!checkout || headCommit(checkout) === expectedBase) && requireDispatchAdmission(marker);
+    } catch { return false; }
+  };
+  const reservationRefusal = () => ({ ok: false, failureKind: 'workspace', launchPrevented: true,
+    error: 'The reserved repair changed before launch; inspect and reserve the exact revision again.' });
   let scratch = null, branch = null, baseCommit, result, billingMode = null, launchPrevented = false;
   try {
     let effective = requiresExactModel ? { ...request, exactModel: admittedModel } : request;
@@ -140,16 +155,29 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
       }
     }
     result = cancellationResult() || result;
+    if (!result && expectedBase !== undefined && !await checkReservation()) {
+      result = reservationRefusal();
+      launchPrevented = true;
+    }
     if (!result) {
+      if (publisherScratch) publisherInputs(request.cwd, request.agent);
+      if (applicationScratch) applicationInputs(request.cwd);
       if (contain || ownWrites) {
         branch = ownWrites ? `meta-harness/dispatch-${randomUUID()}` : null;
-        if (branch) baseCommit = headCommit(request.cwd);
+        if (branch) baseCommit = expectedBase ?? headCommit(request.cwd);
         const prefix = ownWrites ? 'meta-harness-dispatch-' : 'meta-harness-readonly-';
         scratch = gitWorkspace ? createWorktree(request.cwd, { ...(branch ? { branch, ref: baseCommit } : {}), prefix })
           : fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+        if (publisherScratch && contain) publisherInputs(request.cwd, request.agent, scratch);
+        if (applicationScratch && contain) applicationInputs(request.cwd, scratch);
         effective = { ...effective, ...(branch ? { branch } : {}), cwd: scratch, contextCwd: request.contextCwd || request.cwd, isolated: true };
       }
-      result = dispatchFn ? await dispatchFn(effective) : await executeOnNode(node, { ...effective, operation: 'dispatch' });
+      if (expectedBase !== undefined && !await checkReservation(scratch)) {
+        result = reservationRefusal();
+        launchPrevented = true;
+      } else {
+        result = dispatchFn ? await dispatchFn(effective) : await executeOnNode(node, { ...effective, operation: 'dispatch' });
+      }
       if (requiresExactModel && result.ok && result.model && result.model !== admittedModel && ['codex', 'claude'].includes(request.agent)) {
         result = { ...result, ok: false, failureKind: 'model', error: `The runtime reported ${result.model} for selected model ${admittedModel}.` };
       }
@@ -165,7 +193,14 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
     if (scratch) {
       let keep = false;
       try {
-        if (branch) {
+        if (branch && launchPrevented && expectedBase !== undefined) {
+          // No repair worker ran. Never commit or remove a checkout that acquired
+          // unexpected work while the reservation was being revalidated.
+          if (headCommit(scratch) !== baseCommit || isDirtySource(scratch)) {
+            keep = true;
+            result = { ...result, branch, baseCommit, keptWorktree: scratch, needsReview: true };
+          }
+        } else if (branch) {
           const commit = commitAll(scratch, result?.cancelled ? 'meta-harness: unfinished cancelled dispatch' : 'meta-harness: dispatch changes') || headCommit(scratch);
           if (result?.ok || commit !== baseCommit) result = { ...result, branch, baseCommit, ...(result?.ok ? { commit } : { wip: commit }) };
           else if (result?.sessionId) result = { ...result, branch };
@@ -181,12 +216,12 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
           if (gitWorkspace) removeWorktree(request.cwd, scratch);
           else fs.rmSync(scratch, { recursive: true, force: true });
           if (branch && !result?.branch) deleteBranch(request.cwd, branch);
-          if (branch && !result?.ok) sweepAfterJob(request.cwd);
+          if (branch && !result?.ok && !(launchPrevented && expectedBase !== undefined)) sweepAfterJob(request.cwd);
         }
       }
     }
   }
-  if (ownWrites && branch && result.ok) {
+  if (ownWrites && branch && result.ok && !retainOnly) {
     const closeout = await closeOutJob({ cwd: request.cwd, branch, baseCommit, commit: result.commit, author: request.agent,
       task: request.contextTask || request.prompt, evidence: { goalCheck: result.goalCheck }, dispatchFn, reviewFn,
       allowUnknownAuth: request.allowUnknownAuth === true, includedUsageOnly: includedUsageOnly || request.includedPlanOnly === true, retryId });
@@ -222,6 +257,7 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
   try {
     receipt = await record({
     harness: request.agent, role, node, task: request.contextTask || request.prompt, complexityScore,
+    sessionId: result.sessionId, jobId: request.jobId ?? retryId,
       billingMode,
     model: result.model ?? request.model ?? null, exitCode: result.exitCode ?? null, finishedReason: result.finishedReason ?? null,
     ...(selected ? { selection: selected } : {}),

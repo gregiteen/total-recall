@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { preparePluginDependencies } from './plugin-dependencies.mjs';
+import { DEFAULT_PLUGIN_IDS } from './default-plugins.mjs';
+import { bundledPluginSource } from './plugin-loader.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -67,18 +69,19 @@ describe('preparePluginDependencies', () => {
     expect(copyIdx).toBeGreaterThan(-1);
     expect(wireIdx).toBeGreaterThan(copyIdx);
 
-    // Every dependency declared by a scaffold plugin must actually be wired by
-    // preparePluginDependencies, or init would throw for every user. Verify by
-    // running it against a throwaway copy rather than resolving by hand.
-    const scaffoldPlugins = path.join(repoRoot, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins');
-    for (const id of fs.readdirSync(scaffoldPlugins)) {
-      const source = path.join(scaffoldPlugins, id);
-      const pkgPath = path.join(source, 'package.json');
-      if (!fs.existsSync(pkgPath)) continue;
-      const deps = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).dependencies || {};
-      if (Object.keys(deps).length === 0) continue;
-      const dir = tempPlugin(deps);
+  });
+
+  // Test each actual default independently, including the npm-supplied owner.
+  // A single stale pin must not hide the other incompatible defaults.
+  const scaffoldPlugins = path.join(repoRoot, 'scaffold', '.agent', 'skills', 'total-recall', 'plugins');
+  const ids = [...new Set([...DEFAULT_PLUGIN_IDS, ...fs.readdirSync(scaffoldPlugins).filter(id => fs.existsSync(path.join(scaffoldPlugins, id, 'package.json')))])];
+  it.each(ids)('wires declared dependencies for %s from the actual host', (id) => {
+    const source = bundledPluginSource(id);
+    const manifest = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+    const dir = tempPlugin(manifest.dependencies || {});
+    try {
       expect(() => preparePluginDependencies(dir), `${id} declares unwireable deps`).not.toThrow();
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

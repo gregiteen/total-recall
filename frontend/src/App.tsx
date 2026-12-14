@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, NavLink, Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import './App.css'
-import { checkSession, logout, registerUnauthedCallback, fetchHealth } from './api'
+import { checkSession, logout, registerUnauthedCallback, clearUnauthedCallback, fetchHealth } from './api'
 import type { HealthData } from './types'
 import DashboardOverview from './components/DashboardOverview'
 import LoginPage from './pages/LoginPage'
@@ -203,10 +203,10 @@ function Dashboard() {
     localStorage.setItem(BRAIN_STORAGE_KEY, storedBrainId)
   }, [storedBrainId])
 
-  // Register 401 interceptor so any API call that gets a 401 flips us to unauthed
+  // The API client verifies host policy and session expiry before global logout.
   useEffect(() => {
     registerUnauthedCallback(() => setAuthState('unauthed'))
-    return () => {}
+    return clearUnauthedCallback
   }, [])
 
   // Session check on mount — probe /auth/me before rendering anything

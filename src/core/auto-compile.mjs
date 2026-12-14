@@ -21,7 +21,7 @@ import { compileRegisteredProjects } from '../cli/rebuild.mjs';
  * index on the exact writes that changed it. When no embedding provider is
  * available the build degrades to the labelled lexical fallback on its own.
  */
-export async function autoCompileSurfaces({ layer = 'auto', semantic = true, force = true, silent = false } = {}) {
+export async function autoCompileSurfaces({ layer = 'auto', semantic = true, force = true, silent = false } = {}, { compile = compileSurface, compileProjects = compileRegisteredProjects } = {}) {
   try {
     const resolvedAgentDir = resolveAgentDir(layer);
     const resolvedBrainDir = resolveBrainDir(layer);
@@ -36,7 +36,10 @@ export async function autoCompileSurfaces({ layer = 'auto', semantic = true, for
     const instructionsFile = path.join(resolveSurfaceDir(layer), 'INSTRUCTIONS.md');
 
     invalidate(vaultDir);
-    await compileSurface({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic, force, rebuildVectors: false });
+    const result = await compile({ vaultDir, skillsDir, derivedDir, instructionsFile, semantic, force, rebuildVectors: false });
+    if (result.skipped && result.reason !== 'vault-hash-unchanged') {
+      throw new Error(`Instruction compilation skipped: ${result.reason || 'unknown reason'}`);
+    }
 
     // A global write compiles ONLY the global brain by default. Each project
     // surface is regenerated from (global + project) rules the next time that
@@ -45,7 +48,8 @@ export async function autoCompileSurfaces({ layer = 'auto', semantic = true, for
     // costs minutes. Opt in with TR_COMPILE_PROJECTS=1 to fan a global change out
     // to every project surface immediately.
     if (layer === 'global' && process.env.TR_COMPILE_PROJECTS === '1') {
-      await compileRegisteredProjects();
+      const failed = await compileProjects();
+      if (failed !== 0) throw new Error('One or more requested project compilations failed');
     }
 
     if (!silent) {

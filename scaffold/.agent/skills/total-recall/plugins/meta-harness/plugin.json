@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.69",
+  "version": "0.5.72",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
@@ -96,6 +96,14 @@
     "alias": "cli-agents",
     "handler": "cli.mjs",
     "subcommands": [
+      {
+        "name": "peer-admission-status",
+        "description": "Report the supported verified Mesh admission protocol",
+        "effect": "read",
+        "output": "json",
+        "terminal_only": true,
+        "args": []
+      },
       {
         "name": "profile-study-start",
         "description": "Validate and save a multilingual repeated Lesson Review study plan",
@@ -902,11 +910,22 @@
         ]
       },
       {
-        "name": "usage-queue",
-        "description": "List jobs waiting for included usage and their reset evidence",
+        "name": "storage-inventory",
+        "description": "Read-only managed Codex session ownership and protection inventory; never archive or delete",
         "effect": "read",
         "output": "json",
-        "args": []
+        "terminal_only_args": ["--details"],
+        "timeout_ms": 120000,
+        "args": [{ "name": "details", "flag": "--details", "type": "boolean", "label": "Exact session and owner IDs" }]
+      },
+      {
+        "name": "usage-queue",
+        "description": "List jobs waiting for included usage and their reset evidence, or read a compact queue summary",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "summary", "flag": "--summary", "type": "boolean", "label": "Compact queue summary" }
+        ]
       },
       {
         "name": "usage-reset-report",

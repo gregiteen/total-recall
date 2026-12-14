@@ -22,6 +22,7 @@ import { updateGlobalBrainPackages } from '../core/global-brain-updates.mjs';
 import { installHarnessHooks } from '../core/harness-hooks.mjs';
 import { automaticUpdateStatus, runAutomaticBrainUpdates } from '../core/automatic-brain-updates.mjs';
 import { runningServerStatus } from '../core/running-server.mjs';
+import { configureDependencyStorage, dependencyStorageStatus } from '../core/dependency-storage.mjs';
 
 /** @param {string[]} args */
 export function parseArgs(args) {
@@ -59,6 +60,8 @@ export function parseArgs(args) {
     else if (a === '--local-only') opts.localOnly = true;
     else if (a === '--defaults') opts.defaults = true;
     else if (a === '--global-packages') opts.globalPackages = true;
+    else if (a === '--dependency-storage') opts.dependencyStorage = true;
+    else if (a === '--store-dir') { if (!args[i+1] || args[i+1].startsWith('-')) throw new Error('--store-dir requires a path'); opts.storeDir = args[++i]; }
   }
   return opts;
 }
@@ -74,6 +77,8 @@ function printHelp() {
     total-recall update --apply         npm install latest where behind
     total-recall update --apply --force Ignore throttle / disabled flag
     total-recall update --repo <path>   Include extra root (repeatable)
+    total-recall update --dependency-storage [--store-dir <mounted-directory> --apply]
+        Inspect or configure host-local package caches on a separate volume.
     total-recall update --global-packages --apply
         Stage, verify and atomically exchange this node's installed CLI packages.
     total-recall update --all-brains    Plan SSSS + Total Recall updates, including plugins/nested packages
@@ -127,6 +132,13 @@ export default async function update(args = []) {
     return;
   }
 
+  if (opts.dependencyStorage || opts.storeDir) {
+    if (!opts.dependencyStorage || opts.automatic || opts.allBrains || opts.globalPackages || opts.defaults || opts.status || opts.repos.length || opts.installAutopull || (opts.apply && (!opts.storeDir || opts.dryRun)) || (opts.storeDir && !opts.apply)) throw new Error('Use --dependency-storage alone for status, or --dependency-storage --store-dir <path> --apply to configure');
+    const report = opts.apply ? configureDependencyStorage(opts.storeDir) : dependencyStorageStatus();
+    console.log(JSON.stringify(report,null,2));
+    return report;
+  }
+
   if(opts.status){
     const status=automaticUpdateStatus(brainDir);
     status.server=await runningServerStatus({brainDir,latest:status.last?.versions?.['total-recall-brain']});
@@ -137,7 +149,7 @@ export default async function update(args = []) {
     if (!opts.apply || opts.dryRun || opts.defaults || opts.automatic || opts.allBrains || opts.repos.length) {
       throw new Error('--global-packages requires --apply and can only update the local global install');
     }
-    const report = updateGlobalBrainPackages({ versions: publishedBrainPackageVersions() });
+    const report = updateGlobalBrainPackages({ versions: publishedBrainPackageVersions(), brainDir });
     console.log(JSON.stringify(report, null, 2));
     if (report.failed) process.exitCode = 1;
     return report;

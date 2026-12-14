@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hostSecretsBrainDir } from './src/host-secrets-store.mjs';
-import { HOST_RUNTIME_REQUIRED } from './src/host-runtime.mjs';
+import { HOST_RUNTIME_REQUIRED, importHostModule } from './src/host-runtime.mjs';
 
 function resolveTrPath() {
   const localTr = path.join(process.cwd(), 'bin', 'total-recall.mjs');
@@ -448,6 +448,9 @@ export async function run(argv = []) {
         console.log('       total-recall auth key usage [id] [--json]');
         console.log('       total-recall auth key roles [--json]');
         console.log('       total-recall auth key role-set <name> --scopes <csv> [--json]');
+        console.log('       total-recall auth key profile-list <verified-profile> [--json]');
+        console.log('       total-recall auth key profile-grant <verified-profile> --scope <literal-scope> --expires <date> --yes [--json]');
+        console.log('       total-recall auth key profile-revoke <verified-profile> --scope <literal-scope> --yes [--json]');
         break;
       }
       const { createKeyStore } = await import('./src/access-keys.mjs');
@@ -471,6 +474,15 @@ export async function run(argv = []) {
           }
         }
         break;
+      } else if (['profile-list','profile-grant','profile-revoke'].includes(action)) {
+        const { createProfileGrants } = await import('./src/profile-grants.mjs');
+        const { brainDir } = await importHostModule('src/core/local-config.mjs');
+        const grants = createProfileGrants({ brainDir });
+        if (action === 'profile-list') result = grants.list(id);
+        else {
+          if (!rest.includes('--yes')) throw new Error('Explicit --yes required for profile grant changes');
+          result = grants.change({ profile: id, scope: flag('--scope'), action: action === 'profile-grant' ? 'grant' : 'revoke', expiresAt: flag('--expires') });
+        }
       } else if (action === 'issue') {
         result = store.issueKey(id, { scopes: flag('--scopes')?.split(','), role: flag('--role'), kind: flag('--kind'), expires_at: flag('--expires') });
       } else if (action === 'revoke') {

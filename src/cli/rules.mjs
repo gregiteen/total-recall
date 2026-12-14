@@ -460,6 +460,7 @@ async function sort(args) {
   const report = await withRuleSaveLock(['here', 'global', ...plan.rows.map(row => row.repo).filter(Boolean)].map(vaultOf),
     () => runSortPlan({ rows: plan.rows, wording, vaultOf, projectRootOf, write: writeNodeValidatedAsync, apply: Boolean(flags.apply) }));
   let after = before;
+  let compilation;
   if (report.applied) {
     const { invalidate } = await import('../core/vault-cache.mjs');
     invalidate(vaultOf('here'));
@@ -471,9 +472,13 @@ async function sort(args) {
       if (node?.status === 'active' && RULE_CATEGORIES.has(node.category)) { try { queueConciseRuleWrite(node, vaultOf('here')); } catch { /* the rule is served in full until reviewed */ } }
     }
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    await autoCompileSurfaces({ layer: isGlobal ? 'global' : 'project', force: true, silent: true });
+    compilation = { ok: await autoCompileSurfaces({ layer: isGlobal ? 'global' : 'project', force: true, silent: true }) };
+    if (!compilation.ok) {
+      console.error('Rules were saved, but automatic compilation failed. Run total-recall compile to retry.');
+      process.exitCode = 1;
+    }
   }
-  const result = { brain: selected.brainDir, ...report, before, after };
+  const result = { brain: selected.brainDir, ...report, before, after, ...(compilation ? { compilation } : {}) };
   if (flags.record) fs.writeFileSync(flags.record, `${JSON.stringify({ at: new Date().toISOString(), plan: path.resolve(rest[0]), ...result }, null, 1)}\n`);
   if (flags.json) console.log(JSON.stringify(result));
   else {

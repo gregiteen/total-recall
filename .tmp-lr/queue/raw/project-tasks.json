@@ -1,0 +1,1114 @@
+[
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-08356dd438558654",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Metaharness improvement handoff\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Metaharness improvement handoff",
+      "evidence": "session://01a24a26-2743-7bc1-a9ac-6b8e36bc24ce/turns/17-17",
+      "description": "The session did not complete the automatic handoff of improvement ideas to the Project Manager for autonomous development planning and execution."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24a26-2743-7bc1-a9ac-6b8e36bc24ce/turns/17-17",
+      "created_at": "2026-12-06T07:37:48.212Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Metaharness improvement handoff\" during a conversation.",
+    "created_at": "2026-12-06T07:37:48.212Z",
+    "updated_at": "2026-12-06T07:37:48.212Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Metaharness improvement handoff\".\n\nThe session did not complete the automatic handoff of improvement ideas to the Project Manager for autonomous development planning and execution.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-08356dd438558654.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-0aaf6f9fa3a843cb",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Same-family review approvals and retry replay\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Same-family review approvals and retry replay",
+      "evidence": "session://01a249bc-06e1-7520-8070-3a093b80b7ce/turns/14-14",
+      "description": "The agent encountered gaps in applying Codex-on-Codex approval to existing jobs and in retrying after a saved admission failure. It reported fixing approval propagation and stale refusal replay."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249bc-06e1-7520-8070-3a093b80b7ce/turns/14-14",
+      "created_at": "2026-12-06T05:57:38.824Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Same-family review approvals and retry replay\" during a conversation.",
+    "created_at": "2026-12-06T05:57:38.824Z",
+    "updated_at": "2026-12-06T05:57:38.824Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Same-family review approvals and retry replay\".\n\nThe agent encountered gaps in applying Codex-on-Codex approval to existing jobs and in retrying after a saved admission failure. It reported fixing approval propagation and stale refusal replay.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-0aaf6f9fa3a843cb.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-1c7f32ec2f354356",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Recovering from a preflight that requires a fresh chat\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Recovering from a preflight that requires a fresh chat",
+      "evidence": "session://01a249ee-712a-71c3-80aa-c34443d0cae0/turns/2-2",
+      "description": "The agent stopped after preflight blocked access and asked the user to start a fresh chat, without completing the requested action."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249ee-712a-71c3-80aa-c34443d0cae0/turns/2-2",
+      "created_at": "2026-12-06T06:04:37.583Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Recovering from a preflight that requires a fresh chat\" during a conversation.",
+    "created_at": "2026-12-06T06:04:37.583Z",
+    "updated_at": "2026-12-06T06:04:37.583Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Recovering from a preflight that requires a fresh chat\".\n\nThe agent stopped after preflight blocked access and asked the user to start a fresh chat, without completing the requested action.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-1c7f32ec2f354356.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-1cd640325e5ecfc6",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Cloudroom Free-plan sandbox capabilities\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Cloudroom Free-plan sandbox capabilities",
+      "evidence": "session://01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/110-110",
+      "description": "Fresh Free-plan sandboxes lack Creative Search and the browser-control driver, so workers in them cannot use those capabilities without manual setup."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/110-110",
+      "created_at": "2026-12-05T09:09:40.189Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Cloudroom Free-plan sandbox capabilities\" during a conversation.",
+    "created_at": "2026-12-05T09:09:40.189Z",
+    "updated_at": "2026-12-05T09:09:40.189Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Cloudroom Free-plan sandbox capabilities\".\n\nFresh Free-plan sandboxes lack Creative Search and the browser-control driver, so workers in them cannot use those capabilities without manual setup.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-1cd640325e5ecfc6.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-1ddaee729b335cbf",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Verifying effective model and effort for Metaharness planning sessions\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Verifying effective model and effort for Metaharness planning sessions",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/1-1",
+      "description": "The agent had to inspect the installed launcher to learn which settings it honors. The available orchestration flags do not report the resolved model and effort a planning session used, so the agent had to improvise a check."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/1-1",
+      "created_at": "2026-12-05T12:21:00.478Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Verifying effective model and effort for Metaharness planning sessions\" during a conversation.",
+    "created_at": "2026-12-05T12:21:00.478Z",
+    "updated_at": "2026-12-05T12:21:00.478Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Verifying effective model and effort for Metaharness planning sessions\".\n\nThe agent had to inspect the installed launcher to learn which settings it honors. The available orchestration flags do not report the resolved model and effort a planning session used, so the agent had to improvise a check.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-1ddaee729b335cbf.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-1e28f143290c86e9",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Starting a fresh Codex session when preflight blocks the current chat\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Starting a fresh Codex session when preflight blocks the current chat",
+      "evidence": "session://01a249bc-06e1-7520-8070-3a093b80b7ce/turns/16-16",
+      "description": "The agent could not open a fresh session from the current chat and had no documented in-session path to continue the requested job inspection and retries."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249bc-06e1-7520-8070-3a093b80b7ce/turns/16-16",
+      "created_at": "2026-12-06T07:27:37.636Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Starting a fresh Codex session when preflight blocks the current chat\" during a conversation.",
+    "created_at": "2026-12-06T07:27:37.636Z",
+    "updated_at": "2026-12-06T07:27:37.636Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Starting a fresh Codex session when preflight blocks the current chat\".\n\nThe agent could not open a fresh session from the current chat and had no documented in-session path to continue the requested job inspection and retries.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-1e28f143290c86e9.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-209e981c25e77983",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Testing alert sinks in isolation\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Testing alert sinks in isolation",
+      "evidence": "session://01a24432-46c4-7401-bac8-0638152ab268/turns/3-3",
+      "description": "The agent verified the alert sender with an isolated alert sink and regression tests that reproduced three sender problems on the old code: duplicate follow-ups, queued holds, and automatic handoffs. That verification approach was improvised for this job."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24432-46c4-7401-bac8-0638152ab268/turns/3-3",
+      "created_at": "2026-12-05T09:12:03.916Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Testing alert sinks in isolation\" during a conversation.",
+    "created_at": "2026-12-05T09:12:03.916Z",
+    "updated_at": "2026-12-05T09:12:03.916Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Testing alert sinks in isolation\".\n\nThe agent verified the alert sender with an isolated alert sink and regression tests that reproduced three sender problems on the old code: duplicate follow-ups, queued holds, and automatic handoffs. That verification approach was improvised for this job.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-209e981c25e77983.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-28a2bfd076caeee9",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"ssss shareable Home layouts\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "ssss shareable Home layouts",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/17-17",
+      "description": "The agent explained how SSSS blocks and layout metadata are shared without first consulting the SSSS skill or Total Recall. The user had to correct the approach."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/17-17",
+      "created_at": "2026-12-05T08:22:01.825Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"ssss shareable Home layouts\" during a conversation.",
+    "created_at": "2026-12-05T08:22:01.825Z",
+    "updated_at": "2026-12-05T08:22:01.825Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"ssss shareable Home layouts\".\n\nThe agent explained how SSSS blocks and layout metadata are shared without first consulting the SSSS skill or Total Recall. The user had to correct the approach.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-28a2bfd076caeee9.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-29ba2edc719e562e",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Metaharness gate lock and load-limit holds\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Metaharness gate lock and load-limit holds",
+      "evidence": "session://01a24432-46c4-7401-bac8-0638152ab268/turns/3-3",
+      "description": "A repair job hit the shared gate lock and could not start its System Monitor subtask. Alert delivery was also held by the Mac mini load limit. The agent had to restart the work as one workstream and wait out the holds."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24432-46c4-7401-bac8-0638152ab268/turns/3-3",
+      "created_at": "2026-12-05T09:12:03.880Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Metaharness gate lock and load-limit holds\" during a conversation.",
+    "created_at": "2026-12-05T09:12:03.880Z",
+    "updated_at": "2026-12-05T09:12:03.880Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Metaharness gate lock and load-limit holds\".\n\nA repair job hit the shared gate lock and could not start its System Monitor subtask. Alert delivery was also held by the Mac mini load limit. The agent had to restart the work as one workstream and wait out the holds.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-29ba2edc719e562e.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-440a507e9d3fd6ad",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Alert deduplication and ownership handoff\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Alert deduplication and ownership handoff",
+      "evidence": "session://01a24432-46c4-7401-bac8-0638152ab268/turns/2-2",
+      "description": "The agent had to improvise an investigation across the alert responder, the cloud monitor and the orchestrator run history to find which component sent each repeat alert and which component owned the job. No single view showed both."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24432-46c4-7401-bac8-0638152ab268/turns/2-2",
+      "created_at": "2026-12-05T08:17:26.742Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Alert deduplication and ownership handoff\" during a conversation.",
+    "created_at": "2026-12-05T08:17:26.742Z",
+    "updated_at": "2026-12-05T08:17:26.742Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Alert deduplication and ownership handoff\".\n\nThe agent had to improvise an investigation across the alert responder, the cloud monitor and the orchestrator run history to find which component sent each repeat alert and which component owned the job. No single view showed both.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-440a507e9d3fd6ad.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-4790210277122a05",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Starting a fresh project-scoped Codex chat\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Starting a fresh project-scoped Codex chat",
+      "evidence": "session://01a249f6-75db-7671-abb1-09990e475ba5/turns/6-6",
+      "description": "The assistant tried documentation and computer-use recovery but could not open the requested fresh chat. The supported way to handle a fresh-session requirement was unclear."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249f6-75db-7671-abb1-09990e475ba5/turns/6-6",
+      "created_at": "2026-12-06T07:39:57.247Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Starting a fresh project-scoped Codex chat\" during a conversation.",
+    "created_at": "2026-12-06T07:39:57.247Z",
+    "updated_at": "2026-12-06T07:39:57.247Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Starting a fresh project-scoped Codex chat\".\n\nThe assistant tried documentation and computer-use recovery but could not open the requested fresh chat. The supported way to handle a fresh-session requirement was unclear.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-4790210277122a05.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-4aa155d2aa54604f",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Natural-language CLI discovery\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Natural-language CLI discovery",
+      "evidence": "session://01a249f6-75db-7671-abb1-09990e475ba5/turns/4-4",
+      "description": "The agent had to look past a non-callable internal export to find the executable validator. Guidance or discovery ranking could prioritize callable commands that accept a file for document-validation requests while preserving internal API matches when relevant."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249f6-75db-7671-abb1-09990e475ba5/turns/4-4",
+      "created_at": "2026-12-06T06:28:07.864Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Natural-language CLI discovery\" during a conversation.",
+    "created_at": "2026-12-06T06:28:07.864Z",
+    "updated_at": "2026-12-06T06:28:07.864Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Natural-language CLI discovery\".\n\nThe agent had to look past a non-callable internal export to find the executable validator. Guidance or discovery ranking could prioritize callable commands that accept a file for document-validation requests while preserving internal API matches when relevant.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-4aa155d2aa54604f.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-4cdec075a7f5593e",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"usage-limit-continuation\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "usage-limit-continuation",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/13-13",
+      "description": "The deep review reached its included-usage limit before writing the project docs, so the agent had to record the verified findings directly in the planning files."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/13-13",
+      "created_at": "2026-12-05T08:10:51.091Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"usage-limit-continuation\" during a conversation.",
+    "created_at": "2026-12-05T08:10:51.091Z",
+    "updated_at": "2026-12-05T08:10:51.091Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"usage-limit-continuation\".\n\nThe deep review reached its included-usage limit before writing the project docs, so the agent had to record the verified findings directly in the planning files.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-4cdec075a7f5593e.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-608406cb627ab875",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Alert-to-workspace routing for service accounts\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Alert-to-workspace routing for service accounts",
+      "evidence": "session://01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/111-111",
+      "description": "The agent had to diagnose why the responder's worker could not find System Monitor through the CLI under its service account and fixed it by adding the plugin to that account's inventory, which was improvised rather than a documented procedure."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/111-111",
+      "created_at": "2026-12-05T09:13:56.703Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Alert-to-workspace routing for service accounts\" during a conversation.",
+    "created_at": "2026-12-05T09:13:56.703Z",
+    "updated_at": "2026-12-05T09:13:56.703Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Alert-to-workspace routing for service accounts\".\n\nThe agent had to diagnose why the responder's worker could not find System Monitor through the CLI under its service account and fixed it by adding the plugin to that account's inventory, which was improvised rather than a documented procedure.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-608406cb627ab875.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-67c74815f398e8de",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Plugin history under shared sample stores\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Plugin history under shared sample stores",
+      "evidence": "session://01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/111-111",
+      "description": "The worker's native history command reads only the calling account's history, so the agent read the daemon's samples through a separate path."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/111-111",
+      "created_at": "2026-12-05T09:13:56.742Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Plugin history under shared sample stores\" during a conversation.",
+    "created_at": "2026-12-05T09:13:56.742Z",
+    "updated_at": "2026-12-05T09:13:56.742Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Plugin history under shared sample stores\".\n\nThe worker's native history command reads only the calling account's history, so the agent read the daemon's samples through a separate path.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-67c74815f398e8de.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-682f2ae97ea69bb7",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"agent read-scope enforcement\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "agent read-scope enforcement",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/5-5",
+      "description": "The session found that agent context is filtered only when the initial capsule is built. Nothing shown restricts later reads to the agent's relevant state, so the agent could not confirm the requested behavior."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/5-5",
+      "created_at": "2026-12-05T15:35:53.803Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"agent read-scope enforcement\" during a conversation.",
+    "created_at": "2026-12-05T15:35:53.803Z",
+    "updated_at": "2026-12-05T15:35:53.803Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"agent read-scope enforcement\".\n\nThe session found that agent context is filtered only when the initial capsule is built. Nothing shown restricts later reads to the agent's relevant state, so the agent could not confirm the requested behavior.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-682f2ae97ea69bb7.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-6cb8c2557316a2be",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Handling a blocked release hold\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Handling a blocked release hold",
+      "evidence": "session://01a24a57-1fe9-7e81-bc88-49d6982acbb4/turns/11-11",
+      "description": "The assistant could not confirm whether the hold instruction reached the job after preflight blocked the chat from sending it."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24a57-1fe9-7e81-bc88-49d6982acbb4/turns/11-11",
+      "created_at": "2026-12-06T08:26:51.754Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Handling a blocked release hold\" during a conversation.",
+    "created_at": "2026-12-06T08:26:51.754Z",
+    "updated_at": "2026-12-06T08:26:51.754Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Handling a blocked release hold\".\n\nThe assistant could not confirm whether the hold instruction reached the job after preflight blocked the chat from sending it.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-6cb8c2557316a2be.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-80ffaec8d88f515b",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Recovering from preflight refusal\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Recovering from preflight refusal",
+      "evidence": "session://01a24a57-1fe9-7e81-bc88-49d6982acbb4/turns/10-10",
+      "description": "The agent reproduced the refusal but could not identify or apply a fix that would let an existing Codex chat pass preflight."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24a57-1fe9-7e81-bc88-49d6982acbb4/turns/10-10",
+      "created_at": "2026-12-06T08:25:46.408Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Recovering from preflight refusal\" during a conversation.",
+    "created_at": "2026-12-06T08:25:46.408Z",
+    "updated_at": "2026-12-06T08:25:46.408Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Recovering from preflight refusal\".\n\nThe agent reproduced the refusal but could not identify or apply a fix that would let an existing Codex chat pass preflight.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-80ffaec8d88f515b.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-82466ac67e525b18",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Preflight recovery\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Preflight recovery",
+      "evidence": "session://01a249f6-75db-7671-abb1-09990e475ba5/turns/5-5",
+      "description": "After repeated preflight refusals, the agent could not continue in the current session and handed off to a fresh Codex session. The Decision classification and vocabulary handoff remained undone."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a249f6-75db-7671-abb1-09990e475ba5/turns/5-5",
+      "created_at": "2026-12-06T06:30:30.129Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Preflight recovery\" during a conversation.",
+    "created_at": "2026-12-06T06:30:30.129Z",
+    "updated_at": "2026-12-06T06:30:30.129Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Preflight recovery\".\n\nAfter repeated preflight refusals, the agent could not continue in the current session and handed off to a fresh Codex session. The Decision classification and vocabulary handoff remained undone.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-82466ac67e525b18.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-9c43ec394d81054b",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Recovering from model-selection failure\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Recovering from model-selection failure",
+      "evidence": "session://01a24a18-1829-7ae2-b820-fe6242a2020c/turns/2-2",
+      "description": "The assistant had not yet established whether the job could recover when the evidence ended."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24a18-1829-7ae2-b820-fe6242a2020c/turns/2-2",
+      "created_at": "2026-12-06T08:56:39.474Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Recovering from model-selection failure\" during a conversation.",
+    "created_at": "2026-12-06T08:56:39.474Z",
+    "updated_at": "2026-12-06T08:56:39.474Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Recovering from model-selection failure\".\n\nThe assistant had not yet established whether the job could recover when the evidence ended.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-9c43ec394d81054b.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-9dc4ca3d34831394",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Inspecting Metaharness job receipts\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Inspecting Metaharness job receipts",
+      "evidence": "session://01a24979-21fa-7db0-ad8e-49e22dfa7e99/turns/5-5",
+      "description": "The assistant could not inspect the relevant receipts because preflight required a fresh Codex session. The specific failed jobs and their causes remained unverified."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24979-21fa-7db0-ad8e-49e22dfa7e99/turns/5-5",
+      "created_at": "2026-12-06T04:29:31.676Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Inspecting Metaharness job receipts\" during a conversation.",
+    "created_at": "2026-12-06T04:29:31.676Z",
+    "updated_at": "2026-12-06T04:29:31.676Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Inspecting Metaharness job receipts\".\n\nThe assistant could not inspect the relevant receipts because preflight required a fresh Codex session. The specific failed jobs and their causes remained unverified.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-9dc4ca3d34831394.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-c7e5f6e447f15c4b",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Metaharness hold-branch review handoff recovery\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Metaharness hold-branch review handoff recovery",
+      "evidence": "session://01a24a5f-f076-7df0-a347-70df4bbe1549/turns/2-2",
+      "description": "When a verified commit landed on a hold branch while the parent still referenced an older release branch tip, the installed Metaharness CLI marked the checkpoint ineligible for retry, forcing manual investigation of the owner's recovery path."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24a5f-f076-7df0-a347-70df4bbe1549/turns/2-2",
+      "created_at": "2026-12-07T08:15:44.840Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Metaharness hold-branch review handoff recovery\" during a conversation.",
+    "created_at": "2026-12-07T08:15:44.840Z",
+    "updated_at": "2026-12-07T08:15:44.840Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Metaharness hold-branch review handoff recovery\".\n\nWhen a verified commit landed on a hold branch while the parent still referenced an older release branch tip, the installed Metaharness CLI marked the checkpoint ineligible for retry, forcing manual investigation of the owner's recovery path.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-c7e5f6e447f15c4b.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-dd91bd806ba4acbf",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Mesh-wide run visibility\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Mesh-wide run visibility",
+      "evidence": "session://01a24432-46c4-7401-bac8-0638152ab268/turns/2-2",
+      "description": "The mesh-wide run view does not cover all orchestrated runs, so ownership checks depended on manual log reading."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24432-46c4-7401-bac8-0638152ab268/turns/2-2",
+      "created_at": "2026-12-05T08:17:26.770Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Mesh-wide run visibility\" during a conversation.",
+    "created_at": "2026-12-05T08:17:26.770Z",
+    "updated_at": "2026-12-05T08:17:26.770Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Mesh-wide run visibility\".\n\nThe mesh-wide run view does not cover all orchestrated runs, so ownership checks depended on manual log reading.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-dd91bd806ba4acbf.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-e9c6b63b64071781",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Alert responder workspace resolution\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Alert responder workspace resolution",
+      "evidence": "session://01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/110-110",
+      "description": "The droplet's load-alert repair was sent to a directory Git could not recognize and failed three times. Later alerts were deduplicated against that failed repair, so the responder never retried with a valid workspace."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24337-e301-7ed0-ad68-39f1fc8f0753/turns/110-110",
+      "created_at": "2026-12-05T09:09:40.157Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Alert responder workspace resolution\" during a conversation.",
+    "created_at": "2026-12-05T09:09:40.157Z",
+    "updated_at": "2026-12-05T09:09:40.157Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Alert responder workspace resolution\".\n\nThe droplet's load-alert repair was sent to a directory Git could not recognize and failed three times. Later alerts were deduplicated against that failed repair, so the responder never retried with a valid workspace.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-e9c6b63b64071781.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-f8c1765ace7dcd16",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"metaharness-planner-enforcement\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "metaharness-planner-enforcement",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/13-13",
+      "description": "Metaharness cannot yet enforce the exact planner model and effort a preset declares, so the presets stay preview-only and cannot execute."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/13-13",
+      "created_at": "2026-12-05T08:10:51.063Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"metaharness-planner-enforcement\" during a conversation.",
+    "created_at": "2026-12-05T08:10:51.063Z",
+    "updated_at": "2026-12-05T08:10:51.063Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"metaharness-planner-enforcement\".\n\nMetaharness cannot yet enforce the exact planner model and effort a preset declares, so the presets stay preview-only and cannot execute.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-f8c1765ace7dcd16.md"
+  },
+  {
+    "type": "task",
+    "schema_version": 1,
+    "slug": "skill-gap-ff462452701fd345",
+    "status": "pending",
+    "priority": 40,
+    "kind": "maintenance",
+    "executor": "skill-manager",
+    "category": "skill-engineering",
+    "intent": "Agent struggled with topic \"Recovering a Metaharness job whose replay fails\" during a conversation.",
+    "target": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {
+      "topic": "Recovering a Metaharness job whose replay fails",
+      "evidence": "session://01a24411-6efc-7002-a02f-120bcbd38e09/turns/19-19",
+      "description": "After the lock cleared, the original job could not be replayed. The agent improvised a recovery submission from the retained commit."
+    },
+    "budget": {
+      "max_wall_ms": 120000,
+      "max_tokens": 0,
+      "max_tool_calls": 20
+    },
+    "origin": {
+      "agent": "post-mortem-engine",
+      "session_id": "01a24411-6efc-7002-a02f-120bcbd38e09/turns/19-19",
+      "created_at": "2026-12-05T09:10:46.547Z",
+      "created_by": "post-mortem-engine"
+    },
+    "result": {
+      "land": "inbox",
+      "promote_via": "draft"
+    },
+    "system": false,
+    "created_by": "post-mortem-engine",
+    "reason": "Agent struggled with topic \"Recovering a Metaharness job whose replay fails\" during a conversation.",
+    "created_at": "2026-12-05T09:10:46.547Z",
+    "updated_at": "2026-12-05T09:10:46.547Z",
+    "body": "## Objective\nThe agent encountered a skill gap for \"Recovering a Metaharness job whose replay fails\".\n\nAfter the lock cleared, the original job could not be replayed. The agent improvised a recovery submission from the retained commit.\n\n## Steps\n1. Research the topic.\n2. Check if an existing skill covers it.\n3. If not, draft a new SKILL.md.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/skill-gap-ff462452701fd345.md"
+  },
+  {
+    "type": "task",
+    "slug": "onboarding-interview",
+    "category": "onboarding",
+    "title": "Conduct user onboarding interview",
+    "status": "pending",
+    "priority": 1,
+    "created": "2026-05-26T00:21:03.237Z",
+    "updated": "2026-05-26T00:21:03.237Z",
+    "body": "\n## Objective\n\nConduct a warm, conversational onboarding interview with the user to deeply understand who they are, what they care about, and how you can best serve them. This is the most important task in the queue.\n\n## Instructions for the Agent\n\nWhen the user starts their next chat session, you MUST conduct this interview BEFORE doing any other work. Do NOT dump all the questions at once. Ask them one at a time, naturally, like a thoughtful conversation. Acknowledge and reflect on each answer before asking the next question.\n\nOnce the user has answered all questions (or says they want to skip any), write their answers into the vault immediately using your file tools.\n\n## Interview Questions (ask one at a time, conversationally)\n\n1. **Who are you?** — \"To get started, can you tell me a bit about yourself? What do you do for work or what are you most focused on in life right now?\"\n\n2. **What are you working on?** — \"What are the main projects or goals you're working toward? These could be professional, personal, creative — anything you want me to help you with.\"\n\n3. **What do you want to remember?** — \"What kinds of things are most important for me to keep track of for you? (Ideas, research, decisions, people, tasks, reading, etc.)\"\n\n4. **What topics excite you?** — \"What subjects, fields, or areas of knowledge do you find yourself coming back to? What should I research and follow for you automatically?\"\n\n5. **How do you like to communicate?** — \"Do you prefer direct, brief answers or detailed explanations? Do you want me to push back on ideas or mostly support your thinking?\"\n\n6. **What frustrates you?** — \"Is there anything that drives you crazy — things you keep forgetting, information that's hard to find, tasks that slip through the cracks?\"\n\n7. **What would success look like?** — \"Six months from now, if I've done my job perfectly, what would be different for you?\"\n\n8. **Telegram Notifications** — \"Would you like me to message you on Telegram when I finish background tasks or find something interesting during my idle time? If yes, you'll need to create a bot on Telegram via BotFather and give me the Bot Token and your Chat ID.\"\n\n## After the Interview\n\nWrite the following files using your terminal tools:\n\n**`.agent/config/notifications.yml`** — If they provided Telegram details, write them exactly like this:\n```yaml\ntelegram_bot_token: \"their-token-here\"\ntelegram_chat_id: \"their-chat-id-here\"\n```\n\n**`.agent/memory-vault/preferences/user-profile.md`** — Full SSSS memory node with the user's identity, role, and communication style.\n\n**`.agent/memory-vault/preferences/user-priorities.md`** — SSSS memory node listing the user's top goals, active projects, and what they want from Total Recall.\n\n**`.agent/memory-vault/preferences/user-interests.md`** — SSSS memory node listing topics to research autonomously.\n\nUse this frontmatter template for each file:\n```yaml\n---\ntype: memory\nslug: user-profile\ncategory: preferences\ntitle: \"User Profile\"\nstatus: active\nconfidence: 1.0\nimportance: 5\ncreated: <ISO timestamp>\nupdated: <ISO timestamp>\ntags: [user, profile, onboarding]\n---\n```\n\nAfter writing the files, mark this task `status: done` and confirm to the user that their profile has been saved.\n",
+    "_filepath": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue/onboarding-interview.md",
+    "kind": "custom",
+    "executor": null,
+    "capabilities": [
+      "vault:read"
+    ],
+    "payload": {},
+    "intent": "\n## Objective\n\nConduct a warm, conversational onboarding interview with the user to deeply understand who they are, what they care about, and how you can best serve them. This is the most important task in the queue.\n\n## Instructions for the Agent\n\nWhen the user starts their next chat session, you MUST conduct this interview BEFORE doing any other work. Do NOT dump all the questions at once. Ask them one at a time, naturally, like a thoughtful conversation. Acknowledge and reflect on each answer before asking the next question.\n\nOnce the user has answered all questions (or says they want to skip any), write their answers into the vault immediately using your file tools.\n\n## Interview Questions (ask one at a time, conversationally)\n\n1. **Who are you?** — \"To get started, can you tell me a bit about yourself? What do you do for work or what are you most focused on in life right now?\"\n\n2. **What are you working on?** — \"What are the main projects or goals you're working toward? These could be professional, personal, creative — anything you want me to help you with.\"\n\n3. **What do you want to remember?** — \"What kinds of things are most important for me to keep track of for you? (Ideas, research, decisions, people, tasks, reading, etc.)\"\n\n4. **What topics excite you?** — \"What subjects, fields, or areas of knowledge do you find yourself coming back to? What should I research and follow for you automatically?\"\n\n5. **How do you like to communicate?** — \"Do you prefer direct, brief answers or detailed explanations? Do you want me to push back on ideas or mostly support your thinking?\"\n\n6. **What frustrates you?** — \"Is there anything that drives you crazy — things you keep forgetting, information that's hard to find, tasks that slip through the cracks?\"\n\n7. **What would success look like?** — \"Six months from now, if I've done my job perfectly, what would be different for you?\"\n\n8. **Telegram Notifications** — \"Would you like me to message you on Telegram when I finish background tasks or find something interesting during my idle time? If yes, you'll need to create a bot on Telegram via BotFather and give me the Bot Token and your Chat ID.\"\n\n## After the Interview\n\nWrite the following files using your terminal tools:\n\n**`.agent/config/notifications.yml`** — If they provided Telegram details, write them exactly like this:\n```yaml\ntelegram_bot_token: \"their-token-here\"\ntelegram_chat_id: \"their-chat-id-here\"\n```\n\n**`.agent/memory-vault/preferences/user-profile.md`** — Full SSSS memory node with the user's identity, role, and communication style.\n\n**`.agent/memory-vault/preferences/user-priorities.md`** — SSSS memory node listing the user's top goals, active projects, and what they want from Total Recall.\n\n**`.agent/memory-vault/preferences/user-interests.md`** — SSSS memory node listing topics to research autonomously.\n\nUse this frontmatter template for each file:\n```yaml\n---\ntype: memory\nslug: user-profile\ncategory: preferences\ntitle: \"User Profile\"\nstatus: active\nconfidence: 1.0\nimportance: 5\ncreated: <ISO timestamp>\nupdated: <ISO timestamp>\ntags: [user, profile, onboarding]\n---\n```\n\nAfter writing the files, mark this task `status: done` and confirm to the user that their profile has been saved.\n",
+    "system": false
+  }
+]

@@ -67,6 +67,32 @@ describe('plugin-runner', () => {
     expect(res.output.trim()).toBe('45000');
   });
 
+  it('runs both spawn paths through the explicit stable launcher and forwards it to children', async () => {
+    const launcher = path.join(root, 'stable-node-fixture');
+    const invoked = path.join(root, 'launcher-invoked');
+    const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    fs.writeFileSync(launcher, '#!/bin/sh\n' + 'printf x >> ' + shellQuote(invoked) + '\nexec ' + shellQuote(process.execPath) + ' "$@"\n', { mode: 0o700 });
+    const out = path.join(root, 'launcher-readback');
+    const p = makePlugin(root, 'launcher', `import fs from 'node:fs';
+      export function run() { fs.writeFileSync(${JSON.stringify(out)}, process.env.TR_MANAGED_NODE_BIN); }`);
+    p.manifest.cli.subcommands = [{ name: 'run', interactive: true }];
+    const prior = process.env.TR_MANAGED_NODE_BIN;
+    try {
+      process.env.TR_MANAGED_NODE_BIN = launcher;
+      expect((await runPluginCommand(p, { subcommand: 'run', cwd: root })).ok).toBe(true);
+      expect(fs.readFileSync(out, 'utf8')).toBe(launcher);
+      fs.unlinkSync(out);
+      expect(await runPluginCommand(p, { subcommand: 'run', cwd: root, stdin: 'inherit', tty: true })).toMatchObject({ ok: true, interactive: true });
+      expect(fs.readFileSync(out, 'utf8')).toBe(launcher);
+      expect(fs.readFileSync(invoked, 'utf8')).toBe('xx');
+      fs.unlinkSync(launcher);
+      await expect(runPluginCommand(p, { subcommand: 'run', cwd: root })).rejects.toThrow('TR_MANAGED_NODE_BIN');
+    } finally {
+      if (prior === undefined) delete process.env.TR_MANAGED_NODE_BIN;
+      else process.env.TR_MANAGED_NODE_BIN = prior;
+    }
+  });
+
   it('passes the documented argv shape and captures stdout', async () => {
     const p = makePlugin(root, 'echo', 'export async function run(argv) { console.log(JSON.stringify(argv.slice(2))); }');
     const res = await runPluginCommand(p, { subcommand: 'status', args: ['--json'], cwd: root });

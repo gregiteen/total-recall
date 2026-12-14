@@ -21,6 +21,7 @@ import path from 'node:path';
 import { randomInt } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { requiredReleaseDaemonMode, verifyRestrictedRelease } from './restricted-release-admission.mjs';
 
 const moduleRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -221,7 +222,13 @@ export async function stage(input, ctx) {
   const home = await ctx.probe({ port: homePort, path: '/health', timeoutMs: 15000 }).catch(() => null);
   const agentDir = home?.body?.vfs?.path;
   if (!agentDir) throw new Error(`Nothing answers on port ${homePort}, so there is no server to replace. Start ${HOME_UNIT} first.`);
-  assertMaintenanceIdle(ctx, path.join(agentDir, 'skills', 'total-recall'));
+  const brainDir = path.join(agentDir, 'skills', 'total-recall');
+  const requiredDaemonMode = requiredReleaseDaemonMode(brainDir, unit.environment);
+  if (home.body?.daemon_observation?.mode === 'memory-only' && requiredDaemonMode !== 'memory-only') {
+    throw new Error('The running daemon is restricted but its restart configuration is not; refusing release');
+  }
+  if (requiredDaemonMode === 'memory-only') verifyRestrictedRelease(ctx.packageRoot, { requiredMode: requiredDaemonMode });
+  assertMaintenanceIdle(ctx, brainDir);
   assertCheckoutCanMove(ctx, unit, version);
   assertConnectionsTracked(ctx);
   const addresses = listeners(ctx, homePort);
@@ -272,6 +279,7 @@ export async function stage(input, ctx) {
     healthUrl: `http://${addresses.find((address) => address !== '127.0.0.1') || '127.0.0.1'}:${bridgePort}/health/deployment`,
     liveUrl: `http://${addresses.find((address) => address !== '127.0.0.1') || '127.0.0.1'}:${homePort}/health/deployment`,
     phase: 'staged',
+    brainDir, requiredDaemonMode,
   };
   writeState(ctx, state);
   return receipt(state);
@@ -341,6 +349,12 @@ export async function converge(ctx) {
   update({ status: 'running', phase: 'starting', error: null, reported: false });
   try {
     const unit = readHomeUnit(ctx);
+    const requiredNow = state.brainDir ? requiredReleaseDaemonMode(state.brainDir, unit.environment) : 'full';
+    const required = state.requiredDaemonMode === 'memory-only' || requiredNow === 'memory-only' ? 'memory-only' : 'full';
+    if (required === 'memory-only') {
+      if (requiredNow !== 'memory-only') throw new Error('The stored release restriction is no longer confirmed by restart configuration');
+      verifyRestrictedRelease(ctx.packageRoot, { requiredMode: required });
+    }
     const already = await deployment(ctx, { port: state.homePort, exempt: true }).catch(() => null);
     if (already?.deploymentId !== state.deploymentId) {
       update({ phase: 'draining the old server' });
@@ -351,7 +365,7 @@ export async function converge(ctx) {
       const strayDaemon = await ctx.stopStrayDaemon({ directory: unit.workingDirectory, isAlive: ctx.isAlive, sleep: ctx.sleep, now: ctx.now });
       if (strayDaemon) update({ strayDaemon });
       update({ phase: 'moving the checkout' });
-      await ctx.moveCheckout({ directory: unit.workingDirectory, name: state.name, version: state.version, artifactRoot: ctx.packageRoot, exec: ctx.exec });
+      await ctx.moveCheckout({ directory: unit.workingDirectory, name: state.name, version: state.version, artifactRoot: ctx.packageRoot, exec: ctx.exec, brainDir: state.brainDir });
       update({ phase: 'starting the new server' });
       must(ctx, 'systemctl', ['start', HOME_UNIT], { timeout: 60000 });
     }
@@ -362,7 +376,10 @@ export async function converge(ctx) {
     update({ phase: 'waiting for the daemon' });
     await waitFor(ctx, 'The daemon running under the new server', ctx.daemonMs, async () => {
       const health = await ctx.probe({ port: state.homePort, path: '/health', exempt: true, timeoutMs: 15000 });
-      return health.body?.daemon === 'running';
+      if (health.body?.daemon !== 'running') return false;
+      if (required !== 'memory-only') return true;
+      const seen = health.body.daemon_observation?.local ?? health.body.daemon_observation;
+      return seen?.status === 'running' && seen.mode === 'memory-only' && seen.mode_source === 'runtime-receipt';
     });
 
     update({ phase: 'moving traffic home' });
@@ -420,11 +437,11 @@ export async function stopStrayDaemon({ directory, isAlive, sleep, now, observe,
 }
 
 /** Move the checkout while nothing runs from it. The dashboard is not in git, so it comes from the verified install. */
-export async function moveCheckout({ directory, name, version, artifactRoot, exec }) {
+export async function moveCheckout({ directory, name, version, artifactRoot, exec, brainDir }) {
   const current = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).version;
   if (current !== version) {
     const { updateSourceBrainPackage } = await import('./source-brain-updates.mjs');
-    const moved = updateSourceBrainPackage({ directory, name, version, exec });
+    const moved = updateSourceBrainPackage({ directory, name, version, exec, brainDir });
     if (!moved.ok) throw new Error(`The checkout could not move to ${version}: ${moved.error}`);
   }
   const dist = path.join(artifactRoot, 'frontend', 'dist');

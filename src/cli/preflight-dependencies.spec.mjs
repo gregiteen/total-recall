@@ -3,9 +3,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { SKILLS, noteCaller } from '../core/preflight-receipt.mjs';
+import { SKILLS, noteCaller, markSessionAckPending, lastSessionAck, lastCapsuleDelivery } from '../core/preflight-receipt.mjs';
 
 const BIN = fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url));
 describe('preflight dependency restoration through the real CLI', () => {
@@ -41,7 +41,19 @@ console.log('fixture installer output');
 if (fs.existsSync('fail-install')) process.exitCode = 6;
 else fs.mkdirSync('node_modules', { recursive: true });
 `, { mode: 0o700 });
-    env = { ...process.env, HOME: home, AGENT_DIR: path.join(repo, '.agent'), _TR_TEST_AGENT_DIR: '', TR_META_HARNESS_RUN: '', TR_PREFLIGHT_MAX_AGE_MIN: '30', PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: path.join(fixture, 'tmp') };
+    // Simulate capacity only for this disposable repository. Production still
+    // reads the actual volume and refuses maintenance below its threshold.
+    const diskFixture = path.join(fixture, 'disk-fixture.mjs');
+    fs.writeFileSync(diskFixture, `import fs from 'node:fs';
+const original = fs.statfsSync;
+fs.statfsSync = function (target, ...args) {
+  if (fs.realpathSync(target) === ${JSON.stringify(fs.realpathSync(repo))}) {
+    return { bavail: fs.existsSync(${JSON.stringify(path.join(repo, 'low-disk'))}) ? 1 : 20000000, bsize: 4096 };
+  }
+  return original.call(this, target, ...args);
+};
+`);
+    env = { ...process.env, NODE_OPTIONS: ((process.env.NODE_OPTIONS || '') + ' --import=' + pathToFileURL(diskFixture).href).trim(), HOME: home, AGENT_DIR: path.join(repo, '.agent'), _TR_TEST_AGENT_DIR: '', TR_META_HARNESS_RUN: '', TR_PREFLIGHT_MAX_AGE_MIN: '30', PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: path.join(fixture, 'tmp') };
   });
   afterEach(() => fs.rmSync(fixture, { recursive: true, force: true }));
 
@@ -54,6 +66,17 @@ else fs.mkdirSync('node_modules', { recursive: true });
     expect(calls()).toEqual([{ cwd: fs.realpathSync(repo), args: ['ci'] }]);
     expect(fs.existsSync(path.join(repo, 'node_modules/.total-recall-install.json'))).toBe(true);
   });
+  it('refuses automatic restoration under disk pressure without touching existing dependencies', () => {
+    expect(parsed(ack())).toMatchObject({ ok: true, dependencies: { status: 'installed' } });
+    write('low-disk', '');
+    write('package-lock.json', 'changed');
+    const result = ack();
+    expect(result.status).toBe(1);
+    expect(parsed(result)).toMatchObject({ ok: false, dependencies: { status: 'failed', trigger: 'disk-pressure' } });
+    expect(calls()).toHaveLength(1);
+    expect(fs.existsSync(path.join(repo, 'node_modules/.total-recall-install.json'))).toBe(true);
+  });
+
   it('does not install for read-only work or a similar action name', () => {
     for (const actions of ['read', 'build', 'editing']) {
       const result = ack(actions);
@@ -70,7 +93,9 @@ else fs.mkdirSync('node_modules', { recursive: true });
   it('rechecks dependencies even when the capsule is unchanged, then restores a removed install', () => {
     const root = fs.realpathSync(repo);
     const forSession = () => {
-      noteCaller(root, 'dependency-session', 'ack', 'dependency fixture', { home });
+      const now = Date.now();
+      markSessionAckPending(root, 'dependency-session', { home, now });
+      noteCaller(root, 'dependency-session', 'ack', ['--task', 'dependency fixture', '--action', 'edit', '--json'], { home, now });
       return parsed(ack());
     };
     expect(forSession()).toMatchObject({ ok: true, unchanged: false, dependencies: { status: 'installed' } });
@@ -79,6 +104,85 @@ else fs.mkdirSync('node_modules', { recursive: true });
     expect(forSession()).toMatchObject({ ok: true, unchanged: true, dependencies: { status: 'installed', trigger: 'missing' } });
     expect(calls()).toHaveLength(2);
   });
+  it('does not give a failed session standing or cache its capsule, and can recover on retry', () => {
+    const root = fs.realpathSync(repo), session = 'failed-ack';
+    const gate = call => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
+      cwd: repo, env, input: JSON.stringify({ cwd: repo, session_id: session, ...call }), encoding: 'utf8',
+    });
+    const admit = () => gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "dependency fixture" --action edit --json' });
+    const work = () => gate({ tool: 'write', path: 'a' });
+    // A shared receipt exists before the session tries to acknowledge.
+    expect(parsed(ack('read')).ok).toBe(true);
+    expect(admit().status).toBe(0);
+    expect(work().status).toBe(2);
+    write('fail-install', '');
+    expect(parsed(ack())).toMatchObject({ ok: false, dependencies: { exitCode: 6 } });
+    expect(lastSessionAck(session, { home })).toMatchObject({ voided: 'ack-pending' });
+    expect(lastCapsuleDelivery(root, session, { home })).toBeNull();
+    expect(work().status).toBe(2);
+    fs.rmSync(path.join(repo, 'fail-install'));
+    expect(admit().status).toBe(0);
+    expect(parsed(ack())).toMatchObject({ ok: true, unchanged: false });
+    expect(work().status).toBe(0);
+  });
+
+  it('does not give either overlapping identical caller standing, but binds distinct invocations', () => {
+    const gate = (session, call) => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
+      cwd: repo, env, input: JSON.stringify({ cwd: repo, session_id: session, ...call }), encoding: 'utf8',
+    });
+    const admit = (session, action) => gate(session, { tool: 'shell', command: 'total-recall tr-preflight --ack --task "dependency fixture" --action ' + action + ' --json' });
+    const work = session => gate(session, { tool: 'write', path: 'a' });
+    expect(admit('first', 'read').status).toBe(0);
+    expect(admit('second', 'read').status).toBe(0);
+    expect(parsed(ack('read')).ok).toBe(true);
+    expect(parsed(ack('read')).ok).toBe(true);
+    expect(work('first').status).toBe(2);
+    expect(work('second').status).toBe(2);
+    expect(admit('third', 'test').status).toBe(0);
+    expect(admit('fourth', 'edit').status).toBe(0);
+    expect(parsed(ack('edit')).ok).toBe(true);
+    expect(work('fourth').status).toBe(0);
+    expect(work('third').status).toBe(2);
+    expect(parsed(ack('test')).ok).toBe(true);
+    expect(work('third').status).toBe(0);
+  });
+
+  it('invalidates the original session on a rule edit even after another session acknowledges, not on unrelated facts', () => {
+    const root = fs.realpathSync(repo);
+    const gate = (session, call) => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
+      cwd: repo, env, input: JSON.stringify({ cwd: repo, session_id: session, ...call }), encoding: 'utf8',
+    });
+    const acknowledge = session => {
+      expect(gate(session, { tool: 'shell', command: 'total-recall tr-preflight --ack --task "dependency fixture" --action read --json' }).status).toBe(0);
+      const result = ack('read');
+      expect(result.status, result.stderr).toBe(0);
+      return parsed(result);
+    };
+    const work = session => gate(session, { tool: 'write', path: 'a' });
+    const rules = path.join(root, '.agent/skills/total-recall/rules');
+    fs.mkdirSync(rules, { recursive: true });
+    const file = path.join(rules, 'invariants.md');
+    fs.writeFileSync(file, 'Initial fixture rule.');
+    expect(acknowledge('original').capsule).toContain('Initial fixture rule.');
+    expect(work('original').status).toBe(0);
+    const facts = path.join(root, '.agent/skills/total-recall/memory-vault/facts');
+    fs.mkdirSync(facts, { recursive: true });
+    fs.writeFileSync(path.join(facts, 'fact.md'), '---\ntype: memory\ncategory: facts\nslug: fact\nstatus: active\n---\nAn unrelated fact.');
+    expect(work('original').status).toBe(0);
+    fs.writeFileSync(file, 'Revised fixture rule.');
+    expect(acknowledge('another').capsule).toContain('Revised fixture rule.');
+    expect(work('original').status).toBe(2);
+    expect(work('another').status).toBe(0);
+    expect(acknowledge('original').capsule).toContain('Revised fixture rule.');
+    expect(work('original').status).toBe(0);
+    // Atomic replacement with identical bytes is a new source generation.
+    fs.writeFileSync(file + '.new', 'Revised fixture rule.');
+    fs.renameSync(file + '.new', file);
+    expect(work('original').status).toBe(2);
+    expect(acknowledge('original').unchanged).toBe(false);
+    expect(work('original').status).toBe(0);
+  });
+
   it('reports failure and exits nonzero, but keeps the instruction receipt available for repair', () => {
     write('fail-install', '');
     const result = ack();

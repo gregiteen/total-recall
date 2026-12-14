@@ -13,14 +13,36 @@ export function setApiBase(url: string) {
 }
 
 // ─── Global 401 handler ────────────────────────────────────────────────────────
-// Components can register a callback to be notified when any request gets 401.
-// App.tsx registers this on mount to flip auth state → shows login screen.
+// A plugin may require additional authorization without ending the dashboard
+// session. Notify the shell only after the host confirms both a required-login
+// policy and an expired session.
 type UnauthedCallback = () => void
 let onUnauthed: UnauthedCallback | null = null
 export function registerUnauthedCallback(cb: UnauthedCallback) { onUnauthed = cb }
 export function clearUnauthedCallback() { onUnauthed = null }
 
 let bearer: { token: string; origin: string; deviceId?: string } | undefined
+let checkingSession: Promise<void> | undefined
+
+function notifyExpiredSession(headers: Headers) {
+  if (checkingSession) return checkingSession
+  checkingSession = (async () => {
+    try {
+      const policy = await fetch(API_BASE + '/auth/status', { credentials: 'include', cache: 'no-store' })
+      if (!policy.ok || (await policy.json()).login_required !== true) return
+      const sessionHeaders = new Headers()
+      const authorization = headers.get('authorization')
+      if (authorization) sessionHeaders.set('authorization', authorization)
+      const session = await fetch(API_BASE + '/auth/me', {
+        credentials: 'include', cache: 'no-store', headers: sessionHeaders,
+      })
+      if (session.status === 401) onUnauthed?.()
+    } catch {
+      // A network or policy lookup failure is an operation error, not proof of logout.
+    }
+  })().finally(() => { checkingSession = undefined })
+  return checkingSession
+}
 
 /** Use the credential supplied by the caller's authenticated device flow for this API origin. */
 export function setApiBearerToken(token: string | null, deviceId?: string) {
@@ -46,7 +68,10 @@ export async function apiFetch(url: string, options: RequestInit = {}, scope: 'b
 
   const res = await fetch(url, { credentials: 'include', ...options, headers })
   if (res.status === 401) {
-    onUnauthed?.()
+    const target = new URL(url, window.location.href)
+    if (target.origin === new URL(API_BASE || window.location.origin, window.location.href).origin) {
+      await notifyExpiredSession(headers)
+    }
   }
   return res
 }

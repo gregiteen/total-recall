@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { startupHealth, processIdentity, observeDaemon, healthVerdict, appVerdict, runBounded, verifyListener, readProcessCwd, cachedProcessCwd } from './startup-health.mjs';
+import { startupHealth, processIdentity, observeDaemon, runtimeHealthFields, healthVerdict, appVerdict, runBounded, verifyListener, readProcessCwd, cachedProcessCwd } from './startup-health.mjs';
 const health = { status: 'healthy', version: '1', uptime_seconds: 1, embedding_coverage: 1, daemon: 'running', vfs: { exists: true, skill_exists: true } };
 const run = async () => ({ code: 0, output: 'SSSS tooling', reason: null });
 const fetchGood = async url => url.pathname === '/health' ? new Response(JSON.stringify(health)) : new Response('# Instructions');
@@ -333,4 +333,34 @@ it('reports the explicitly restricted daemon process mode without exposing its c
       .toMatchObject({ status: 'running', mode: 'memory-only', pid: 123 });
     expect(processIdentity(pidFile, entry, { alive: () => true, command: () => 'node ' + entry }).mode).toBeUndefined();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('verifies the actual persisted restriction from a matching runtime receipt, not configuration or argv alone', async () => {
+  const { recordDaemonRuntimeMode, setDaemonMode } = await import('./daemon-memory-mode.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-runtime-mode-receipt-'));
+  try {
+    const entry = path.join(dir,'daemon-loop.mjs'), pidFile = path.join(dir,'daemon.pid'), pid = 123;
+    fs.writeFileSync(entry,''); fs.writeFileSync(pidFile,String(pid));
+    const options = { expectedEntry:entry, identity:(file,hint)=>processIdentity(file,hint,{alive:()=>true,command:()=> 'node '+entry}) };
+    setDaemonMode(dir,'memory-only');
+    expect(observeDaemon(dir,options)).toMatchObject({status:'running',required_mode:'memory-only',restriction:'unverified'});
+    expect(runtimeHealthFields(observeDaemon(dir,options),true).status).toBe('degraded');
+    recordDaemonRuntimeMode(pidFile,'full',pid);
+    expect(observeDaemon(dir,options)).toMatchObject({mode:'full',restriction:'mismatch',mode_source:'runtime-receipt'});
+    expect(runtimeHealthFields(observeDaemon(dir,options),true).status).toBe('degraded');
+    recordDaemonRuntimeMode(pidFile,'memory-only',pid);
+    expect(observeDaemon(dir,options)).toMatchObject({mode:'memory-only',restriction:'verified',mode_source:'runtime-receipt'});
+    expect(runtimeHealthFields(observeDaemon(dir,options),true).status).toBe('healthy');
+    setDaemonMode(dir,'full');
+    expect(observeDaemon(dir,options)).toMatchObject({mode:'memory-only',mode_source:'runtime-receipt'});
+    setDaemonMode(dir,'memory-only');
+    const replacement = pidFile+'.next';
+    fs.writeFileSync(replacement,String(pid)); fs.renameSync(replacement,pidFile);
+    expect(observeDaemon(dir,options)).toMatchObject({required_mode:'memory-only',restriction:'unverified'});
+    expect(runtimeHealthFields(observeDaemon(dir,options),true).status).toBe('degraded');
+    const argvOnly={...options,identity:(file,hint)=>processIdentity(file,hint,{alive:()=>true,command:()=> 'node '+entry+' --memory-only'})};
+    expect(observeDaemon(dir,argvOnly)).toMatchObject({mode:'memory-only',mode_source:'command-line-unverified',restriction:'unverified'});
+    fs.writeFileSync(path.join(dir,'config','daemon-mode'),'invalid');
+    expect(runtimeHealthFields(observeDaemon(dir,options),true).status).toBe('degraded');
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });

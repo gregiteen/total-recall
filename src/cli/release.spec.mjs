@@ -13,7 +13,6 @@ import {
   consumerState,
   verifyConsumers,
   verifyRunningServer,
-  run,
   REGISTRY_WAIT,
 } from './release.mjs';
 
@@ -216,6 +215,16 @@ describe('release command results', () => {
     }
   });
 
+  it.each([false, true])('includes the shared brain and required defaults in propagation (apply=%s)', async apply => {
+    const updateAllBrains = vi.fn(async () => ({ failed: 0 }));
+    const { report, exitCode } = await runJson(['propagate', ...(apply ? ['--apply'] : [])], { updateAllBrains });
+    expect(updateAllBrains).toHaveBeenCalledWith(expect.objectContaining({
+      dryRun: !apply, ensureDefaults: true, brainDir: expect.any(String),
+    }));
+    expect(report.ok).toBe(true);
+    expect(exitCode).toBe(0);
+  });
+
   it('rejects a JSON propagation failure with a nonzero exit status', async () => {
     const { report, exitCode } = await runJson(['propagate', '--apply'], {
       updateAllBrains: async () => ({ failed: 1, results: [{ status: 'failed' }] }),
@@ -234,7 +243,7 @@ describe('release command results', () => {
       const deps = {
         exec: () => ({ status: 0, stdout: '1.0.0' }),
         tarball: async () => true,
-        updateAllBrains: async () => ({ failed: 0 }),
+        updateAllBrains: vi.fn(async () => ({ failed: 0 })),
         runningServerStatus: async () => ({ status: 'stale', reason: 'Server serves an earlier version' }),
       };
       const args = ['all', pkg, '--apply', '--root', root];
@@ -243,6 +252,7 @@ describe('release command results', () => {
       expect(empty.exitCode).toBe(1);
       const stale = await runJson(args, { ...deps, scanRoots: [root] });
       expect(stale.report.steps[0]).toMatchObject({ step: 'propagate' });
+      expect(deps.updateAllBrains).toHaveBeenCalledWith(expect.objectContaining({ ensureDefaults: true, dryRun: false, brainDir: expect.any(String) }));
       expect(stale.report.packages[pkg].registry.ok).toBe(true);
       expect(stale.report.packages[pkg].running_server.status).toBe('stale');
       expect(stale.exitCode).toBe(1);

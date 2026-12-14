@@ -56,9 +56,17 @@ export function listPackageFiles(root, run = spawnSync) {
   if (!fs.existsSync(path.join(root, 'package.json'))) return [];
   const r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`npm pack --dry-run failed in ${root}: ${(r.stderr || '').trim().split('\n').pop() || r.error?.message}`);
-  const text = String(r.stdout || '');
-  const parsed = JSON.parse(text.slice(text.indexOf('[')));
-  return (parsed[0]?.files || []).map((f) => f.path.split('/').join(path.sep))
+  const text = String(r.stdout || '').trim();
+  const start = text.search(/^\s*[\[{]/m);
+  if (start === -1) throw new Error('npm pack did not return a JSON inventory');
+  const parsed = JSON.parse(text.slice(start));
+  const packages = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {});
+  const files = packages[0]?.files;
+  if (packages.length !== 1 || !Array.isArray(files) || !files.length ||
+      files.some((file) => typeof file?.path !== 'string' || !file.path)) {
+    throw new Error('npm pack did not return one valid package inventory');
+  }
+  return files.map((f) => f.path.split('/').join(path.sep))
     .filter((rel) => { try { return fs.lstatSync(path.join(root, rel)).isFile(); } catch { return false; } });
 }
 

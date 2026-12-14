@@ -1,0 +1,1 @@
+9. **Harness questions start in the cached official docs.** For any question about a harness (settings, hooks, CLI, memory, permissions), run `docs-search --agent <id> --query <text>` or `docs-read` first. Use the web only when the cache lacks the answer or is stale.

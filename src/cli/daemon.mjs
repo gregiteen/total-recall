@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBrainDir } from './agent-dir.mjs';
 import { startDaemon, stopDaemon, readPid, getDaemonObservation } from '../core/daemon-control.mjs';
+import { resolveDaemonMode, setDaemonMode } from '../core/daemon-memory-mode.mjs';
 import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,6 +178,7 @@ function printHelp() {
     stop      Stop the background daemon
     status    Show daemon status + recent log entries
     logs      Read daemon logs (--lines N, default 50)
+    mode [full|memory-only]  Show or persist the mode for the next daemon start
 
   The daemon runs a durable task loop that:
     • Ingests IDE conversation logs (Claude Code, Codex, Gemini, etc.)
@@ -322,6 +324,13 @@ export default async function daemon(args) {
 
   if (!subcommand || subcommand === '--help' || subcommand === '-h') {
     printHelp();
+    return;
+  }
+
+  if (subcommand === 'mode') {
+    if (args.length > 2) throw new Error('Usage: daemon mode [full|memory-only]');
+    const configured = args.length === 2 ? setDaemonMode(BRAIN_DIR, args[1]) : undefined;
+    console.log(JSON.stringify({ mode: resolveDaemonMode(BRAIN_DIR), ...(configured && { configured, restartRequired: true }) }));
     return;
   }
 

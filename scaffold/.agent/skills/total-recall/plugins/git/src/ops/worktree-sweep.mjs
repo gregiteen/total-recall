@@ -206,10 +206,40 @@ export function livePluginTargets(ctx) {
   });
 }
 
+/** Compare origins without persisting remote URLs or credentials. Distinct Git common
+ * directories are independent clones, not linked worktrees. These are review-only. */
+export function originFingerprint(value, cwd) {
+  const raw = value.trim();
+  let identity;
+  try {
+    if (/^(?:https?|ssh|git):\/\//i.test(raw)) {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      const port = u.port && !(u.protocol === 'ssh:' && u.port === '22') ? ':' + u.port : '';
+      let repo = u.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+      if (host === 'github.com') repo = repo.toLowerCase();
+      if (!host || !repo) return null;
+      identity = 'remote:' + host + port + '/' + repo;
+    } else if (/^(?:[^@/]+@)?[^:/]+:[^/].*$/.test(raw)) {
+      const match = /^(?:[^@/]+@)?([^:/]+):(.+)$/.exec(raw);
+      const host = match[1].toLowerCase();
+      let repo = match[2].replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+      if (host === 'github.com') repo = repo.toLowerCase();
+      if (!repo) return null;
+      identity = 'remote:' + host + '/' + repo;
+    } else {
+      if (!raw || raw.includes('::') || raw.includes('://')) return null;
+      identity = 'local:' + realpathSync(path.resolve(cwd, raw));
+    }
+  } catch { return null; }
+  return createHash('sha256').update(identity).digest('hex');
+}
+
 export function sweepWorktrees(ctx, { apply = false, idleHours = 6, now = Date.now() } = {}) {
   const { directories, errors } = registeredRepositories(ctx);
   const repositories = [];
   const commonDirs = new Set();
+  const origins = new Map();
   const registeredPaths = directories.map(file => {
     try { return realpathSync(file); } catch { return file; }
   });
@@ -229,12 +259,50 @@ export function sweepWorktrees(ctx, { apply = false, idleHours = 6, now = Date.n
       commonDirs.add(key);
       const trees = listWorktrees(local);
       const primary = trees.length ? checkoutContext(ctx, trees[0].path) : local;
+      const origin = primary.git(['remote', 'get-url', 'origin']);
+      if (origin.status === 0) {
+        const fingerprint = originFingerprint(origin.stdout, primary.cwd);
+        if (fingerprint) {
+          const copies = origins.get(fingerprint) || [];
+          copies.push(primary.cwd);
+          origins.set(fingerprint, copies);
+        }
+      }
       repositories.push(sweepRepository(primary, trees, settings));
     } catch { errors.push({ path: directory, error: 'Could not inspect repository worktrees' }); }
   }
+  // Also inventory independent primary clones in explicitly configured directories.
+  // Unregistered copies are detection-only, never swept or removed.
+  const scan = ctx.git(['config','--global','--no-includes','--null','--path','--get-all','totalrecall.checkoutScanRoot']);
+  if (scan.error || ![0,1].includes(scan.status)) errors.push({error:'Could not read checkout scan roots'});
+  else if (scan.status === 0) for (const directory of new Set(scan.stdout.split('\0').filter(Boolean))) {
+    try {
+      if (!path.isAbsolute(directory)) throw new Error('Checkout scan roots must be absolute');
+      for (const entry of readdirSync(directory,{withFileTypes:true})) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        const candidate = path.join(directory,entry.name);
+        try {
+          if (!lstatSync(path.join(candidate,'.git')).isDirectory()) continue;
+        } catch(error) { if (error.code === 'ENOENT') continue; throw error; }
+        const local = checkoutContext(ctx,candidate);
+        const common = realpathSync(gitText(local,['rev-parse','--path-format=absolute','--git-common-dir']).trim());
+        if (commonDirs.has(common)) continue;
+        commonDirs.add(common);
+        const remote = local.git(['remote','get-url','origin']);
+        if (remote.status !== 0) continue;
+        const fingerprint = originFingerprint(remote.stdout,candidate);
+        if (!fingerprint) continue;
+        const copies = origins.get(fingerprint) || [];
+        copies.push(candidate);
+        origins.set(fingerprint,copies);
+      }
+    } catch { errors.push({path:directory,error:'Could not fully inventory configured checkout scan root'}); }
+  }
   return { ok: errors.length === 0 && repositories.every(repo => !repo.errors.length), host: os.hostname(),
     observedAt: new Date(now).toISOString(), apply, idleHours, freeBeforeBytes, freeAfterBytes: freeBytes(brainDir(ctx)),
-    worktreeRoot: root, repositories, errors };
+    worktreeRoot: root, repositories, errors,
+    duplicateCheckouts: [...origins.entries()].filter(([, copies]) => copies.length > 1)
+      .map(([originFingerprint, copies]) => ({ originFingerprint, paths: copies.sort(), action: 'review-only' })) };
 }
 
 export function staleWorktrees(report, now) {
@@ -269,6 +337,7 @@ function alertOldWork(ctx, report, now) {
 function describe(report) {
   return [`Git worktree sweep on ${report.host}${report.apply ? '' : ' (preview)'}`,
     ...report.errors.map(error => error.error),
+    ...report.duplicateCheckouts.map(group => 'Independent checkouts of the same origin (review only): ' + group.paths.join(', ')),
     ...report.repositories.flatMap(repo => [
       ...repo.errors.map(error => `${repo.path}: ${error}`),
       ...repo.worktrees.map(tree => `${tree.action} ${tree.path} (${tree.branch ?? 'detached HEAD'}, ${tree.placement}): ${tree.reasons.join(', ')}${describeStashes(tree)}`),

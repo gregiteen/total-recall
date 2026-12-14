@@ -1,10 +1,11 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { createPlugin } from './create.mjs';
+import { createPlugin, pluginDependencyLayout } from './create.mjs';
 import { generateUiElements } from '../../core/app-deploy/ui-elements.mjs';
 import { packPlugin, decodeBundle, writeEntriesAtomic } from '../../core/plugin-bundle.mjs';
 
@@ -53,6 +54,14 @@ Instructions here.
     if (fs.existsSync(tmpSkillDir)) fs.rmSync(tmpSkillDir, { recursive: true, force: true });
   });
 
+  it('selects a portable shared layout without persisting host paths', () => {
+    expect(pluginDependencyLayout({storage:()=>({configured:false})})).toBeNull();
+    const layout=pluginDependencyLayout({storage:()=>({configured:true,root:'/private/store'}),exec:()=>({status:0,stdout:'12.4.1\n'})});
+    expect(layout.packageManager).toBe('pnpm@12.4.1');
+    expect(layout.workspace).toContain('virtualStoreType: global');
+    expect(JSON.stringify(layout)).not.toContain('/private/store');
+    expect(()=>pluginDependencyLayout({storage:()=>({configured:true}),exec:()=>({status:0,stdout:'10.1.0'})})).toThrow(/verified pnpm 12/);
+  });
   it('leaves offline scaffolds without a guessed origin', async () => {
     const repo = path.join(tmpParent, 'offline-owner');
     await createPlugin(['offline-owner', '--repo-dir', repo, '--no-install']);

@@ -98,7 +98,10 @@ export async function createMemory(node: Partial<MemoryNode> & { slug: string },
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(node),
   })
-  if (!res.ok) throw new Error(`Failed to create memory: ${res.status}`)
+  if (!res.ok) {
+    const details = await res.json().catch(() => ({}))
+    throw new Error(details.error || `Could not save memory (${res.status}). Please retry.`)
+  }
   return res.json()
 }
 

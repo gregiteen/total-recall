@@ -15,6 +15,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
 import { changedTaskSkills } from './task-skills.mjs';
+import { currentRuleRevision } from './rule-source.mjs';
+import { withCallerStore, readCaller, writeCaller, pruneCallers } from './preflight-caller-store.mjs';
 import { fallbackFile, readStamp, rootKey, stateDir, writeBookkeeping, writeStamp } from './preflight-stamps.mjs';
 
 export { consultPath, findRoot, lastConsultMs, touchConsult } from './preflight-stamps.mjs';
@@ -92,7 +94,7 @@ export function readReceipt(root, home = os.homedir()) {
  * @returns {{ ok: boolean, problems: string[], receipt: object|null, ageMs: number|null }}
  * `problems` read the same as the original command so existing guidance still fits.
  */
-export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir(), receipt = readReceipt(root, home) } = {}) {
+export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir(), receipt = readReceipt(root, home), revision = currentRuleRevision } = {}) {
   const { hashes, missing } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`), receipt: null, ageMs: null };
   if (!receipt) return { ok: false, problems: ['no preflight receipt for this repository'], receipt: null, ageMs: null };
@@ -107,6 +109,7 @@ export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homed
   for (const skill of changedTaskSkills(receipt.task_skills || [])) {
     problems.push(`Skill ${skill.skillId} (${skill.scope}) changed since the receipt; re-read and re-run --ack`);
   }
+  if (receipt.source_revision && revision(root) !== receipt.source_revision) problems.push('rule sources changed since the receipt; re-run --ack');
   if (receipt.ready !== true) problems.push('receipt does not record ready:true');
   return { ok: problems.length === 0, problems, receipt, ageMs: Number.isFinite(ageMs) ? ageMs : null, limitMs: limit };
 }
@@ -174,7 +177,7 @@ const timedOutProblem = (command) => `total-recall ${command} timed out after ${
  * `run` is injectable so the specs need no child process.
  */
 export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf,
-  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery }) {
+  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
   const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root,
@@ -185,10 +188,10 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
       `context exit=${context.code ?? '?'}`] };
   }
   const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
-  let taskSkills = [], heldSkills = {}, instructionDelivery;
+  let taskSkills = [], heldSkills = {}, instructionDelivery, sourceRevision;
   if (marker) {
     try {
-      ({ taskSkills, heldSkills, instructionDelivery } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      ({ taskSkills, heldSkills, instructionDelivery, sourceRevision } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
       if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
     } catch (error) {
       return { ok: false, problems: [error.message] };
@@ -202,6 +205,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   // reverts to its full text, so it neither blocks the acknowledgement nor earns a note (R-RB6).
   const onlyStale = ruleProblems.length > 0 && ruleProblems.every((line) => /^✖ (stale|orphan) curation:/.test(line));
   if (!rules.ok && !onlyStale) return { ok: false, problems: ['total-recall rules verify failed', (rules.out || rules.err).trim().split('\n').slice(0, 5).join(' | ')] };
+  if (sourceRevision && currentRuleRevision(root) !== sourceRevision) return { ok: false, problems: ['Rule sources changed while preparing the acknowledgment'] };
   const rulesHash = (context.out.match(/\brules_hash:([0-9a-f]+)/) || [])[1] || null;
   // `rules verify` warns once per action list. An agent acknowledged for one list, so it hears about that one, once.
   const notes = String(rules.out || '').split('\n').filter((line) => line.startsWith('⚠ ') && !SIZE_WARNING.test(line)).map((line) => line.slice(2));
@@ -214,10 +218,11 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     }
   }
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
-  const unchanged = Boolean(last && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
+  const unchanged = Boolean(last && (!sourceRevision || last.source_revision === sourceRevision) && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
     JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
     ...(taskSkills.length && { task_skills: taskSkills }),
+    ...(sourceRevision && { source_revision: sourceRevision }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
   if (prepareDelivery) {
     if (!instructionDelivery || !rulesHash) return { ok: false, problems: ['The acknowledgement is missing its compiled instruction manifest'] };
@@ -232,11 +237,12 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const file = writeBookkeeping(receiptPath(root, home), (target) => fs.writeFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 }));
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
   pruneSessionStamps(home, now);
-  if (session && !unchanged) {
-    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills }, { home, now });
+  if (session && !unchanged && !deferSessionDelivery) {
+    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills, sourceRevision }, { home, now });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
   }
   return { ok: true, problems: [], receipt, file, skillFiles: files,
+    ...(deferSessionDelivery && { deferredSessionDelivery: { heldSkills, unchanged } }),
     // The notice tells a reader of `context` to go and run this command, which has just happened.
     capsule: unchanged ? null : context.out.replace(/^TASK-SKILL-RECEIPT: [\w-]+\n/m, '').replace(/^PREFLIGHT: .*\n/m, '').trimEnd(),
     unchanged: unchanged ? { ageMs: now - last.at } : null,
@@ -246,41 +252,40 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
 const SIZE_WARNING = /^⚠ rules for \S+ use \d+ tokens/;
 const sizeNotePath = (root, home) => path.join(stateDir(home), scoped('sizenote', root));
 
-const callerPath = (root, verb, home) => path.join(stateDir(home), scoped(`caller-${verb}`, root));
+// Hash the complete argv so raw task arguments never enter the scratch store.
+const callerKey = (root, verb, args) => crypto.createHash('sha256').update(JSON.stringify([root, verb, args])).digest('hex');
 
-/**
- * A hook is told the session and the command it starts is not, so the gate leaves a note for a
- * bare `ack` or `context` to take. Harness-neutral: any harness whose hook sends a session id works.
- */
-export function noteCaller(root, session, verb, command, { home = os.homedir(), now = Date.now(), codexCall, codexNative } = {}) {
-  writeBookkeeping(callerPath(root, verb, home), (target) => fs.writeFileSync(target, JSON.stringify({
-    session, command, at: now, ...(codexCall && { codexCall }), ...(codexNative && { codexNative }),
-  }), { mode: 0o600 }));
+export function noteCaller(root, session, verb, args, { home = os.homedir(), now = Date.now(), codexCall, codexNative } = {}) {
+  if (!Array.isArray(args)) return null;
+  const key = callerKey(root, verb, args);
+  return withCallerStore(home, db => {
+    pruneCallers(db, now);
+    const old = readCaller(db, key);
+    const pending = old && !old.claimed && now - old.at <= CALLER_WINDOW_MS;
+    // An ambiguous overlapping admission is never attributable to either caller.
+    if (pending) writeCaller(db, key, { at: old.at, ambiguous: true });
+    else writeCaller(db, key, { session, at: now, id: crypto.randomUUID(),
+      ...(codexCall && { codexCall }), ...(codexNative && { codexNative }) });
+    return true;
+  });
 }
 
-/**
- * The session that was about to run this command, once only. A note that is old or for another
- * command is left alone and answers null, and null means the capsule gets printed, so every doubt
- * costs tokens and never a skipped capsule.
- */
-export function takeCaller(root, verb, { task = '', home = os.homedir(), now = Date.now(), details = false } = {}) {
-  const file = callerPath(root, verb, home);
-  for (const target of [file, fallbackFile(file)]) {
-    let note;
-    try { note = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { continue; }
-    if (now - note.at > CALLER_WINDOW_MS || !String(note.command).includes(task)) continue;
-    try { fs.rmSync(target); } catch { /* it expires by itself */ }
+export function takeCaller(root, verb, { args = [], home = os.homedir(), now = Date.now(), details = false } = {}) {
+  const key = callerKey(root, verb, args);
+  return withCallerStore(home, db => {
+    const note = readCaller(db, key);
+    if (!note?.session || note.claimed || now - note.at > CALLER_WINDOW_MS) return null;
+    writeCaller(db, key, { at: now, claimed: true });
     return details ? note : note.session;
-  }
-  return null;
+  });
 }
 
 const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
 
 /** This session has just been handed a capsule with these rules and skills. */
-export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [] }, { home = os.homedir(), now = Date.now() } = {}) {
+export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], sourceRevision, fullScope }, { home = os.homedir(), now = Date.now() } = {}) {
   writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task,
-    ...(taskSkills.length && { task_skills: taskSkills }) }), { mode: 0o600 }));
+    ...(taskSkills.length && { task_skills: taskSkills }), ...(sourceRevision && { source_revision: sourceRevision }), ...(fullScope !== undefined && { full_scope: fullScope }) }), { mode: 0o600 }));
 }
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {
@@ -359,8 +364,38 @@ const sessionAckPath = (session, home) => path.join(stateDir(home), `session-ack
 const delegatedPath = (root, home) => path.join(stateDir(home), scoped('delegated', root));
 
 /** The gate saw this session run the acknowledgement in this repository. */
-export function markSessionAck(root, session, { home = os.homedir(), now = Date.now() } = {}) {
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root }), { mode: 0o600 }));
+export function markSessionAck(root, session, { home = os.homedir(), now = Date.now(), sourceRevision } = {}) {
+  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root, ...(sourceRevision && { source_revision: sourceRevision }) }), { mode: 0o600 }));
+}
+
+/** Admission is not acknowledgment. A pending session cannot borrow another
+ * agent's receipt or retain standing from an earlier task if this attempt fails.
+ */
+export function markSessionAckPending(root, session, { home = os.homedir(), now = Date.now() } = {}) {
+  writeBookkeeping(sessionAckPath(session, home), target => fs.writeFileSync(target,
+    JSON.stringify({ at: now, root, voided: 'ack-pending' }), { mode: 0o600 }));
+}
+
+/** Non-native harnesses have no result hook: commit only after successful CLI
+ * preparation and output, not at gate admission. Refuse superseded attempts.
+ */
+export function completeSessionAcknowledgment(root, caller, result, { home = os.homedir(), now = Date.now() } = {}) {
+  if (!caller?.session || !result.ok || !result.deferredSessionDelivery) return false;
+  const session = caller.session;
+  const current = lastSessionAck(session, { home });
+  if (!current || current.voided !== 'ack-pending' || current.root !== root ||
+      current.at !== caller.at || lastPromptMs(session, { home }) > caller.at) return false;
+  const sourceRevision = result.receipt.source_revision;
+  if (sourceRevision && currentRuleRevision(root) !== sourceRevision) return false;
+  const { heldSkills, unchanged } = result.deferredSessionDelivery;
+  if (!unchanged) {
+    const receipt = result.receipt;
+    recordCapsuleDelivery(root, session, { rulesHash: receipt.rules_hash, skills: receipt.skills,
+      task: receipt.task, taskSkills: receipt.task_skills || [], sourceRevision }, { home, now });
+    if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
+  }
+  markSessionAck(root, session, { home, now, sourceRevision });
+  return lastSessionAck(session, { home })?.at === now;
 }
 
 /** When and where this session last acknowledged, or null. */
@@ -390,12 +425,23 @@ export function lastPromptMs(session, { home = os.homedir() } = {}) {
 }
 
 /** An acknowledged session started a subagent here. */
-export function markDelegated(root, { home = os.homedir(), now = Date.now() } = {}) {
-  writeStamp(delegatedPath(root, home), now);
+export function markDelegated(root, { home = os.homedir(), now = Date.now(), sourceRevision } = {}) {
+  const file = delegatedPath(root, home);
+  if (!sourceRevision) return writeStamp(file, now);
+  return writeBookkeeping(file, target => fs.writeFileSync(target, JSON.stringify({ at: now, source_revision: sourceRevision }), { mode: 0o600 }));
 }
 
-export function lastDelegatedMs(root, { home = os.homedir() } = {}) {
-  return readStamp(delegatedPath(root, home));
+export function lastDelegatedMs(root, { home = os.homedir(), revision = currentRuleRevision } = {}) {
+  const file = delegatedPath(root, home);
+  const records = [file, fallbackFile(file)].flatMap(target => {
+    try {
+      const value = JSON.parse(fs.readFileSync(target, 'utf8'));
+      return typeof value === 'number' ? [{ at: value }] : [value];
+    } catch { return []; }
+  }).sort((a, b) => b.at - a.at);
+  const newest = records[0];
+  if (!newest || (newest.source_revision && revision(root) !== newest.source_revision)) return 0;
+  return newest.at || 0;
 }
 
 /**
@@ -421,13 +467,14 @@ export function canKeepStamps({ home = os.homedir(), now = Date.now() } = {}) {
  * - A session whose acknowledgement was voided by compaction or clear has no standing until it acknowledges again.
  * - If no stamp can be kept, the acknowledgement could never be recorded, so it is not required.
  */
-export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now() } = {}) {
+export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now(), revision = currentRuleRevision } = {}) {
   if (!session) return true;
   const record = lastSessionAck(session, { home });
   // A voided acknowledgement is this session's own loss, so a subagent window cannot cover it.
   if (record?.voided) return !canKeepStamps({ home, now });
+  if (record?.source_revision && revision(record.root) !== record.source_revision) return false;
   const own = record?.at;
-  if (own) { if (now - own < limitMs) return true; } else if (now - lastDelegatedMs(root, { home }) < limitMs) return true;
+  if (own) { if (now - own < limitMs) return true; } else if (now - lastDelegatedMs(root, { home, revision }) < limitMs) return true;
   return !canKeepStamps({ home, now });
 }
 

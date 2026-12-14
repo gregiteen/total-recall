@@ -1,0 +1,1 @@
+All suites and quality gates run in background on the configured sanctioned test node. Read its resolved access through Total Recall, verify source identity, inspect actual logs/exit status, clean fixtures and owned jobs. Keep local and cloud brains separate. Deployment and publication require their applicable authorization and owning skills.

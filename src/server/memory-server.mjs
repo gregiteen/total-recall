@@ -1,3 +1,4 @@
+import '../core/source-server-startup.mjs';
 import { createMemoryApp } from './memory-app.mjs';
 import { host, port } from '../core/config.mjs';
 import { stopMemoryMaintenance } from './routes/memory.mjs';

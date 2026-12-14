@@ -23,6 +23,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { BRAIN_PACKAGES, discoverBrainConsumers, installedBrainPackage, linkedPluginOwners, updateAllBrains } from '../core/brain-updates.mjs';
 import { listUpdateRoots, rootsFromEnv } from '../core/package-auto-update.mjs';
+import { globalPluginsDir } from '../core/plugin-loader.mjs';
 
 const DEFAULT_PACKAGES = BRAIN_PACKAGES;
 
@@ -72,7 +73,7 @@ function printHelp() {
   Actions:
     plan        Resolve the release version and report gate/consumer readiness. No writes.
     publish     Run npm publish with the package's lifecycle checks enabled. Requires --apply.
-    propagate   Pin the published version across every registered consumer (update --all-brains).
+    propagate   Refresh required defaults and pin published versions across registered consumers (update --all-brains).
     verify      Independently confirm the requested registry version and tarball, each consumer's resolved install,
                 and that the server on this host runs the release.
     all         plan → publish → propagate → verify, stopping at the first failure.
@@ -399,7 +400,8 @@ export async function run(argv = process.argv, deps = {}) {
   if (opts.action === 'propagate') {
     const dryRun = !opts.apply;
     log(`\n  Propagating ${DEFAULT_PACKAGES.join(' + ')} across every registered consumer${dryRun ? ' (plan)' : ''}...`);
-    const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun });
+    const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun,
+      ensureDefaults: true, brainDir: path.dirname(globalPluginsDir()) });
     report.steps.push({ step: 'propagate', dryRun, summary });
     report.ok = (summary.failed || 0) === 0;
     if (!report.ok) process.exitCode = 1;
@@ -467,7 +469,8 @@ export async function run(argv = process.argv, deps = {}) {
 
     if (opts.action === 'all') {
       const dryRun = !opts.apply;
-      const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun });
+      const summary = await (deps.updateAllBrains || updateAllBrains)({ dryRun, force: !dryRun, skipThrottle: !dryRun,
+      ensureDefaults: true, brainDir: path.dirname(globalPluginsDir()) });
       report.steps.push({ step: 'propagate', pkg, summary });
       if ((summary.failed || 0) > 0) return fail(`${pkg}: propagation reported ${summary.failed} failure(s).`);
       const error = await verifyRelease(entry, { log, deps });

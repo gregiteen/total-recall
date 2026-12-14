@@ -16,7 +16,7 @@ function readTargetFile(target, file) {
   return resolved;
 }
 
-async function verifyEvents(documentPath, primitive, expectedCount) {
+export async function verifyEvents(documentPath, primitive, expectedCount) {
   const root = path.dirname(path.dirname(documentPath));
   const subject = path.relative(root, documentPath);
   const vfs = new FileSystemVfs(root);
@@ -24,6 +24,9 @@ async function verifyEvents(documentPath, primitive, expectedCount) {
   assert.ok(document, `Missing native ${primitive} document`);
 
   const eventStore = new JsonlEventStore(path.join(root, '.events'));
+  const chain = await eventStore.verify({ workspaceId: owner });
+  assert.equal(chain.ok, true, `Invalid SSSS event chain: ${chain.first_break?.code}`);
+
   const events = [];
   for await (const { event } of eventStore.replay({ workspaceId: owner })) {
     if (event.subject === subject) events.push(event);
@@ -32,7 +35,11 @@ async function verifyEvents(documentPath, primitive, expectedCount) {
   let previousHash = null;
   for (const event of events) {
     const canonical = createCanonicalEvent(event);
-    for (const [field, value] of Object.entries(canonical)) assert.deepEqual(event[field], value, `Invalid canonical event field ${field}`);
+    for (const [field, value] of Object.entries(canonical)) {
+      // The store validates record versions. The draft constructor always returns version 1.
+      if (field === 'schema_version') continue;
+      assert.deepEqual(event[field], value, `Invalid canonical event field ${field}`);
+    }
     assert.equal(event.workspace_id, owner);
     assert.equal(event.primitive_id, primitive);
     assert.equal(event.principal.id, `plugin:${owner}`);
@@ -92,11 +99,13 @@ async function verifyTarget(targetArgument) {
   }
 }
 
-try {
-  const [flag, target, ...rest] = process.argv.slice(2);
-  if (flag !== '--target' || !target || rest.length) throw new Error('Supply an explicit Metaharness checkout with --target <directory>');
-  process.stdout.write(`${JSON.stringify(await verifyTarget(target))}\n`);
-} catch (error) {
-  process.stdout.write(`${JSON.stringify({ ok: false, error: error.message })}\n`);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const [flag, target, ...rest] = process.argv.slice(2);
+    if (flag !== '--target' || !target || rest.length) throw new Error('Supply an explicit Metaharness checkout with --target <directory>');
+    process.stdout.write(`${JSON.stringify(await verifyTarget(target))}\n`);
+  } catch (error) {
+    process.stdout.write(`${JSON.stringify({ ok: false, error: error.message })}\n`);
+    process.exitCode = 1;
+  }
 }

@@ -148,6 +148,21 @@ launch_agent_labels() {
   return 0
 }
 
+# Use the same disk admission policy as Core's automatic updates. Resolve the
+# helper relative to the original script, not the temporary self-copy or cwd.
+check_install_space() {
+  local helper
+  helper="$(dirname "$TR_AUTOPULL_SELF")/../src/core/update-disk-pressure.mjs"
+  [ -f "$helper" ] || helper="$REPO_DIR/src/core/update-disk-pressure.mjs"
+  "$NODE_BIN" --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    import path from "node:path";
+    const { updateDiskPressure } = await import(pathToFileURL(path.resolve(process.argv[1])).href);
+    const pressure = updateDiskPressure(process.argv[2], {operation:"source-stage"});
+    if (pressure) { console.error(JSON.stringify(pressure)); process.exitCode = 1; }
+  ' "$helper" "$REPO_DIR"
+}
+
 build_frontend() {
   [ -f "$REPO_DIR/frontend/package.json" ] || return 0
   if [ "${TR_AUTOPULL_NO_BUILD:-}" = "1" ]; then
@@ -159,19 +174,28 @@ build_frontend() {
     cd "$REPO_DIR/frontend"
     # The frontend is an npm workspace: dependencies are installed once at the root and hoisted.
     VITE_JS="$REPO_DIR/node_modules/vite/bin/vite.js"
-    [ -f "$VITE_JS" ] || [ -f ./node_modules/vite/bin/vite.js ] || (cd "$REPO_DIR" && npm ci --include=dev --no-audit --no-fund >> "$LOG_FILE" 2>&1)
+    if [ ! -f "$VITE_JS" ] && [ ! -f ./node_modules/vite/bin/vite.js ]; then
+      check_install_space || { log "❌ Dependency restoration deferred: insufficient verified disk space."; exit 1; }
+      install_deps || exit $?
+    fi
     [ -f "$VITE_JS" ] || VITE_JS=./node_modules/vite/bin/vite.js
     if "$NODE_BIN" "$VITE_JS" build >> "$LOG_FILE" 2>&1; then
       log "✅ Frontend vite build complete."
     else
       log "⚠️ Frontend build failed — serving the previous dist if present."
     fi
-  ) || log "⚠️ Frontend build step errored (continuing restart)."
+  ) || { log "❌ Frontend dependency restoration failed; not restarting."; return 1; }
 }
 
 restart_brain() {
   local labels pid want got=""
   labels="$(launch_agent_labels)"
+  local mode_status=0
+  check_automatic_release_mode || mode_status=$?
+  if [ "$mode_status" != 0 ]; then
+    log "Restart deferred: restricted or unverifiable daemon restart configuration."
+    return 1
+  fi
 
   log "Stopping existing processes..."
   # The daemon the server spawns is not a launchd job: kill it first or it
@@ -211,9 +235,35 @@ restart_brain() {
   log "✅ Brain is serving $got on port $SERVER_PORT."
 }
 
+# Return 3 when a known or unreadable live runtime holds this checkout. No
+# restart or destructive installer is allowed on that path.
+staged_source_install() {
+  local helper status=0
+  helper="$(dirname "$TR_AUTOPULL_SELF")/../src/core/source-checkout-install.mjs"
+  [ -f "$helper" ] || helper="$REPO_DIR/src/core/source-checkout-install.mjs"
+  "$NODE_BIN" --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    import path from "node:path";
+    const { installSourceDependencies } = await import(pathToFileURL(path.resolve(process.argv[1])).href);
+    const result = installSourceDependencies(process.argv[2], { commit: process.argv[3] || undefined });
+    console.log(JSON.stringify(result));
+    process.exitCode = result.ok ? 0 : result.serving ? 3 : 1;
+  ' "$helper" "$REPO_DIR" "${1:-}" >> "$LOG_FILE" 2>&1 || status=$?
+  return "$status"
+}
+
 install_deps() {
-  log "Installing dependencies (npm ci)..."
-  npm ci --no-audit --no-fund >> "$LOG_FILE" 2>&1 || { log "❌ npm ci failed; not restarting."; exit 1; }
+  local status=0
+  check_install_space || { log "❌ Dependency restoration deferred: insufficient verified disk space."; return 1; }
+  log "Preparing and verifying staged npm dependencies..."
+  staged_source_install "${1:-}" || status=$?
+  if [ "$status" = 3 ]; then
+    log "Dependency update deferred: a live or unreadable runtime may use the checkout."
+    return 3
+  elif [ "$status" != 0 ]; then
+    log "❌ Staged dependency update failed; not restarting."
+    return 1
+  fi
   lock_hash > "$LOCK_STAMP" 2>/dev/null || true
 }
 
@@ -225,10 +275,16 @@ lock_hash() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$REPO_DIR/package-lock.json"; else sha256sum "$REPO_DIR/package-lock.json"; fi | cut -d' ' -f1
 }
 deps_current() {
+  local pending
+  pending="$(git -C "$REPO_DIR" rev-parse --git-path tr-dependency-publication-pending.json 2>/dev/null || true)"
+  if [ -n "$pending" ]; then
+    case "$pending" in /*) ;; *) pending="$REPO_DIR/$pending" ;; esac
+    [ ! -f "$pending" ] || return 1
+  fi
   [ -d "$REPO_DIR/node_modules" ] || return 1
   if [ -f "$LOCK_STAMP" ]; then
-    [ "$(cat "$LOCK_STAMP")" = "$(lock_hash)" ]
-    return
+    # A matching stamp is not proof that the installed tree is still intact.
+    [ "$(cat "$LOCK_STAMP")" = "$(lock_hash)" ] || return 1
   fi
   # No stamp: the tree was installed by something other than this script (npm install,
   # the brain updater), which never writes it. Wiping a complete tree for that reason
@@ -243,14 +299,21 @@ deps_current() {
   if "$NODE_BIN" -e '
     const fs = require("fs"), path = require("path");
     const [lockFile, root] = process.argv.slice(1);
-    const lock = require(lockFile).packages || {};
+    const lock = require(lockFile).packages;
+    if (!lock) process.exit(1);
     if (!fs.existsSync(path.join(root, "node_modules"))) process.exit(1);
     for (const [key, entry] of Object.entries(lock)) {
       if (!key.startsWith("node_modules/") && !key.includes("/node_modules/")) continue;
-      if (entry.optional || entry.link) continue;
+      if (entry.link) {
+        try {
+          const link = path.join(root, key);
+          if (!fs.lstatSync(link).isSymbolicLink() || fs.realpathSync(link) !== fs.realpathSync(path.resolve(root, entry.resolved))) process.exit(1);
+        } catch { process.exit(1); }
+        continue;
+      }
       let version;
       try { version = JSON.parse(fs.readFileSync(path.join(root, key, "package.json"), "utf8")).version; }
-      catch { if (entry.peer) continue; process.exit(1); }
+      catch { if ((entry.optional || entry.peer) && !fs.existsSync(path.join(root, key))) continue; process.exit(1); }
       if (entry.version && version !== entry.version) process.exit(1);
     }' "$REPO_DIR/package-lock.json" "$REPO_DIR" >/dev/null 2>&1; then
     lock_hash > "$LOCK_STAMP" 2>/dev/null || true
@@ -277,6 +340,35 @@ if ! git diff --quiet --ignore-submodules=all || ! git diff --cached --quiet --i
   exit 0
 fi
 
+# The timer is not an authorized service-activation path on a restricted
+# host. In particular a code-only merge must not bypass release admission
+# or restart a daemon whose persistent restriction has not been verified.
+# Manual managed releases can use the staged admission and health checks.
+check_automatic_release_mode() {
+  local helper
+  helper="$(dirname "$TR_AUTOPULL_SELF")/../src/core/restricted-release-admission.mjs"
+  [ -f "$helper" ] || helper="$REPO_DIR/src/core/restricted-release-admission.mjs"
+  AGENT_DIR="${AGENT_DIR:-$AGENT_HOME}" TR_DAEMON_MODE="${TR_DAEMON_MODE:-}" "$NODE_BIN" --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    import path from "node:path";
+    try {
+      const { requiredReleaseDaemonMode } = await import(pathToFileURL(path.resolve(process.argv[1])).href);
+      const mode = requiredReleaseDaemonMode();
+      if (mode === "memory-only") process.exitCode = 3;
+    } catch (error) { console.error(error.message); process.exitCode = 1; }
+  ' "$helper"
+}
+
+MODE_STATUS=0
+check_automatic_release_mode || MODE_STATUS=$?
+if [ "$MODE_STATUS" = 3 ]; then
+  log "Automatic source update deferred: memory-only daemon restriction requires an explicitly managed release."
+  exit 0
+elif [ "$MODE_STATUS" != 0 ]; then
+  log "Automatic source update refused: daemon restart configuration could not be verified."
+  exit 1
+fi
+
 git fetch -q origin main
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse origin/main)"
@@ -286,12 +378,28 @@ if [ "$AHEAD" != "0" ]; then
   exit 0
 fi
 
+# A previously interrupted source/dependency publication must be repaired
+# before another merge or any restart, even when versions happen to match.
+PENDING="$(git rev-parse --git-path tr-dependency-publication-pending.json)"
+if [ -f "$PENDING" ]; then
+  log "Interrupted dependency publication detected."
+  status=0
+  install_deps "$REMOTE" || status=$?
+  [ "$status" = 3 ] && exit 0
+  [ "$status" = 0 ] || exit 1
+  LOCAL="$(git rev-parse HEAD)"
+fi
+
 if [ "$LOCAL" = "$REMOTE" ]; then
   # Up to date — but only a running server on this version counts. A previous
   # failed restart would otherwise never be retried.
   RUNNING="$(running_version)"
   WANT="$(checkout_version)"
   if [ "$RUNNING" = "$WANT" ]; then
+    if [ -f "$REPO_DIR/package-lock.json" ] && ! deps_current; then
+      log "Dependency repair deferred: the running version is current but its checkout dependencies require verification."
+      exit 0
+    fi
     log "✅ Up to date and serving $WANT."
     exit 0
   fi
@@ -309,19 +417,30 @@ if [ "$LOCAL" = "$REMOTE" ]; then
     log "⚠️ Code is up to date but the server reports '${RUNNING:-nothing}', not $WANT. Dependencies are current; restarting only."
   else
     log "⚠️ Code is up to date but the server reports '${RUNNING:-nothing}', not $WANT. Reinstalling and restarting."
-    install_deps
+    status=0
+    install_deps || status=$?
+    [ "$status" = 3 ] && exit 0
+    [ "$status" = 0 ] || exit 1
     build_frontend
   fi
   restart_brain
   exit 0
 fi
 
+# Install the candidate in isolation before any dependency-changing merge.
+# Source and dependencies are separate filesystem objects, so an active
+# checkout is deferred instead of exposing a running process to mixed versions.
 log "🔄 Update: $LOCAL → $REMOTE"
-git merge --ff-only -q origin/main
-
-if ! git diff --quiet "$LOCAL" HEAD -- package.json package-lock.json; then
-  install_deps
+if ! git diff --quiet "$LOCAL" "$REMOTE" -- package.json package-lock.json npm-shrinkwrap.json .npmrc ':(glob)**/package.json'; then
+  check_install_space || { log "❌ Update deferred before fast-forward: insufficient verified disk space."; exit 1; }
+  status=0
+  install_deps "$REMOTE" || status=$?
+  [ "$status" = 3 ] && exit 0
+  [ "$status" = 0 ] || exit 1
+else
+  git merge --ff-only -q origin/main
 fi
+
 if ! git diff --quiet "$LOCAL" HEAD -- frontend/; then
   build_frontend
 fi

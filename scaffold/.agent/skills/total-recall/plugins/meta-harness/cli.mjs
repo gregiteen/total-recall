@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { PEER_ADMISSION_FLAG, verifyPeerAdmission } from './src/peer-admission.mjs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -37,6 +39,7 @@ import { ORCHESTRATOR_ISSUED_FLAG, SUBMISSION, requireOrchestratorSubmission, ru
 
 import { chatTarget, setChatDefault } from './src/chat.mjs';
 
+const peerInput = new AsyncLocalStorage();
 const VALUE_FLAGS = ['--result-schema-json', '--goal', '--max-turns', '--max-budget-usd', '--max-tokens', '--result-schema', '--at', '--node', '--mode', '--orchestrator', '--branch', '--reviewer', '--thread', '--status', '--platform', '--agent', '--url', '--query', '--tier', '--threshold', '--author', '--explorer', '--architect', '--implementer', '--verifier', '--title', '--summary', '--cwd', '--tools', '--setting-sources', '--model', '--name', '--tail', '--timeout-ms', '--void', '--reason', '--approvals', '--question-timeout-ms', '--brains'];
 VALUE_FLAGS.push('--k', '--repeats', '--catalog-samples', '--corpus', '--baseline', '--min-recall', '--min-mrr', '--max-p95-ms', '--max-recall-drop', '--core-root');
 VALUE_FLAGS.push('--background-key');
@@ -162,6 +165,25 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
   }
   const args = argv.slice(3);
   const [command] = args;
+  if (command === 'peer-admission-status') {
+    if (args.includes('--help') || args.includes('-h')) return runOperation(argv);
+    console.log(JSON.stringify({ ok: true, protocol: 1 }));
+    return;
+  }
+  if (args.includes(PEER_ADMISSION_FLAG)) {
+    try {
+      if (args.filter(arg => arg === PEER_ADMISSION_FLAG).length !== 1) throw new Error('Duplicate admission flag');
+      const original = args.filter(arg => arg !== PEER_ADMISSION_FLAG);
+      const raw = fs.readFileSync(0, 'utf8');
+      if (Buffer.byteLength(raw) > 150000) throw new Error('Admission packet too large');
+      const input = await verifyPeerAdmission({ argv: ['total-recall', 'meta-harness', ...original], cwd: process.cwd(), packet: JSON.parse(raw) });
+      return await peerInput.run(input, () => runInOrchestratorContext(() => run([...argv.slice(0, 3), ...original], { backgroundJobId, placementAdmission }), SUBMISSION.ORCHESTRATOR_ISSUED));
+    } catch (error) {
+      process.exitCode = 1;
+      console.log(JSON.stringify({ ok: false, failureKind: 'submission-bypass', launchPrevented: true, error: 'Verified Mesh orchestration admission is required.' }));
+      return;
+    }
+  }
   const { executes, detached } = taskMode(args);
   const help = args.includes('--help') || args.includes('-h');
   if (process.env.TR_META_HARNESS_RUN && !help && (executes || WORKER_BLOCKED_OPERATIONS.has(command) ||
@@ -183,6 +205,15 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       return;
     }
   }
+  // Refuse before reservation, receipt creation or child launch on every direct entry path.
+  if (!help) {
+    const bypass = directSubmissionRefusal(command, args);
+    if (bypass) {
+      process.exitCode = 1;
+      console.log(JSON.stringify(bypass));
+      return;
+    }
+  }
   if (!backgroundJobId && executes && !detached && !['fork', 'resume'].includes(command) &&
       !args.some(arg => arg === '--help' || arg === '-h') &&
       (['dispatch', 'review'].includes(command) || parseArguments(args).positional.length > 0)) {
@@ -198,7 +229,8 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
         const refusal = isLocalExecutionNode(request.node) ? briefPathRefusal(request) : null;
         if (refusal) result = refusal;
         else {
-          launch = await launchBackgroundDispatch(request, { submission: submissionProvenance({ args, env: process.env, operation: command }) });
+          const provenance = submissionProvenance({ args, env: process.env, operation: command });
+          launch = await runInOrchestratorContext(() => launchBackgroundDispatch(request, { submission: provenance }), provenance);
           if (!launch.held) console.error(JSON.stringify({ agent: request.agent,
             edits: request.permissions.write ? 'reviewed and pushed to the default branch on success'
               : 'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to preserve them' }));
@@ -338,12 +370,11 @@ async function detachRun(argv) {
   if (keyIndex >= 0 && (!key || !argv.includes('--background'))) throw new Error('Supply --background-key only for a detached job.');
   const command = keyIndex < 0 ? argv : argv.filter((_value, index) => index !== keyIndex && index !== keyIndex + 1);
   const args = [...withoutFlag(command, '--background'), ...(command.includes('--execute') && !command.includes('--wait') ? ['--wait'] : [])];
-  // A detached child cannot hold the in-process marker. The parent issues the named context it already
-  // holds, so the child stays orchestrator-owned and records that provenance in its job receipt.
   const provenance = submissionProvenance({ args: command, env: process.env });
-  const issued = provenance === SUBMISSION.ORCHESTRATOR || provenance === SUBMISSION.ORCHESTRATOR_ISSUED ? [...args, ORCHESTRATOR_ISSUED_FLAG] : args;
-  return launchDetachedJob(id => ['--input-type=module', '-e',
-    `import(${JSON.stringify(entry)}).then(m=>m.run(${JSON.stringify(issued)}, {backgroundJobId:${JSON.stringify(id)}}))`], { key });
+  const child = new URL('./src/detached-admission.mjs', import.meta.url).href;
+  return runInOrchestratorContext(() => launchDetachedJob(id => ['--input-type=module', '-e',
+    `Promise.all([import(${JSON.stringify(entry)}),import(${JSON.stringify(child)})]).then(([m,a])=>a.runDetachedCommand(${JSON.stringify(args)},${JSON.stringify(id)},undefined,m.run)).catch(e=>{console.error(e.message);process.exitCode=1})`],
+    { key, admission: { purpose: 'command', request: [args, null], provenance: provenance || SUBMISSION.ORCHESTRATOR } }), provenance || SUBMISSION.ORCHESTRATOR);
 }
 
 async function observeManagedJob(launch, operation) {
@@ -415,7 +446,7 @@ async function registeredPlacementWorkspace(cwd) {
 
 async function tryOrchestrationPlacement(args, cwd, id, { hold, runLocal }) {
   const { placeMeshOrchestration } = await import('./src/mesh-orchestration.mjs');
-  const placed = await placeMeshOrchestration(args, cwd);
+  const placed = await runInOrchestratorContext(() => placeMeshOrchestration(args, cwd));
   if (!placed.fallbackSafe) return placed;
   const reservation = await reserveCapacity(process.env.TR_METAHARNESS_JOB);
   if (!reservation.release) {
@@ -444,7 +475,7 @@ function commandControls(value) {
 
 function readDispatchBody(args) {
   if (!args.includes('--stdin')) throw new Error('Task requests must arrive through stdin: pass --stdin with JSON {agent, cwd, prompt}');
-  const input = fs.readFileSync(0, 'utf8');
+  const input = peerInput.getStore() ?? fs.readFileSync(0, 'utf8');
   if (Buffer.byteLength(input) > 65536) throw new Error('Task request too large');
   return JSON.parse(input);
 }
@@ -564,6 +595,10 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       maxUsagePercent: percent === undefined ? undefined : Number(percent) });
   }
   else if (operation === 'nodes') result = await listTargets();
+  else if (operation === 'storage-inventory') {
+    const { inventoryNativeStorage } = await import('./src/storage-inventory.mjs');
+    result = await inventoryNativeStorage({ details: has('--details') });
+  }
   else if (operation === 'capacity-status') {
     const scopes = ['--count-only', '--all', '--cloudroom'];
     if (args.slice(1).some(arg => ![...scopes, '--json'].includes(arg)) || scopes.filter(has).length > 1) {
@@ -682,7 +717,12 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       if (bypass) { process.exitCode = 1; result = bypass; }
     }
     if (!result) {
-    if (operation === 'usage-queue') result = { ok: true, jobs: await queue.listIncludedJobs() };
+    if (operation === 'usage-queue') {
+      if (args.includes('--summary')) {
+        const { activeSessions } = await import('./src/jobs.mjs');
+        result = await queue.readQueueSummary({ active: activeSessions().sessions || [] });
+      } else result = { ok: true, jobs: await queue.listIncludedJobs() };
+    }
     else if (operation === 'usage-allow-same-family') {
       if (positional.length !== 1 || args.slice(1).some(arg => arg.startsWith('--') && arg !== '--json')) {
         throw new Error('Use usage-allow-same-family <job> [--json].');
@@ -1048,10 +1088,13 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   }
   else if (operation === 'cancel') {
     const job = resolveJob(positional[0]);
-    const { hostAdmissionJob, cancelIncludedJob } = await import('./src/usage-queue.mjs');
-    const capacity = await hostAdmissionJob(job.id);
-    if (capacity?.status === 'waiting') result = { ok: true, cancelled: true, job: await cancelIncludedJob(job.id) };
-    else result = await cancelJob(capacity?.status === 'running' && capacity.attemptJobId || job.id, { exact: true });
+    const { loadJob } = await import('./src/jobs-service.mjs');
+    const snapshot = await loadJob(job.id, job);
+    const { cancelIncludedJob } = await import('./src/usage-queue.mjs');
+    if (snapshot.finalizing) throw new Error('The recovery is finalizing its terminal receipt.');
+    if (snapshot.state === 'queued') result = { ok: true, cancelled: true, job: await cancelIncludedJob(snapshot.queueId || job.id) };
+    else if (snapshot.result) throw new Error(`Job ${job.id} has finished.`);
+    else result = await cancelJob(snapshot.attemptId || job.id, { exact: true });
   }
   else if (['reply', 'approve', 'interrupt', 'goal'].includes(operation)) {
     if (!positional[0]) throw new Error(`${operation} requires a job ID.`);
@@ -1059,9 +1102,10 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       throw new Error(`${operation}: supply a job${operation === 'approve' ? ', request ID, and allow or deny' : operation === 'interrupt' ? '' : ' and quoted text'}.`);
     }
     const local = exactJob(positional[0]);
-    const { hostAdmissionJob } = await import('./src/usage-queue.mjs');
-    const capacity = local && await hostAdmissionJob(local.id);
-    const target = capacity?.status === 'running' && capacity.attemptJobId || positional[0];
+    const snapshot = local ? await (await import('./src/jobs-service.mjs')).loadJob(local.id, local) : null;
+    if (snapshot?.finalizing) throw new Error('The recovery is finalizing its terminal receipt.');
+    if (snapshot?.result) throw new Error(`Job ${local.id} has finished.`);
+    const target = snapshot?.attemptId && ['running', 'stalled'].includes(snapshot.state) ? snapshot.attemptId : positional[0];
     result = await appendCommand(target, { type: operation,
       ...(operation === 'approve' ? { requestId: positional[1], value: positional[2] } : operation === 'interrupt' ? {} : { text: positional[1] }) },
     { local: has('--local-delivery') });
@@ -1112,45 +1156,33 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     }
     const { readProgress } = await import('./src/worker.mjs');
     const id = path.basename(file, '.events.jsonl');
-    const { hostAdmissionJob, hostAdmissionResult, includedJobDisplay } = await import('./src/usage-queue.mjs');
-    const receipt = exactJob(id)?.record;
+    const { includedJobDisplay } = await import('./src/usage-queue.mjs');
+    const exact = exactJob(id);
+    const receipt = exact?.record;
     const queued = isProjectManagerTrackingTitle(receipt?.title) || receipt?.operation === 'usage-retry'
       ? await includedJobDisplay(receipt.parentJob || id) : null;
     result = { ok: true, file, job: jobSummary(id, { queued }), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
-    const hostJob = await hostAdmissionJob(result.job.id);
-    if (hostJob) {
-      const state = { waiting: 'queued', completed: 'finished' }[hostJob.status] || hostJob.status;
-      const latest = hostJob.attemptJobId && readProgressStatus(path.join(jobs, `${hostJob.attemptJobId}.events.jsonl`));
-      const status = state === 'running' && latest?.state === 'stalled' ? 'stalled' : state;
-      result = { ...result, hostAdmission: hostJob,
-        job: { ...result.job, ok: hostJob.status === 'completed', finished: ['completed', 'cancelled', 'failed'].includes(hostJob.status) },
-        waiting: hostJob.status === 'running' && hostJob.attemptJobId ? waitingRequests(path.join(jobs, `${hostJob.attemptJobId}.events.jsonl`)) : result.waiting,
-        status: { ...(latest || result.status), state: status,
-          result: state === 'running' ? null : hostAdmissionResult(hostJob) } };
-    }
-    if (result.job.operation === 'orchestrate') {
-      const { orchestrationJob, orchestrationResult } = await import('./src/usage-queue.mjs');
-      const job = await orchestrationJob(result.job.id);
-      if (job) {
-        const finished = ['completed', 'cancelled'].includes(job.status);
-        result.job = { ...result.job, finished, ok: job.status === 'completed' };
-        result.orchestration = job;
-        const state = job.status === 'running' && result.status?.state === 'stalled' ? 'stalled'
-          : { waiting: 'queued', completed: 'finished' }[job.status] || job.status;
-        result.status = { ...result.status, state,
-          result: job.status === 'running' ? null : hostJob ? hostAdmissionResult(hostJob) : orchestrationResult(job) };
-      }
+    const snapshot = exact ? await (await import('./src/jobs-service.mjs')).loadJob(id, exact) : null;
+    if (snapshot) {
+      const finished = ['finished', 'failed', 'cancelled'].includes(snapshot.state);
+      const attemptFile = snapshot.attemptId ? path.join(jobs, `${snapshot.attemptId}.events.jsonl`) : null;
+      const active = ['running','stalled'].includes(snapshot.state);
+      const outcome = snapshot.result || (snapshot.state === 'queued' ? snapshot.recovery : null);
+      result = { ...result, ...(snapshot.hostAdmission ? { hostAdmission: snapshot.hostAdmission } : {}),
+        ...(snapshot.orchestration ? { orchestration: snapshot.orchestration } : {}),
+        ...(snapshot.queueId ? { queueId: snapshot.queueId } : {}),
+        job: { ...result.job, finished, ok: snapshot.state === 'finished' },
+        waiting: finished || snapshot.finalizing ? [] : active && attemptFile ? waitingRequests(attemptFile) : result.waiting,
+        ...(snapshot.finalizing ? { finalizing: true } : {}),
+        status: { ...(snapshot.status || result.status), state: snapshot.state, result: outcome } };
+      if (snapshot.state === 'queued' && snapshot.recovery) result.recovery = snapshot.recovery;
     }
     if (has('--result')) {
-      const exact = exactJob(target);
-      if (!exact || exact.id !== result.job.id) throw new Error('Result observation requires an exact job ID.');
-      if (hostJob) {
-        result.outcome = hostJob.status === 'running' ? null : hostJob.status === 'completed'
-          ? exactJob(hostJob.attemptJobId)?.result ?? hostAdmissionResult(hostJob) : hostAdmissionResult(hostJob);
-      } else {
-        result.outcome = exact.result || (result.status?.result?.failureKind === 'lost' ? result.status.result : null);
-      }
-      if (result.outcome) result.outcome = { ...result.outcome, job: exact.id };
+      if (!exact || target !== exact.id) throw new Error('Result observation requires an exact job ID.');
+      const outcome = snapshot?.result || (snapshot?.state === 'queued' ? snapshot.recovery : null);
+      // Watch historically returns a nonterminal held outcome for Mesh handoff callers.
+      // The explicit state and finished=false distinguish it from the final result.
+      result.outcome = outcome ? { ...outcome, job: exact.id } : null;
     }
   }
   else if(operation==='dispatch') {
@@ -1162,8 +1194,8 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       // Refuse a brief that names missing files here, so the caller reads it without opening the job log.
       const refusal = briefPathRefusal(dispatchRequest(body, controls(), value('--model'), { background: true }));
       if (refusal) { process.exitCode = 1; return refusal; }
-      return launchBackgroundDispatch(body, { controls: controls(), model: value('--model'),
-        submission: submissionProvenance({ args, env: process.env }) });
+      const provenance = submissionProvenance({ args, env: process.env, operation });
+      return runInOrchestratorContext(() => launchBackgroundDispatch(body, { controls: controls(), model: value('--model'), submission: provenance }), provenance);
     }
     else {
     const request = preparedDispatch || dispatchRequest(readDispatchBody(args), controls(), value('--model'), { background });

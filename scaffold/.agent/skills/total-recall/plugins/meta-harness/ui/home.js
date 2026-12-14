@@ -306,6 +306,7 @@ template.innerHTML = `
       <button type="button" class="tab" role="tab" data-tab="fleet" aria-selected="true">Fleet</button>
       <button type="button" class="tab" role="tab" data-tab="quotas" aria-selected="false">Quotas &amp; Mesh</button>
       <button type="button" class="tab" role="tab" data-tab="reasoning" aria-selected="false">Failover</button>
+      <button type="button" class="tab" role="tab" data-tab="storage" aria-selected="false">Storage</button>
       <button type="button" class="tab" role="tab" data-tab="chat" aria-selected="false">Chat Default</button>
     </nav>
 
@@ -350,6 +351,31 @@ template.innerHTML = `
         <div class="list" id="reasoning-list">
           <div class="subtle">Loading reasoning order…</div>
         </div>
+      </div>
+    </div>
+
+    <!-- Storage Tab -->
+    <div class="panel" data-panel="storage" hidden>
+      <div class="row">
+        <div>
+          <h3>Managed Codex storage</h3>
+          <p class="subtle" id="storage-meta" role="status">Run a read-only inventory on this node.</p>
+        </div>
+        <button type="button" class="sm" id="load-storage">Scan storage</button>
+      </div>
+      <div class="kpis" aria-label="Storage summary">
+        <div class="kpi"><div class="label">Managed files</div><div class="kpi-val" id="storage-files">—</div></div>
+        <div class="kpi"><div class="label">Managed bytes</div><div class="kpi-val" id="storage-bytes">—</div></div>
+        <div class="kpi"><div class="label">Interactive IDs</div><div class="kpi-val" id="storage-interactive">—</div></div>
+        <div class="kpi"><div class="label">Incomplete metadata</div><div class="kpi-val" id="storage-incomplete">—</div></div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <h3>Protection reasons</h3>
+          <span class="pill info">Read-only</span>
+        </div>
+        <div class="list" id="storage-list"><div class="subtle">Scan storage to inspect the ownership inventory.</div></div>
+        <p class="subtle">No archive or deletion is authorized by this report. Native interactive and uncertain ownership records remain protected.</p>
       </div>
     </div>
 
@@ -410,6 +436,7 @@ class MetaharnessHome extends HTMLElement {
   #quotaLoaded = false;
   #quotaLoading = false;
   #sessionsLoading = false;
+  #storageLoading = false;
   #sessionsTimer = null;
   #activeTab = 'fleet';
 
@@ -419,6 +446,7 @@ class MetaharnessHome extends HTMLElement {
     this.#field('refresh').addEventListener('click', () => void this.load());
     this.#field('save').addEventListener('click', () => void this.#save());
     this.#field('load-quotas').addEventListener('click', () => void this.#loadQuotas());
+    this.#field('load-storage').addEventListener('click', () => void this.#loadStorage());
     this.#field('reload-sessions').addEventListener('click', () => void this.#loadSessions());
     this.#field('jump-quotas').addEventListener('click', () => this.#selectTab('quotas'));
     this.#field('adapter').addEventListener('change', () => {
@@ -745,6 +773,65 @@ class MetaharnessHome extends HTMLElement {
       this.#quotaLoading = false;
       btn.disabled = false;
       btn.textContent = 'Refresh quotas';
+    }
+  }
+
+  async #loadStorage() {
+    if (this.#storageLoading) return;
+    this.#storageLoading = true;
+    const button = this.#field('load-storage');
+    const meta = this.#field('storage-meta');
+    button.disabled = true;
+    button.textContent = 'Scanning…';
+    meta.textContent = 'Reading local ownership evidence…';
+    try {
+      const report = await this.host.run('storage-inventory');
+      const counts = report?.managedCodex;
+      if (report?.ok !== true || report.dryRun !== true || report.archiveAuthorized !== false ||
+          !counts || !Number.isSafeInteger(counts.files) || counts.files < 0 ||
+          !Number.isSafeInteger(counts.bytes) || counts.bytes < 0 ||
+          !Number.isSafeInteger(counts.interactiveIdentities) || counts.interactiveIdentities < 0 ||
+          !Number.isSafeInteger(report.incompleteMetadata) || report.incompleteMetadata < 0 ||
+          !report.classification || typeof report.classification !== 'object') throw new Error('Invalid inventory');
+      const number = value => new Intl.NumberFormat().format(value);
+      const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + ' GB'
+        : bytes >= 1e6 ? (bytes / 1e6).toFixed(1) + ' MB' : number(bytes) + ' B';
+      const labels = {
+        'interactive-overlap': 'Interactive overlap',
+        'interactive-inventory-incomplete': 'Incomplete interactive inventory',
+        'duplicate-native-id': 'Duplicate native ID',
+        'active-or-unresolved': 'Active or unresolved',
+        'retained-or-recoverable': 'Retained or recoverable',
+        'ambiguous-owner-metadata': 'Ambiguous owner metadata',
+        'unknown-owner': 'Unknown owner',
+        'incomplete-receipt': 'Incomplete receipt',
+        'terminal-owner-needs-archive-verification': 'Terminal owner — archive verification required',
+      };
+      const rows = Object.entries(report.classification);
+      if (rows.some(([key, row]) => !Object.hasOwn(labels, key) || !Number.isSafeInteger(row?.files) ||
+          row.files < 0 || !Number.isSafeInteger(row.bytes) || row.bytes < 0) ||
+          rows.reduce((sum, [,row]) => sum + row.files, 0) !== counts.files ||
+          rows.reduce((sum, [,row]) => sum + row.bytes, 0) !== counts.bytes) throw new Error('Invalid classifications');
+      this.#field('storage-files').textContent = number(counts.files);
+      this.#field('storage-bytes').textContent = size(counts.bytes);
+      this.#field('storage-interactive').textContent = number(counts.interactiveIdentities);
+      this.#field('storage-incomplete').textContent = number(report.incompleteMetadata);
+      this.#field('storage-list').replaceChildren(...(rows.length ? rows.sort((a,b) => b[1].bytes - a[1].bytes).map(([reason,row]) =>
+        el('div', { class: 'item' }, el('div', { class: 'row' },
+          el('strong', { text: labels[reason] }), el('span', { class: 'mono', text: number(row.files) + ' files · ' + size(row.bytes) })),
+          el('div', { class: 'bar-track', role: 'meter', 'aria-label': labels[reason] + ' share of managed bytes',
+            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': counts.bytes ? Math.round(row.bytes * 100 / counts.bytes) : 0 },
+            el('div', { class: 'bar-fill', style: 'width:' + (counts.bytes ? row.bytes * 100 / counts.bytes : 0) + '%' }))))
+        : [el('div', { class: 'subtle', text: 'No managed rollout files found.' })]));
+      meta.textContent = 'Scanned at ' + new Date().toLocaleTimeString() + ' · no changes made';
+    } catch {
+      for (const id of ['storage-files','storage-bytes','storage-interactive','storage-incomplete']) this.#field(id).textContent = '—';
+      this.#field('storage-list').replaceChildren(el('div', { class: 'subtle', text: 'Storage inventory unavailable. No archive or deletion is authorized.' }));
+      meta.textContent = 'Could not verify the storage inventory.';
+    } finally {
+      this.#storageLoading = false;
+      button.disabled = false;
+      button.textContent = 'Scan storage';
     }
   }
 

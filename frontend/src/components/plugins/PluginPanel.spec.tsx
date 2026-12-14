@@ -243,3 +243,17 @@ it('routes only Accounting report messages to the fixed owner endpoint', async (
   await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'read', result: { books: [] } }), '*'))
   expect(apiFetch).toHaveBeenCalledWith('/api/accounting/report', expect.objectContaining({ method: 'POST', body: JSON.stringify(request), cache: 'no-store' }))
 })
+
+describe('Payments profile bridge', () => {
+  it('exposes a Payments profile capability only when expressly enabled by the parent', () => {
+    const ordinary=frameHost(pluginFrameDocument('', 'audit-panel', 'ordinary'))
+    expect('paymentsProfile' in ordinary).toBe(false)
+    const enabled=frameHost(pluginFrameDocument('', 'payments-panel', 'payments', {}, 'payments', {}, [], false, false, false, 'desktop', false, true))
+    expect('paymentsProfile' in enabled).toBe(true)
+    expect('layout' in enabled).toBe(false)
+    expect(Object.isFrozen(enabled)).toBe(true)
+    const remote=frameHost(pluginFrameDocument('', 'tr-vibebrain-remote-home', 'remote', {}, 'vibebrain-remote', {}, [], false, false, false, 'desktop', true, false))
+    expect('layout' in remote).toBe(true)
+    expect('paymentsProfile' in remote).toBe(false)
+  })
+})

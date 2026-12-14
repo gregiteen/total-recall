@@ -346,13 +346,8 @@ export function readContextBudget(skillsDir) {
   return { ...DEFAULT_CONTEXT_BUDGET, ...out };
 }
 
-export function legacyRuleContributions(skillsDir) {
-  if (!skillsDir) return [];
-  return ['invariants', 'preferences', 'corrections'].map(name => ({
-    id: `legacy:${name}`, required: true,
-    text: extractRuleContent(path.join(skillsDir, 'total-recall', 'rules', `${name}.md`)),
-  })).filter(item => item.text);
-}
+export { legacyRuleContributions } from './rule-source.mjs';
+import { legacyRuleContributions } from './rule-source.mjs';
 
 export function buildInstalledPluginsSummary(projectRoot = process.cwd()) {
   try {
@@ -727,15 +722,9 @@ async function compilePointers(instructionsFile, skillsDir, nodes = [], { vaultD
  * Mark global rule candidates for admission by the repository policy.
  * A project rule with the same slug overrides a global one.
  */
-export function mergeGlobalRuleNodes(projectNodes, globalNodes) {
-  const own = new Set(projectNodes.filter((n) => RULE_CATEGORIES.has(n.category)).map((n) => n.slug));
-  const inherited = globalNodes
-    .filter((n) => RULE_CATEGORIES.has(n.category) && !own.has(n.slug))
-    .map((n) => ({ ...n, _layer: 'global' }));
-  return [...projectNodes, ...inherited];
-}
+export { mergeGlobalRuleNodes } from './rule-source.mjs';
+import { mergeGlobalRuleNodes } from './rule-source.mjs';
 
-const RULE_CATEGORIES = new Set(['invariants', 'preferences', 'anti-patterns']);
 
 function globalVaultFor(vaultDir) {
   const globalVault = path.join(globalBrainDir, 'memory-vault');

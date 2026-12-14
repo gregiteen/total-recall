@@ -6,6 +6,8 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { recordTestAlert } from './test-alerts.mjs';
+import { latestNativeCompletions, completionIdentity } from './execution-proof.mjs';
+import { receiptsFile } from './paths.mjs';
 import { classifyFailure, parseResetTime } from './failure-classification.mjs';
 export { classifyFailure, parseResetTime } from './failure-classification.mjs';
 
@@ -742,46 +744,29 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
 }
 
 /**
- * Harnesses that have finished a real job with `ok:true`, read from the recorded job logs.
- * `executionVerified` used to be a hardcoded `false` (PSM-053), so status reported "nothing has
- * ever run" even after a completed dispatch. A version probe cannot prove execution; a finished
- * job can. Each job log records one JSON object per line: attempt lines carry `harness`, and the
- * result line carries `ok` and `orchestrator`.
+ * A completed local native receipt verifies exactly its own harness. A parent success,
+ * planner-only result, gate row, or another node's receipt cannot establish execution here.
+ * Missing or unreadable canonical history is unknown; old aggregate logs are not a fallback.
  */
-export function verifiedHarnesses({ env = process.env, readdir = fs.readdirSync, readFile = fs.readFileSync } = {}) {
-  const storeEnv = env.TR_SECRETS_BRAIN || env.AGENT_DIR || env.HOME ? env : process.env;
-  const dir = path.join(
-    storeEnv.TR_SECRETS_BRAIN || path.join(storeEnv.AGENT_DIR || path.join(storeEnv.HOME || os.homedir(), '.agent'), 'skills/total-recall'),
-    'config/meta-harness/jobs');
-  const verified = new Set();
-  let names;
-  try { names = readdir(dir); } catch { return verified; }
-  for (const name of names) {
-    if (!name.endsWith('.log')) continue;
-    let text;
-    try { text = readFile(path.join(dir, name), 'utf8'); } catch { continue; }
-    const attempts = new Set();
-    let finishedOk = false;
-    for (const line of String(text).split('\n')) {
-      if (!line.trim()) continue;
-      let row;
-      try { row = JSON.parse(line); } catch { continue; }
-      if (typeof row?.harness === 'string') attempts.add(row.harness);
-      if (row?.ok === true && typeof row?.orchestrator === 'string') { attempts.add(row.orchestrator); finishedOk = true; }
+export async function verifiedHarnesses({ env = process.env, receipts } = {}) {
+  try {
+    const storeEnv = env.TR_SECRETS_BRAIN || env.AGENT_DIR || env.HOME ? env : process.env;
+    if (!receipts) {
+      const { PluginStateStore } = await import('./ssss-store.mjs');
+      receipts = () => new PluginStateStore(receiptsFile(storeEnv), 'meta-harness').read([]);
     }
-    if (finishedOk) for (const id of attempts) verified.add(id);
-  }
-  return verified;
+    return latestNativeCompletions(await receipts());
+  } catch { return new Map(); }
 }
 
 /** Authentication is `true` or `false` only when a real probe says so. Everything else stays 'unknown' until a run proves it. */
-export async function inspectAgents({ probe = runProcess, env = process.env, ids, cwd, claudeKey, claudePlan, claudeToken, openRouterAgents, settingSources } = {}) {
+export async function inspectAgents({ probe = runProcess, env = process.env, ids, cwd, claudeKey, claudePlan, claudeToken, openRouterAgents, settingSources, includeExecutionEvidence = true } = {}) {
   const selected = getActiveAdapters().filter(adapter => !ids || ids.includes(adapter.id));
-  const verified = verifiedHarnesses({ env });
+  const verified = includeExecutionEvidence ? await verifiedHarnesses({ env }) : new Map();
   // Probes run together: this is on the path of every route, and each harness answers on its own.
   const agents = await Promise.all(selected.map(async adapter => {
     const binary = findBinary(adapter.binary, env);
-    const item = { id: adapter.id, name: adapter.name, installed: Boolean(binary), authenticated: binary ? 'unknown' : false, executionVerified: verified.has(adapter.id), docs: adapter.docs };
+    const item = { id: adapter.id, name: adapter.name, installed: Boolean(binary), authenticated: binary ? 'unknown' : false, executionVerified: verified.has(adapter.id), ...(verified.has(adapter.id) ? { executionEvidence: completionIdentity(verified.get(adapter.id)) } : {}), docs: adapter.docs };
     if (binary) {
       const observed = await probeInstalledVersion(adapter.id, binary, {
         run: probe, env, timeoutMs: ['agy', 'openhands'].includes(adapter.id) ? HARNESS_VERSION_TIMEOUT_MS : 8_000,
@@ -858,7 +843,7 @@ async function dispatchAgentInWorkspace(request, adapter, { probe = runProcess, 
   const claudePlan = billing && adapter.id === 'claude' ? billing.claudePlan : undefined;
   const claudeToken = billing && adapter.id === 'claude' ? billing.claudeToken : undefined;
   if (billing && adapter.id === 'claude' && !claudePlan && !claudeKey && !claudeToken) throw notReady('Claude has no verified token in Total Recall Auth, Max login or included usage key.');
-  const inspected = await inspectAgents({ probe, env, ids: [adapter.id], cwd: request.cwd, claudeKey, claudePlan, claudeToken });
+  const inspected = await inspectAgents({ probe, env, ids: [adapter.id], cwd: request.cwd, claudeKey, claudePlan, claudeToken, includeExecutionEvidence: false });
   const state = inspected.agents.find(item => item.id === adapter.id);
   if (!state.versionVerified) throw notReady(`${adapter.name} did not report a version${state.versionFailure ? ` (${state.versionFailure})` : ''}`);
   if (state.authenticated === false) {
@@ -1090,7 +1075,19 @@ export async function runWorker(request) {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Direct operation timeout must be between 1 ms and one hour');
     const input = request.input ?? '';
     if (typeof input !== 'string' || Buffer.byteLength(input) > 65536) throw new Error('Direct operation input is too large or invalid');
-    const result = await runProcess(binary, request.argv.slice(1), { cwd, input, timeoutMs, maxBytes: 16 * 1024 * 1024 });
+    const argv = request.argv.slice(1);
+    const peerPacket = request.peerAdmission;
+    // A peer must prove the installed owner knows the protocol before receiving an executable command.
+    if (peerPacket) {
+      const status = await runProcess(binary, ['meta-harness', 'peer-admission-status', '--json'], { cwd, timeoutMs: 10000 });
+      let report; try { report = JSON.parse(status.stdout); } catch { /* unsupported peer */ }
+      if (status.exitCode !== 0 || report?.ok !== true || report.protocol !== 1 || argv[0] !== 'meta-harness') {
+        const error = 'The destination does not support verified Mesh orchestration admission.';
+        return { ok: false, error, output: JSON.stringify({ ok: false, failureKind: 'not-ready', launchPrevented: true, error }), exitCode: 1 };
+      }
+      argv.push('--peer-admission');
+    }
+    const result = await runProcess(binary, argv, { cwd, input: peerPacket ? JSON.stringify(peerPacket) : input, timeoutMs, maxBytes: 16 * 1024 * 1024 });
     return { ok: result.exitCode === 0 && !result.reason, output: result.stdout, error: result.reason || (result.exitCode ? 'CLI command failed' : undefined), exitCode: result.exitCode, commandExecutionVerified: result.exitCode === 0 && !result.reason };
   }
   throw new Error('Unknown meta-harness worker operation');
@@ -1280,9 +1277,29 @@ export function readProgressStatus(file) {
 
 export function readProgress(file, tail = 20) {
   const status = readProgressStatus(file);
-  let events = [];
-  try { events = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).slice(-tail).map(line => JSON.parse(line)); } catch { /* none yet */ }
-  return { status, events };
+  let events = [], journalIncomplete = false;
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    const lines = raw.split('\n');
+    const trailing = lines.pop();
+    if (trailing) {
+      // Older completed journals may have a valid final JSON record without
+      // a newline. Never treat an unterminated live append as committed.
+      if (['finished', 'failed', 'cancelled'].includes(status?.state)) lines.push(trailing);
+      else journalIncomplete = true;
+    }
+    for (const line of lines.filter(Boolean).slice(-tail)) {
+      try {
+        const event = JSON.parse(line);
+        if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.kind !== 'string') throw new Error('Invalid event');
+        events.push(event);
+      } catch {
+        journalIncomplete = true;
+        events.push({ kind: 'journal-warning', text: 'An unreadable journal record was omitted.', journalIncomplete: true });
+      }
+    }
+  } catch { /* none yet */ }
+  return { status, events, ...(journalIncomplete ? { journalIncomplete: true } : {}) };
 }
 
 

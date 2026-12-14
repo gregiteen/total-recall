@@ -1,6 +1,6 @@
 {
   "name": "total-recall-brain",
-  "version": "3.52.25",
+  "version": "3.52.26",
   "description": "The Vibe Coding Brain & Autonomous Software Factory: memory, rules, secrets, and 33 visual plugins automatically managed across all your devices.",
   "type": "module",
   "bin": {
@@ -58,9 +58,9 @@
     "prepublishOnly": "node scripts/check-publish-source.mjs && npm run check:package && npm run check:dist && npm run check:ssss-registry && node scripts/check-scaffold-state.mjs && npm run check:plugin-versions && npm run check:help && npm run check:harness-install",
     "check:ssss-registry": "node scripts/check-ssss-registry.mjs",
     "check:plugin-versions": "node scripts/check-plugin-versions.mjs",
-    "check:help": "node scripts/audit-help.mjs --builtins",
+    "check:help": "node scripts/audit-help.mjs --bundled",
     "check:harness-install": "node scripts/verify-harness-install.mjs",
-    "check:package": "node scripts/check-memory-package.mjs",
+    "check:package": "node scripts/check-memory-package.mjs && node scripts/check-default-plugin-dependencies.mjs",
     "start:memory": "node src/server/memory-server.mjs",
     "ssss": "ssss"
   },
@@ -81,9 +81,9 @@
   },
   "homepage": "https://github.com/gregiteen/total-recall#readme",
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.15.0",
+    "@gregiteen/ssss-cli": "0.15.1",
     "@simplewebauthn/server": "^13.3.2",
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.15.0",
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.15.1",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^12.11.1",
     "cookie-parser": "^1.4.7",
@@ -131,6 +131,7 @@
     "proxy-addr": "2.0.8",
     "argparse": "2.0.1",
     "minimatch": "^11.0.4",
-    "tar": "8.0.5"
+    "tar": "8.0.5",
+    "@gregiteen/ssss-cli": "0.15.1"
   }
 }

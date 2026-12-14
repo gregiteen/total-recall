@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { processIdentity } from './startup-health.mjs';
-import { stableNodePath } from './stable-node.mjs';
+import { stableNodePath, MANAGED_NODE_ENV } from './stable-node.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const LABEL = 'com.totalrecall.server';
@@ -93,7 +93,8 @@ export async function ensureServerService({ dryRun = false, platform = process.p
   plist.WorkingDirectory = packageRoot;
   plist.ProgramArguments[0] = stableNodePath(env);
   plist.EnvironmentVariables = { ...plist.EnvironmentVariables,
-    ...serverEnvironment(existing.EnvironmentVariables, { packageRoot, oldRoot: existing.WorkingDirectory }) };
+    ...serverEnvironment(existing.EnvironmentVariables, { packageRoot, oldRoot: existing.WorkingDirectory }),
+    [MANAGED_NODE_ENV]: plist.ProgramArguments[0] };
   const diff = plistDiff(existing, plist);
   if (dryRun) return { status: 'dry_run', plistPath, diff };
 

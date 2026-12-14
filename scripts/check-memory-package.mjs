@@ -6,13 +6,15 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { scaffoldVaultSeeds, syncScaffold } from './sync-scaffold.mjs';
+import { parseNpmPackInventory } from '../src/core/npm-pack-inventory.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { manifest } = syncScaffold(root, { check: true });
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8' });
 if (packed.error || packed.status !== 0) throw new Error(packed.error?.message || packed.stderr);
-const inventory = JSON.parse(packed.stdout)[0];
+const inventory = parseNpmPackInventory(packed.stdout, pkg.name);
+assert.equal(inventory.version, pkg.version);
 const files = new Map(inventory.files.map(entry => [entry.path, entry]));
 const memoryFiles = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'memory-package-files.json'), 'utf8'));
 assert.equal(pkg.bin['total-recall'], 'bin/total-recall.mjs');

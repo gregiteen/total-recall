@@ -1,0 +1,3528 @@
+{
+  "generated_at": "2026-12-08T00:49:58Z",
+  "generated_by": "queue-ops (team task-2)",
+  "reference_epoch": 1796690998.568319,
+  "purpose": "Authoritative ledger of every pending and failed Lesson Review work item in both brains",
+  "stale_rule": {
+    "rule": "LESSON-STALE-30M-01",
+    "statement": "Any Lesson Review work item older than 30 minutes is stale: cancel and re-review against the current code. Until the T1 capability is live, no item may be cancelled.",
+    "threshold_minutes": 30
+  },
+  "sources": {
+    "global_brain_dir": "/Users/gregoryiteen/.agent/skills/total-recall",
+    "global_queue_dir": "/Users/gregoryiteen/.agent/skills/total-recall/scheduler/queue",
+    "project_brain_dir": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall",
+    "project_queue_dir": "/Users/gregoryiteen/github/total-recall/.agent/skills/total-recall/scheduler/queue",
+    "commands": [
+      "total-recall lessons status --global   (global brain, captured raw/global-lessons-status.json)",
+      "total-recall lessons status            (project brain, captured raw/project-lessons-status.json)",
+      "total-recall task list --status pending (both brains; slugs captured raw/*-pending-slugs.txt)",
+      "total-recall task show <slug>          (98 global + 27 project read-backs; raw/global-tasks.json, raw/project-tasks.json)"
+    ],
+    "read_back_counts": {
+      "global_pending_slugs": 5,
+      "global_failed_slugs": 95,
+      "project_pending_slugs": 27,
+      "project_failed_slugs": 0
+    }
+  },
+  "queue_audit": {
+    "note": "lessons status reports lesson-scoped executors only; the queue itself holds more failed items.",
+    "global": {
+      "lessons_status_pending": 5,
+      "lessons_status_failed": 93,
+      "queue_readback_pending": 5,
+      "queue_readback_failed": 95,
+      "failed_not_counted_by_lessons_status": [
+        "rule-concise-72f9a6bf5e28ede5",
+        "rule-concise-b7b2721da3c6fe82"
+      ]
+    },
+    "project": {
+      "lessons_status_pending": 26,
+      "lessons_status_failed": 0,
+      "queue_readback_pending": 27,
+      "queue_readback_failed": 0,
+      "pending_not_counted_by_lessons_status": [
+        "onboarding-interview"
+      ]
+    }
+  },
+  "counts": {
+    "total_items": 127,
+    "by_brain": {
+      "global": {
+        "total": 100,
+        "pending": 5,
+        "failed": 95
+      },
+      "project": {
+        "total": 27,
+        "pending": 27,
+        "failed": 0
+      }
+    },
+    "by_status": {
+      "failed": 95,
+      "pending": 32
+    },
+    "by_category": {
+      "lesson-fix": 46,
+      "lesson-review": 32,
+      "onboarding": 1,
+      "rule-concise": 2,
+      "skill-engineering": 46
+    },
+    "by_executor": {
+      "lesson-fix": 46,
+      "lesson-review": 32,
+      "none": 1,
+      "rule-concise": 2,
+      "skill-manager": 46
+    },
+    "by_error_class": {
+      "capacity-hold-load-per-core": 6,
+      "capacity-hold-managed-job": 3,
+      "code-quality-gate-failed": 1,
+      "code-quality-lock-held": 2,
+      "landing-apply-failed": 1,
+      "metaharness-job-nonterminal-result": 1,
+      "model-profile-missing": 55,
+      "none": 27,
+      "plugin-inactive": 6,
+      "quota-hold-multiday": 5,
+      "skill-gap-config-missing": 20
+    },
+    "by_retry_count": {
+      "0": 32,
+      "1": 5,
+      "2": 9,
+      "3": 81
+    },
+    "by_age_bucket": {
+      "gte_30_min": 126,
+      "lt_30_min": 1
+    },
+    "by_disposition": {
+      "cancel-and-rereview-current-code": 125,
+      "out-of-scope-of-30m-rule": 1,
+      "retry-in-place": 1
+    },
+    "owning_repo_resolved": 74,
+    "owning_repo_unresolved": 53,
+    "lesson_work_items": 126,
+    "non_lesson_items": 1,
+    "held_by_retry_at": 5
+  },
+  "age_buckets_detail": {
+    "lt_30_min": [
+      "rule-concise-72f9a6bf5e28ede5"
+    ],
+    "gte_30_min": [
+      "lesson-fix-eca3a1e41a8ae856",
+      "lesson-fix-ca8782a1e5390d3b",
+      "lesson-fix-a9e02b6a2801daa2",
+      "lesson-fix-c3d309493b67d58f",
+      "lesson-fix-c4ef30568a4cd2a6",
+      "lesson-fix-c5dc78126d037c30",
+      "lesson-fix-b72a4a13ea605cf5",
+      "lesson-fix-d157f56fae0bd26f",
+      "lesson-fix-8fcbbc7a85d09a8d",
+      "lesson-fix-f42e3e08167c7084",
+      "lesson-fix-3d79f21490b45b6e",
+      "lesson-fix-c81df1706b93cbbd",
+      "lesson-fix-71d9217243cf31b2",
+      "lesson-fix-cfd2f34b1587e6ab",
+      "lesson-fix-257bcfdce6b17f47",
+      "lesson-fix-759f5c02762734cb",
+      "lesson-fix-704651495d16a075",
+      "lesson-fix-8f7455b49e53f385",
+      "lesson-fix-728a6bc5f52b7dc8",
+      "lesson-fix-b7b6f1223aebf58f",
+      "lesson-fix-1eb7156a5e2f53a5",
+      "lesson-fix-819328331d79a1a1",
+      "lesson-fix-4b22d766813b1b69",
+      "lesson-fix-5e23e1d65fedf37a",
+      "lesson-fix-cc796011673910fb",
+      "lesson-fix-5d7e4a2f875f19f2",
+      "lesson-fix-9645b18bd020a41a",
+      "lesson-fix-acb8ebb7bf9ae472",
+      "lesson-fix-d3630d11a283c8a0",
+      "lesson-fix-c792cb8e1caeebfd",
+      "lesson-fix-349e42d4f8cb63de",
+      "lesson-fix-2d125f42001cdcd1",
+      "lesson-fix-bed8b9bb1d5260d9",
+      "lesson-fix-645130ebc76df548",
+      "lesson-fix-83f52a14f3315d1f",
+      "lesson-fix-23fb0b2d4fabcb69",
+      "lesson-fix-957ee76f21438f5d",
+      "lesson-fix-80a666e03d76a2b1",
+      "lesson-fix-af6515b134a2ed00",
+      "lesson-fix-60b8539dae9b7b73",
+      "lesson-fix-41ae893e6e571698",
+      "lesson-review-e91aa1754700-1-1",
+      "lesson-review-befb0bfb6909-2-11",
+      "lesson-review-befb0bfb6909-12-12",
+      "lesson-review-761a0abec6b1-9-9",
+      "lesson-review-e91aa1754700-2-11",
+      "lesson-review-761a0abec6b1-10-19",
+      "lesson-review-40ac59cd35f5-1-1",
+      "lesson-review-761a0abec6b1-20-25",
+      "lesson-review-e91aa1754700-12-21",
+      "lesson-review-e91aa1754700-22-22",
+      "lesson-review-4102ed1ec14f-1-1",
+      "lesson-review-da4e8d893ac5-1-3",
+      "lesson-review-761a0abec6b1-26-35",
+      "lesson-review-761a0abec6b1-36-36",
+      "lesson-review-e91aa1754700-23-27",
+      "lesson-review-761a0abec6b1-37-37",
+      "lesson-review-da4e8d893ac5-4-11",
+      "lesson-review-4e8c90af392f-1-2",
+      "lesson-review-4102ed1ec14f-2-11",
+      "lesson-review-e91aa1754700-28-29",
+      "lesson-review-4102ed1ec14f-12-12",
+      "lesson-review-adddd8051d1d-1-1",
+      "lesson-review-4102ed1ec14f-13-13",
+      "lesson-review-e91aa1754700-30-33",
+      "lesson-review-6d0a277b6b5f-1-8",
+      "lesson-review-7fee7b5b19d7-1-10",
+      "lesson-review-7fee7b5b19d7-11-20",
+      "lesson-review-7fee7b5b19d7-21-30",
+      "lesson-review-7fee7b5b19d7-31-32",
+      "lesson-review-6d0a277b6b5f-9-13",
+      "lesson-review-7fee7b5b19d7-33-42",
+      "lesson-review-7fee7b5b19d7-43-49",
+      "rule-concise-b7b2721da3c6fe82",
+      "skill-gap-19d67c4d083f0a17",
+      "skill-gap-9017ba2e9a594ed5",
+      "skill-gap-a306d2be04ece7ec",
+      "skill-gap-d0cc6d0cf28a2afa",
+      "skill-gap-2ad9e1aa381c0db6",
+      "skill-gap-83f42052e0b5f762",
+      "skill-gap-c130e0de4352154b",
+      "skill-gap-f42168c9d1157d4a",
+      "skill-gap-2f72832f025c9aee",
+      "skill-gap-538710fc9da36d66",
+      "skill-gap-d1e5d1635407e1e1",
+      "skill-gap-e088713cd615e265",
+      "skill-gap-db0aa4c0d34bca6f",
+      "skill-gap-d666f570c2af4605",
+      "skill-gap-117ec0bbc6b4243f",
+      "skill-gap-5b96236a7d72cf8d",
+      "skill-gap-d39f9b57a149b338",
+      "skill-gap-12ca2d718aa18b1b",
+      "skill-gap-03d5d46c72e2f262",
+      "skill-gap-d3080d5704892bdb",
+      "lesson-fix-2dc4ce20e5b125a4",
+      "lesson-fix-8efbed35e925869a",
+      "lesson-fix-dd40ac5a08694ca8",
+      "lesson-fix-58d85d77bbe480d2",
+      "lesson-fix-e11f1ff2abad2b36",
+      "onboarding-interview",
+      "skill-gap-4cdec075a7f5593e",
+      "skill-gap-f8c1765ace7dcd16",
+      "skill-gap-440a507e9d3fd6ad",
+      "skill-gap-dd91bd806ba4acbf",
+      "skill-gap-28a2bfd076caeee9",
+      "skill-gap-1cd640325e5ecfc6",
+      "skill-gap-e9c6b63b64071781",
+      "skill-gap-ff462452701fd345",
+      "skill-gap-209e981c25e77983",
+      "skill-gap-29ba2edc719e562e",
+      "skill-gap-608406cb627ab875",
+      "skill-gap-67c74815f398e8de",
+      "skill-gap-1ddaee729b335cbf",
+      "skill-gap-682f2ae97ea69bb7",
+      "skill-gap-9dc4ca3d34831394",
+      "skill-gap-0aaf6f9fa3a843cb",
+      "skill-gap-1c7f32ec2f354356",
+      "skill-gap-4aa155d2aa54604f",
+      "skill-gap-82466ac67e525b18",
+      "skill-gap-1e28f143290c86e9",
+      "skill-gap-08356dd438558654",
+      "skill-gap-4790210277122a05",
+      "skill-gap-80ffaec8d88f515b",
+      "skill-gap-6cb8c2557316a2be",
+      "skill-gap-9c43ec394d81054b",
+      "skill-gap-c7e5f6e447f15c4b"
+    ]
+  },
+  "rows": [
+    {
+      "brain": "global",
+      "slug": "lesson-fix-eca3a1e41a8ae856",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-05T04:27:34.723Z",
+      "age_minutes": 4102,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-3f7226bb8f6a0aa5fd3e470f9193c4f6: Job request-3f7226bb8f6a0aa5fd3e470f9193c4f6 is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Anthropic account key calls from portfolio-site return HTTP 400 'credit balance is too low' (reproduced Dec 5 04:0",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-ca8782a1e5390d3b",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-06T00:46:30.451Z",
+      "age_minutes": 2883,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-managed-job",
+      "last_error_excerpt": "Metaharness job request-7b1628451da6bf629b0282671a5393ba: Job request-7b1628451da6bf629b0282671a5393ba is held for host capacity (managed-job-limit). It will retry automatically when capacity is avail",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Portfolio deployment client reported failure and attempted candidate cleanup after a mesh status timeout, while su",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-a9e02b6a2801daa2",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T00:00:56.366Z",
+      "age_minutes": 1489,
+      "age_bucket": "gte_30_min",
+      "retry_count": 1,
+      "retry_at": null,
+      "last_error_class": "metaharness-job-nonterminal-result",
+      "last_error_excerpt": "Metaharness job request-92052521f63c1637262ce1c59ae4bf30: Directly in a session opened in tr-plugin-meta-harness (outside Metaharness), inspect agy resume handling when the prior temp worktree path no",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Resuming an agy worker conversation after a temp worktree is deleted leaves Command Working Directory pinned to th",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-c3d309493b67d58f",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T07:58:36.261Z",
+      "age_minutes": 1011,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-b09972e8a1a6f28c376555864b3f7323: Job request-b09972e8a1a6f28c376555864b3f7323 is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Dirty local checkouts, unpushed commits, and stale linked plugins (e.g. tr-plugin-meta-harness ahead 1/behind 25 w",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-c4ef30568a4cd2a6",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:03:02.363Z",
+      "age_minutes": 1006,
+      "age_bucket": "gte_30_min",
+      "retry_count": 1,
+      "retry_at": null,
+      "last_error_class": "code-quality-lock-held",
+      "last_error_excerpt": "Metaharness job request-d13511063defbaba14d7c987b66ff892: {\"ok\":false,\"exit_code\":3,\"result\":{\"state_dir\":\"/private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/meta-harness-landing-qNI40r/.agent/s",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: tr-preflight gate allowed total-recall meta-harness orchestrate to run without requiring total-recall plugin libra",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "code-quality gate/landing failure"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-c5dc78126d037c30",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:08:37.399Z",
+      "age_minutes": 1001,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-managed-job",
+      "last_error_excerpt": "Metaharness job request-92ed4c6fe810c891a9090a0fdabfcc63: Job request-92ed4c6fe810c891a9090a0fdabfcc63 is held for host capacity (managed-job-limit). It will retry automatically when capacity is avail",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Failed or stalled Metaharness jobs silently re-queue into waiting/queued with zero operator-alerts and zero owning",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-b72a4a13ea605cf5",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:12:17.343Z",
+      "age_minutes": 997,
+      "age_bucket": "gte_30_min",
+      "retry_count": 1,
+      "retry_at": null,
+      "last_error_class": "code-quality-lock-held",
+      "last_error_excerpt": "Metaharness job request-dea24d87174b499315131af73c03c1f2: {\"ok\":false,\"exit_code\":3,\"result\":{\"state_dir\":\"/private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/meta-harness-landing-OXLpUG/.agent/s",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Holds across Lesson Review (5-day heldUntil), Metaharness (review-unavailable/quota holds), and Project Manager (s",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "code-quality gate/landing failure"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-d157f56fae0bd26f",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:22:15.127Z",
+      "age_minutes": 987,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-managed-job",
+      "last_error_excerpt": "Metaharness job request-ff80e7692603e9e39b914f079045465c: Job request-ff80e7692603e9e39b914f079045465c is held for host capacity (managed-job-limit). It will retry automatically when capacity is avail",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Failed Metaharness jobs that re-queue get pushed to the back of the queue instead of being restarted immediately.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-8fcbbc7a85d09a8d",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:40:25.226Z",
+      "age_minutes": 969,
+      "age_bucket": "gte_30_min",
+      "retry_count": 1,
+      "retry_at": null,
+      "last_error_class": "code-quality-gate-failed",
+      "last_error_excerpt": "Metaharness job request-e62991be1417bf268a458a1f3b6aab05: {\"ok\":false,\"exit_code\":2,\"result\":{\"state_dir\":\"/private/var/folders/hm/yzplvjvd3dq1_2wlzkng83k40000gn/T/meta-harness-landing-2IATwm/.agent/s",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Composable CLI changes are not yet automatically tracked with git-like diffs, surfaced immediately into context/in",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "code-quality gate/landing failure"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-f42e3e08167c7084",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:41:22.510Z",
+      "age_minutes": 968,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-346b378cc758373057c14c1e99bd0a6b: Job request-346b378cc758373057c14c1e99bd0a6b is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: CLI Curator changes (create, update, remove/prune, promote, migrate, and mesh-wide bundle syncs) need full transac",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-3d79f21490b45b6e",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:04:09.563Z",
+      "age_minutes": 885,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-f3599adcc229cdca052e0ba448f089fe: Job request-f3599adcc229cdca052e0ba448f089fe is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Claude Code failed immediately on launch because the organization disabled Claude subscription access for Claude C",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-c81df1706b93cbbd",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:55:06.698Z",
+      "age_minutes": 774,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-1c6d3f0fded72681d119c40e3faf2c3f: Job request-1c6d3f0fded72681d119c40e3faf2c3f is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/gro-crm",
+        "name": "gro-crm",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Claude Code harness failed to execute the task because the organization disabled Claude subscription access for Cl",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-71d9217243cf31b2",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:03:54.844Z",
+      "age_minutes": 526,
+      "age_bucket": "gte_30_min",
+      "retry_count": 2,
+      "retry_at": null,
+      "last_error_class": "capacity-hold-load-per-core",
+      "last_error_excerpt": "Metaharness job request-0d347d7b1395eb0ee81314fc4ad6ebec: Job request-0d347d7b1395eb0ee81314fc4ad6ebec is held for host capacity (load-per-core-limit). It will retry automatically when capacity is ava",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Document tailoring jobs stuck on cloud: Dec 6 release (portfolio-site-20261206) deployed jsn-dashboard-4477 pointi",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness host-capacity hold"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-cfd2f34b1587e6ab",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:08:00.171Z",
+      "age_minutes": 521,
+      "age_bucket": "gte_30_min",
+      "retry_count": 1,
+      "retry_at": null,
+      "last_error_class": "landing-apply-failed",
+      "last_error_excerpt": "Metaharness job request-db3b718a2f2d33b30cc86e75ef0a6038: Applying the job to the remote default branch failed: error: docs/projects/in-progress/PORTFOLIO_CAREER_PLATFORM/PORTFOLIO_CAREER_PLATFORM_ARC",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: portfolio-site/tailoring and portfolio-site/drafting ai-models profiles on cloud (and local) were overwritten on 2",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "landing apply failed on missing project docs in index"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-257bcfdce6b17f47",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:42:04.785Z",
+      "age_minutes": 427,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Headless agy orchestrator planner exited twice with 'Agent returned no completed result' after 54-63s (sessions 20",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-759f5c02762734cb",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:12:57.145Z",
+      "age_minutes": 397,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Metaharness (tr-plugin-meta-harness 0.5.61) routes agy to Claude/GPT models and marks agy globally exhausted whene",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-704651495d16a075",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:25:38.481Z",
+      "age_minutes": 384,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: tr-plugin-meta-harness falsely reports claude as status=ready in quota and admits it in includedAdmission (src/inc",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-8f7455b49e53f385",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:43:17.501Z",
+      "age_minutes": 366,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Jobs application submission and wake agents fail after document approval because job-agent-worker.mjs invokes clau",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-728a6bc5f52b7dc8",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:47:24.606Z",
+      "age_minutes": 362,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Stale authorization gates in portfolio-site skills and HANDOFF.md contradict Greg's standing rule to always push, ",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-b7b6f1223aebf58f",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:49:58.316Z",
+      "age_minutes": 360,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Compiled instruction surfaces (.agent/AGENTS.md / .agents/rules/AGENTS.md rebuilt by total-recall surface) and tr-",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-1eb7156a5e2f53a5",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:01:08.172Z",
+      "age_minutes": 348,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Metaharness landing gate creates a temporary worktree (/tmp/meta-harness-landing-*) without nested jsn/node_module",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-819328331d79a1a1",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:37:05.803Z",
+      "age_minutes": 312,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: tr-plugin-google-accounts declares a Jobs-specific scheduled task (job-mail-check, 0 7 * * *) that classifies Gmai",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-4b22d766813b1b69",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:52:32.619Z",
+      "age_minutes": 297,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Metaharness orchestrate --orchestrator dsh runs the planner on dsh successfully, but subtask dispatch fails with '",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-5e23e1d65fedf37a",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:53:32.524Z",
+      "age_minutes": 296,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Metaharness deadlock: all non-DSH harnesses (claude, codex, agy) are excluded as 'outside the approved model scope",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-cc796011673910fb",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:08:22.470Z",
+      "age_minutes": 281,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Metaharness orchestrator must be the single point of entry that knows full system state, handles all routing/fallb",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-5d7e4a2f875f19f2",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:14:58.960Z",
+      "age_minutes": 275,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Every job submitted to the Metaharness Orchestrator must go through project-manager so every change to any reposit",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-9645b18bd020a41a",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:37:53.952Z",
+      "age_minutes": 252,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Jobs daily lead search fails every run that has new work. Run run-refresh-leads-2026-12-07t19-35-16-383z (2026-12-",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-acb8ebb7bf9ae472",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:38:52.530Z",
+      "age_minutes": 251,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: The publisher will fail every daily run after the Dec 7 20:12Z profile switch, because the switch left the deploye",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-d3630d11a283c8a0",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:45:54.211Z",
+      "age_minutes": 244,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: The mesh skill gate cannot be satisfied: run 'total-recall context --skill mesh' (it prints the one mesh rule, rul",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-c792cb8e1caeebfd",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:56:23.644Z",
+      "age_minutes": 233,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Skill-rules gate is unsatisfiable when the harness cannot stamp the caller, so 'total-recall mesh' and 'total-reca",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-349e42d4f8cb63de",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T21:01:08.967Z",
+      "age_minutes": 228,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: tr-preflight gate blocks the exact command it prescribes. The denial message says: run 'total-recall git -c grep.f",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-2d125f42001cdcd1",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T21:16:15.963Z",
+      "age_minutes": 213,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: The tr-preflight grep gate blocks read-only structured JSON extraction from captured evidence files. During the De",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-bed8b9bb1d5260d9",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T21:39:31.192Z",
+      "age_minutes": 190,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Skill-rules gate is unsatisfiable on this harness, proven from the gate's own state files. Evidence: (1) ~/.agent/",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-645130ebc76df548",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T22:18:32.954Z",
+      "age_minutes": 151,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Concurrent teammates cannot satisfy the TR preflight gate because the receipt is keyed to a shared session id and ",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-83f52a14f3315d1f",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T22:18:29.819Z",
+      "age_minutes": 151,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Total Recall daemon drives a filesystem-event storm that freezes this Mac mini. Evidence: (1) WindowServer_2026-12",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-23fb0b2d4fabcb69",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T22:21:19.236Z",
+      "age_minutes": 148,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: git fsmonitor--daemon segfaults repeatedly while parented by the Total Recall daemon: 20 git crash reports in ~/Li",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-957ee76f21438f5d",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T22:35:40.137Z",
+      "age_minutes": 134,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: tr-plugin-openclaw reports a permanent false 'foreign_listener' for a healthy launchd-supervised gateway. Evidence",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-80a666e03d76a2b1",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T23:37:05.284Z",
+      "age_minutes": 72,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/tr-plugin-git",
+        "name": "tr-plugin-git",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Bulk mirror pushes plus inherited Dependabot config make Greg's private GitHub repos email him 'workflow run: No j",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-af6515b134a2ed00",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T23:40:33.426Z",
+      "age_minutes": 69,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Preflight brain re-scopes on every touched path and the tool gate ignores a valid receipt. Evidence: (1) ack for /",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-60b8539dae9b7b73",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-08T00:00:24.713Z",
+      "age_minutes": 49,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/tr-plugin-git",
+        "name": "tr-plugin-git",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: A concurrent agent session applied a blanket 'no GitHub Actions' sweep to third-party OSS mirrors and deleted othe",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-41ae893e6e571698",
+      "executor": "lesson-fix",
+      "status": "failed",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-08T00:06:54.652Z",
+      "age_minutes": 43,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: portfolio-site: a 59-branch reconciliation was executed without the project-management workflow — no audit-first d",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-1-1",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:30:13.942Z",
+      "age_minutes": 499,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 1–1",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-befb0bfb6909-2-11",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:32:23.872Z",
+      "age_minutes": 497,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session befb0bfb6909, turns 2–11",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-befb0bfb6909-12-12",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:41:10.521Z",
+      "age_minutes": 488,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session befb0bfb6909, turns 12–12",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-9-9",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:43:09.539Z",
+      "age_minutes": 486,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 9–9",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-2-11",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:59:34.307Z",
+      "age_minutes": 470,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 2–11",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-10-19",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:12:05.507Z",
+      "age_minutes": 457,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 10–19",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-40ac59cd35f5-1-1",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:19:10.567Z",
+      "age_minutes": 450,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "lesson-review transcript cwd"
+      },
+      "intent_excerpt": "Review session 40ac59cd35f5, turns 1–1",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-20-25",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:24:30.636Z",
+      "age_minutes": 445,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 20–25",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-12-21",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:24:30.971Z",
+      "age_minutes": 445,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 12–21",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-22-22",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:37:05.083Z",
+      "age_minutes": 432,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 22–22",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-4102ed1ec14f-1-1",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:42:06.354Z",
+      "age_minutes": 427,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 4102ed1ec14f, turns 1–1",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-da4e8d893ac5-1-3",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:42:08.180Z",
+      "age_minutes": 427,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session da4e8d893ac5, turns 1–3",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-26-35",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:54:32.207Z",
+      "age_minutes": 415,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 26–35",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-36-36",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:01:28.393Z",
+      "age_minutes": 408,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 36–36",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-23-27",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:15:29.221Z",
+      "age_minutes": 394,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 23–27",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-761a0abec6b1-37-37",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:16:29.940Z",
+      "age_minutes": 393,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 761a0abec6b1, turns 37–37",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-da4e8d893ac5-4-11",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:20:54.683Z",
+      "age_minutes": 389,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session da4e8d893ac5, turns 4–11",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-4e8c90af392f-1-2",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:23:37.346Z",
+      "age_minutes": 386,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 4e8c90af392f, turns 1–2",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-4102ed1ec14f-2-11",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:24:58.345Z",
+      "age_minutes": 385,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 4102ed1ec14f, turns 2–11",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-28-29",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:24:59.554Z",
+      "age_minutes": 384,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 28–29",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-4102ed1ec14f-12-12",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:31:48.963Z",
+      "age_minutes": 378,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 4102ed1ec14f, turns 12–12",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-adddd8051d1d-1-1",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:38:41.270Z",
+      "age_minutes": 371,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session adddd8051d1d, turns 1–1",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-4102ed1ec14f-13-13",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:50:35.847Z",
+      "age_minutes": 359,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 4102ed1ec14f, turns 13–13",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-e91aa1754700-30-33",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T18:54:31.636Z",
+      "age_minutes": 355,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session e91aa1754700, turns 30–33",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-6d0a277b6b5f-1-8",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:14:13.282Z",
+      "age_minutes": 335,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 6d0a277b6b5f, turns 1–8",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-1-10",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:16:23.152Z",
+      "age_minutes": 333,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 1–10",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-11-20",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:33:19.094Z",
+      "age_minutes": 316,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 11–20",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-21-30",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T19:52:07.497Z",
+      "age_minutes": 297,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 21–30",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-31-32",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:05:33.610Z",
+      "age_minutes": 284,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 31–32",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-6d0a277b6b5f-9-13",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:10:32.696Z",
+      "age_minutes": 279,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 6d0a277b6b5f, turns 9–13",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-33-42",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:13:43.302Z",
+      "age_minutes": 276,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 33–42",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-review-7fee7b5b19d7-43-49",
+      "executor": "lesson-review",
+      "status": "failed",
+      "category": "lesson-review",
+      "lesson_work": true,
+      "created_at": "2026-12-07T20:27:38.348Z",
+      "age_minutes": 262,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "model-profile-missing",
+      "last_error_excerpt": "Lessons needs an explicit Metaharness model approved in the AI Models total-recall/lessons profile.",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Review session 7fee7b5b19d7, turns 43–49",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "installed runtime v3.52.24 lacks the committed lesson-models fix (STALE-02)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "rule-concise-b7b2721da3c6fe82",
+      "executor": "rule-concise",
+      "status": "failed",
+      "category": "rule-concise",
+      "lesson_work": true,
+      "created_at": "2026-12-08T00:15:45.468Z",
+      "age_minutes": 34,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Generate and independently verify concise rule wording",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "rule-concise-72f9a6bf5e28ede5",
+      "executor": "rule-concise",
+      "status": "failed",
+      "category": "rule-concise",
+      "lesson_work": true,
+      "created_at": "2026-12-08T00:46:44.494Z",
+      "age_minutes": 3,
+      "age_bucket": "lt_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "plugin-inactive",
+      "last_error_excerpt": "Plugin meta-harness is inactive",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Generate and independently verify concise rule wording",
+      "disposition": "retry-in-place",
+      "disposition_blockers": [
+        "Metaharness plugin inactive/disabled (STALE-04)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-19d67c4d083f0a17",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:34:18.392Z",
+      "age_minutes": 975,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"17e5ff0c96c70e7603d09f23615a24b3\",\"topic\":\"Verifying live harness quota state against cached Metaharness receipts\",\"evidence\":\"session://13d303bbbce1/turns/",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Verifying live harness quota state against cached Metaharness receipts\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-9017ba2e9a594ed5",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:34:18.577Z",
+      "age_minutes": 975,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"b77aa47d5e460c528820f5f2f82ec58c\",\"topic\":\"Resuming Metaharness agy jobs after temp worktree deletion\",\"evidence\":\"session://13d303bbbce1/turns/29-34\",\"stat",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Resuming Metaharness agy jobs after temp worktree deletion\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-a306d2be04ece7ec",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:44:59.075Z",
+      "age_minutes": 964,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"37824a3d38300d204922394aafae12ff\",\"topic\":\"Direct HTTP/CLI inspection of public web forms before requiring Chrome\",\"evidence\":\"session://13d303bbbce1/turns/",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Direct HTTP/CLI inspection of public web forms before requiring Chrome\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-d0cc6d0cf28a2afa",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:49:19.506Z",
+      "age_minutes": 960,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"32240fb03ed18bea5d897bab9aa286a7\",\"topic\":\"Direct website reading before browser automation\",\"evidence\":\"session://13d303bbbce1/turns/8-17\",\"status\":\"failed",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Direct website reading before browser automation\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-2ad9e1aa381c0db6",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:01:03.864Z",
+      "age_minutes": 888,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"a84b380204d203844a3408ce7a84fa50\",\"topic\":\"Cloudroom mesh configuration in Metaharness\",\"evidence\":\"session://1594fa7f75e8/turns/23-31\",\"status\":\"failed\",\"a",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Cloudroom mesh configuration in Metaharness\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-83f42052e0b5f762",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:01:03.704Z",
+      "age_minutes": 888,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"48906c768232729359ee28f5918fcbf7\",\"topic\":\"agy headless streaming and stall detection\",\"evidence\":\"session://1594fa7f75e8/turns/23-31\",\"status\":\"failed\",\"at",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"agy headless streaming and stall detection\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-c130e0de4352154b",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:15:04.478Z",
+      "age_minutes": 874,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"532902144f08f38c57eff749f665ab9d\",\"topic\":\"Attaching to an existing logged-in Chrome session via Chrome DevTools MCP\",\"evidence\":\"session://5a10f69b0f38/tur",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Attaching to an existing logged-in Chrome session via Chrome DevTools MCP\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-f42168c9d1157d4a",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:35:47.891Z",
+      "age_minutes": 854,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"b7f3a819c3301b9e1c95d83b5769ab37\",\"topic\":\"Multi-repo selective Project Manager dispatch\",\"evidence\":\"session://ac4db76d30e2/turns/1-10\",\"status\":\"failed\",\"",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Multi-repo selective Project Manager dispatch\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-2f72832f025c9aee",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:41:47.319Z",
+      "age_minutes": 848,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"74b22b51aa4bdac054966301e0bd9a08\",\"topic\":\"Verifying repository activity from git history before classifying repos\",\"evidence\":\"session://ac4db76d30e2/turns",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Verifying repository activity from git history before classifying repos\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-538710fc9da36d66",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:41:47.563Z",
+      "age_minutes": 848,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"daf9d11a26041f664d7d7cbe3de14594\",\"topic\":\"Applying the Metaharness direct-work exception\",\"evidence\":\"session://ac4db76d30e2/turns/11-20\",\"status\":\"failed\"",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Applying the Metaharness direct-work exception\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-d1e5d1635407e1e1",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:48:45.895Z",
+      "age_minutes": 841,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"56234da42ab2359bf027ec585339f408\",\"topic\":\"meta-harness\",\"evidence\":\"session://ac4db76d30e2/turns/21-30\",\"status\":\"failed\",\"at\":\"2026-12-07T12:16:35.847Z\",\"",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"meta-harness\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-e088713cd615e265",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:48:45.246Z",
+      "age_minutes": 841,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"d277a95afed7b8d6ab89cc00226cfa4c\",\"topic\":\"total-recall\",\"evidence\":\"session://ac4db76d30e2/turns/21-30\",\"status\":\"failed\",\"at\":\"2026-12-07T12:22:03.832Z\",\"",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"total-recall\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-db0aa4c0d34bca6f",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T10:58:03.803Z",
+      "age_minutes": 831,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"ef85c8781b231155efca33d831264715\",\"topic\":\"Metaharness and Lesson Review deadlock recovery\",\"evidence\":\"session://ac4db76d30e2/turns/31-40\",\"status\":\"failed",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness and Lesson Review deadlock recovery\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-d666f570c2af4605",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:02:01.635Z",
+      "age_minutes": 827,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"0789fe34b70c99f84eae5477846247eb\",\"topic\":\"Direct Metaharness remediation and reactive job tracking\",\"evidence\":\"session://ac4db76d30e2/turns/41-50\",\"status",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Direct Metaharness remediation and reactive job tracking\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-117ec0bbc6b4243f",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:34:26.681Z",
+      "age_minutes": 795,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"3ee8a40a5831c66f3bae9448b9784537\",\"topic\":\"Metaharness stranded-job remediation\",\"evidence\":\"session://ac4db76d30e2/turns/51-60\",\"status\":\"failed\",\"at\":\"202",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness stranded-job remediation\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-5b96236a7d72cf8d",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:34:26.433Z",
+      "age_minutes": 795,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"d8ea90bc312208cd08fc681c1d3023ca\",\"topic\":\"Metaharness background execution and host-capacity follow-up\",\"evidence\":\"session://ac4db76d30e2/turns/51-60\",\"st",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness background execution and host-capacity follow-up\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-d39f9b57a149b338",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:37:54.512Z",
+      "age_minutes": 792,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"ee11ca28d32b73a303a1cbf332b661b8\",\"topic\":\"Distinguishing reactive CLI creation from full CLI curation\",\"evidence\":\"session://ac4db76d30e2/turns/61-70\",\"sta",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Distinguishing reactive CLI creation from full CLI curation\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-12ca2d718aa18b1b",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:46:40.495Z",
+      "age_minutes": 783,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"9e6d8fc5daad3ba674f38593ccd36797\",\"topic\":\"Reconciling dirty linked plugin checkouts without stashing work aside\",\"evidence\":\"session://ac4db76d30e2/turns/7",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Reconciling dirty linked plugin checkouts without stashing work aside\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-03d5d46c72e2f262",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T11:53:53.491Z",
+      "age_minutes": 776,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"f642aa787c0691b527a63737de94ade3\",\"topic\":\"meta-harness peer-workspace admission constraints\",\"evidence\":\"session://cc571045a856/turns/2-2\",\"status\":\"failed",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"meta-harness peer-workspace admission constraints\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "skill-gap-d3080d5704892bdb",
+      "executor": "skill-manager",
+      "status": "failed",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T12:02:33.143Z",
+      "age_minutes": 767,
+      "age_bucket": "gte_30_min",
+      "retry_count": 3,
+      "retry_at": null,
+      "last_error_class": "skill-gap-config-missing",
+      "last_error_excerpt": "Skill-manager gap failed: {\"ok\":false,\"id\":\"901fa19431f3ceef15d6f2592bf7f7d6\",\"topic\":\"Verifying real harness availability in Metaharness\",\"evidence\":\"session://fda7175c3920/turns/5-12\",\"status\":\"fail",
+      "owning_repo": {
+        "path": null,
+        "name": null,
+        "source": "not determinable from task envelope"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Verifying real harness availability in Metaharness\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "skill-manager gap.agent/gap.workspace unset"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-2dc4ce20e5b125a4",
+      "executor": "lesson-fix",
+      "status": "pending",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:11:12.062Z",
+      "age_minutes": 518,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": "2026-12-12T00:26:59.000Z",
+      "last_error_class": "quota-hold-multiday",
+      "last_error_excerpt": "out of quota until 2026-12-12T00:26:59.000Z",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Two live blockers remain on cloud after starting jsn-document-review-4337 and fixing portfolio-site/tailoring prof",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "task carries retry_at hold: 2026-12-12T00:26:59.000Z",
+        "multi-day lesson-fix quota hold (REACTIVE-HOLDS-01 HOLD-03)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-8efbed35e925869a",
+      "executor": "lesson-fix",
+      "status": "pending",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:22:49.756Z",
+      "age_minutes": 507,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": "2026-12-12T00:26:59.000Z",
+      "last_error_class": "quota-hold-multiday",
+      "last_error_excerpt": "out of quota until 2026-12-12T00:26:59.000Z",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/tr-plugin-meta-harness",
+        "name": "tr-plugin-meta-harness",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: usage-queue retries non-quota failures indefinitely (817 attempts in 24h across 68 jobs, up to 55 attempts on reta",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "task carries retry_at hold: 2026-12-12T00:26:59.000Z",
+        "multi-day lesson-fix quota hold (REACTIVE-HOLDS-01 HOLD-03)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-dd40ac5a08694ca8",
+      "executor": "lesson-fix",
+      "status": "pending",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:22:50.423Z",
+      "age_minutes": 507,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": "2026-12-12T00:26:59.000Z",
+      "last_error_class": "quota-hold-multiday",
+      "last_error_excerpt": "out of quota until 2026-12-12T00:26:59.000Z",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/tr-plugin-meta-harness",
+        "name": "tr-plugin-meta-harness",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: meta-harness quota reports agy top-level weeklyUsedPercent=9% (claudeGpt bucket) while buckets.gemini.weeklyUsedPe",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "task carries retry_at hold: 2026-12-12T00:26:59.000Z",
+        "multi-day lesson-fix quota hold (REACTIVE-HOLDS-01 HOLD-03)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-58d85d77bbe480d2",
+      "executor": "lesson-fix",
+      "status": "pending",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T16:59:56.150Z",
+      "age_minutes": 470,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": "2026-12-12T00:26:59.000Z",
+      "last_error_class": "quota-hold-multiday",
+      "last_error_excerpt": "out of quota until 2026-12-12T00:26:59.000Z",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/tr-plugin-meta-harness",
+        "name": "tr-plugin-meta-harness",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: agy worker sandbox denies access to owning repo .git/worktrees/* and ~/.agent/skills/total-recall/memory-vault (EP",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "task carries retry_at hold: 2026-12-12T00:26:59.000Z",
+        "multi-day lesson-fix quota hold (REACTIVE-HOLDS-01 HOLD-03)"
+      ]
+    },
+    {
+      "brain": "global",
+      "slug": "lesson-fix-e11f1ff2abad2b36",
+      "executor": "lesson-fix",
+      "status": "pending",
+      "category": "lesson-fix",
+      "lesson_work": true,
+      "created_at": "2026-12-07T17:10:28.019Z",
+      "age_minutes": 459,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": "2026-12-12T00:26:59.000Z",
+      "last_error_class": "quota-hold-multiday",
+      "last_error_excerpt": "out of quota until 2026-12-12T00:26:59.000Z",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/portfolio-site",
+        "name": "portfolio-site",
+        "source": "payload.cwd"
+      },
+      "intent_excerpt": "Fix what a session left unresolved: Jobs are still being routed to exhausted harnesses/buckets (Codex at 0% weekly, agy claudeGpt at 0% 5h) instead of",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)",
+        "task carries retry_at hold: 2026-12-12T00:26:59.000Z",
+        "multi-day lesson-fix quota hold (REACTIVE-HOLDS-01 HOLD-03)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "onboarding-interview",
+      "executor": "none",
+      "status": "pending",
+      "category": "onboarding",
+      "lesson_work": false,
+      "created_at": "2026-05-26T00:21:03.237Z",
+      "age_minutes": 282268,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": " ## Objective Conduct a warm, conversational onboarding interview with the user to deeply understand who they are, what they care about, and how you c",
+      "disposition": "out-of-scope-of-30m-rule",
+      "disposition_blockers": []
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-4cdec075a7f5593e",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T08:10:51.091Z",
+      "age_minutes": 3879,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"usage-limit-continuation\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-f8c1765ace7dcd16",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T08:10:51.063Z",
+      "age_minutes": 3879,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"metaharness-planner-enforcement\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-440a507e9d3fd6ad",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T08:17:26.742Z",
+      "age_minutes": 3872,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Alert deduplication and ownership handoff\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-dd91bd806ba4acbf",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T08:17:26.770Z",
+      "age_minutes": 3872,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Mesh-wide run visibility\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-28a2bfd076caeee9",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T08:22:01.825Z",
+      "age_minutes": 3867,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"ssss shareable Home layouts\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-1cd640325e5ecfc6",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:09:40.189Z",
+      "age_minutes": 3820,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Cloudroom Free-plan sandbox capabilities\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-e9c6b63b64071781",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:09:40.157Z",
+      "age_minutes": 3820,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Alert responder workspace resolution\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-ff462452701fd345",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:10:46.547Z",
+      "age_minutes": 3819,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Recovering a Metaharness job whose replay fails\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-209e981c25e77983",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:12:03.916Z",
+      "age_minutes": 3817,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Testing alert sinks in isolation\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-29ba2edc719e562e",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:12:03.880Z",
+      "age_minutes": 3817,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness gate lock and load-limit holds\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-608406cb627ab875",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:13:56.703Z",
+      "age_minutes": 3816,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Alert-to-workspace routing for service accounts\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-67c74815f398e8de",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T09:13:56.742Z",
+      "age_minutes": 3816,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Plugin history under shared sample stores\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-1ddaee729b335cbf",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T12:21:00.478Z",
+      "age_minutes": 3628,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Verifying effective model and effort for Metaharness planning sessions\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-682f2ae97ea69bb7",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-05T15:35:53.803Z",
+      "age_minutes": 3434,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"agent read-scope enforcement\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-9dc4ca3d34831394",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T04:29:31.676Z",
+      "age_minutes": 2660,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Inspecting Metaharness job receipts\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-0aaf6f9fa3a843cb",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T05:57:38.824Z",
+      "age_minutes": 2572,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Same-family review approvals and retry replay\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-1c7f32ec2f354356",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T06:04:37.583Z",
+      "age_minutes": 2565,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Recovering from a preflight that requires a fresh chat\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-4aa155d2aa54604f",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T06:28:07.864Z",
+      "age_minutes": 2541,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Natural-language CLI discovery\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-82466ac67e525b18",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T06:30:30.129Z",
+      "age_minutes": 2539,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Preflight recovery\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-1e28f143290c86e9",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T07:27:37.636Z",
+      "age_minutes": 2482,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Starting a fresh Codex session when preflight blocks the current chat\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-08356dd438558654",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T07:37:48.212Z",
+      "age_minutes": 2472,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness improvement handoff\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-4790210277122a05",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T07:39:57.247Z",
+      "age_minutes": 2470,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Starting a fresh project-scoped Codex chat\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-80ffaec8d88f515b",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T08:25:46.408Z",
+      "age_minutes": 2424,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Recovering from preflight refusal\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-6cb8c2557316a2be",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T08:26:51.754Z",
+      "age_minutes": 2423,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Handling a blocked release hold\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-9c43ec394d81054b",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-06T08:56:39.474Z",
+      "age_minutes": 2393,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Recovering from model-selection failure\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    },
+    {
+      "brain": "project",
+      "slug": "skill-gap-c7e5f6e447f15c4b",
+      "executor": "skill-manager",
+      "status": "pending",
+      "category": "skill-engineering",
+      "lesson_work": true,
+      "created_at": "2026-12-07T08:15:44.840Z",
+      "age_minutes": 994,
+      "age_bucket": "gte_30_min",
+      "retry_count": 0,
+      "retry_at": null,
+      "last_error_class": "none",
+      "last_error_excerpt": "",
+      "owning_repo": {
+        "path": "/Users/gregoryiteen/github/total-recall",
+        "name": "total-recall",
+        "source": "project brain owner (payload records no cwd)"
+      },
+      "intent_excerpt": "Agent struggled with topic \"Metaharness hold-branch review handoff recovery\" during a conversation.",
+      "disposition": "cancel-and-rereview-current-code",
+      "disposition_blockers": [
+        "T1 automatic cancel/re-review capability not live (lead task-1)"
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
+import { CAPSULE_REFRESH_MS, SAME_TASK_MS, SKILLS, markSkillLoaded, readSkillRuleIndex, recordSkillRuleDelivery, skillRuleState, writeSkillRuleIndex, acknowledge, checkAgentReceipt, checkAnyReceipt, checkReceipt, consultPath, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastSessionAck, markArrival, markSessionAck, markSessionAckPending, completeSessionAcknowledgment, markPrompt, voidSessionAck, lastConsultMs, noteCaller, readReceipt, recordCapsuleDelivery, takeCaller, receiptPath, skillHashes, touchConsult, recordDecision, readDecisions, decisionsLogPath } from './preflight-receipt.mjs';
 
 let root;
 let home;
@@ -257,6 +257,18 @@ describe('acknowledge hands over the capsule', () => {
   const capsule = (hash = 'aaaa1111aaaa1111') => ({ ok: true, out: `ready:true tokens:12 version:abc123 rules_hash:${hash}\nPREFLIGHT: read this, then run the ack\nthe rules\n`, err: '', code: 0 });
   const ack = ({ hash, ...options } = {}) => acknowledge({ root, task: 'first task', home, session: 's1', run: run({ context: capsule(hash) }), ...options });
 
+  it.each(['prompt', 'compaction', 'another acknowledgment'])('rejects prepared delivery superseded by %s', reason => {
+    const start = Date.now(), caller = { session: 's1', at: start };
+    markSessionAckPending(root, 's1', { home, now: start });
+    const result = ack({ now: start, deferSessionDelivery: true });
+    expect(result.ok).toBe(true);
+    expect(lastCapsuleDelivery(root, 's1', { home })).toBeNull();
+    if (reason === 'prompt') markPrompt('s1', { home, now: start + 1 });
+    else if (reason === 'compaction') voidSessionAck('s1', 'compact', { home, now: start + 1 });
+    else markSessionAckPending(root, 's1', { home, now: start + 1 });
+    expect(completeSessionAcknowledgment(root, caller, result, { home, now: start + 2 })).toBe(false);
+    expect(lastCapsuleDelivery(root, 's1', { home })).toBeNull();
+  });
   it('returns the capsule without the notice that sends the reader to the command just run', () => {
     const result = ack();
     expect(result.capsule).toBe('ready:true tokens:12 version:abc123 rules_hash:aaaa1111aaaa1111\nthe rules');
@@ -367,22 +379,40 @@ describe('skill rules are tracked per session', () => {
 });
 
 describe('the gate tells a capsule command who is running it', () => {
-  const command = 'total-recall tr-preflight --ack --task "ship it"';
+  const command = ['--task', 'ship it'];
   it('answers once', () => {
     noteCaller(root, 's1', 'ack', command, { home });
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBe('s1');
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: command, home })).toBe('s1');
+    expect(takeCaller(root, 'ack', { args: command, home })).toBeNull();
   });
   it('answers null once the note is old, so the capsule gets printed', () => {
     const now = Date.now();
     noteCaller(root, 's1', 'ack', command, { home, now });
-    expect(takeCaller(root, 'ack', { task: 'ship it', home, now: now + 16000 })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 16000 })).toBeNull();
+  });
+  it('does not attribute identical overlapping invocations to either session', () => {
+    const now = Date.now();
+    noteCaller(root, 'first', 'ack', command, { home, now });
+    noteCaller(root, 'second', 'ack', command, { home, now: now + 1 });
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 2 })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 3 })).toBeNull();
+    noteCaller(root, 'retry', 'ack', command, { home, now: now + 16000 });
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 16001 })).toBe('retry');
+  });
+  it('keeps distinct task arguments and action flags independent', () => {
+    const edit = [...command, '--action', 'edit'];
+    const read = [...command, '--action', 'read'];
+    noteCaller(root, 'editor', 'ack', edit, { home });
+    noteCaller(root, 'reader', 'ack', read, { home });
+    expect(takeCaller(root, 'ack', { args: command, home })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: read, home })).toBe('reader');
+    expect(takeCaller(root, 'ack', { args: edit, home })).toBe('editor');
   });
   it('leaves a note for another command alone', () => {
     noteCaller(root, 's1', 'ack', command, { home });
-    expect(takeCaller(root, 'ack', { task: 'some other task', home })).toBeNull();
-    expect(takeCaller(root, 'context', { task: 'ship it', home })).toBeNull();
-    expect(takeCaller(root, 'ack', { task: 'ship it', home })).toBe('s1');
+    expect(takeCaller(root, 'ack', { args: ['--task', 'some other task'], home })).toBeNull();
+    expect(takeCaller(root, 'context', { args: command, home })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: command, home })).toBe('s1');
   });
 });
 

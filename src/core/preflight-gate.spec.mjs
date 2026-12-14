@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ackDirectory, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
+import { ackDirectory, callerArguments, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
 
 describe('compact in the gate', () => {
   it('is open when plain and closed when chained or piped', () => {
@@ -352,6 +352,14 @@ describe('decide: modes for the rules that steer work toward a plugin', () => {
   });
 });
 
+describe('callerArguments', () => {
+  it('preserves literal arguments for aliases, node entrypoints and directory prefixes', () => {
+    expect(callerArguments('cd /r && npx total-recall preflight ack --task "a; b" --json', 'ack')).toEqual(['--task', 'a; b', '--json']);
+    expect(callerArguments("node bin/total-recall.mjs context 'a b' --action read", 'context')).toEqual(['a b', '--action', 'read']);
+    expect(callerArguments('total-recall preflight check --json', 'check')).toEqual(['--json']);
+    expect(callerArguments(String.raw`total-recall context "a\q" ""`, 'context')).toEqual([String.raw`a\q`, '']);
+  });
+});
 describe('capsuleVerb', () => {
   it('names the commands that hand over a capsule when they run alone', () => {
     expect(capsuleVerb('total-recall tr-preflight --ack --task "a; b"')).toBe('ack');

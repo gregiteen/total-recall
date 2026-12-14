@@ -4,6 +4,7 @@
  */
 import { computeEmpiricalScorecard } from '../capability/index.mjs';
 import { receiptsFile } from './paths.mjs';
+import { liveReceipts } from './execution-proof.mjs';
 import { classifyFailure } from './worker.mjs';
 import { agyBucketFromText, agyModelBucket } from './telemetry.mjs';
 
@@ -16,11 +17,6 @@ export const readReceipts = async () => liveReceipts((await store()).read([])).m
 const withoutAgent = (found, run) => (found.failureKind === 'agent' ? {} : { failureKind: found.failureKind, resetsAt: run.resetsAt || found.resetsAt || null });
 
 /** The ledger is append-only, so a wrong row is voided by a later entry, never rewritten. Both stay on record. */
-function liveReceipts(rows) {
-  const voided = new Set(rows.flatMap(row => row.voids || []));
-  return rows.filter(row => !row.voids && !voided.has(row.id));
-}
-
 export async function voidReceipts({ ids = [], reason = '' } = {}) {
   if (!ids.length) throw new Error('--void needs at least one receipt id');
   if (!String(reason).trim()) throw new Error('--void needs a --reason: a voided receipt stays on record with why');
@@ -46,6 +42,8 @@ export async function recordRunReceipt(receipt = {}) {
     finishedReason: receipt.finishedReason ?? null,
     role: receipt.role || null,
     node: receipt.node || 'local',
+    ...(typeof receipt.sessionId === 'string' && receipt.sessionId ? { sessionId: receipt.sessionId } : {}),
+    ...(typeof receipt.jobId === 'string' && receipt.jobId ? { jobId: receipt.jobId } : {}),
     task: String(receipt.task || '').slice(0, 300),
     complexityScore: receipt.complexityScore ?? null,
     success: receipt.success === true,

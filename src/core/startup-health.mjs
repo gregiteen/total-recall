@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
 import { readProcessCommand } from './pid-lock.mjs';
 import { CLI_COMMANDS } from './cli-commands.mjs';
+import { readDaemonRuntimeMode, resolveDaemonMode } from './daemon-memory-mode.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const cliEntry = path.join(packageRoot, 'bin/total-recall.mjs');
@@ -171,7 +172,18 @@ export function retiredInstall(base, script, hint) {
 /** The single installation-aware daemon observation for status and lifecycle. */
 export function observeDaemon(brainDir, { identity = processIdentity, expectedEntry = path.join(packageRoot, 'src', 'core', 'daemon-loop.mjs') } = {}) {
   const expected_entry = expectedEntry;
-  return { ...identity(path.join(brainDir, 'daemon.pid'), expected_entry), expected_entry, source: 'local-pid' };
+  const pidFile = path.join(brainDir, 'daemon.pid');
+  const result = { ...identity(pidFile, expected_entry), expected_entry, source: 'local-pid' };
+  let required;
+  try { required = resolveDaemonMode(brainDir, 'full'); }
+  catch { return { ...result, restriction: 'configuration-unreadable' }; }
+  if (result.status !== 'running') return required === 'memory-only' ? { ...result, required_mode: required } : result;
+  const observed = readDaemonRuntimeMode(pidFile, result.pid);
+  if (observed) Object.assign(result, { mode: observed, mode_source: 'runtime-receipt' });
+  else if (result.mode) result.mode_source = 'command-line-unverified';
+  if (required === 'memory-only') Object.assign(result, { required_mode: required,
+    restriction: observed === required ? 'verified' : observed ? 'mismatch' : 'unverified' });
+  return result;
 }
 
 /** Read Mesh's existing explicit placement, never infer delegation from election alone. */
@@ -183,6 +195,10 @@ export async function configuredDaemonPlacement(brainDir, { cwd = process.cwd(),
     if (!pin) return { mode: 'local' };
     if (isIP(pin) !== 4) return { mode: 'unknown', reason: 'invalid-leader-pin' };
     const mesh = await load('mesh', 'mesh', { projectRoot: cwd });
+    // Synchronous Mesh getters trigger refresh but return the current cache.
+    // A new CLI process must await the initial read before classifying its
+    // identity; server callers already discover placement off the request path.
+    await mesh.ensureMeshStatus?.();
     const self = mesh.getMeshSelf();
     if (!self?.ip) return { mode: 'unknown', reason: 'mesh-self-unverified' };
     if (self.ip === pin) return { mode: 'local' };
@@ -257,7 +273,10 @@ async function probeLeader(url, fetchImpl, timeoutMs) {
     if (body.daemon_observation && (body.daemon_observation.source !== 'local-pid' || body.daemon_observation.status !== 'running')) {
       return failure('unknown', 'leader-daemon-unverified');
     }
-    return body.daemon === 'running' ? { status: 'running', ...(body.daemon_observation?.mode === 'memory-only' ? { mode: 'memory-only' } : {}) } : failure('failed', 'leader-daemon-not-running');
+    const observation = body.daemon_observation;
+    return body.daemon === 'running' ? { status: 'running',
+      ...Object.fromEntries(['mode','mode_source','restriction','required_mode'].filter(key => observation?.[key] !== undefined).map(key => [key, observation[key]]))
+    } : failure('failed', 'leader-daemon-not-running');
   } catch { return failure('offline', 'leader-health-unreachable'); }
 }
 
@@ -395,7 +414,8 @@ export function daemonOwnedByLocalServer(observation, health) {
     return local ? { ...observation, ...nested } : observation;
   }
   const { reason: _reason, ...rest } = observation;
-  return { ...rest, ...nested, status: 'running', expected_entry: served.entry,
+  const modeFields = Object.fromEntries(['mode','mode_source','restriction','required_mode'].filter(key => served[key] !== undefined).map(key => [key,served[key]]));
+  return { ...rest, ...nested, ...modeFields, status: 'running', expected_entry: served.entry,
     cli_expected_entry: observation.expected_entry, verified_by: 'local-server-health' };
 }
 
@@ -404,11 +424,15 @@ export function daemonStatusString({ status }) {
 }
 
 /** Keep the server's own readiness separate from overall worker readiness. */
+export function daemonRestrictionSatisfied(observation) {
+  return !['configuration-unreadable','mismatch','unverified'].includes(observation?.restriction);
+}
+
 export function runtimeHealthFields(daemonObservation, serverReady) {
   const daemon = daemonStatusString(daemonObservation);
   const placementKnown = daemonObservation.placement?.mode !== 'unknown'
     && !daemonObservation.warming && !daemonObservation.stale;
-  return { status: serverReady && daemon === 'running' && placementKnown ? 'healthy' : 'degraded',
+  return { status: serverReady && daemon === 'running' && placementKnown && daemonRestrictionSatisfied(daemonObservation) ? 'healthy' : 'degraded',
     server_ready: serverReady, daemon, daemon_observation: daemonObservation };
 }
 
@@ -573,7 +597,7 @@ export async function startupHealth({ cwd = process.cwd(), brainDir, brainUrl = 
     const { runPluginStartupChecks } = await import('./plugin-startup-checks.mjs');
     return runPluginStartupChecks({ cwd });
   }))();
-  report.shared_ready = report.required_plugins.status === 'ready' && report.server.status === 'ready' && report.brain.status === 'ready' && report.daemon.status === 'running' && report.ssss.status === 'available';
+  report.shared_ready = report.required_plugins.status === 'ready' && report.server.status === 'ready' && report.brain.status === 'ready' && report.daemon.status === 'running' && daemonRestrictionSatisfied(report.daemon) && report.ssss.status === 'available';
   report.ready_scope = appCheck ? 'shared-and-declared-current-repo-app' : 'shared-runtime-only';
   report.ready = report.shared_ready && (!appCheck || report.app.status === 'ready');
   return report;

@@ -45,7 +45,7 @@ const MAX_LANDING_REVIEWS = 5;
 // A subtask entry mirrors the route result's field names, so a consumer never has to guess where the
 // deliverable lives. `attempts` is projected: attempt free text stays in that attempt's job log.
 const ATTEMPT_FIELDS = ['harness', 'model', 'observedModel', 'receiptId', 'ok', 'branch', 'commit', 'failureKind',
-  'resetsAt', 'durationMs', 'sessionId', 'progressFile'];
+  'resetsAt', 'durationMs', 'sessionId', 'progressFile', 'node', 'exitCode', 'launchPrevented'];
 
 function attemptSummary(attempts) {
   return (Array.isArray(attempts) ? attempts : []).map(attempt => Object.fromEntries(

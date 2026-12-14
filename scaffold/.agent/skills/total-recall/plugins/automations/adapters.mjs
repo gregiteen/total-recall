@@ -344,6 +344,22 @@ export async function sourceAdapters(ctx) {
       return queues.flat();
     },
     'research-queue': async () => {
+      // Core 3.52.21 retired background Research. Retain the wire source ID
+      // and the adapter for older peers; never claim a failed older queue is
+      // empty. Only the positively identified retired module is disabled.
+      if (!ctx.modules?.['research-queue'] && ctx.packageRoot) {
+        const file = path.join(ctx.packageRoot, 'src/core/research-queue.mjs');
+        if (!fs.existsSync(file)) {
+          const manifest = JSON.parse(fs.readFileSync(path.join(ctx.packageRoot, 'package.json'), 'utf8'));
+          const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(manifest.version);
+          const version = match?.slice(1).map(Number);
+          const retired = version && (version[0] > 3 || (version[0] === 3 &&
+            (version[1] > 52 || (version[1] === 52 && version[2] >= 21))));
+          if (manifest.name === 'total-recall-brain' && retired) {
+            return { status: 'disabled', records: [], reason: 'Background Research was retired in Core 3.52.21' };
+          }
+        }
+      }
       const research = await load('research-queue');
       const records = [];
       for (const brain of ctx.brains) {

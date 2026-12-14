@@ -13,6 +13,7 @@ import { PACKAGE_ROOT, projectPluginsDir, resolvePluginFile } from './plugin-loa
 import { readPluginRecord, recordPluginsDir } from './plugin-store.mjs';
 import { pluginExecutionEnabled } from './plugin-state.mjs';
 import { activatePluginOnUse, setPluginActive } from './plugin-activation.mjs';
+import { MANAGED_NODE_ENV, resolveManagedNodePath } from './stable-node.mjs';
 import { MAX_PLUGIN_TIMEOUT_MS, MAX_PLUGIN_CLI_TIMEOUT_MS } from './plugin-contracts/manifest.mjs';
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plugin-runner-child.mjs');
@@ -105,11 +106,17 @@ export function runPluginCommand(plugin, options = {}) {
   const safeArgs = (Array.isArray(args) ? args : []).map(String);
   if (stdinPayload !== undefined && !safeArgs.includes('--stdin')) safeArgs.push('--stdin');
   const childArgv = [CHILD, handler, command, ...(subcommand ? [String(subcommand)] : []), ...safeArgs];
+  const attach = declaration?.interactive === true && stdin === 'inherit' && stdinPayload === undefined &&
+    !composable && (options.tty ?? stdioIsTerminal());
+  let nodeBin;
+  try { nodeBin = resolveManagedNodePath({ interactive: attach }); }
+  catch (err) { return Promise.reject(err); }
   // Only an explicitly selected project owns repository state. The cwd fallback above preserves legacy activation.
   const statePluginsDir = options.projectRoot ? projectPluginsDir(projectRoot) : recordPluginsDir(plugin);
   const env = {
     ...process.env,
     TR_PACKAGE_ROOT: PACKAGE_ROOT,
+    [MANAGED_NODE_ENV]: nodeBin,
     TOTAL_RECALL_BIN: path.join(PACKAGE_ROOT, 'bin', 'total-recall.mjs'),
     TR_PLUGIN_ID: plugin.id,
     TR_PLUGIN_DIR: plugin.dir,
@@ -124,9 +131,7 @@ export function runPluginCommand(plugin, options = {}) {
   // An interactive subcommand (a remote shell, a sign-in) run by a person at a terminal is
   // attached to that terminal: no pipes, no output buffer, no timer. Every other caller (the
   // server, a script, a nested composable call, a stdin request) keeps the bounded path below.
-  const attach = declaration?.interactive === true && stdin === 'inherit' && stdinPayload === undefined &&
-    !composable && (options.tty ?? stdioIsTerminal());
-  if (attach) return runAttached(childArgv, { cwd, env });
+  if (attach) return runAttached(childArgv, { cwd, env, nodeBin });
 
   return new Promise((resolve) => {
     const started = Date.now();
@@ -138,7 +143,7 @@ export function runPluginCommand(plugin, options = {}) {
     let settled = false;
     let timeoutCleanup;
 
-    const child = spawn(process.execPath, childArgv, {
+    const child = spawn(nodeBin, childArgv, {
       cwd,
       detached: cliTimeout === undefined && process.platform !== 'win32',
       env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' },
@@ -227,7 +232,7 @@ export function runPluginCommand(plugin, options = {}) {
  * and the other terminal signals itself. Like a shell waiting on a job, this process ignores
  * SIGINT and SIGQUIT until the child exits, then reports the child's exit code.
  */
-function runAttached(childArgv, { cwd, env }) {
+function runAttached(childArgv, { cwd, env, nodeBin }) {
   return new Promise((resolve) => {
     const started = Date.now();
     const signals = process.platform === 'win32' ? ['SIGINT'] : ['SIGINT', 'SIGQUIT'];
@@ -244,7 +249,7 @@ function runAttached(childArgv, { cwd, env }) {
         output: message, stdout: '', stderr: message, durationMs: Date.now() - started,
       });
     };
-    const child = spawn(process.execPath, childArgv, { cwd, env, stdio: 'inherit' });
+    const child = spawn(nodeBin, childArgv, { cwd, env, stdio: 'inherit' });
     child.on('error', (err) => finish(null, null, err));
     child.on('close', (code, signal) => finish(code, signal));
   });

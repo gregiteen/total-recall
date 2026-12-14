@@ -1,7 +1,7 @@
 ---
 name: openwiki
 description: "Multi-repo knowledge graph and documentation wiki engine for Total Recall."
-version: 0.5.6
+version: 0.5.7
 repo_scoped: false
 ---
 

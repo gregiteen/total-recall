@@ -7,7 +7,7 @@ description: Compare registered adapters, selected nodes, observed installations
 timestamp: "2026-11-08T09:34:00Z"
 intents: [inspect harness inventory, check local agents, compare mesh harness availability, verify managed adoption]
 surfaces: [page, right]
-operations: [catalog, status, nodes, inspect, adoption]
+operations: [catalog, status, nodes, inspect, adoption, peer-admission-status]
 data: ["catalog:/permissions"]
 ---
 
@@ -16,6 +16,7 @@ data: ["catalog:/permissions"]
   <dl>
     <dt><strong>Registry</strong></dt><dd><code>catalog</code> lists the configured adapters and supported command effects.</dd>
     <dt><strong>Selected host</strong></dt><dd><code>nodes</code> lists execution targets. Use <code>inspect</code> or <code>status</code> for observed binary and login state on a specific node.</dd>
+    <dt><strong>Peer admission</strong></dt><dd><code>peer-admission-status</code> reports the supported verified Mesh admission protocol without launching work or revealing credentials.</dd>
     <dt><strong>Managed adoption</strong></dt><dd><code>adoption</code> brings native gate activity and actual managed run receipts together.</dd>
   </dl>
 </section>

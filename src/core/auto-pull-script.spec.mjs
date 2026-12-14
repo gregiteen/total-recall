@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scripts/auto-pull.sh');
 
@@ -78,6 +78,71 @@ describe('auto-pull.sh clean-checkout check', () => {
     expect(code).toBe(0);
   });
 
+  it('defers even a code-only update on a persisted memory-only host', async () => {
+    const seed = path.join(tmp, 'seed');
+    const before = git(seed, 'rev-parse', 'HEAD').trim();
+    const publisher = path.join(tmp, 'publisher');
+    git(tmp, 'clone', '-q', path.join(tmp, 'origin.git'), publisher);
+    fs.writeFileSync(path.join(publisher, 'code.mjs'), 'export const version = 2;');
+    git(publisher, 'add', 'code.mjs');
+    git(publisher, 'commit', '-q', '-m', 'code-only change');
+    git(publisher, 'push', '-q', 'origin', 'main');
+    const config = path.join(tmp,'home','.agent','skills','total-recall','config');
+    fs.mkdirSync(config,{recursive:true});
+    fs.writeFileSync(path.join(config,'daemon-mode'),'memory-only');
+    const result = await runScript({...env(),AGENT_DIR:path.join(tmp,'home','.agent'),TR_DAEMON_MODE:'full'});
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('memory-only daemon restriction requires an explicitly managed release');
+    expect(result.out).not.toContain('Stopping existing processes');
+    expect(git(seed,'rev-parse','HEAD').trim()).toBe(before);
+    expect(fs.existsSync(path.join(seed,'code.mjs'))).toBe(false);
+  });
+  it('refuses automatic updates when the configured daemon mode is invalid', async () => {
+    const config = path.join(tmp,'home','.agent','skills','total-recall','config');
+    fs.mkdirSync(config,{recursive:true});
+    fs.writeFileSync(path.join(config,'daemon-mode'),'unknown');
+    const result = await runScript({...env(),AGENT_DIR:path.join(tmp,'home','.agent')});
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('restart configuration could not be verified');
+    expect(result.out).not.toContain('Stopping existing processes');
+  });
+  it('does not fast-forward a dependency-changing update when disk capacity is insufficient', async () => {
+    const seed = path.join(tmp, 'seed');
+    const before = git(seed, 'rev-parse', 'HEAD').trim();
+    const publisher = path.join(tmp, 'publisher');
+    git(tmp, 'clone', '-q', path.join(tmp, 'origin.git'), publisher);
+    fs.writeFileSync(path.join(publisher, 'package.json'), JSON.stringify({ name: 'fixture', version: '9.9.10' }));
+    git(publisher, 'commit', '-q', '-am', 'dependency change');
+    git(publisher, 'push', '-q', 'origin', 'main');
+    const preload = path.join(tmp, 'low-disk.mjs');
+    fs.writeFileSync(preload, "import fs from 'node:fs'; fs.statfsSync = () => ({ bavail: 1, bsize: 4096 });");
+    const result = await runScript({ ...env(), NODE_OPTIONS: '--import=' + pathToFileURL(preload).href });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('Update deferred before fast-forward');
+    expect(git(seed, 'rev-parse', 'HEAD').trim()).toBe(before);
+    expect(JSON.parse(fs.readFileSync(path.join(seed, 'package.json'), 'utf8')).version).toBe('9.9.9');
+  });
+
+  it('preserves HEAD and the old dependency tree when a candidate cannot be staged', async () => {
+    const seed = path.join(tmp, 'seed');
+    const before = git(seed, 'rev-parse', 'HEAD').trim();
+    const publisher = path.join(tmp, 'publisher');
+    git(tmp, 'clone', '-q', path.join(tmp, 'origin.git'), publisher);
+    fs.writeFileSync(path.join(publisher, 'package.json'), JSON.stringify({ name: 'fixture', version: '9.9.10', scripts: { postinstall: 'exit 17' } }));
+    fs.writeFileSync(path.join(publisher, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'fixture', version: '9.9.10' } } }));
+    git(publisher, 'add', 'package.json', 'package-lock.json');
+    git(publisher, 'commit', '-q', '-m', 'unsupported lifecycle');
+    git(publisher, 'push', '-q', 'origin', 'main');
+    fs.mkdirSync(path.join(seed, 'node_modules'));
+    fs.writeFileSync(path.join(seed, 'node_modules', 'old-tree'), 'original');
+    const preload = path.join(tmp, 'space-fixture.mjs');
+    fs.writeFileSync(preload, "import fs from 'node:fs'; fs.statfsSync = () => ({ bavail: 20000000, bsize: 4096 });");
+    const result = await runScript({ ...env(), NODE_OPTIONS: '--import=' + pathToFileURL(preload).href });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('Staged dependency update failed; not restarting');
+    expect(git(seed, 'rev-parse', 'HEAD').trim()).toBe(before);
+    expect(fs.readFileSync(path.join(seed, 'node_modules', 'old-tree'), 'utf8')).toBe('original');
+  });
   it('still refuses to update over real uncommitted work', async () => {
     fs.writeFileSync(path.join(tmp, 'seed', 'package.json'), JSON.stringify({ name: 'fixture', version: '9.9.10' }));
     const { code, out } = await runScript(env());
@@ -117,6 +182,13 @@ describe('auto-pull.sh deps_current', () => {
     expect(current()).toBe('current');
     expect(fs.existsSync(path.join(repo, 'node_modules', '.stamp'))).toBe(true);
     expect(current()).toBe('current');
+  });
+
+  it('rejects a damaged tree even if the previous lock stamp still matches', () => {
+    installed('a', '1.0.0');
+    expect(current()).toBe('current');
+    installed('a', '0.9.0');
+    expect(current()).toBe('stale');
   });
 
   it('reinstalls when an installed version differs from the lockfile', () => {

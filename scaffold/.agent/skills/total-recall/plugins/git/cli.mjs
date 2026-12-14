@@ -9,6 +9,11 @@ import { removeLandedWorktree } from './src/ops/worktree-sweep.mjs';
 const GIT_TIMEOUT_MS = 15000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const VERBS = ['audit', 'diff', 'identity', 'worktree-list', 'worktree-remove'];
+const WRAPPER_HELP = new Map([
+  ['diff', 'diff [<git arguments>]\n       total-recall git diff --json [--patch] [--cached] [--base <ref>]'],
+  ['push', 'push [<git arguments>]'],
+  ['worktree', 'worktree <operation> [<git arguments>]\n       total-recall git worktree-list | worktree-remove <path>'],
+]);
 
 /**
  * Run git without throwing. Never trims stdout (porcelain rows begin with
@@ -376,6 +381,13 @@ export async function run(argv = []) {
   // argv: ["node", "total-recall", "git", "<subcommand>", ...flags]
   // Never process.exit(): a host running this in-process would be stopped too.
   const clean = Array.isArray(argv) ? argv.slice(3) : [];
+  const [command] = clean;
+  const separator = clean.indexOf('--');
+  const optionsBeforeSeparator = separator === -1 ? clean : clean.slice(0, separator);
+  if (WRAPPER_HELP.has(command) && optionsBeforeSeparator.includes('--help')) {
+    console.log(`Usage: total-recall git ${WRAPPER_HELP.get(command)}\n\nFull Git documentation: total-recall git help ${command}`);
+    return;
+  }
   const registry = await loadRegistry();
   const cwd0 = process.cwd();
   const featureOp = registry.operations[clean[0]];

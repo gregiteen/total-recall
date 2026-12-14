@@ -1,0 +1,6 @@
+{
+  "expectedRevision": "44cf65bf8144e4e5d8c275c066e8bf2dbbd6d9fcfeb5d74b5fe861ce1c5c2b24",
+  "provenance": "session://fda7175c3920/turns/1-4 (placement 77179925)",
+  "before": "Discover the current repository's decision plugin, configuration, credential resolver and local overlay. Confirm installed commands before invoking them. Resolve model, endpoint, timeout, budget and gates from config or flags; keep credentials in the existing secret store. Public skills contain portable methods, not repository or account instances.",
+  "after": "Discover the current repository's decision plugin, configuration, credential resolver and local overlay. Confirm installed commands before invoking them. Resolve model, endpoint, timeout, budget and gates from config or flags; keep credentials in the existing secret store. Public skills contain portable methods, not repository or account instances. Before recommending a harness or a model, verify its currently available quota and never recommend one whose usage is exhausted; treat the caller's live quota context as candidate information for this decision only, never as a change to the configured models."
+}

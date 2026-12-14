@@ -53,6 +53,15 @@ function skillConfigModule() {
 
 const RUN_USAGE = 'Usage: total-recall code-quality run [--tier fast|full] [--repo <path>] [--json]';
 
+const EARLY_HELP = new Map([
+  ['snapshot', 'snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--dry-run] [--json]'],
+  ['gate-status', 'gate-status [--json]'],
+  ['config', 'config get|set|unset|validate|rebuild|import|check|schema [arguments] [--json]\n  get [path], set <path> <value>, unset <path>'],
+  ['gate', 'gate list|add|remove [arguments] [--json]'],
+  ['detect', 'detect [--apply] [--force] [--json]'],
+  ['init', 'init [--yes] [--force] [--json]'],
+]);
+
 /** Value after a flag, or undefined. */
 const valueOf = (args, flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const valuesOf = (args, flag) => args.flatMap((arg, i) => (arg === flag && args[i + 1] ? [args[i + 1]] : []));
@@ -110,6 +119,20 @@ function fail(message, exitCode) {
 export async function run(argv = []) {
   const args = argv.slice(3);
   const [verb, ...rest] = args;
+
+  if (!verb || verb === 'help' || verb === '--help' || verb === '-h') {
+    const { cli } = JSON.parse(fs.readFileSync(new URL('./plugin.json', import.meta.url), 'utf8'));
+    console.log('Usage: total-recall code-quality <command>');
+    console.log('\nCommands:');
+    for (const { name, description } of cli.subcommands) console.log(`  ${name}  ${description}`);
+    return;
+  }
+
+  const helpCommand = SHORTHAND.has(verb) ? 'config' : verb;
+  if (EARLY_HELP.has(helpCommand) && (rest.includes('--help') || rest.includes('-h'))) {
+    console.log(`Usage: total-recall code-quality ${EARLY_HELP.get(helpCommand)}`);
+    return;
+  }
 
   if (verb === 'snapshot') {
     try {
@@ -285,7 +308,5 @@ export async function run(argv = []) {
   const repoRoot = path.resolve(skillDir, '..', '..', '..');
   const { runSkillConfig } = await import(moduleUrl);
   const configArgs = SHORTHAND.has(verb) ? ['config', ...args] : args;
-  const result = await runSkillConfig('code-quality', configArgs, { repoRoot, prefix: 'total-recall code-quality', coreDir: CORE_DIR });
-  if (!verb || verb === 'help' || args.includes('--help')) console.log('  total-recall code-quality report [worst [skip]|type|file <pattern>|count|raw <checkId>]');
-  return result;
+  return runSkillConfig('code-quality', configArgs, { repoRoot, prefix: 'total-recall code-quality', coreDir: CORE_DIR });
 }

@@ -2,14 +2,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { configDir } from './paths.mjs';
 import { resolveJob } from './jobs.mjs';
 import { appendCommand, jobPaths } from './control.mjs';
 import { createWorktree, removeWorktree, commitAll, gitPointerProblem, isDirty, provideDependencies, headCommit, runWorktreeGit } from './worktree.mjs';
 import { dispatchWithReceipt } from './dispatch.mjs';
-import { ORCHESTRATOR_ISSUED_FLAG, orchestratorMarker, runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
+import { orchestratorMarker, runInOrchestratorContext, isOrchestratorContext } from './submission-guard.mjs';
 import { closeOutJob } from './closeout.mjs';
 import { continuationTimeoutMs } from './dispatch-request.mjs';
 import { runQualityGate } from './gate.mjs';
@@ -49,7 +47,7 @@ export async function continueJob(target, text, options = {}) {
   return runInOrchestratorContext(() => continueJobInContext(target, text, options));
 }
 
-async function continueJobInContext(target, text, { fork = false, atTurn, dispatchFn, reviewFn, execFileFn = promisify(execFile), timeoutMs = 30000,
+async function continueJobInContext(target, text, { fork = false, atTurn, dispatchFn, reviewFn, executeOnNodeFn, timeoutMs = 30000,
   deadlineMs, background = false, recordedAttempt, gate = false, gateOptions, includedUsageOnly = false, lesson = false } = {}) {
   const job = recordedAttempt ? { id: target, result: recordedAttempt } : resolveJob(target);
   const retryId = recordedAttempt || includedUsageOnly ? target : undefined;
@@ -57,14 +55,14 @@ async function continueJobInContext(target, text, { fork = false, atTurn, dispat
   if (typeof text !== 'string' || !text.trim()) throw new Error('A continuation message is required.');
   const owner = job.result?.execution?.node || job.record?.node;
   if (owner && owner !== 'local') {
-    const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-    const argv = [fork ? 'fork' : 'resume', job.result?.execution?.remoteJob || job.record?.remoteJob || job.id, ...(fork ? atTurn ? ['--at', atTurn] : [] : [text]),
-      ...(deadlineMs !== undefined ? ['--timeout-ms', String(deadlineMs)] : []),
-      // The peer runs a fresh process: an orchestrator-owned continuation carries the named context.
-      ...(isOrchestratorContext() ? [ORCHESTRATOR_ISSUED_FLAG] : []), '--json'];
-    const report = await execFileFn(process.env.TOTAL_RECALL_BIN || 'total-recall', ['mesh', 'exec', owner,
-      `total-recall meta-harness ${argv.map(quote).join(' ')}`], { encoding: 'utf8', timeout: 600000 });
-    return JSON.parse(report.stdout);
+    const cwd = job.result?.execution?.workspace || job.result?.workspace || job.record?.cwd;
+    if (!path.isAbsolute(cwd || '')) throw new Error('The remote continuation has no verified workspace.');
+    const argv = ['total-recall', 'meta-harness', fork ? 'fork' : 'resume', job.result?.execution?.remoteJob || job.record?.remoteJob || job.id,
+      ...(fork ? atTurn ? ['--at', atTurn] : [] : [text]), ...(deadlineMs !== undefined ? ['--timeout-ms', String(deadlineMs)] : []), '--json'];
+    const execute = executeOnNodeFn || (await import('./executor.mjs')).executeOnNode;
+    const report = await execute(owner, { operation: 'direct', cwd, argv, timeoutMs: 600000 });
+    return JSON.parse(report.output);
+
   }
   const routedAttempt = Array.isArray(job.result?.attempts) ? job.result.attempts.findLast(attempt =>
     attempt.sessionId && attempt.branch && attempt.harness && (!job.result.branch || attempt.branch === job.result.branch)) : null;

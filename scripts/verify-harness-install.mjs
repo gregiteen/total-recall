@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stageHarnessPackage } from './stage-harness-package.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -45,53 +46,6 @@ const check = (name, ok, detail = '') => {
 function run(command, argv, options = {}) {
   const result = spawnSync(command, argv, { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024, timeout: 600000, ...options });
   return { code: result.status, out: result.stdout || '', err: result.stderr || '' };
-}
-
-function isPackagePath(file) {
-  return !/[\\:]/.test(file) && !file.includes('\0') &&
-    file.split('/').every((part) => part && part !== '.' && part !== '..');
-}
-
-async function stagePackage(tarball, dependencies) {
-  const packageName = 'total-recall-brain';
-  const packageDir = path.join(prefix, 'lib', 'node_modules', packageName);
-  const { extract } = await import('tar');
-  fs.mkdirSync(packageDir, { recursive: true });
-  await extract({
-    file: tarball,
-    cwd: packageDir,
-    strip: 1,
-    strict: true,
-    preserveOwner: false,
-    onEntry(entry) {
-      const file = entry.type === 'Directory' ? entry.path.replace(/\/$/, '') : entry.path;
-      if (file === 'package' && entry.type === 'Directory') return;
-      if (!file.startsWith('package/') || !isPackagePath(file) ||
-          file.split('/')[1].toLowerCase() === 'node_modules' ||
-          !['File', 'Directory'].includes(entry.type)) {
-        throw new Error(`Unexpected npm archive entry (${entry.type}): ${entry.path}`);
-      }
-    },
-  });
-
-  const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
-  if (manifest.name !== packageName || typeof manifest.bin?.['total-recall'] !== 'string') {
-    throw new Error(`Expected an npm package for ${packageName} with a total-recall executable`);
-  }
-  for (const [name, file] of Object.entries(manifest.bin)) {
-    if (!isPackagePath(name) || name.includes('/') || typeof file !== 'string' || !isPackagePath(file)) {
-      throw new Error(`Invalid packaged executable: ${name}`);
-    }
-    const target = path.join(packageDir, file);
-    if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error(`Missing packaged executable: ${file}`);
-    }
-    fs.chmodSync(target, 0o777 & ~process.umask());
-    fs.symlinkSync(path.relative(prefixBin, target), path.join(prefixBin, name));
-  }
-
-  // Link after extraction and bin setup so neither can write into the shared dependency tree.
-  fs.symlinkSync(dependencies, path.join(packageDir, 'node_modules'), 'dir');
 }
 
 /** A stand-in for each harness's command. The installer only needs to find it. */
@@ -188,7 +142,7 @@ try {
     tarball = path.join(root, packed.out.trim().split('\n').pop());
   }
   console.log(`Staging ${path.basename(tarball)} with existing Core dependencies at ${dependencies}`);
-  await stagePackage(tarball, dependencies);
+  await stageHarnessPackage(tarball, dependencies, prefix);
 
   fakeHarnesses();
   const bin = path.join(prefixBin, 'total-recall');

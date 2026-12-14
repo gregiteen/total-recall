@@ -1,0 +1,192 @@
+{
+  "ok": true,
+  "profiles": [
+    {
+      "key": "decision/default",
+      "app": "decision",
+      "use": "default",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:24:37.361Z"
+    },
+    {
+      "key": "portfolio-site/article",
+      "app": "portfolio-site",
+      "use": "article",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:45.829Z"
+    },
+    {
+      "key": "portfolio-site/briefing",
+      "app": "portfolio-site",
+      "use": "briefing",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:15:13.814Z"
+    },
+    {
+      "key": "portfolio-site/cna",
+      "app": "portfolio-site",
+      "use": "cna",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:59.261Z"
+    },
+    {
+      "key": "portfolio-site/contacts",
+      "app": "portfolio-site",
+      "use": "contacts",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:15:10.256Z"
+    },
+    {
+      "key": "portfolio-site/drafting",
+      "app": "portfolio-site",
+      "use": "drafting",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:44.413Z"
+    },
+    {
+      "key": "portfolio-site/image",
+      "app": "portfolio-site",
+      "use": "image",
+      "primary": {
+        "provider": "agy",
+        "model": "gemini-4-hydrogen-low"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-01T18:19:08.396Z"
+    },
+    {
+      "key": "portfolio-site/image-spec",
+      "app": "portfolio-site",
+      "use": "image-spec",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:47.295Z"
+    },
+    {
+      "key": "portfolio-site/image-verify",
+      "app": "portfolio-site",
+      "use": "image-verify",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:48.741Z"
+    },
+    {
+      "key": "portfolio-site/news-summary",
+      "app": "portfolio-site",
+      "use": "news-summary",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:15:26.601Z"
+    },
+    {
+      "key": "portfolio-site/proposal",
+      "app": "portfolio-site",
+      "use": "proposal",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:18:01.133Z"
+    },
+    {
+      "key": "portfolio-site/review",
+      "app": "portfolio-site",
+      "use": "review",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:18:02.571Z"
+    },
+    {
+      "key": "portfolio-site/screening",
+      "app": "portfolio-site",
+      "use": "screening",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:15:08.797Z"
+    },
+    {
+      "key": "portfolio-site/tailoring",
+      "app": "portfolio-site",
+      "use": "tailoring",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:17:42.969Z"
+    },
+    {
+      "key": "portfolio-site/theme",
+      "app": "portfolio-site",
+      "use": "theme",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-01T18:23:47.550Z"
+    },
+    {
+      "key": "portfolio-site/verify",
+      "app": "portfolio-site",
+      "use": "verify",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:15:12.255Z"
+    },
+    {
+      "key": "total-recall/lessons",
+      "app": "total-recall",
+      "use": "lessons",
+      "primary": {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "fallbacks": [],
+      "updated": "2026-12-07T19:18:04.381Z"
+    }
+  ]
+}

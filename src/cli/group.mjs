@@ -23,7 +23,6 @@ const recursive = argl.includes('--recursive') || argl.includes('-r');
 const pos = argl.filter((a) => !a.startsWith('-'));
 const [sub, ...rest] = pos;
 const DIR = path.join(os.homedir(), '.agent', 'skills', 'total-recall', 'groups');
-fs.mkdirSync(DIR, { recursive: true });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const die = (m) => { process.exitCode = 1; if (asJson) console.log(JSON.stringify({ ok: false, error: m })); else console.error('✖ ' + m); };
 const help = () => console.log(`Usage: total-recall group <command> [--json]
@@ -39,6 +38,9 @@ const help = () => console.log(`Usage: total-recall group <command> [--json]
 
 Groups are SSSS project_group documents in ${DIR}. Nesting is cycle-checked.`);
 
+if (!sub || sub === 'help' || argl.includes('--help') || argl.includes('-h')) { help(); return; }
+
+fs.mkdirSync(DIR, { recursive: true });
 const load = () => fs.readdirSync(DIR).filter((f) => f.endsWith('.md')).map((f) => {
   const raw = fs.readFileSync(path.join(DIR, f), 'utf8');
   const m = raw.match(/^---\n([\s\S]*?)\n---/);
@@ -96,8 +98,6 @@ const printTree = (g, depth = 0, seen = new Set()) => {
     else console.log(`${'  '.repeat(depth + 1)}${label(m)}`);
   }
 };
-
-if (!sub || sub === 'help' || argl.includes('--help') || argl.includes('-h')) { help(); return; }
 
 if (sub === 'create') {
   const name = rest.join(' ').trim(); if (!name) return die('group create <name>');

@@ -1,3 +1,4 @@
+import './source-daemon-startup.mjs';
 import { loadPluginModule as __loadOwnedPlugin } from './plugin-runtime.mjs';
 /**
  * Total Recall Active Intelligence Daemon Loop — v3
@@ -29,7 +30,7 @@ import { publishTaskSchedulerProtocol } from './task-envelope.mjs';
 import { globalBrainDirFor } from './brain-registry.mjs';
 import { expireStaleLessonQueues, nextProjectLessonReview, projectLessonScopes, waitForLessonQueueChange } from './lesson-scheduling.mjs';
 import { runCapacityGatedLessonAudit } from './lesson-placement.mjs';
-import { daemonMode, memoryMaintenancePass, runMemoryMaintenanceLoop } from './daemon-memory-mode.mjs';
+import { resolveDaemonMode, recordDaemonRuntimeMode, memoryMaintenancePass, runMemoryMaintenanceLoop } from './daemon-memory-mode.mjs';
 
 const AGENT_DIR = agentDir;
 const BRAIN_DIR = brainDir;
@@ -245,6 +246,7 @@ export function reassertPidLock() {
   if (holder !== process.pid) {
     try {
       fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o644 });
+      if (activeDaemonMode) recordDaemonRuntimeMode(PID_FILE, activeDaemonMode);
       if (schedulerProtocolActive) publishTaskSchedulerProtocol(QUEUE_DIR);
       logger.info({ subsystem: 'daemon-loop', message: `PID lockfile restored: ${PID_FILE} (PID: ${process.pid})` });
     } catch {
@@ -275,6 +277,7 @@ let running = true;
 let vaultWatcher = null;
 let shuttingDown = false;
 let schedulerProtocolActive = false;
+let activeDaemonMode = null;
 let lastLessonScan = 0;
 let lastQueuePrune = 0;
 const QUEUE_PRUNE_INTERVAL_MS = 5 * 60_000;
@@ -362,9 +365,11 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 async function main() {
-  const mode = daemonMode(process.argv.includes('--memory-only') ? 'memory-only' : process.env.TR_DAEMON_MODE);
+  const mode = resolveDaemonMode(BRAIN_DIR, process.argv.includes('--memory-only') ? 'memory-only' : process.env.TR_DAEMON_MODE);
   // ─── PID Lock: prevent duplicate daemons ───
   acquirePidLock();
+  recordDaemonRuntimeMode(PID_FILE, mode);
+  activeDaemonMode = mode;
   if (mode === 'memory-only') {
     logger.info('daemon-loop', 'Starting memory-only daemon: no task dispatch, model inference, cron, plugin services or automatic updates.');
     const { compileSurface } = await import('./surface.mjs');

@@ -424,6 +424,28 @@ export async function queueIncludedJob(request, result, { role, replay, launchPr
   });
 }
 
+/** Minimal native storage ownership projection, including retained checkpoint evidence.
+ * Never expose replay prompts, credentials, or arbitrary continuation content.
+ */
+export async function storageOwnershipRows() {
+  return readRows(await queueStore()).map(row => ({
+    id: row.id, status: row.status, needsReview: row.needsReview === true,
+    attemptJobId: row.attemptJobId,
+    recoverySessions: [...(row.recovery?.sessionId ? [{ sessionId: row.recovery.sessionId, harness: row.agent }] : []),
+      ...(Array.isArray(row.subtasks) ? row.subtasks : []),
+      ...(Array.isArray(row.replay?.checkpoint?.outcomes) ? row.replay.checkpoint.outcomes : [])]
+      .flatMap(outcome => [outcome, outcome?.continuation, ...(Array.isArray(outcome?.attempts) ? outcome.attempts : [])]
+        .filter(item => typeof item?.sessionId === 'string')
+        .map(item => ({ sessionId: item.sessionId, harness: item.harness || outcome?.harness }))),
+  }));
+}
+
+export async function includedJob(id) {
+  if (!validJobId(id)) return null;
+  const row = readRows(await queueStore()).find(job => job.id === id);
+  return row ? publicJob(row) : null;
+}
+
 export async function listIncludedJobs() {
   const jobs = readRows(await queueStore());
   return jobs.map(publicJob);
@@ -467,7 +489,8 @@ export async function recoverLegacyQuota(id, { resetsAt, apply = false } = {}) {
     throw new Error('Recovery requires an exact local terminal Claude dispatch with a quota failure.');
   }
   const file = original.log.replace(/\.log$/, '.events.jsonl');
-  const { status, events } = readProgress(file, 0);
+  const { status, events, journalIncomplete } = readProgress(file, 0);
+  if (journalIncomplete) throw new Error('The saved run has incomplete journal evidence; verify the original receipt before recovery.');
   const native = events.findLast(event => event.kind === 'session' && event.sessionId === status?.session_id &&
     event.text === `Claude session ${status.session_id}`);
   const finish = events.findLast(event => event.kind === 'finish' && event.ok === false);
@@ -589,6 +612,18 @@ export function buildQueueSnapshot(jobs, { recentLimit = 20, active = [], observ
 export async function readQueueSnapshot({ recentLimit = 20, active = [] } = {}) {
   const jobs = readRows(await queueStore());
   return buildQueueSnapshot(jobs, { recentLimit, active });
+}
+
+/** Return a bounded, explicitly redacted queue projection for operator dashboards. */
+export async function readQueueSummary({ active = [] } = {}) {
+  const snapshot = await readQueueSnapshot({ active, recentLimit: 20 });
+  return {
+    ok: true, observedAt: snapshot.observedAt, revision: snapshot.revision,
+    running: snapshot.running.length, waiting: snapshot.waiting.length, recent: snapshot.recent.length,
+    preview: snapshot.waiting.slice(0, 5).map(job => ({
+      id: job.id, title: job.title || job.id, priority: job.priority,
+    })),
+  };
 }
 
 /**
@@ -866,7 +901,7 @@ export async function retryIncludedJob(id, { dispatch, route, coordinate, orches
         ? { ...outcome, launchPrevented: true, recoverable: true } : outcome) },
     } : job.replay;
     return { ...job, replay, status: 'running', needsReview: false, ownerPid: process.pid, attempts: job.attempts + 1, hostCapacityPending: false,
-      ...(retryJobId ? { attemptJobId: retryJobId } : {}),
+      attemptJobId: retryJobId || null,
       startedAt: new Date(now).toISOString() };
   }));
   if (claimed.status === 'cancelled') return expiredLessonResult(claimed);

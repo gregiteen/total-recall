@@ -6,12 +6,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { stageHarnessPackage } from './stage-harness-package.mjs';
 
 // Run the installed package's own hooks in a disposable native Codex session.
 const tarball = process.argv[2];
 if (!tarball) throw new Error('Usage: node scripts/verify-codex-package.mjs <npm tarball>');
 const legacy = process.argv.includes('--expect-legacy-refusal');
+const lockedDependencies = process.argv.includes('--locked-deps');
 const archive = path.resolve(tarball);
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tr-codex-package-')));
 const home = path.join(root, 'home');
@@ -64,7 +66,10 @@ try {
       { type: 'command', command: `echo '${migrationMarker}'` },
     ] }]])) }));
   }
-  run('npm', ['install', '--global', '--prefix', prefix, archive]);
+  if (lockedDependencies) {
+    const dependencies = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../node_modules');
+    await stageHarnessPackage(archive, await fs.realpath(dependencies), prefix);
+  } else run('npm', ['install', '--global', '--prefix', prefix, archive]);
   run(core, ['init', '--yes']);
   const version = run(core, ['--version']).trim();
 
@@ -376,7 +381,7 @@ try {
   const thread = (await rpc('thread/read', { threadId: session })).thread;
   const transcriptSha256 = crypto.createHash('sha256').update(await fs.readFile(thread.path)).digest('hex');
   console.log(JSON.stringify({ version, archiveSha256: crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex'),
-    transport: 'loopback', installedCli: await fs.realpath(core), legacyRefusal: legacy, transcript: { thread: thread.id, sha256: transcriptSha256 },
+    transport: 'loopback', dependencyMode: lockedDependencies ? 'linked-locked-checkout' : 'fresh-install', installedCli: await fs.realpath(core), legacyRefusal: legacy, transcript: { thread: thread.id, sha256: transcriptSha256 },
     nativeCompaction: true, installedPreflightHooks: required.length,
     trustedHooks: readback.filter(hook => preflightHooks.some(row => row.key === hook.key))
       .map(({ eventName, command, trustStatus }) => ({ eventName, command, trustStatus })), cases: evidence }, null, 2));

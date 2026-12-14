@@ -1,7 +1,7 @@
 ---
 name: automations
 description: "Run scheduled plugin tasks and inspect automation sources, triggers, observed outcomes and coverage across the mesh."
-version: 1.4.12
+version: 1.4.14
 repo_scoped: false
 ---
 
@@ -69,3 +69,11 @@ receipt. Coverage stays partial when an older peer cannot return a source.
 ## Owned Raw Commands
 
 This plugin owns: `(crontab\s+-l\b|launchctl\s+list\b)`.
+
+## Link Agent Wallet integration — 2026-12-12
+
+Never schedule Link wallet or provider credit purchases without an explicit approved payment policy and verified Stripe-owned operation. Enforce merchant/account/amount/fees, idempotency and revocation; stop on uncertain payment outcomes. Respect the current operator pause.
+
+## December 12 — Payments owner implementation and verified Link approval boundary
+
+Architecture decision approved by operator: the new dedicated Payments plugin (tr-plugin-payments / PAYMENTS_PLUGIN) owns provider-independent purchase requests, policy, approval orchestration and operational settlement state. Stripe remains provider-specific Link execution owner, Auth retains grants, Accounting retains evidence/books, AI Models requests replenishment, Automations schedules only explicitly approved policy. This supersedes earlier Stripe-owned orchestration language. Link native authorization is verified on Mac mini. Payments request/quote and provider approval foundation implemented; no merchant checkout execution, live charge, accounting posting or automatic recharge completed.

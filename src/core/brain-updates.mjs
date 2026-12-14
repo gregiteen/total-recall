@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import os from 'node:os';
+import { packageManagerSpawnSync } from './pnpm-launcher.mjs';
 import { createHash } from 'node:crypto';
 import { listUpdateRoots, resolveRegistryFiles, readRegistryEntries, rootsFromEnv, updateRootExcluded } from './package-auto-update.mjs';
 import { discoverPlugins, PACKAGE_ROOT } from './plugin-loader.mjs';
@@ -11,6 +11,9 @@ import { comparePackageVersions } from './package-version.mjs';
 import { inspectRequiredPlugins } from './required-plugins.mjs';
 import { ensureRequiredPlugins } from './required-plugins.mjs';
 import { updateDiskPressure } from './update-disk-pressure.mjs';
+import { dependencyStorageEnv, dependencyStoragePnpmArgs, dependencyStorageMutationOwner, assertDependencyStoreIdle } from './dependency-storage.mjs';
+import { brainUpdateLockPath, acquireBrainUpdateLock } from './brain-update-lock.mjs';
+export { brainUpdateLockPath, acquireBrainUpdateLock } from './brain-update-lock.mjs';
 import YAML from 'yaml';
 
 export const BRAIN_PACKAGES = ['total-recall-brain', '@gregiteen/ssss-cli'];
@@ -29,50 +32,6 @@ const overridesLag = (pkg, versions) => overrideKeys(pkg)
   .some(key => versions[canonical(key)] && pkg.overrides[key] !== targetSpec(key, versions[canonical(key)]));
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const isLink = file => { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } };
-export const brainUpdateLockPath = owner => path.join(os.tmpdir(),
-  `total-recall-update-${createHash('sha256').update(owner).digest('hex')}.lock`);
-
-const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
-
-/**
- * Take a per-owner update lock. The daemon's hourly `update --automatic` and a
- * manual `update --all-brains` take the same locks, and a plain exclusive create
- * failed the manual run outright with EEXIST. A lock whose process is gone is
- * reclaimed; a live holder is waited for, up to `waitMs`.
- */
-export function acquireBrainUpdateLock(lock, { waitMs = 600000, pollMs = 1000, isAlive = alive, sleep = pause } = {}) {
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    try {
-      const fd = fs.openSync(lock, 'wx', 0o600);
-      fs.writeFileSync(fd, String(process.pid));
-      return fd;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    let holder, age;
-    try {
-      holder = Number.parseInt(fs.readFileSync(lock, 'utf8').trim(), 10);
-      age = Date.now() - fs.statSync(lock).mtimeMs;
-    } catch (error) {
-      if (error.code === 'ENOENT') continue; // released between the create and the read
-      throw error;
-    }
-    // A creator writes its pid right after the exclusive create; an empty lock
-    // younger than a few seconds is still being taken, not abandoned. Content
-    // that is not a pid names an unknown owner and is respected.
-    const content = holder ? 'pid' : fs.statSync(lock).size ? 'unknown' : 'empty';
-    const stale = content === 'pid' ? !isAlive(holder) : content === 'empty' && age > 5000;
-    if (stale) {
-      try { fs.unlinkSync(lock); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      continue;
-    }
-    if (Date.now() >= deadline) throw new Error(`Another update (${holder ? `pid ${holder}` : 'unknown owner'}) still holds ${lock}`);
-    sleep(pollMs);
-  }
-}
-
 function brainPackageFile(root, key) {
   const paths = createRequire(path.join(root, 'package.json')).resolve.paths(key) || [];
   return paths.map(dir => path.join(dir, key, 'package.json')).find(file => fs.existsSync(file));
@@ -229,7 +188,7 @@ const keepAsFound = (dep, installMissing, ...roots) =>
  */
 export function installEnv(env = process.env) {
   const { NODE_ENV, npm_config_omit, NPM_CONFIG_OMIT, npm_config_production, NPM_CONFIG_PRODUCTION, ...kept } = env;
-  return kept;
+  return dependencyStorageEnv(kept);
 }
 
 const inNodeModules = (root, file) => Boolean(file) && file.startsWith(path.join(root, 'node_modules') + path.sep);
@@ -265,7 +224,7 @@ function installedPnpmStore(owner) {
 
 function selectedPnpmGlobalStore(owner, exec) {
   const query = args => {
-    const result = exec('pnpm', args, { cwd: owner, env: installEnv(), encoding: 'utf8', timeout: 15000 });
+    const result = exec('pnpm', dependencyStoragePnpmArgs(args), { cwd: owner, env: installEnv(), encoding: 'utf8', timeout: 15000 });
     if (result.status !== 0) throw new Error(`pnpm ${args.join(' ')} failed: ${result.error?.message || `exit ${result.status}`}`);
     return result.stdout?.trim() || '';
   };
@@ -400,7 +359,7 @@ export function publishedBrainPackageVersions(exec = spawnSync) {
 export async function updateAllBrains(opts = {}) {
   const dryRun = opts.dryRun !== false;
   const installMissing = opts.installMissing === true;
-  const exec = opts.exec || spawnSync;
+  const exec = opts.exec || packageManagerSpawnSync;
   const roots = listUpdateRoots(opts).map(row => row.root);
   const errors = [];
   const brains = maintainedBrains(roots, opts.brainDir);
@@ -515,7 +474,7 @@ export async function updateAllBrains(opts = {}) {
     const saved = new Map();
     const links = [];
     const lock = brainUpdateLockPath(group.owner);
-    let lockFd;
+    let lockFd, storeLock, storeFd;
     // An installed plugin's manifest and lockfile are its repository's tracked files:
     // pinning them left checkouts dirty and blocked pulls. npm can install the exact
     // release without writing either; pnpm cannot, so it keeps the pin.
@@ -523,6 +482,12 @@ export async function updateAllBrains(opts = {}) {
     const unpinned = runtimeOnly && group.manager === 'npm';
     const needsInstall = group.consumers.some(entry => entry.needsInstall);
     try {
+      const mutationOwner = group.manager === 'pnpm' ? dependencyStorageMutationOwner({cwd:group.owner,exec}) : null;
+      if (mutationOwner) {
+        storeLock = brainUpdateLockPath(mutationOwner);
+        storeFd = acquireBrainUpdateLock(storeLock,{waitMs:0});
+        assertDependencyStoreIdle(mutationOwner);
+      }
       lockFd = acquireBrainUpdateLock(lock, opts.lockWaitMs === undefined ? {} : { waitMs: opts.lockWaitMs });
       if (opts.automatic) {
         const pressure = (opts.diskPressure || updateDiskPressure)(group.owner);
@@ -570,7 +535,7 @@ export async function updateAllBrains(opts = {}) {
       const env = installEnv();
       // Older pnpm versions need a non-interactive confirmation for a verified layout change.
       if (group.consumers.some(entry => entry.migrateStore)) env.CI = 'true';
-      const install = exec(group.manager, args, { cwd: group.owner, env, encoding: 'utf8',
+      const install = exec(group.manager, group.manager === 'pnpm' ? dependencyStoragePnpmArgs(args) : args, { cwd: group.owner, env, encoding: 'utf8',
         timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
       if (install.status !== 0) throw new Error(install.error?.message || install.stderr?.trim().slice(-1500) || `Install exited ${install.status}`);
       const installedPnpmStores = new Map();
@@ -620,6 +585,7 @@ export async function updateAllBrains(opts = {}) {
       }
     } finally {
       if (lockFd !== undefined) { fs.closeSync(lockFd); fs.unlinkSync(lock); }
+      if (storeFd !== undefined) { fs.closeSync(storeFd); fs.unlinkSync(storeLock); }
     }
   }
   return { dryRun, versions, root_count: new Set(roots).size, consumer_count: consumers.length,
