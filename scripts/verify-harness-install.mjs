@@ -228,7 +228,14 @@ try {
   fs.mkdirSync(bare);
   for (const [harness, payload] of Object.entries(denied)) {
     const answer = run(bin, ['preflight', 'gate', '--harness', harness], { cwd: bare, input: JSON.stringify({ cwd: bare, ...payload }) });
-    check(`${harness} gate refuses work with no receipt`, answer.code === 2, answer.code === 2 ? '' : `exit ${answer.code}`);
+    if (harness === 'agy') {
+      let parsed = null;
+      try { parsed = JSON.parse(answer.out); } catch {}
+      const ok = answer.code === 0 && parsed?.decision === 'deny';
+      check(`${harness} gate refuses work with no receipt`, ok, ok ? '' : `exit ${answer.code} out ${answer.out}`);
+    } else {
+      check(`${harness} gate refuses work with no receipt`, answer.code === 2, answer.code === 2 ? '' : `exit ${answer.code}`);
+    }
   }
   verifyVaultsSurvive(bin);
   check('Codex delivery hooks remain unique after reinstallation',
