@@ -6,6 +6,7 @@ import { resolveConnectionToken, saveBackendConnection } from '../core/connectio
 import { fileURLToPath } from 'node:url';
 import { resolveAgentDir, getBothBrains, detectProjectBrain } from './agent-dir.mjs';
 import { discoverRepoSkills, projectSkillsAsCommands } from './skill-projection.mjs';
+import { loadHarnessProviders } from '../core/harness-providers.mjs';
 import dotHandoff from './dot-handoff.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -716,6 +717,29 @@ export function readTokenStdin(opts = {}, readStdin = () => fs.readFileSync(0, '
   return token;
 }
 
+export async function resolveClients({ projectRoot = process.cwd(), env = process.env } = {}) {
+  const clients = { ...CLIENTS };
+  try {
+    const { providers } = await loadHarnessProviders({ projectRoot, env });
+    for (const provider of providers) {
+      if (!provider.connectSurface) continue;
+      const surface = {
+        label: provider.connectSurface.label || provider.name || provider.id,
+        ...provider.connectSurface,
+        fromPlugin: true,
+        pluginId: provider.pluginId,
+      };
+      clients[provider.id] = surface;
+      for (const alias of provider.aliases || []) {
+        clients[alias] = surface;
+      }
+    }
+  } catch {
+    // Fall back to built-in CLIENTS if plugin discovery fails.
+  }
+  return clients;
+}
+
 export default async function connect(args) {
   if (args[0] === 'dot') return dotHandoff(args.slice(1));
   const opts = parseArgs(args);
@@ -740,10 +764,11 @@ export default async function connect(args) {
     process.exit(1);
   }
 
-  const preset = CLIENTS[opts.client];
+  const clients = await resolveClients({ projectRoot: process.cwd() });
+  const preset = clients[opts.client];
   if (!preset) {
     console.error(`Unknown client: ${opts.client}`);
-    console.error(`Supported clients: ${Object.keys(CLIENTS).join(', ')}`);
+    console.error(`Supported clients: ${Object.keys(clients).join(', ')}`);
     process.exit(1);
   }
 
