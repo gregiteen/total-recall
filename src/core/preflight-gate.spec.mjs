@@ -493,3 +493,59 @@ describe('skill rules are delivered before the skill is used (R-RB10)', () => {
     expect(decide({ tool: 'edit', cwd: '/repo' }, { ...noReceipt, skillRules: () => ({ skill: 'mesh', count: 1, command: false, use }) }).rule).toBe('receipt');
   });
 });
+
+describe('env -C prefix support', () => {
+  it('recognizes env -C in satisfying commands, plain total-recall, and ackDirectory', () => {
+    expect(isSatisfyingCommand('env -C /repo total-recall tr-preflight --ack --task "x"')).toBe(true);
+    expect(isSatisfyingCommand('env -C /repo npx total-recall context "x"')).toBe(true);
+    expect(isPlainTotalRecall('env -C /repo total-recall git status')).toBe(true);
+    expect(isPlainTotalRecall('env -C /repo node bin/total-recall.mjs recall "x"')).toBe(true);
+    expect(ackDirectory('env -C /repo total-recall tr-preflight --ack --task "x"', '/other')).toBe('/repo');
+    expect(ackDirectory('env -C "/repo/sub dir" total-recall tr-preflight --ack --task "x"', '/other')).toBe('/repo/sub dir');
+  });
+});
+
+describe('CLI-first shell gate', () => {
+  it('allows plain total-recall commands and direct repo test/build runners', () => {
+    for (const command of [
+      'total-recall git status',
+      'env -C /repo total-recall openwiki hubs',
+      'cd /repo && npx total-recall recall "x"',
+      'node bin/total-recall.mjs --help',
+      'npm test',
+      'npx vitest run src/core/preflight-gate.spec.mjs',
+      'node --test src/core/foo.test.mjs',
+      'vitest run',
+      'tsc --noEmit',
+      'eslint src/',
+      'ssss status',
+    ]) {
+      expect(decide({ tool: 'shell', command, cwd: '/repo' }, fresh()).decision, command).toBe('allow');
+    }
+  });
+
+  it('denies raw ad-hoc shell commands with a steering message', () => {
+    for (const command of [
+      'ls -la',
+      'cat package.json',
+      'head -n 20 README.md',
+      'tail -f app.log',
+      'sed -i "s/a/b/" file.txt',
+      'awk "{print $1}" file.txt',
+      'find . -name "*.mjs"',
+      'curl https://example.com',
+      'wget https://example.com',
+      'python3 script.py',
+      'bash -c "echo hi"',
+      'ssh user@host',
+      'gh pr list',
+      'docker ps',
+      'pm2 list',
+    ]) {
+      const res = decide({ tool: 'shell', command, cwd: '/repo' }, fresh());
+      expect(res.decision, command).toBe('deny');
+      expect(res.rule, command).toBe('cli-first');
+      expect(res.reason, command).toContain('total-recall --help');
+    }
+  });
+});

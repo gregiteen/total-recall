@@ -131,7 +131,10 @@ export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query, p
   } catch { return []; }
 }
 
+const CORE_CLI_REFERENCE = '  Core CLI & OpenWiki: total-recall <project-manager|openwiki|recall|git|auth|meta-harness|release|composable-cli|flag|remember> (--help for usage)';
+
 function printTaskCommands(commands) {
+  console.log(CORE_CLI_REFERENCE);
   if (!commands.length) return;
   console.log('  Commands for this task (CLI index; use these before building or hand-rolling anything):');
   for (const c of commands) console.log(`    ${c.verb} — ${String(c.description || '').split('\n')[0].slice(0, 160)}`);
