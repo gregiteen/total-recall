@@ -151,4 +151,22 @@ describe('rules routed to a skill (R-RB10)', () => {
     expect(routedRuleIndex(reworded, options).security.hash).toBe(index.security.hash);
     expect(routedRuleIndex([rule('core')], options)).toEqual({});
   });
+  it('never hides absolute or immutable invariants behind skill-only capsules', () => {
+    const mixed = [
+      ...nodes,
+      rule('abs-invariant', ['context:universal'], { priority: 'absolute', routes_to_skills: ['plugin', 'only-abs'] }),
+      rule('imm-invariant', [], { immutable: true, routes_to_skills: ['plugin', 'only-imm'] }),
+      rule('abs-pref', [], { category: 'preferences', priority: 'absolute', routes_to_skills: ['pref-skill'] }),
+    ];
+    expect(selectRules(mixed, { ...options, actions: ['edit'] }).map(n => n.slug)).toEqual(['abs-invariant', 'core', 'imm-invariant']);
+    expect(selectRules(mixed, { ...options, bootstrap: true }).map(n => n.slug)).toEqual(['abs-invariant', 'core', 'imm-invariant']);
+    expect(selectSkillRules(mixed, ['plugin'], options).map(n => n.slug)).toEqual(['two-skills', 'routed']);
+    expect(selectSkillRules(mixed, ['only-abs', 'only-imm'], options)).toEqual([]);
+    expect(selectSkillRules(mixed, ['pref-skill'], options).map(n => n.slug)).toEqual(['abs-pref']);
+    const index = routedRuleIndex(mixed, options);
+    expect(Object.keys(index)).toEqual(['plugin', 'pref-skill', 'security']);
+    expect(index.plugin.count).toBe(2);
+    expect(index['only-abs']).toBeUndefined();
+    expect(index['only-imm']).toBeUndefined();
+  });
 });

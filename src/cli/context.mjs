@@ -51,6 +51,32 @@ function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceR
   } catch { /* the only cost is one more printed capsule */ }
 }
 
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Find routed skill ids in `skillIndex` that are clearly referenced by the task query or
+ * repository basename (for example `tr-plugin-*` -> `plugin`, `"project management"` -> `project-management`).
+ */
+export function matchRoutedSkills(query, projectRoot, skillIndex = {}) {
+  const ids = Object.keys(skillIndex || {});
+  if (!ids.length) return [];
+  const haystacks = [
+    String(query || '').toLowerCase(),
+    projectRoot ? path.basename(String(projectRoot)).toLowerCase() : '',
+  ].filter(Boolean);
+  if (!haystacks.length) return [];
+  return ids.filter(id => {
+    const normalized = String(id).trim().toLowerCase();
+    if (!normalized) return false;
+    const segments = normalized.split(/[-_]+/).filter(Boolean);
+    if (!segments.length) return false;
+    const last = segments[segments.length - 1];
+    const plural = last.length >= 4 && !last.endsWith('s') ? 's?' : '';
+    const pattern = new RegExp(`(?<![a-z0-9])${segments.map(escapeRegex).join('[\\s_-]+')}${plural}(?![a-z0-9])`);
+    return haystacks.some(text => pattern.test(text));
+  }).sort();
+}
+
 /** One line naming the skills that hold rules, so an agent knows they exist before the gate asks for them. */
 export function skillRulesLine(index) {
   const ids = Object.keys(index).sort();
@@ -128,21 +154,25 @@ Delivers each applicable rule as verified concise wording or its full original, 
   const derivedDir = derivedDirs[0];
   const contributions = legacyRuleContributions(legacySkillsDir);
   const sourceRevision = receiptMetadata || (caller && layer === 'auto') ? ruleSourceRevision(scope, nodes, contributions) : null;
+  let skillIndex = {};
+  try {
+    skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
+  } catch { /* no routed skill index */ }
+  const routedSkills = matchRoutedSkills(query, projectRoot, skillIndex);
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
-    derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection,
+    derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,
     includeInstructionDelivery });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
   const response = capsuleResponse(result, { total: budget, debug, format });
   let output = renderCapsule(response, format);
-  let skillIndex = {};
   try {
-    skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
     writeSkillRuleIndex(findRoot(), Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
   } catch { /* the gate then asks for nothing */ }
-  const heldSkills = Object.fromEntries(taskSkills.filter(({ skillId }) => skillIndex[skillId]).map(({ skillId }) => [skillId, skillIndex[skillId].hash]));
+  const heldSkillIds = [...new Set([...taskSkills.map(({ skillId }) => skillId), ...routedSkills])].filter(id => Object.hasOwn(skillIndex, id));
+  const heldSkills = Object.fromEntries(heldSkillIds.map(id => [id, skillIndex[id].hash]));
   const line = format === 'text' ? skillRulesLine(Object.fromEntries(Object.entries(skillIndex).filter(([id]) => !Object.hasOwn(heldSkills, id)))) : '';
   if (line) output = `${output}\n\n---\n\n${line}`;
   if (format === 'text' && receiptMetadata) {

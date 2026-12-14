@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 const extraNodes = vi.hoisted(() => []);
 const globalNodes = vi.hoisted(() => []);
+const brainConfig = vi.hoisted(() => ({ projectRoot: undefined }));
 vi.mock('./agent-dir.mjs', () => ({
   parseLayerFlag: args => ({ layer: args.includes('--global') ? 'global' : 'auto', remainingArgs: args.filter(arg => arg !== '--global') }),
-  getBothBrains: () => ({ project: { brainDir: '/fixture/brain' }, global: { brainDir: '/fixture/global' } }),
+  getBothBrains: () => ({ project: { brainDir: '/fixture/brain', ...(brainConfig.projectRoot && { projectRoot: brainConfig.projectRoot }) }, global: { brainDir: '/fixture/global' } }),
 }));
 vi.mock('../core/vault-cache.mjs', () => ({ getNodes: dir => dir === '/fixture/global/memory-vault' ? globalNodes : [
   { slug: 'required', category: 'invariants', status: 'active', body: 'Preserve records.' },
@@ -26,9 +27,9 @@ vi.mock('../core/preflight-receipt.mjs', async original => ({ ...await original(
   recordSkillRuleDelivery: (root, session, hashes) => { receipts.delivered.push({ session, hashes }); },
   recordCapsuleDelivery: (root, session, delivery) => { receipts.order.push('delivery'); receipts.capsules.push({ root, session, delivery }); },
   takeCaller: () => { receipts.order.push('claim'); return receipts.session; } }));
-import context, { skillRulesLine } from './context.mjs';
+import context, { matchRoutedSkills, skillRulesLine } from './context.mjs';
 const originalExitCode = process.exitCode;
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; receipts.index.length = 0; receipts.delivered.length = 0; receipts.capsules.length = 0; receipts.order.length = 0; receipts.session = null; });
+afterEach(() => { vi.restoreAllMocks(); process.exitCode = originalExitCode; extraNodes.length = 0; globalNodes.length = 0; brainConfig.projectRoot = undefined; receipts.index.length = 0; receipts.delivered.length = 0; receipts.capsules.length = 0; receipts.order.length = 0; receipts.session = null; });
 describe('context CLI', () => {
   it('delivers project rules and explicit shared rules while preserving global inspection', async () => {
     globalNodes.push(
@@ -174,5 +175,70 @@ describe('context delivers skill rules (R-RB10)', () => {
     await context(['--skill', 'plugin']);
     expect(receipts.delivered).toEqual([]);
     await expect(context(['--skill'])).rejects.toThrow('needs a skill id');
+  });
+  it('always delivers absolute and immutable invariants even when routes_to_skills is set', async () => {
+    extraNodes.push(
+      { slug: 'abs-inv', category: 'invariants', status: 'active', priority: 'absolute', body: 'Never hide absolute invariants.', routes_to_skills: ['plugin'] },
+      { slug: 'imm-inv', category: 'invariants', status: 'active', immutable: true, body: 'Never hide immutable invariants.', routes_to_skills: ['push'] },
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['deployment', '--action', 'read']);
+    const output = log.mock.calls.at(-1)[0];
+    expect(output).toContain('Never hide absolute invariants.');
+    expect(output).toContain('Never hide immutable invariants.');
+    expect(output).not.toContain('Skill rules, not in this capsule');
+    expect(receipts.index.at(-1)).toEqual({});
+  });
+  it('auto-includes routed skill rules and records heldSkills when the query references a routed skill id', async () => {
+    extraNodes.push(
+      routed,
+      { slug: 'pm-rule', category: 'invariants', status: 'active', body: 'Track work in the owning project.', routes_to_skills: ['project-management'] },
+      { slug: 'cq-rule', category: 'invariants', status: 'active', body: 'Run quality gates before delivery.', routes_to_skills: ['code-quality'] },
+    );
+    receipts.session = 's-query';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await context(['update project management tracker and run code-quality checks', '--action', 'read']);
+    const output = log.mock.calls.at(-1)[0];
+    expect(output).toContain('Track work in the owning project.');
+    expect(output).toContain('Run quality gates before delivery.');
+    expect(output).not.toContain('Declare real operations.');
+    expect(output).toContain('Skill rules, not in this capsule: plugin 1.');
+    expect(output).not.toContain('project-management');
+    expect(output).not.toContain('code-quality 1');
+    const idx = receipts.index.at(-1);
+    expect(receipts.delivered).toEqual([{ session: 's-query', hashes: { 'code-quality': idx['code-quality'].hash, 'project-management': idx['project-management'].hash } }]);
+  });
+  it('auto-includes routed skill rules and records heldSkills when projectRoot basename references a skill id', async () => {
+    brainConfig.projectRoot = '/work/tr-plugin-auth';
+    extraNodes.push(
+      routed,
+      { slug: 'mesh-rule', category: 'invariants', status: 'active', body: 'Use mesh exec for remote nodes.', routes_to_skills: ['mesh'] },
+    );
+    const prevReceiptEnv = process.env.TR_CONTEXT_RECEIPT;
+    process.env.TR_CONTEXT_RECEIPT = '1';
+    try {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await context(['fix login handler', '--action', 'read']);
+      const output = log.mock.calls.at(-1)[0];
+      expect(output).toContain('Declare real operations.');
+      expect(output).not.toContain('Use mesh exec for remote nodes.');
+      expect(output).toContain('Skill rules, not in this capsule: mesh 1.');
+      expect(output).not.toContain('plugin 1');
+      const marker = /^TASK-SKILL-RECEIPT: ([\w-]+)$/m.exec(output);
+      expect(marker).toBeTruthy();
+      const decoded = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8'));
+      expect(decoded.heldSkills).toEqual({ plugin: receipts.index.at(-1).plugin.hash });
+    } finally {
+      if (prevReceiptEnv === undefined) delete process.env.TR_CONTEXT_RECEIPT;
+      else process.env.TR_CONTEXT_RECEIPT = prevReceiptEnv;
+    }
+  });
+  it('matches routed skill ids cleanly from query and projectRoot basename without substring false positives', () => {
+    const index = { plugin: {}, 'project-management': {}, push: {}, mesh: {}, 'code-quality': {} };
+    expect(matchRoutedSkills('audit tr-plugin-auth', '/work/total-recall', index)).toEqual(['plugin']);
+    expect(matchRoutedSkills('fix bug', '/work/tr-plugin-mesh', index)).toEqual(['mesh', 'plugin']);
+    expect(matchRoutedSkills('update project management and code quality', '/work/repo', index)).toEqual(['code-quality', 'project-management']);
+    expect(matchRoutedSkills('/push changes over mesh', '/work/repo', index)).toEqual(['mesh', 'push']);
+    expect(matchRoutedSkills('repush unmeshed deployment', '/work/total-recall', index)).toEqual([]);
   });
 });

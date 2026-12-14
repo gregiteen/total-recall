@@ -70,7 +70,7 @@ export async function compileContext({
   query = '', vaultDir, derivedDir, budget = {}, consumer = 'api',
   momentumSlugs = [], actions = [], projectRoot = process.cwd(), semantic = true,
   nodes, contributions = [], versionInputs = '', includeKnowledge = true, indexScopes,
-  knowledgeOptions = {}, skillSelection, globalScope = false, includeInstructionDelivery = false,
+  knowledgeOptions = {}, skillSelection, routedSkills = [], globalScope = false, includeInstructionDelivery = false,
 } = {}) {
   const startTime = Date.now();
   const b = { ...DEFAULT_BUDGET, ...budget };
@@ -79,7 +79,7 @@ export async function compileContext({
   const general = selectRules(curated, { actions, projectRoot, globalScope });
   const logicalSkills = skillSelection?.skills || [];
   const skills = taskSkillLayers(logicalSkills);
-  const held = selectSkillRules(curated, logicalSkills.map(skill => skill.skillId), { projectRoot });
+  const held = selectSkillRules(curated, [...logicalSkills.map(skill => skill.skillId), ...routedSkills], { projectRoot });
   const rules = [...general, ...held];
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
     text: renderRule(n) }));

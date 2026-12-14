@@ -63,7 +63,11 @@ export function curatedRules(nodes, now = Date.now()) {
   });
 }
 
-/** The skills a rule is held for. A routed rule is delivered with its skill and never in a task capsule (R-RB10). */
+/** Absolute or immutable invariants are always delivered in the task capsule, never hidden behind a skill. */
+export const isAlwaysInCapsuleInvariant = node =>
+  node?.category === 'invariants' && (node.priority === 'absolute' || node.immutable === true);
+
+/** The skills a rule is held for. A routed rule is delivered with its skill and never in a task capsule (R-RB10), except absolute/immutable invariants. */
 export const ruleRoutes = node => (Array.isArray(node?.routes_to_skills)
   ? [...new Set(node.routes_to_skills.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim().toLowerCase()))] : []);
 
@@ -83,7 +87,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
-    if (ruleRoutes(node).length) return false;
+    if (ruleRoutes(node).length && !isAlwaysInCapsuleInvariant(node)) return false;
     const sourceTags = Array.isArray(node.tags) ? node.tags : [];
     if (node._layer === 'global' && !globalScope && !node.project &&
         !node[PROJECT_SHARING_GRANT] && !sourceTags.includes('context:universal')) return false;
@@ -116,14 +120,15 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
 export function selectSkillRules(nodes, skills = [], { projectRoot = process.cwd(), now = Date.now() } = {}) {
   const repo = path.basename(projectRoot).toLowerCase();
   const wanted = new Set(skills.map(id => String(id).trim().toLowerCase()).filter(Boolean));
-  return nodes.filter(node => RULE_CATEGORIES.has(node.category) && node.status === 'active' && !node.superseded_by && !node._contextExcluded &&
+  return nodes.filter(node => RULE_CATEGORIES.has(node.category) && !isAlwaysInCapsuleInvariant(node) &&
+    node.status === 'active' && !node.superseded_by && !node._contextExcluded &&
     !(node.expires_at && Date.parse(node.expires_at) <= now) && ruleAppliesToRepo(node, repo) && ruleRoutes(node).some(id => wanted.has(id)))
     .sort((a, b) => Number(b.priority === 'absolute') - Number(a.priority === 'absolute') || (b.importance || 3) - (a.importance || 3) || String(a.slug).localeCompare(String(b.slug)));
 }
 
 /** Per skill: how many rules it holds here and a hash of exactly what an agent would be told. The gate compares this hash with what a session received. */
 export function routedRuleIndex(nodes, options = {}) {
-  const skills = [...new Set(nodes.flatMap(node => (RULE_CATEGORIES.has(node.category) ? ruleRoutes(node) : [])))].sort();
+  const skills = [...new Set(nodes.flatMap(node => (RULE_CATEGORIES.has(node.category) && !isAlwaysInCapsuleInvariant(node) ? ruleRoutes(node) : [])))].sort();
   const index = {};
   for (const skill of skills) {
     const rules = selectSkillRules(nodes, [skill], options);
