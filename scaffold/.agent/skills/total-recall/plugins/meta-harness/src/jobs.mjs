@@ -139,7 +139,7 @@ export function jobDisplay(record, { queued, task, threadTitle } = {}) {
   return { title: summarizeTaskTitle(title, { repo, operation, explicit: record?.explicitTitle || formatted }), repo };
 }
 
-function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly, submission, migrationPending } = {}) {
+function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLabel(cwd), parentJob, observerOnly, submission, migrationPending, alertIntakeDigest } = {}) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const explicitTitle = typeof title === 'string' && title.trim().length > 0;
   const resolvedTitle = summarizeTaskTitle(explicitTitle ? title : task, { repo, operation, explicit: explicitTitle });
@@ -155,6 +155,7 @@ function jobRecord(operation, { id = newJobId(), title, task, cwd, repo = repoLa
     ...(repo ? { repo } : {}),
     ...(validJobId(parentJob) ? { parentJob } : {}),
     ...(observerOnly ? { observerOnly: true } : {}),
+    ...(/^[a-f0-9]{64}$/.test(alertIntakeDigest || '') ? { alertIntakeDigest } : {}),
     // How a cross-process or migration-pending submission was authorized. The in-process
     // orchestrator adds nothing; a migration-pending row also names the producer that must still migrate.
     ...(['orchestrator-issued', 'migration-pending'].includes(submission) ? { submission } : {}),
@@ -570,13 +571,13 @@ function jobRunning(directory, id, files, isAlive) {
 }
 
 /**
- * Remove each job whose files are all older than the retention period. Job records were never
- * deleted, so the folder grew without limit (13,299 files on 2026-11-29). A job whose recorded
- * process is alive is kept at any age, and files that are not job records are never touched.
+ * Identify inactive job records past the retention period for verified archival.
+ * Age and a dead PID alone do not establish recovery resolution. Until the archive owner
+ * can verify preservation of the complete job and its recovery references, retain the records.
  */
 export function pruneJobs({ retentionDays = JOB_RETENTION_DAYS, now = Date.now(), directory = jobsDir(), isAlive = pidAlive } = {}) {
   if (!(retentionDays > 0)) throw new Error('Job retention must be a positive number of days.');
-  if (!fs.existsSync(directory)) return { ok: true, removed: 0, kept: 0, freedBytes: 0 };
+  if (!fs.existsSync(directory)) return { ok: true, removed: 0, kept: 0, freedBytes: 0, archiveRequired: 0, archiveBytes: 0 };
   const cutoff = now - retentionDays * 86_400_000;
   const groups = new Map();
   for (const name of fs.readdirSync(directory)) {
@@ -591,14 +592,13 @@ export function pruneJobs({ retentionDays = JOB_RETENTION_DAYS, now = Date.now()
     group.bytes += stat.size;
     groups.set(match[1], group);
   }
-  let removed = 0, kept = 0, freedBytes = 0;
+  let archiveRequired = 0, archiveBytes = 0;
   for (const [id, group] of groups) {
-    if (group.newest >= cutoff || jobRunning(directory, id, group.files, isAlive)) { kept += 1; continue; }
-    for (const name of group.files) fs.rmSync(path.join(directory, name), { force: true });
-    removed += 1;
-    freedBytes += group.bytes;
+    if (group.newest >= cutoff || jobRunning(directory, id, group.files, isAlive)) continue;
+    archiveRequired += 1;
+    archiveBytes += group.bytes;
   }
-  return { ok: true, removed, kept, freedBytes };
+  return { ok: true, removed: 0, kept: groups.size, freedBytes: 0, archiveRequired, archiveBytes };
 }
 
 export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100, exact = false } = {}) {

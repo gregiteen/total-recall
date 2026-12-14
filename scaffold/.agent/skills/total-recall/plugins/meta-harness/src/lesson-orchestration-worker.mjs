@@ -17,7 +17,7 @@ const details = { id, task: goal, cwd };
 const controls = { cwd, lesson, includedPlanOnly: true, autoLand: false };
 let job, result, reservation;
 try {
-  reservation = await reserveCapacity(id);
+  reservation = await reserveCapacity(id, { cwd });
   if (!reservation.release) {
     const replay = { kind: 'orchestrate', controls, checkpoint: { phase: 'planning' } };
     result = { ...await holdHostJob({ id, task: goal, workspace: cwd, replay, lesson }, reservation.capacity), job: id };

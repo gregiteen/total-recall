@@ -54,3 +54,15 @@ Never export `TR_SECRETS_PASSWORD` ambiently, in a shell profile or `/etc/enviro
 ## Owned Raw Commands
 
 This plugin owns: `security\s+find-generic-password\b`.
+
+## Link Agent Wallet integration — 2026-12-12
+
+For Link wallet enrollment, verify native auth status and request only the required scope. Do not treat wallet authentication as authority to spend. The production Auth integration is pending; never display tokens, payment credentials or device verification codes in logs/docs, and do not use the Stripe merchant API key for Link.
+
+## December 12 — Payments owner implementation and verified Link approval boundary
+
+Architecture decision approved by operator: the new dedicated Payments plugin (tr-plugin-payments / PAYMENTS_PLUGIN) owns provider-independent purchase requests, policy, approval orchestration and operational settlement state. Stripe remains provider-specific Link execution owner, Auth retains grants, Accounting retains evidence/books, AI Models requests replenishment, Automations schedules only explicitly approved policy. This supersedes earlier Stripe-owned orchestration language. Link native authorization is verified on Mac mini. Payments request/quote and provider approval foundation implemented; no merchant checkout execution, live charge, accounting posting or automatic recharge completed.
+
+## December 12 — Auth-owned Link lifecycle and operator-reviewed Accounting evidence
+
+Auth now owns link-status, link-connect and link-disconnect. The native CLI preserves a connected or pending session, requests payment-only enrollment, projects only safe status and validates pairing URL before returning it. Disconnect verifies local session clearing only; remote revocation requires Link Connections. Stripe delegates grant status to Auth. No native token export, duplicate store, or production logout. Focused 4/4 Link tests passed.

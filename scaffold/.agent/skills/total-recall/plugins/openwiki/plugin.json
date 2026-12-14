@@ -13,10 +13,11 @@
   "tasks": [
     {
       "intent": "Each night on the selected node, collect finished wiki jobs and start a background Metaharness job for each repository with real code changes",
-      "schedule": "20 1-5 * * *",
+      "schedule": "0 4 * * 0",
       "command": "auto-refresh",
       "timeout_ms": 300000,
-      "placement": "selected-node"
+      "placement": "selected-node",
+      "cost_tier": "frontier"
     }
   ],
   "branding": {

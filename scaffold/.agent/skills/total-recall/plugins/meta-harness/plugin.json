@@ -1,24 +1,79 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.72",
+  "version": "0.5.73",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
-      { "name": "maxLoadPerCore", "label": "Maximum one-minute load per core (0 = no limit)", "type": "number", "default": 0 },
-      { "name": "maxManagedJobs", "label": "Maximum active managed jobs (0 = no limit)", "type": "number", "default": 0 },
-      { "name": "manualOrchestrationOnly", "label": "Require an explicit manual orchestration and suspend automatic job retries", "type": "boolean", "default": false },
-      { "name": "lessonQueueMaxAgeHours", "label": "Maximum Lesson queue age in hours", "type": "number", "default": 6 },
-      { "name": "retryMaxAttempts", "label": "Maximum consecutive non-quota failures before a queued job stops retrying", "type": "number", "default": 5 },
-      { "name": "retryBackoffBaseMinutes", "label": "First retry delay after a non-quota failure, in minutes (doubles each failure)", "type": "number", "default": 5 },
-      { "name": "retryBackoffMaxMinutes", "label": "Longest retry delay after a non-quota failure, in minutes", "type": "number", "default": 120 },
-      { "name": "routingProfiles", "label": "Ordered routing profiles (JSON)", "type": "string" },
-      { "name": "cloudroomWorkspace", "label": "Cloudroom workspace for automatic read-only placement", "type": "string" },
-      { "name": "openRouterManagementCredential", "label": "OpenRouter management credential name in Auth", "type": "string" }
+      {
+        "name": "maxLoadPerCore",
+        "label": "Maximum one-minute load per core (0 = no limit)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "name": "maxManagedJobs",
+        "label": "Maximum active managed jobs (0 = no limit)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "name": "minDiskFreeBytes",
+        "label": "Minimum available bytes on workspace and scratch filesystems",
+        "type": "number",
+        "default": 5368709120
+      },
+      {
+        "name": "manualOrchestrationOnly",
+        "label": "Require an explicit manual orchestration and suspend automatic job retries",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "name": "lessonQueueMaxAgeHours",
+        "label": "Maximum Lesson queue age in hours",
+        "type": "number",
+        "default": 6
+      },
+      {
+        "name": "retryMaxAttempts",
+        "label": "Maximum consecutive non-quota failures before a queued job stops retrying",
+        "type": "number",
+        "default": 5
+      },
+      {
+        "name": "retryBackoffBaseMinutes",
+        "label": "First retry delay after a non-quota failure, in minutes (doubles each failure)",
+        "type": "number",
+        "default": 5
+      },
+      {
+        "name": "retryBackoffMaxMinutes",
+        "label": "Longest retry delay after a non-quota failure, in minutes",
+        "type": "number",
+        "default": 120
+      },
+      {
+        "name": "routingProfiles",
+        "label": "Ordered routing profiles (JSON)",
+        "type": "string"
+      },
+      {
+        "name": "cloudroomWorkspace",
+        "label": "Cloudroom workspace for automatic read-only placement",
+        "type": "string"
+      },
+      {
+        "name": "openRouterManagementCredential",
+        "label": "OpenRouter management credential name in Auth",
+        "type": "string"
+      }
     ]
   },
   "reuse": {
-    "commands": ["total-recall system-monitor capacity"],
+    "commands": [
+      "total-recall system-monitor capacity"
+    ],
     "owned": "Managed harness admission, job state and replay."
   },
   "skills": [
@@ -110,7 +165,15 @@
         "effect": "write",
         "output": "json",
         "terminal_only": true,
-        "args": [{ "name": "configuration", "flag": "--configuration", "type": "string", "required": true, "label": "Study configuration JSON" }]
+        "args": [
+          {
+            "name": "configuration",
+            "flag": "--configuration",
+            "type": "string",
+            "required": true,
+            "label": "Study configuration JSON"
+          }
+        ]
       },
       {
         "name": "profile-study-round",
@@ -120,8 +183,20 @@
         "terminal_only": true,
         "timeout_ms": 520000,
         "args": [
-          { "name": "study", "type": "string", "positional": true, "required": true, "label": "Study ID" },
-          { "name": "round", "type": "string", "positional": true, "required": true, "label": "Round" }
+          {
+            "name": "study",
+            "type": "string",
+            "positional": true,
+            "required": true,
+            "label": "Study ID"
+          },
+          {
+            "name": "round",
+            "type": "string",
+            "positional": true,
+            "required": true,
+            "label": "Round"
+          }
         ]
       },
       {
@@ -136,7 +211,14 @@
         "description": "Read every logged model attempt with its forecast and verifier evidence from the shared SSSS Lesson Review ledger",
         "effect": "read",
         "output": "json",
-        "args": [{ "name": "study", "type": "string", "positional": true, "label": "Study ID" }]
+        "args": [
+          {
+            "name": "study",
+            "type": "string",
+            "positional": true,
+            "label": "Study ID"
+          }
+        ]
       },
       {
         "name": "profile-study-regrade",
@@ -145,7 +227,15 @@
         "output": "json",
         "terminal_only": true,
         "timeout_ms": 520000,
-        "args": [{ "name": "study", "type": "string", "positional": true, "required": true, "label": "Study ID" }]
+        "args": [
+          {
+            "name": "study",
+            "type": "string",
+            "positional": true,
+            "required": true,
+            "label": "Study ID"
+          }
+        ]
       },
       {
         "name": "profile-evaluation-run",
@@ -154,7 +244,15 @@
         "output": "json",
         "terminal_only": true,
         "timeout_ms": 520000,
-        "args": [{ "name": "configuration", "flag": "--configuration", "type": "string", "required": true, "label": "Profile configuration JSON" }]
+        "args": [
+          {
+            "name": "configuration",
+            "flag": "--configuration",
+            "type": "string",
+            "required": true,
+            "label": "Profile configuration JSON"
+          }
+        ]
       },
       {
         "name": "profile-evaluation-latest",
@@ -176,8 +274,20 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "batch", "type": "string", "positional": true, "required": true, "label": "Evaluation batch" },
-          { "name": "option", "type": "string", "positional": true, "required": true, "label": "Configured review option" }
+          {
+            "name": "batch",
+            "type": "string",
+            "positional": true,
+            "required": true,
+            "label": "Evaluation batch"
+          },
+          {
+            "name": "option",
+            "type": "string",
+            "positional": true,
+            "required": true,
+            "label": "Configured review option"
+          }
         ]
       },
       {
@@ -188,12 +298,48 @@
         "terminal_only": true,
         "timeout_ms": 450000,
         "args": [
-          { "name": "baseline", "flag": "--baseline", "type": "string", "required": true, "label": "Baseline commit" },
-          { "name": "candidate", "flag": "--candidate", "type": "string", "required": true, "label": "Candidate commit" },
-          { "name": "node", "flag": "--node", "type": "string", "required": true, "label": "Evaluation node" },
-          { "name": "source", "flag": "--source", "type": "string", "required": true, "label": "Checkout on evaluation node" },
-          { "name": "verifyNode", "flag": "--verify-node", "type": "string", "required": true, "label": "Independent verification node" },
-          { "name": "verifySource", "flag": "--verify-source", "type": "string", "required": true, "label": "Checkout on verification node" }
+          {
+            "name": "baseline",
+            "flag": "--baseline",
+            "type": "string",
+            "required": true,
+            "label": "Baseline commit"
+          },
+          {
+            "name": "candidate",
+            "flag": "--candidate",
+            "type": "string",
+            "required": true,
+            "label": "Candidate commit"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "type": "string",
+            "required": true,
+            "label": "Evaluation node"
+          },
+          {
+            "name": "source",
+            "flag": "--source",
+            "type": "string",
+            "required": true,
+            "label": "Checkout on evaluation node"
+          },
+          {
+            "name": "verifyNode",
+            "flag": "--verify-node",
+            "type": "string",
+            "required": true,
+            "label": "Independent verification node"
+          },
+          {
+            "name": "verifySource",
+            "flag": "--verify-source",
+            "type": "string",
+            "required": true,
+            "label": "Checkout on verification node"
+          }
         ]
       },
       {
@@ -397,9 +543,24 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "countOnly", "flag": "--count-only", "type": "boolean", "label": "Return only the active managed-job count" },
-          { "name": "all", "flag": "--all", "type": "boolean", "label": "Read all recorded mesh nodes" },
-          { "name": "cloudroom", "flag": "--cloudroom", "type": "boolean", "label": "Read Cloudroom subscription admission" }
+          {
+            "name": "countOnly",
+            "flag": "--count-only",
+            "type": "boolean",
+            "label": "Return only the active managed-job count"
+          },
+          {
+            "name": "all",
+            "flag": "--all",
+            "type": "boolean",
+            "label": "Read all recorded mesh nodes"
+          },
+          {
+            "name": "cloudroom",
+            "flag": "--cloudroom",
+            "type": "boolean",
+            "label": "Read Cloudroom subscription admission"
+          }
         ]
       },
       {
@@ -895,7 +1056,13 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true }
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Original job ID",
+            "required": true,
+            "positional": true
+          }
         ]
       },
       {
@@ -904,9 +1071,26 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "job", "type": "string", "label": "Original job ID", "required": true, "positional": true },
-          { "name": "resetsAt", "type": "string", "label": "Recorded UTC reset", "flag": "--resets-at", "required": true },
-          { "name": "apply", "type": "boolean", "label": "Register for quota retry", "flag": "--apply" }
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Original job ID",
+            "required": true,
+            "positional": true
+          },
+          {
+            "name": "resetsAt",
+            "type": "string",
+            "label": "Recorded UTC reset",
+            "flag": "--resets-at",
+            "required": true
+          },
+          {
+            "name": "apply",
+            "type": "boolean",
+            "label": "Register for quota retry",
+            "flag": "--apply"
+          }
         ]
       },
       {
@@ -914,9 +1098,18 @@
         "description": "Read-only managed Codex session ownership and protection inventory; never archive or delete",
         "effect": "read",
         "output": "json",
-        "terminal_only_args": ["--details"],
+        "terminal_only_args": [
+          "--details"
+        ],
         "timeout_ms": 120000,
-        "args": [{ "name": "details", "flag": "--details", "type": "boolean", "label": "Exact session and owner IDs" }]
+        "args": [
+          {
+            "name": "details",
+            "flag": "--details",
+            "type": "boolean",
+            "label": "Exact session and owner IDs"
+          }
+        ]
       },
       {
         "name": "usage-queue",
@@ -924,7 +1117,12 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "summary", "flag": "--summary", "type": "boolean", "label": "Compact queue summary" }
+          {
+            "name": "summary",
+            "flag": "--summary",
+            "type": "boolean",
+            "label": "Compact queue summary"
+          }
         ]
       },
       {
@@ -933,8 +1131,20 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "harness", "type": "string", "label": "Included harness", "required": true, "positional": true },
-          { "name": "remaining", "type": "number", "label": "Discretionary resets remaining", "required": true, "positional": true }
+          {
+            "name": "harness",
+            "type": "string",
+            "label": "Included harness",
+            "required": true,
+            "positional": true
+          },
+          {
+            "name": "remaining",
+            "type": "number",
+            "label": "Discretionary resets remaining",
+            "required": true,
+            "positional": true
+          }
         ]
       },
       {
@@ -943,7 +1153,12 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "stdin", "flag": "--stdin", "type": "boolean", "label": "Read settings as JSON from stdin" }
+          {
+            "name": "stdin",
+            "flag": "--stdin",
+            "type": "boolean",
+            "label": "Read settings as JSON from stdin"
+          }
         ]
       },
       {
@@ -1167,14 +1382,54 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "branches", "flag": "--branches", "type": "boolean", "label": "Inspect job branches and safely sweep redundant branches with --apply" },
-          { "name": "root", "flag": "--root", "type": "string", "label": "Check repositories directly inside this directory" },
-          { "name": "repo", "flag": "--repo", "type": "string", "label": "Check one repository" },
-          { "name": "detail", "flag": "--detail", "type": "boolean", "label": "Report changed files and merge status" },
-          { "name": "table", "flag": "--table", "type": "boolean", "label": "Print kept branches as a table" },
-          { "name": "missing", "flag": "--missing", "type": "string", "label": "Inspect the exact branch and its merge status" },
-          { "name": "land", "flag": "--land", "type": "string", "label": "Preview landing a branch that has an exact job receipt" },
-          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Apply a branch sweep or run verified branch closeout" },
+          {
+            "name": "branches",
+            "flag": "--branches",
+            "type": "boolean",
+            "label": "Inspect job branches and safely sweep redundant branches with --apply"
+          },
+          {
+            "name": "root",
+            "flag": "--root",
+            "type": "string",
+            "label": "Check repositories directly inside this directory"
+          },
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "type": "string",
+            "label": "Check one repository"
+          },
+          {
+            "name": "detail",
+            "flag": "--detail",
+            "type": "boolean",
+            "label": "Report changed files and merge status"
+          },
+          {
+            "name": "table",
+            "flag": "--table",
+            "type": "boolean",
+            "label": "Print kept branches as a table"
+          },
+          {
+            "name": "missing",
+            "flag": "--missing",
+            "type": "string",
+            "label": "Inspect the exact branch and its merge status"
+          },
+          {
+            "name": "land",
+            "flag": "--land",
+            "type": "string",
+            "label": "Preview landing a branch that has an exact job receipt"
+          },
+          {
+            "name": "apply",
+            "flag": "--apply",
+            "type": "boolean",
+            "label": "Apply a branch sweep or run verified branch closeout"
+          },
           {
             "name": "models",
             "flag": "--models",
@@ -2010,7 +2265,10 @@
       "process-manager": "src/process-manager.mjs",
       "gate-adapters": "src/gate-adapters/index.mjs"
     },
-    "routers": ["src/jobs-router-runtime.mjs", "src/harness-maintenance-router-runtime.mjs"],
+    "routers": [
+      "src/jobs-router-runtime.mjs",
+      "src/harness-maintenance-router-runtime.mjs"
+    ],
     "setup_command": "setup"
   },
   "branding": {
@@ -2069,16 +2327,18 @@
     },
     {
       "intent": "Report quota walls and measured usage to the operator",
-      "schedule": "*/15 * * * *",
+      "schedule": "0 * * * *",
       "command": "alerts check",
       "placement": "selected-node",
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "cost_tier": "zero"
     },
     {
       "intent": "Resume held managed jobs when host capacity and included usage allow",
-      "schedule": "*/5 * * * *",
+      "schedule": "*/30 * * * *",
       "command": "usage-drain",
-      "timeout_ms": 60000
+      "timeout_ms": 60000,
+      "cost_tier": "frontier"
     }
   ],
   "alerts": {

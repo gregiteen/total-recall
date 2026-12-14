@@ -48,7 +48,14 @@
         "name": "report",
         "description": "Read the latest gate report, review diagnostics, or read up to 20 durable run receipts. Never starts a check",
         "effect": "read",
-        "args": [{ "name": "runs", "flag": "--runs", "type": "boolean", "label": "Show recent durable gate runs" }]
+        "args": [
+          {
+            "name": "runs",
+            "flag": "--runs",
+            "type": "boolean",
+            "label": "Show recent durable gate runs"
+          }
+        ]
       },
       {
         "name": "run",
@@ -178,9 +185,24 @@
         "output": "json",
         "timeoutMs": 180000,
         "args": [
-          { "name": "expect", "flag": "--expect", "type": "string", "label": "Comma-separated always-on Mesh hosts" },
-          { "name": "notify", "flag": "--notify", "type": "boolean", "label": "Deliver heartbeat alerts" },
-          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Show the proposed observation without saving" }
+          {
+            "name": "expect",
+            "flag": "--expect",
+            "type": "string",
+            "label": "Comma-separated always-on Mesh hosts"
+          },
+          {
+            "name": "notify",
+            "flag": "--notify",
+            "type": "boolean",
+            "label": "Deliver heartbeat alerts"
+          },
+          {
+            "name": "dryRun",
+            "flag": "--dry-run",
+            "type": "boolean",
+            "label": "Show the proposed observation without saving"
+          }
         ]
       },
       {
@@ -190,9 +212,24 @@
         "output": "json",
         "timeoutMs": 570000,
         "args": [
-          { "name": "repo", "flag": "--repo", "type": "string", "label": "Registered repository path" },
-          { "name": "execute", "flag": "--execute", "type": "boolean", "label": "Dispatch the scoped repair" },
-          { "name": "verify", "flag": "--verify", "type": "string", "label": "Verify a recorded repair case ID" }
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "type": "string",
+            "label": "Registered repository path"
+          },
+          {
+            "name": "execute",
+            "flag": "--execute",
+            "type": "boolean",
+            "label": "Dispatch the scoped repair"
+          },
+          {
+            "name": "verify",
+            "flag": "--verify",
+            "type": "string",
+            "label": "Verify a recorded repair case ID"
+          }
         ]
       },
       {
@@ -202,8 +239,18 @@
         "output": "json",
         "timeoutMs": 570000,
         "args": [
-          { "name": "allow", "flag": "--allow", "type": "string", "label": "Comma-separated authorized checkout paths" },
-          { "name": "notify", "flag": "--notify", "type": "boolean", "label": "Deliver repair escalation alerts" }
+          {
+            "name": "allow",
+            "flag": "--allow",
+            "type": "string",
+            "label": "Comma-separated authorized checkout paths"
+          },
+          {
+            "name": "notify",
+            "flag": "--notify",
+            "type": "boolean",
+            "label": "Deliver repair escalation alerts"
+          }
         ]
       }
     ]
@@ -218,15 +265,17 @@
   "tasks": [
     {
       "intent": "Collect Mesh quality evidence and escalate expected heartbeat gaps",
-      "schedule": "* * * * *",
+      "schedule": "0 * * * *",
       "placement": "selected-node",
-      "command": "fleet-watch --notify --json"
+      "command": "fleet-watch --notify --json",
+      "cost_tier": "zero"
     },
     {
       "intent": "Advance bounded Code Quality repairs and verify completed work",
-      "schedule": "* * * * *",
+      "schedule": "0 6 * * 0",
       "placement": "selected-node",
-      "command": "repair-watch --notify --json"
+      "command": "repair-watch --notify --json",
+      "cost_tier": "frontier"
     }
   ],
   "runtime": {

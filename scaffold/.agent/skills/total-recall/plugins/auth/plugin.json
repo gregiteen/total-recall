@@ -125,6 +125,33 @@
         "description": "Issue, list, revoke and audit scoped tokens; inspect and update role policy",
         "effect": "write",
         "sensitive_output": true
+      },
+      {
+        "name": "link-status",
+        "description": "Read redacted Link grant status on the selected operator node",
+        "effect": "read",
+        "output": "json",
+        "terminal_only": true,
+        "sensitive_output": false,
+        "timeout_ms": 45000
+      },
+      {
+        "name": "link-connect",
+        "description": "Initiate payment-only Link device enrollment; does not replace an existing or pending session",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "sensitive_output": true,
+        "timeout_ms": 45000
+      },
+      {
+        "name": "link-disconnect",
+        "description": "Clear the local Link session and verify local disconnect; remote revocation is separate",
+        "effect": "destructive",
+        "output": "json",
+        "terminal_only": true,
+        "sensitive_output": false,
+        "timeout_ms": 45000
       }
     ]
   },

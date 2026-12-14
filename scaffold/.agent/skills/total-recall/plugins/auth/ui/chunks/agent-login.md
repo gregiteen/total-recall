@@ -7,7 +7,7 @@ plugin: auth
 id: agent-login
 intents: [sign in Codex CLI, check agent sign-in profiles, approve terminal sign-in]
 surfaces: [page, right]
-operations: [agent]
+operations: [agent, link-status, link-connect, link-disconnect]
 ---
 
 <section style="border-block-start:1px solid var(--color-outline,#3f6350)">
@@ -18,3 +18,5 @@ operations: [agent]
     <li>Complete browser approval in the browser session where you intend to sign in. Enter any approval code in the owner flow.</li>
   </ol>
 </section>
+
+<p>Link wallet enrollment is payment-only. Use the Auth CLI to connect or clear the local session; remote grant revocation is managed in Link connections. Connection never authorizes a purchase.</p>

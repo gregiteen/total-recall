@@ -22,6 +22,24 @@ export function meshCheckoutPath(id) {
   return path.join(configDir(), 'mesh-checkouts', id);
 }
 
+/** A not-yet-created managed checkout must measure its actual existing parent filesystem.
+ * Only a validated managed checkout may use this pre-provisioning exception. */
+export function meshCheckoutDiskPath(id, cwd) {
+  const checkout = meshCheckoutPath(id);
+  if (!checkout || cwd !== checkout) throw new Error('Invalid managed checkout disk path.');
+  let parent = path.dirname(checkout);
+  for (;;) {
+    const stat = fs.lstatSync(parent, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Invalid managed checkout parent.');
+      return parent;
+    }
+    const next = path.dirname(parent);
+    if (next === parent) throw new Error('Managed checkout filesystem is unavailable.');
+    parent = next;
+  }
+}
+
 /** The peer performs Git setup after reserving capacity and before any planner or worker starts. */
 export async function provisionMeshCheckout(id, { repository, revision }, { run = runProcess } = {}) {
   const checkout = meshCheckoutPath(id);

@@ -194,7 +194,7 @@ export function startRunner(file, spawn = nodeSpawn) {
 
 export function newAttempt(record, at) {
   const { job, log, state, error, agent, tried, dispatched_at, failed_at, checked_at,
-    finished_at, retry_at, runner_pid, stop_requested_at, ...rest } = record;
+    finished_at, retry_at, runner_pid, stop_requested_at, intake_version, model, refused_job, failureKind, ...rest } = record;
   return { ...rest, at, status: 'dispatching', attempt_id: crypto.randomBytes(16).toString('hex'),
     attempts: (record.attempts ?? 0) + 1, ...(job ? { previous_job: job } : {}),
     previous_agents: [...new Set([...(record.previous_agents ?? []), ...((tried ?? []).map(entry => entry.agent)), agent].filter(Boolean))] };

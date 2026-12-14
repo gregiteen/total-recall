@@ -163,13 +163,14 @@ export async function executeProcessTask(job, dependencies = {}) {
       tools: job.options.tools, settingSources: job.options.settingSources, model: job.options.model,
       allowUnknownAuth: job.options.allowUnknownAuth === true, timeoutMs: job.options.timeoutMs,
     }, { role: 'Process', node: 'local', orchestratorMarker: orchestratorMarker() });
-    if (result.ok && worktree) commit = commitAll(worktree, 'Metaharness managed agent work') || headCommit(worktree);
+    if (result.ok && worktree) commit = (dependencies.commitAll || commitAll)(worktree, 'Metaharness managed agent work') || headCommit(worktree);
   } catch (error) {
     result = { ok: false, error: error.message };
   }
   try {
-    if (worktree) { (dependencies.removeWorktree || removeWorktree)(job.cwd, worktree); worktree = null; }
-    if (branch && !commit) { (dependencies.deleteBranch || deleteBranch)(job.cwd, branch); branch = null; }
+    // Failed or uncertain work is recovery evidence. Do not stage private artifacts or force-remove it.
+    if (result.ok && worktree) { (dependencies.removeWorktree || removeWorktree)(job.cwd, worktree); worktree = null; }
+    if (result.ok && branch && !commit) { (dependencies.deleteBranch || deleteBranch)(job.cwd, branch); branch = null; }
   } catch (error) { result = { ...result, ok: false, error: `${result.error ? result.error + '; ' : ''}Isolation cleanup failed: ${error.message}` }; }
   if (result.ok && branch) {
     const closeout = await closeOutJob({ cwd: job.cwd, branch, baseCommit, commit, author: job.harness, task: job.task,
@@ -180,7 +181,9 @@ export async function executeProcessTask(job, dependencies = {}) {
     ...(result.queueId ? { queueId: result.queueId } : {}),
     ...(result.landing ? { landing: result.landing } : {}), ...(result.failureKind ? { failureKind: result.failureKind } : {}),
     ...(result.needsLanding ? { needsLanding: true } : {}),
-    result: result.response || null, branch, commit, worktreePath: worktree, endedAt: new Date().toISOString() });
+    result: result.response || null, branch, commit, baseCommit, worktreePath: worktree,
+    ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+    needsRecovery: !result.ok && Boolean(branch || worktree), endedAt: new Date().toISOString() });
   return {
     ...record,
     ...(Array.isArray(result.toolResults) ? {
@@ -190,6 +193,12 @@ export async function executeProcessTask(job, dependencies = {}) {
     } : {}),
     ...(result.toolEvidenceError ? { toolEvidenceError: result.toolEvidenceError } : {}),
   };
+}
+
+/** Persist cancellation after the caller verifies that the managed process has stopped. */
+export function recordStoppedAgent(stopped) {
+  return updateAgentRecord(stopped.id, { status: 'killed', cancelled: true,
+    needsRecovery: Boolean(stopped.branch || stopped.worktreePath), endedAt: new Date().toISOString() });
 }
 
 export async function killAgent(idOrPid, dependencies = {}) {
@@ -215,11 +224,10 @@ export async function killAgent(idOrPid, dependencies = {}) {
   await new Promise(resolve => setTimeout(resolve, 100));
   if (identities.some(stillOwned)) throw new Error('Managed processes did not stop; isolation was retained');
   const stopped = findAgent(record.id);
-  if (stopped.worktreePath) removeWorktree(stopped.cwd, stopped.worktreePath);
-  if (stopped.branch && !stopped.commit) deleteBranch(stopped.cwd, stopped.branch);
+  // Cancellation stops execution, not ownership of unfinished work.
+  recordStoppedAgent(stopped);
   const { recordRunReceipt } = await import('./learner.mjs');
   await recordRunReceipt({ harness: record.harness, role: 'Process', node: 'local', task: record.task, success: false, failureKind: 'cancelled', finishedReason: 'cancelled' });
-  updateAgentRecord(record.id, { status: 'killed', branch: stopped.commit ? stopped.branch : null, worktreePath: null, endedAt: new Date().toISOString() });
   return { success: true, message: `Terminated managed agent ${record.id}` };
 }
 

@@ -529,6 +529,10 @@ async function runOrchestration(goal, options, save = async () => {}) {
     // The source review already scoped one task. A planner may not broaden that authority.
     const title = 'Lesson Review follow-up';
     plan = { title, parsed: true, subtasks: [{ id: 'lesson', title, cwd, task: `${goal}\n\n${replies}`, dependsOn: [] }] };
+  } else if ((options.direct === true || options.decompose === false) && !plan) {
+    // Fast-path single-repo execution without spending a frontier LLM planning turn.
+    const title = String(options.title || goal).replace(/\s+/g, ' ').trim().slice(0, 80) || 'Direct task';
+    plan = { title, parsed: true, direct: true, subtasks: [{ id: 't1', title, cwd, task: goal, dependsOn: [] }] };
   }
   if (!plan) {
     const node = localExecutionNode(options);

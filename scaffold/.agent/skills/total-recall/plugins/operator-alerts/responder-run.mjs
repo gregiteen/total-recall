@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { pressureEvent, pressureWorkspace } from './pressure-response.mjs';
 import { nativeHostRoot, PluginStateStore } from './ssss-store.mjs';
-import { buildTask, saveResponse } from './responder.mjs';
+import { buildTask, saveResponse, recordStore, readResponderConfig, DISPATCH_LEASE_MS } from './responder.mjs';
 import { parseSourceContext, safeAlertText, verifyLocalOwner } from './source-context.mjs';
 
 const STEP_TIMEOUT_MS = 120_000;
@@ -17,6 +17,14 @@ const SETTLE_MS = 45_000;
 const SETTLE_STEP_MS = 5_000;
 const MAX_HARNESSES = 3;
 const TERMINAL = new Set(['failed', 'cancelled', 'completed', 'succeeded', 'done', 'finished', 'interrupted']);
+const OWNER_POLICY_REFUSALS = new Set(['submission-bypass', 'manual-orchestration-only', 'worker-submission',
+  'alert-owner-unavailable', 'alert-owner-remote-unavailable', 'alert-request-mismatch',
+  'alert-reservation-conflict', 'alert-intake-unavailable']);
+
+/** An explicit authority refusal applies to the submission, not the selected harness. */
+export function ownerPolicyRefusal(outcome) {
+  return outcome?.launchPrevented === true && OWNER_POLICY_REFUSALS.has(outcome.failureKind);
+}
 const RESOLUTION_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['resolution', 'summary', 'evidence'],
   properties: {
@@ -43,6 +51,90 @@ export function dispatchRequest(record, agent, model, backgroundKey) {
     ...(record.max_tokens ? { maxTokens: record.max_tokens } : {}),
     ...(record.max_budget_usd ? { maxBudgetUsd: record.max_budget_usd } : {}),
   };
+}
+
+/**
+ * Read-only owner contract for a local pending response. The persisted incident and
+ * current registry/configuration, not caller-supplied workspace or task, bind the
+ * reservation. This function never starts a worker or grants submission authority.
+ */
+export async function readReservedAlertResponse(identity, {
+  readRecord = key => recordStore(key).read(null), readConfig = readResponderConfig,
+  resolveOwner = verifyLocalOwner, resolvePressureWorkspace = pressureWorkspace,
+  now = Date.now,
+} = {}) {
+  const fail = () => null;
+  if (!identity || Object.keys(identity).sort().join(',') !== 'agent,attemptId,conditionKey' ||
+      !/^[a-f0-9]{64}$/.test(identity.conditionKey || '') ||
+      !/^[a-f0-9]{32}$/.test(identity.attemptId || '') ||
+      !/^[a-z][a-z0-9-]{0,63}$/.test(identity.agent || '')) return fail();
+  const record = await readRecord(identity.conditionKey);
+  if (!record || record.key !== identity.conditionKey || record.attempt_id !== identity.attemptId ||
+      record.agent !== identity.agent || record.status !== 'dispatching' ||
+      record.execution_node || record.verified_owner !== true || !record.incident) return fail();
+  const age = now() - Date.parse(record.at);
+  if (!Number.isFinite(age) || age < 0 || age >= DISPATCH_LEASE_MS) return fail();
+  const backgroundKey = createHash('sha256').update(identity.attemptId + ':' + identity.agent).digest('hex').slice(0, 32);
+  if (record.job !== 'request-' + backgroundKey) return fail();
+  const config = await readConfig();
+  if (config?.enabled !== true || !Number.isSafeInteger(record.max_turns) ||
+      record.max_turns < 1 || record.max_turns > config.max_turns ||
+      record.source !== record.incident.source || record.event_id !== record.incident.eventId) return fail();
+  if (record.max_budget_usd != null && (!Number.isFinite(record.max_budget_usd) || record.max_budget_usd <= 0 ||
+      (config.max_budget_usd != null && record.max_budget_usd > config.max_budget_usd))) return fail();
+  if (config.max_budget_usd != null && record.max_budget_usd == null) return fail();
+  const decisionReply = Boolean(record.incident.operatorReply);
+  if (decisionReply !== (record.decision_reply === true) ||
+      (decisionReply && (record.max_turns > 8 || !Number.isSafeInteger(record.max_tokens) ||
+        record.max_tokens < 1 || record.max_tokens > 96000)) ||
+      (!decisionReply && record.max_tokens != null)) return fail();
+  const isPressure = pressureEvent(record.incident);
+  let owner;
+  if (isPressure) {
+    if (!record.pressure || record.pressure.eventId !== record.incident.eventId ||
+        record.allow_verified_deploys !== false) return fail();
+    const workspace = await resolvePressureWorkspace(config.system_monitor_workspace);
+    if (!workspace || workspace !== record.workspace) return fail();
+    owner = { workspace, name: 'system-monitor' };
+  } else {
+    const origin = record.incident.sourceContext?.origin;
+    if (origin?.verified !== true || origin.source !== record.incident.source || record.pressure) return fail();
+    owner = await resolveOwner(record.incident);
+    if (!owner || owner.workspace !== record.workspace || owner.name !== record.owner_project ||
+        owner.projectId !== record.owner_project_id || owner.node) return fail();
+  }
+  const write = !isPressure && record.allow_verified_deploys === true && config.allow_verified_deploys === true;
+  return { conditionKey: identity.conditionKey, attemptId: identity.attemptId, agent: identity.agent,
+    job: record.job, backgroundKey, workspace: owner.workspace, ownerProject: owner.name,
+    ...(owner.projectId ? { ownerProjectId: owner.projectId } : {}),
+    priority: 'critical', ...(isRepairAlert(record) ? { role: 'repair' } : {}),
+    permissions: { read: true, write, send: false, destructive: false },
+    maxTurns: record.max_turns, ...(record.max_budget_usd == null ? {} : { maxBudgetUsd: record.max_budget_usd }),
+    decisionReply, ...(decisionReply ? { maxTokens: record.max_tokens } : {}), pressure: isPressure,
+    model: typeof record.model === 'string' && record.model.trim() ? record.model : null,
+    taskDigest: typeof record.task === 'string' && record.task.trim()
+      ? createHash('sha256').update(record.task).digest('hex') : null };
+}
+
+/** Build an exact local request from one persisted owner snapshot; never starts a job. */
+export async function buildReservedAlertRequest(identity, dependencies = {}) {
+  try {
+    const readRecord = dependencies.readRecord ?? (key => recordStore(key).read(null));
+    if (!identity || !/^[a-f0-9]{64}$/.test(identity.conditionKey || '')) return null;
+    const record = await readRecord(identity.conditionKey);
+    const reservation = await readReservedAlertResponse(identity, {
+      ...dependencies, readRecord: () => record,
+    });
+    if (!reservation || !reservation.model || typeof record.task !== 'string' ||
+        !record.task.trim() || Buffer.byteLength(record.task) > 65536 ||
+        createHash('sha256').update(record.task).digest('hex') !== reservation.taskDigest) return null;
+    return {
+      ...dispatchRequest(record, reservation.agent, reservation.model, reservation.backgroundKey),
+      cwd: reservation.workspace,
+      permissions: { ...reservation.permissions },
+      ...(reservation.decisionReply ? { maxTokens: reservation.maxTokens } : {}),
+    };
+  } catch { return null; }
 }
 
 function lastJson(text) {
@@ -131,7 +223,7 @@ export async function observeResponseJob(job, { run = spawnSync, env = process.e
   if (!terminal) return { state };
   const outcome = reply.outcome ?? reply.status.result;
   return { state, terminal, ok: outcome?.ok ?? reply.job?.ok, structured: outcome?.structured,
-    failureKind: outcome?.failureKind, error: typeof outcome?.error === 'string' ? safeAlertText(outcome.error, 300)
+    failureKind: outcome?.failureKind, launchPrevented: outcome?.launchPrevented === true, error: typeof outcome?.error === 'string' ? safeAlertText(outcome.error, 300)
       : reason('job', observed.result, reply) };
 }
 
@@ -141,51 +233,78 @@ export async function stopResponseJob(job, { run = spawnSync, env = process.env,
   return ok && reply?.ok === true;
 }
 
+async function submitReservedAlertResponse(identity) {
+  let service;
+  try {
+    const { loadPluginModule } = await import(pathToFileURL(path.join(nativeHostRoot, 'src/core/plugin-runtime.mjs')).href);
+    service = await loadPluginModule('meta-harness', 'jobs-service', { activeRequired: true });
+  } catch { /* Older or inactive installs cannot submit. */ }
+  if (typeof service?.submitAlertResponse !== 'function') return { ok: false, launchPrevented: true,
+    failureKind: 'alert-owner-unavailable', error: 'The installed MetaHarness native alert intake is unavailable.' };
+  return service.submitAlertResponse(identity);
+}
+
 /** Reserve the exact job before launch so a dead runner can never hide a live job. */
-async function start(record, { run, env, settleMs, checkpoint }) {
-  const harness = jobRunner(record.execution_node, run, env);
+async function start(record, { run, env, settleMs, checkpoint, submit }) {
+  if (record.execution_node) return { blocked: true, failureKind: 'alert-owner-remote-unavailable',
+    error: 'Remote alert intake requires a verified destination owner contract.' };
+  if (!/^[a-f0-9]{64}$/.test(record.key || '') || !/^[a-f0-9]{32}$/.test(record.attempt_id || '')) {
+    return { blocked: true, failureKind: 'alert-owner-unavailable', error: 'No exact alert attempt identity is available.' };
+  }
+  const harness = jobRunner(null, run, env);
   const route = await harness(['route', 'Investigate and repair the recorded operator alert', '--cwd', record.workspace,
     ...(isRepairAlert(record) ? ['--role', 'repair'] : []), '--json']);
+  if (ownerPolicyRefusal(route.reply)) {
+    return { blocked: true, failureKind: route.reply.failureKind, error: reason('route', route.result, route.reply) };
+  }
   const ranked = [{ harness: route.reply?.selected, model: route.reply?.model },
     ...(Array.isArray(route.reply?.candidates) ? route.reply.candidates : [])];
   const choices = new Map();
   for (const candidate of ranked) {
-    if (candidate?.harness && !choices.has(candidate.harness)) choices.set(candidate.harness, candidate);
+    if (/^[a-z][a-z0-9-]{0,63}$/.test(candidate?.harness || '') &&
+        typeof candidate.model === 'string' && candidate.model.trim() && !choices.has(candidate.harness)) {
+      choices.set(candidate.harness, candidate);
+    }
   }
   const agents = [...choices.values()];
   const previous = record.previous_agents ?? [];
   agents.sort((a, b) => Number(previous.includes(a.harness)) - Number(previous.includes(b.harness)));
   if (!route.ok || route.reply?.ok === false || !agents.length) return { error: route.ok && route.reply?.ok !== false
-    ? 'Metaharness selected no harness for this alert' : reason('route', route.result, route.reply) };
+    ? 'Metaharness selected no exact harness and model for this alert' : reason('route', route.result, route.reply) };
   const tried = [];
   let last;
   for (const { harness: agent, model } of agents.slice(0, MAX_HARNESSES)) {
-    const backgroundKey = record.attempt_id
-      ? createHash('sha256').update(`${record.attempt_id}:${agent}`).digest('hex').slice(0, 32)
-      : undefined;
-    const reserved = backgroundKey ? `request-${backgroundKey}` : null;
-    await checkpoint({ agent, job: reserved });
-    const job = await harness(['dispatch', '--stdin', '--background'], JSON.stringify(dispatchRequest(record, agent, model, backgroundKey)));
-    if (job.reply?.held === true && job.reply?.queued === true && typeof job.reply.job === 'string') {
-      return { agent, job: job.reply.job, log: job.reply.log ?? null, state: 'queued', ...(tried.length ? { tried } : {}) };
+    const backgroundKey = createHash('sha256').update(record.attempt_id + ':' + agent).digest('hex').slice(0, 32);
+    const reserved = 'request-' + backgroundKey;
+    await checkpoint({ agent, model, job: reserved, intake_version: 2 });
+    let reply;
+    try { reply = await submit({ conditionKey: record.key, attemptId: record.attempt_id, agent }); }
+    catch { /* An uncertain native submission must never be repeated. */ }
+    if (!reply || reply.unconfirmed || (reply.job != null && reply.job !== reserved)) {
+      return { agent, job: reserved, state: 'unconfirmed' };
     }
-    if (!job.ok || job.reply?.ok === false || typeof job.reply?.job !== 'string') {
-      if (reserved && (job.result.error || !job.reply)) {
-        return { agent, job: reserved, state: 'unconfirmed' };
-      }
-      last = { agent, error: reason('dispatch', job.result, job.reply) };
+    const error = typeof reply.error === 'string' ? safeAlertText(reply.error, 300) : 'Native alert intake failed.';
+    if (ownerPolicyRefusal(reply)) {
+      return { blocked: true, agent, job: null, refused_job: reserved, failureKind: reply.failureKind, error };
+    }
+    // A local alert intake does not authorize queueing or forwarding to another node.
+    if (reply.queued || reply.held) return { agent, job: reserved, state: 'unconfirmed' };
+    if (reply.ok !== true || reply.job !== reserved) {
+      if (reply.launchPrevented !== true) return { agent, job: reserved, state: 'unconfirmed' };
+      last = { agent, error };
     } else {
-      const found = { agent, job: job.reply.job, log: job.reply.log || null };
+      const found = { agent, job: reserved, log: reply.log || null };
       await checkpoint(found);
-      // A background start only proves a process was created. A run refused by its provider or at
-      // admission fails within the first seconds, so watch it through that window before calling it started.
       let watch;
       for (let waited = 0; ; waited += SETTLE_STEP_MS) {
-        watch = await observeResponseJob(found.job, { run, env, result: false, node: record.execution_node });
+        watch = await observeResponseJob(found.job, { run, env, result: false });
         if (watch.terminal || waited >= settleMs) break;
         await delay(Math.min(SETTLE_STEP_MS, settleMs - waited));
       }
       if (!watch.terminal || watch.ok === true) return { ...found, state: watch.state, ...(tried.length ? { tried } : {}) };
+      if (ownerPolicyRefusal(watch) || watch.launchPrevented !== true) {
+        return { ...found, blocked: true, failureKind: watch.failureKind, error: watch.error || 'Previous execution requires review.' };
+      }
       last = { ...found, error: watch.error };
     }
     tried.push({ agent: last.agent, error: last.error });
@@ -197,7 +316,7 @@ async function start(record, { run, env, settleMs, checkpoint }) {
  * @returns {Promise<object>} the updated record
  */
 export async function runResponse(recordPath, { run = spawnSync, env = process.env, settleMs = SETTLE_MS,
-  now = Date.now, resolveOwner = findOwner, resolvePressureWorkspace = pressureWorkspace } = {}) {
+  now = Date.now, resolveOwner = findOwner, resolvePressureWorkspace = pressureWorkspace, submit = submitReservedAlertResponse } = {}) {
   const file = new PluginStateStore(recordPath, 'operator-alerts');
   const pending = file.read(null);
   if (!pending || pending.status !== 'dispatching' || (!pending.incident && typeof pending.task !== 'string')) {
@@ -236,14 +355,17 @@ export async function runResponse(recordPath, { run = spawnSync, env = process.e
       task: buildTask(pending.incident, { owner: { ...owner, verified: true }, allowVerifiedDeploys: pending.allow_verified_deploys }) };
   }
   if (pending.previous_job) record.task += `\n\nPrevious response job: ${pending.previous_job}. Read its exact receipt and verify any prior effects before repeating work.`;
-  const started = await start(record, { run, env, settleMs, checkpoint: async change => {
+  const started = await start(record, { run, env, settleMs, submit, checkpoint: async change => {
     record = { ...record, ...change };
     await file.writeInProcess(record);
   } });
   const at = new Date(now()).toISOString();
-  const outcome = started.error
-    ? { ...record, ...started, job: started.job ?? null, status: 'failed', failed_at: at }
-    : { ...record, ...started, status: 'dispatched', dispatched_at: at };
+  const { blocked, ...receipt } = started;
+  const outcome = blocked
+    ? { ...record, ...receipt, job: receipt.job ?? null, status: 'blocked', finished_at: at }
+    : receipt.error
+      ? { ...record, ...receipt, job: receipt.job ?? null, status: 'failed', failed_at: at }
+      : { ...record, ...receipt, status: 'dispatched', dispatched_at: at };
   return saveResponse(file, outcome);
 }
 

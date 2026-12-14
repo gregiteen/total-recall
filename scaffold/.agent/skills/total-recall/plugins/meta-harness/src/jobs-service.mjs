@@ -18,6 +18,7 @@ import { heldForCapacity } from './capacity.mjs';
 import { meshCheckoutPath, validPlacementRepository } from './mesh-checkout.mjs';
 import { manualOrchestrationRefusal } from './configuration.mjs';
 import { reservedGateRepair } from './gate-repair-owner.mjs';
+import { claimAlertResponseIntake } from './alert-response-owner.mjs';
 import { isOrchestratorContext, runInOrchestratorContext, SUBMISSION } from './submission-guard.mjs';
 import { verifyPeerJobAdmission, peerJobActionRequiresAdmission } from './peer-admission.mjs';
 
@@ -167,6 +168,59 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
   if (!launchResult.held) return { job_id: launchResult.job };
   const recovery = heldForCapacity(launchResult.job, launchResult.capacity);
   return { job_id: launchResult.job, state: 'queued', recovery, hold_reason: recoveryReason(recovery) };
+}
+
+/** Native local alert submission: only a persisted, verified owner identity is accepted. */
+export async function submitAlertResponse(identity, {
+  loadOwner = async () => {
+    const { loadPluginModule } = await hostModule('plugin-runtime');
+    return loadPluginModule('operator-alerts', 'response-owner', { activeRequired: true });
+  }, manualRefusal = manualOrchestrationRefusal, launch = launchBackgroundDispatch,
+  lookup = exactJob, claimDependencies = {},
+} = {}) {
+  const refusal = await manualRefusal();
+  if (refusal) return refusal;
+  const denied = (failureKind, error) => ({ ok: false, failureKind, launchPrevented: true, error });
+  if (process.env.TR_META_HARNESS_RUN || !identity ||
+      Object.keys(identity).sort().join(',') !== 'agent,attemptId,conditionKey' ||
+      !/^[a-f0-9]{64}$/.test(identity.conditionKey || '') ||
+      !/^[a-f0-9]{32}$/.test(identity.attemptId || '') ||
+      !/^[a-z][a-z0-9-]{0,63}$/.test(identity.agent || '')) {
+    return denied('submission-bypass', 'An exact local alert owner identity is required.');
+  }
+  let owner, request;
+  try {
+    owner = await loadOwner();
+    request = await owner.buildReservedAlertRequest(identity);
+  } catch { /* An unavailable owner cannot grant execution. */ }
+  if (!request) return denied('alert-owner-unavailable', 'The current local alert request could not be verified.');
+  const claim = await claimAlertResponseIntake(identity, request, {
+    ...claimDependencies, manualRefusal, loadOwner: async () => owner,
+  });
+  if (!claim.ok) return claim;
+  const unconfirmed = () => ({ ok: false, unconfirmed: true, job: claim.job,
+    failureKind: 'alert-intake-unconfirmed', error: 'The original alert intake requires receipt reconciliation; do not submit again.' });
+  const observe = reused => {
+    try {
+      const job = lookup(claim.job);
+      if (job?.record?.job === claim.job && job.record.alertIntakeDigest === claim.digest) {
+        return { ok: true, job: claim.job, ...(job.log ? { log: job.log } : {}), ...(reused ? { reused: true } : {}) };
+      }
+    } catch { /* Observation failure is not evidence of absence. */ }
+    return unconfirmed();
+  };
+  if (!claim.claimed) return observe(true);
+  const hold = await manualRefusal();
+  if (hold) return hold;
+  if (process.env.TR_META_HARNESS_RUN) return denied('worker-submission', 'A managed worker cannot submit an alert job.');
+  try {
+    const result = await runInOrchestratorContext(() => launch(request, {
+      selection: { cwd: request.cwd, exactModel: request.model,
+        alertResponse: { identity, digest: claim.digest } },
+    }));
+    if (result?.job !== claim.job) return unconfirmed();
+    return observe(result.reused === true);
+  } catch { return unconfirmed(); }
 }
 
 /** Only the canonical Code Quality reservation can launch an isolated, retained repair. */

@@ -1,5 +1,6 @@
 /** Local admission owned by Metaharness and measured by System Monitor. */
 import path from 'node:path';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { activeManagedJobIds, processOwnsReceipt } from './jobs.mjs';
 import { configDir } from './paths.mjs';
@@ -38,10 +39,32 @@ export async function readManagedJobCount(options) {
   return { ok: true, schemaVersion: 1, observedAt: new Date().toISOString(), runningManagedJobs };
 }
 
-async function admissionSource() {
+/** Disk evidence is a hard prerequisite, even for read-only or busy-node work. */
+export function diskHoldReasons(capacity, now = Date.now()) {
+  const reported = capacity?.reasons?.filter?.(reason => ['capacity-disk-unavailable', 'disk-free-limit'].includes(reason)) || [];
+  if (reported.length) return [...new Set(reported)];
+  const disk = capacity?.disk;
+  const floor = capacity?.limits?.minDiskFreeBytes;
+  const age = now - Date.parse(disk?.observedAt);
+  const validBytes = bytes => Number.isSafeInteger(bytes) && bytes >= 0;
+  if (disk?.version !== 1 || !Number.isSafeInteger(floor) || floor <= 0 ||
+      !Number.isFinite(age) || age < -30_000 || age > 120_000 ||
+      !validBytes(disk.workspaceFreeBytes) || !validBytes(disk.scratchFreeBytes)) {
+    return ['capacity-disk-unavailable'];
+  }
+  return Math.min(disk.workspaceFreeBytes, disk.scratchFreeBytes) < floor ? ['disk-free-limit'] : [];
+}
+
+export function canReserveCapacity(capacity, { readOnly = false } = {}) {
+  return diskHoldReasons(capacity).length === 0 && capacity?.ok === true &&
+    (capacity.verdict === 'admit' || (readOnly && capacity.verdict === 'hold'));
+}
+
+async function admissionSource({ cwd = process.cwd(), scratch = os.tmpdir() } = {}) {
   const { hostModule } = await import('./executor.mjs');
-  const { maxLoadPerCore, maxManagedJobs } = await readMetaharnessConfiguration();
-  const limits = { maxLoadPerCore, maxManagedJobs };
+  const { maxLoadPerCore, maxManagedJobs, minDiskFreeBytes } = await readMetaharnessConfiguration();
+  const limits = { maxLoadPerCore, maxManagedJobs, minDiskFreeBytes };
+  if (!Number.isSafeInteger(minDiskFreeBytes) || minDiskFreeBytes <= 0) throw new Error('Disk admission requires a positive whole byte floor.');
   if (!Number.isFinite(maxLoadPerCore) || maxLoadPerCore < 0 || !Number.isSafeInteger(maxManagedJobs) || maxManagedJobs < 0) {
     throw new Error('Host admission requires a non-negative load threshold and a non-negative whole managed-job limit; zero removes that limit.');
   }
@@ -51,17 +74,29 @@ async function admissionSource() {
     ({ readAdmissionCapacity: read } = await loadPluginModule('system-monitor', 'capacity', { activeRequired: true }));
   } catch { /* Missing capacity evidence holds a new launch. */ }
   return runningManagedJobs => {
-    if (typeof read === 'function') return read({ runningManagedJobs, limits });
+    if (typeof read === 'function') {
+      const result = read({ runningManagedJobs, limits, diskPaths: { workspace: cwd, scratch } });
+      const reasons = [...new Set([...(result.reasons || []), ...diskHoldReasons({ ...result, limits })])];
+      return { ...result, limits, reasons, verdict: reasons.length ? 'hold' : result.verdict };
+    }
     return {
       ok: true, schemaVersion: 1, observedAt: new Date().toISOString(),
       loadObservedAt: null, loadPerCore: null, saturated: null, runningManagedJobs, limits,
-      verdict: 'hold', reasons: ['capacity-source-unavailable'],
+      verdict: 'hold', reasons: ['capacity-source-unavailable', 'capacity-disk-unavailable'],
     };
   };
 }
 
-export async function readCapacityStatus() {
-  const measure = await admissionSource();
+/** Pre-staging check: no reservation or job state is needed to measure disk space. */
+export async function readDiskAdmission(options) {
+  const measure = await admissionSource(options);
+  const capacity = measure(0);
+  const reasons = diskHoldReasons(capacity);
+  return { ok: capacity.ok === true && reasons.length === 0, reasons, disk: capacity.disk };
+}
+
+export async function readCapacityStatus(options) {
+  const measure = await admissionSource(options);
   return measure((await readManagedJobCount()).runningManagedJobs);
 }
 
@@ -106,13 +141,13 @@ async function mutateReservations(change) {
   }
 }
 
-export async function reserveCapacity(id, { readOnly = false } = {}) {
-  const measure = await admissionSource();
+export async function reserveCapacity(id, { readOnly = false, cwd, scratch } = {}) {
+  const measure = await admissionSource({ cwd, scratch });
   const token = randomUUID();
   return mutateReservations(reservations => {
     const ids = currentIds(reservations);
     const capacity = measure(ids.size);
-    if (capacity.verdict !== 'admit' && !readOnly) return { value: { capacity } };
+    if (!canReserveCapacity(capacity, { readOnly })) return { value: { capacity } };
     if (ids.has(id)) throw new Error('The job already has a live owner.');
     reservations.push({ id, token, pid: process.pid, recordedAt: Date.now() });
     return {

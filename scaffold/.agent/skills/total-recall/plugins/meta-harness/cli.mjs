@@ -29,7 +29,7 @@ import { executeCodeReview } from './src/review.mjs';
 import { stopOnTermination, finishCancellation } from './src/termination.mjs';
 import { cancellationResult, readProgressStatus } from './src/worker.mjs';
 import { startJob, recordHeldJob, newJobId, cancelJob, exactJob, isProjectManagerTrackingTitle, resolveJob, jobForBranch, jobSuccessors, jobSummary } from './src/jobs.mjs';
-import { heldForCapacity, readCapacityStatus, readFleetCapacity, readManagedJobCount, reserveCapacity } from './src/capacity.mjs';
+import { heldForCapacity, readCapacityStatus, readDiskAdmission, readFleetCapacity, readManagedJobCount, reserveCapacity } from './src/capacity.mjs';
 import { appendCommand, waitingRequests } from './src/control.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { placementOptions, workspaceProjectId } from './src/fleet-placement.mjs';
@@ -278,7 +278,10 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
         const meshRetry = retryQueue && (await retryQueue.meshOrchestrationRetries([parentJob], portableOrchestration)).has(parentJob);
         const readOnly = preparedDispatch ? readOnlyDispatch(preparedDispatch)
           : Boolean(retryQueue && !offloadRetry && (await retryQueue.readOnlyRetries([parentJob])).has(parentJob));
-        reservation = await reserveCapacity(details.id, { readOnly });
+        const admissionCwd = retryQueue ? await retryQueue.includedJobAdmissionWorkspace(parentJob)
+          : placementAdmission?.repository ? (await import('./src/mesh-checkout.mjs')).meshCheckoutDiskPath(details.id, cwd)
+          : cwd;
+        reservation = await reserveCapacity(details.id, { readOnly, cwd: admissionCwd });
         const queue = reservation.release ? null : await import('./src/usage-queue.mjs');
         // A held read-only dispatch retries by offering itself to an admitting mesh node (AH-08).
         if (queue && offloadRetry) {
@@ -308,6 +311,9 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
               ? await (await import('./src/mesh-checkout.mjs')).provisionMeshCheckout(details.id, placementAdmission)
               : (await (await import('./src/jobs-service.mjs')).verifyPlacementWorkspace(placementAdmission)).cwd;
             if (workspace !== cwd) throw new Error('The destination checkout moved before launch.');
+            const disk = await readDiskAdmission({ cwd: workspace });
+            if (!disk.ok) result = { ok: false, failureKind: 'host-capacity', launchPrevented: true,
+              error: 'Destination disk capacity is held after checkout verification.', reasons: disk.reasons };
           } catch (error) {
             result = { ok: false, failureKind: 'peer-admission', launchPrevented: true, error: error.message };
           }
@@ -408,6 +414,7 @@ async function observeManagedJob(launch, operation) {
 export function orchestrationOptions(value, has) {
   return { ...commandControls(value), execute: has('--execute'), orchestrator: value('--orchestrator'),
     ...(has('--manual') ? { manual: true } : {}),
+    ...(has('--direct') || has('--no-plan') ? { direct: true } : {}),
     autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' },
     allowSameFamily: has('--allow-same-family'), node: value('--node') || 'local', cwd: value('--cwd'),
     allowUnknownAuth: has('--allow-unknown-auth'), model: value('--model'),
@@ -434,7 +441,8 @@ async function offloadRetry(request, options) {
   const jobId = process.env.TR_METAHARNESS_JOB;
   const placed = await offloadHeldDispatch(request, jobId);
   if (!placed.fallbackSafe) return placed;
-  const reservation = await reserveCapacity(jobId, { readOnly: true });
+  const reservation = await reserveCapacity(jobId, { readOnly: true, cwd: request.cwd });
+  if (!reservation.release) return { ok: false, failureKind: 'host-capacity', launchPrevented: true, capacity: reservation.capacity, error: 'Local fallback capacity is held.' };
   try { return await runDispatch(request, { ...options, jobId }); }
   finally { await reservation.release(); }
 }
@@ -448,7 +456,7 @@ async function tryOrchestrationPlacement(args, cwd, id, { hold, runLocal }) {
   const { placeMeshOrchestration } = await import('./src/mesh-orchestration.mjs');
   const placed = await runInOrchestratorContext(() => placeMeshOrchestration(args, cwd));
   if (!placed.fallbackSafe) return placed;
-  const reservation = await reserveCapacity(process.env.TR_METAHARNESS_JOB);
+  const reservation = await reserveCapacity(process.env.TR_METAHARNESS_JOB, { cwd });
   if (!reservation.release) {
     const outcome = hold ? await hold(reservation.capacity) : heldForCapacity(id, reservation.capacity);
     return { ...outcome, placementReports: placed.reports };

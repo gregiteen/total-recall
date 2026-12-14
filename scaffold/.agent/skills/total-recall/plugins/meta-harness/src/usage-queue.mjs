@@ -36,8 +36,21 @@ function hasSavedWork(job, result) {
  */
 export function applyRetryCap(next, prior, result, policy, now) {
   const kind = result.failureKind || 'unknown';
-  if (result.ok || result.cancelled || isQuotaOrCapacityFailure(kind)) {
-    return { ...next, failureCount: 0, nextRetryAt: null };
+  if (result.ok || result.cancelled) {
+    return { ...next, failureCount: 0, quotaHoldCount: 0, nextRetryAt: null };
+  }
+  if (isQuotaOrCapacityFailure(kind)) {
+    const quotaHoldCount = (prior.quotaHoldCount || 0) + 1;
+    const maxQuotaHolds = Number.isInteger(policy?.maxQuotaHolds) && policy.maxQuotaHolds > 0 ? policy.maxQuotaHolds : null;
+    if (maxQuotaHolds && next.status === 'waiting' && quotaHoldCount >= maxQuotaHolds) {
+      const error = result.error || prior.lastError || 'quota or capacity allowance exhausted';
+      const saved = hasSavedWork(prior, result);
+      const cause = `${error} (stopped after ${quotaHoldCount} consecutive quota/capacity holds)`;
+      return { ...next, status: 'failed', ownerPid: null, failureCount: 0, quotaHoldCount, nextRetryAt: null,
+        needsReview: saved, hostCapacityPending: false, lastError: cause, replay: saved ? prior.replay : null,
+        terminalFailure: { kind, error: cause, capped: true, at: new Date(now).toISOString() } };
+    }
+    return { ...next, failureCount: 0, quotaHoldCount, nextRetryAt: null };
   }
   const failureCount = (prior.failureCount || 0) + 1;
   if (next.status === 'waiting' && failureCount < policy.maxAttempts) {
@@ -109,6 +122,17 @@ export async function includedJobDisplay(id) {
   return receipt?.record.title ? jobDisplay(receipt.record, {
     threadTitle: receipt.result?.threadId && receipt.result.title,
   }) : null;
+}
+
+/** Measure the persisted execution workspace, not the retry CLI's current directory. */
+export async function includedJobAdmissionWorkspace(id) {
+  if (!validJobId(id)) throw new Error('Invalid queued job ID.');
+  const job = readRows(await queueStore()).find(row => row.id === id);
+  if (!job) throw new Error('No exact queued job matches this retry.');
+  const cwd = ['dispatch', 'host-dispatch'].includes(job.replay?.kind)
+    ? job.replay.request?.cwd : job.workspace;
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Error('Queued execution workspace is unavailable.');
+  return cwd;
 }
 
 function publicJob({ replay, task, ...job }) {

@@ -81,3 +81,15 @@ Raw command this plugin owns: `security find-generic-password`.
 ### Explicit dashboard profile grants
 
 The Auth owner maintains an append-only, tenant-private SSSS ledger of literal profile scopes, expiry and revocation. A verified dashboard session or verified profile-bound device may exercise an explicitly granted scope through an owner-defined route. A wildcard session, local unauthenticated session or unrelated device never grants access. Use the protected Auth key profile-list, profile-grant and profile-revoke commands; mutations require explicit approval and a grant expiry. No actual profile or credentials belong in source.
+
+## Link Agent Wallet integration — 2026-12-12
+
+Planned Link Agent Wallet enrollment uses separate user OAuth grants, not Stripe merchant API keys. Auth will own the protected connection lifecycle; Stripe owns purchase approval and execution. Native CLI enrollment is pending.
+
+## December 12 — Payments owner implementation and verified Link approval boundary
+
+Architecture decision approved by operator: the new dedicated Payments plugin (tr-plugin-payments / PAYMENTS_PLUGIN) owns provider-independent purchase requests, policy, approval orchestration and operational settlement state. Stripe remains provider-specific Link execution owner, Auth retains grants, Accounting retains evidence/books, AI Models requests replenishment, Automations schedules only explicitly approved policy. This supersedes earlier Stripe-owned orchestration language. Link native authorization is verified on Mac mini. Payments request/quote and provider approval foundation implemented; no merchant checkout execution, live charge, accounting posting or automatic recharge completed.
+
+## December 12 — Auth-owned Link lifecycle and operator-reviewed Accounting evidence
+
+Auth now owns link-status, link-connect and link-disconnect. The native CLI preserves a connected or pending session, requests payment-only enrollment, projects only safe status and validates pairing URL before returning it. Disconnect verifies local session clearing only; remote revocation requires Link Connections. Stripe delegates grant status to Auth. No native token export, duplicate store, or production logout. Focused 4/4 Link tests passed.

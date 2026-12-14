@@ -94,9 +94,24 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "eventId", "flag": "--event-id", "type": "string", "label": "Existing alert event ID" },
-          { "name": "replayPressure", "flag": "--replay-pressure", "type": "boolean", "label": "Replay a locally verified load incident without redelivery" },
-          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Read current outcomes without changing response state" }
+          {
+            "name": "eventId",
+            "flag": "--event-id",
+            "type": "string",
+            "label": "Existing alert event ID"
+          },
+          {
+            "name": "replayPressure",
+            "flag": "--replay-pressure",
+            "type": "boolean",
+            "label": "Replay a locally verified load incident without redelivery"
+          },
+          {
+            "name": "dryRun",
+            "flag": "--dry-run",
+            "type": "boolean",
+            "label": "Read current outcomes without changing response state"
+          }
         ]
       },
       {
@@ -112,8 +127,18 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Filter receipts by owning plugin" },
-          { "name": "watch", "flag": "--watch", "type": "boolean", "label": "Show delivery receipts and acknowledgement state" },
+          {
+            "name": "plugin",
+            "flag": "--plugin",
+            "type": "string",
+            "label": "Filter receipts by owning plugin"
+          },
+          {
+            "name": "watch",
+            "flag": "--watch",
+            "type": "boolean",
+            "label": "Show delivery receipts and acknowledgement state"
+          },
           {
             "name": "check",
             "flag": "--check",
@@ -129,7 +154,13 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "receipt", "flag": "--receipt", "type": "string", "label": "Receipt reference", "required": true }
+          {
+            "name": "receipt",
+            "flag": "--receipt",
+            "type": "string",
+            "label": "Receipt reference",
+            "required": true
+          }
         ]
       },
       {
@@ -138,9 +169,28 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "state", "flag": "--state", "type": "choice", "options": ["unreviewed", "archived"], "label": "Incident review state" },
-          { "name": "cursor", "flag": "--cursor", "type": "string", "label": "Opaque incident page cursor" },
-          { "name": "limit", "flag": "--limit", "type": "number", "label": "Page size" }
+          {
+            "name": "state",
+            "flag": "--state",
+            "type": "choice",
+            "options": [
+              "unreviewed",
+              "archived"
+            ],
+            "label": "Incident review state"
+          },
+          {
+            "name": "cursor",
+            "flag": "--cursor",
+            "type": "string",
+            "label": "Opaque incident page cursor"
+          },
+          {
+            "name": "limit",
+            "flag": "--limit",
+            "type": "number",
+            "label": "Page size"
+          }
         ]
       },
       {
@@ -149,7 +199,13 @@
         "effect": "read",
         "output": "json",
         "args": [
-          { "name": "id", "flag": "--id", "type": "string", "label": "Opaque incident ID", "required": true }
+          {
+            "name": "id",
+            "flag": "--id",
+            "type": "string",
+            "label": "Opaque incident ID",
+            "required": true
+          }
         ]
       },
       {
@@ -158,7 +214,13 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "id", "flag": "--id", "type": "string", "label": "Opaque incident ID", "required": true }
+          {
+            "name": "id",
+            "flag": "--id",
+            "type": "string",
+            "label": "Opaque incident ID",
+            "required": true
+          }
         ]
       },
       {
@@ -168,8 +230,20 @@
         "terminal_only": true,
         "output": "json",
         "args": [
-          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
-          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true }
+          {
+            "name": "server",
+            "flag": "--server",
+            "type": "string",
+            "label": "Server origin",
+            "required": true
+          },
+          {
+            "name": "credential",
+            "flag": "--credential",
+            "type": "string",
+            "label": "Auth credential name",
+            "required": true
+          }
         ]
       },
       {
@@ -179,8 +253,20 @@
         "terminal_only": true,
         "output": "json",
         "args": [
-          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
-          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true }
+          {
+            "name": "server",
+            "flag": "--server",
+            "type": "string",
+            "label": "Server origin",
+            "required": true
+          },
+          {
+            "name": "credential",
+            "flag": "--credential",
+            "type": "string",
+            "label": "Auth credential name",
+            "required": true
+          }
         ]
       },
       {
@@ -190,9 +276,27 @@
         "terminal_only": true,
         "output": "json",
         "args": [
-          { "name": "server", "flag": "--server", "type": "string", "label": "Server origin", "required": true },
-          { "name": "credential", "flag": "--credential", "type": "string", "label": "Auth credential name", "required": true },
-          { "name": "id", "flag": "--id", "type": "string", "label": "Subscription ID", "required": true }
+          {
+            "name": "server",
+            "flag": "--server",
+            "type": "string",
+            "label": "Server origin",
+            "required": true
+          },
+          {
+            "name": "credential",
+            "flag": "--credential",
+            "type": "string",
+            "label": "Auth credential name",
+            "required": true
+          },
+          {
+            "name": "id",
+            "flag": "--id",
+            "type": "string",
+            "label": "Subscription ID",
+            "required": true
+          }
         ]
       },
       {
@@ -207,44 +311,72 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "domains", "flag": "--domains", "type": "string", "label": "Comma-separated watch domains" },
-          { "name": "dryRun", "flag": "--dry-run", "type": "boolean", "label": "Evaluate watch domains without sending alerts or mutating state" }
+          {
+            "name": "domains",
+            "flag": "--domains",
+            "type": "string",
+            "label": "Comma-separated watch domains"
+          },
+          {
+            "name": "dryRun",
+            "flag": "--dry-run",
+            "type": "boolean",
+            "label": "Evaluate watch domains without sending alerts or mutating state"
+          }
         ]
       }
     ]
   },
   "runtime": {
     "modules": {
-      "notifications": "./notify-core.mjs"
+      "notifications": "./notify-core.mjs",
+      "response-owner": "./responder-run.mjs"
     },
-    "routers": ["push-router.mjs"]
+    "routers": [
+      "push-router.mjs"
+    ]
   },
   "secrets": [
-    { "key": "OPERATOR_ALERTS_PUSH_PUBLIC_KEY", "description": "Web Push public key", "required": false },
-    { "key": "OPERATOR_ALERTS_PUSH_PRIVATE_KEY", "description": "Web Push signing key", "required": false },
-    { "key": "OPERATOR_ALERTS_PUSH_CONTACT", "description": "Web Push contact URI", "required": false }
+    {
+      "key": "OPERATOR_ALERTS_PUSH_PUBLIC_KEY",
+      "description": "Web Push public key",
+      "required": false
+    },
+    {
+      "key": "OPERATOR_ALERTS_PUSH_PRIVATE_KEY",
+      "description": "Web Push signing key",
+      "required": false
+    },
+    {
+      "key": "OPERATOR_ALERTS_PUSH_CONTACT",
+      "description": "Web Push contact URI",
+      "required": false
+    }
   ],
   "tasks": [
     {
       "intent": "Route authenticated replies to operator decisions",
-      "schedule": "* * * * *",
+      "schedule": "*/5 * * * *",
       "command": "telegram-replies --json",
       "placement": "selected-node",
-      "timeout_ms": 30000
+      "timeout_ms": 30000,
+      "cost_tier": "zero"
     },
     {
       "intent": "Verify operator alert responses and recover failed dispatches",
-      "schedule": "* * * * *",
+      "schedule": "*/30 * * * *",
       "command": "responder-reconcile --json",
       "placement": "per-node",
-      "timeout_ms": 60000
+      "timeout_ms": 60000,
+      "cost_tier": "frontier"
     },
     {
       "intent": "Monitor Lesson Review, Metaharness, auth/quota, capacity/Cloudroom, Project Manager, and Git drift with deduplicated auto-clearing alerts",
-      "schedule": "*/5 * * * *",
+      "schedule": "*/15 * * * *",
       "command": "watch --json",
       "placement": "selected-node",
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "cost_tier": "zero"
     }
   ],
   "ui": {

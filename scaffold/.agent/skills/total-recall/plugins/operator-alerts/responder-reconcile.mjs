@@ -1,7 +1,7 @@
 import { decide, DISPATCH_LEASE_MS, listResponses, MAX_RESPONSE_ATTEMPTS, newAttempt, readResponderConfig,
   readResponderLog, recordPath, recordStore, respondToAlert, responseReceipt, RESPONDER_SOURCE,
   RETRY_DELAY_MS, saveResponse, startRunner } from './responder.mjs';
-import { observeResponseJob, stopResponseJob } from './responder-run.mjs';
+import { observeResponseJob, ownerPolicyRefusal, stopResponseJob } from './responder-run.mjs';
 import { pressureEvent, pressureWorkspace, replayPressureEvidence } from './pressure-response.mjs';
 import { safeAlertText } from './source-context.mjs';
 
@@ -38,6 +38,14 @@ function retry(record, at, error, state) {
 }
 
 function terminal(record, observation, at) {
+  if (ownerPolicyRefusal(observation)) {
+    return { ...record, status: 'blocked', state: observation.state, finished_at: at,
+      failureKind: observation.failureKind, error: observation.error || 'Metaharness submission policy refused this response.' };
+  }
+  if (record.intake_version === 2 && observation.ok !== true && observation.launchPrevented !== true) {
+    return { ...record, status: 'blocked', state: observation.state, finished_at: at,
+      failureKind: observation.failureKind, error: observation.error || 'Previous native alert execution requires review.' };
+  }
   const result = observation.structured;
   const summary = typeof result?.summary === 'string' ? safeAlertText(result.summary.trim(), 500) : '';
   const evidence = Array.isArray(result?.evidence)
@@ -116,6 +124,11 @@ export async function reconcileResponses({ eventId, dry = false, now = Date.now(
       }
       const expired = now - Date.parse(current.at) >= DISPATCH_LEASE_MS;
       if (observation.state === 'missing' && expired) {
+        if (current.intake_version === 2 && current.job) {
+          const next = { ...current, status: 'blocked', state: 'missing', finished_at: at,
+            error: 'Native alert intake has no terminal receipt. Reconcile the original reservation before retrying.' };
+          return append(dry ? responseReceipt(next) : await saveResponse(file, next));
+        }
         if (current.stop_requested_at) {
           if (now - Date.parse(current.stop_requested_at) < DISPATCH_LEASE_MS) return checked(current.status, { recovery: 'stop-unconfirmed' });
           const next = { ...current, status: 'blocked', state: 'missing', finished_at: at,

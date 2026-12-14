@@ -13,6 +13,8 @@ import { isLocalExecutionNode } from './pool.mjs';
 import { submissionProvenance, migrationPendingProducer, SUBMISSION } from './submission-guard.mjs';
 import { detachedEnvelope } from './detached-admission.mjs';
 import { reservedGateRepair, matchesGateRepair } from './gate-repair-owner.mjs';
+import { takeConsumedAlertIntake } from './alert-response-owner.mjs';
+import { manualOrchestrationRefusal } from './configuration.mjs';
 
 /** Reserve the familiar job log and wait only for the detached owner's PID receipt. */
 export async function launchDetachedJob(args, { input = null, key, env = process.env, admission } = {}) {
@@ -103,7 +105,16 @@ function dispatchControlsForPeer(request) {
     'questionTimeoutMs', 'resultSchema'].filter(name => request[name] !== undefined).map(name => [name, request[name]]));
 }
 
-export async function runDispatch(request, { jobId, selection, retryId, readRepair = reservedGateRepair } = {}) {
+export async function runDispatch(request, { jobId, selection, retryId, readRepair = reservedGateRepair, alertIntake } = {}) {
+  const alertResponse = selection?.alertResponse !== undefined;
+  if (alertResponse) {
+    if (retryId || !takeConsumedAlertIntake(alertIntake, jobId, selection, request)) {
+      return { ok: false, failureKind: 'alert-intake-unavailable', launchPrevented: true,
+        error: 'A verified, consumed local alert intake is required.' };
+    }
+    const hold = await manualOrchestrationRefusal();
+    if (hold) return hold;
+  }
   const exactModel = selection && (request.offloaded === true || selection.exactModel === request.model) ? request.model : undefined;
   const node = isLocalExecutionNode(request.node) ? 'local' : request.node;
   const gateRepair = selection?.gateRepair;
@@ -127,14 +138,14 @@ export async function runDispatch(request, { jobId, selection, retryId, readRepa
   const progressFile = node === 'local'
     ? path.join(configDir(), 'jobs', `${jobId || `dispatch-${Date.now().toString(36)}-${request.agent}`}.events.jsonl`)
     : undefined;
-  const edits = gateRepair ? 'retained for Code Quality verification, never pushed' : request.permissions?.write === true ? 'reviewed and pushed to the default branch on success'
+  const edits = alertResponse ? 'retained for owner review, never pushed' : gateRepair ? 'retained for Code Quality verification, never pushed' : request.permissions?.write === true ? 'reviewed and pushed to the default branch on success'
     : 'discarded; pass permissions {"read":true,"write":true}, or use route --execute, to preserve them';
   if (progressFile) console.error(JSON.stringify({ progress: progressFile, agent: request.agent, edits }));
   // A request's role (repair for System Monitor alerts) sets its model policy; the agent never sees it.
   const { role, ...launch } = request;
   return dispatchWithReceipt({ ...launch, ...(progressFile ? { jobId, progressFile } : {}),
     ...(selection ? { contextCwd: selection.cwd, contextLayer: selection.layer } : {}) },
-  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), exactModel, retryId, publisherScratch: selection?.publisherScratch === true, applicationScratch: selection?.applicationScratch === true, retainOnly: Boolean(gateRepair),
+  { node, role: role || 'Dispatch', manageWrites: true, includedUsageOnly: Boolean(selection), exactModel, retryId, publisherScratch: selection?.publisherScratch === true, applicationScratch: selection?.applicationScratch === true, retainOnly: Boolean(gateRepair || alertResponse),
     ...(gateRepair ? { expectedBase: gateRepair.revision,
       verifyReservation: async () => matchesGateRepair(await readRepair(gateRepair.caseId), gateRepair, retryId || jobId) } : {}),
     orchestratorMarker: orchestratorMarker() });

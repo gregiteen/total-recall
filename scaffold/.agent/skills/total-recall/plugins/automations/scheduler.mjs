@@ -25,6 +25,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseCron, cronMatches } from './cron.mjs';
 import { asTasks, readBindings } from './bindings.mjs';
+import { evaluateFinOpsGate, readFinOpsLedger, readFinOpsPolicy, recordFinOpsLlmRun, writeFinOpsLedger } from './finops-governor.mjs';
 
 export { parseCron, cronMatches } from './cron.mjs';
 
@@ -245,8 +246,35 @@ export async function runDuePluginTasks(options) {
         }
       }
 
+      // Token FinOps gate: separates Lane 0 (zero-token hygiene) from Lane 1 (governed LLM background).
+      if (options.finops) {
+        const policy = options.finops.policy || readFinOpsPolicy(options.finops.policyPath);
+        const ledger = options.finops.ledger || readFinOpsLedger(options.finops.ledgerPath);
+        const verdict = evaluateFinOpsGate({ pluginId: plugin.id, task, now, policy, ledger });
+        if (!verdict.allow) {
+          runs[task.command] = slot;
+          changed = true;
+          results.push({ plugin: plugin.id, command: task.command, slot, ok: true, skipped: true, costTier: verdict.tier, skipReason: verdict.reason });
+          continue;
+        }
+      }
+
       const { subcommand, args } = splitTaskCommand(task.command);
       const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
+      if (options.finops) {
+        const policy = options.finops.policy || readFinOpsPolicy(options.finops.policyPath);
+        const ledger = options.finops.ledger || readFinOpsLedger(options.finops.ledgerPath);
+        const tier = evaluateFinOpsGate({ pluginId: plugin.id, task, now, policy: { ...policy, llmBackgroundEnabled: true }, ledger: { runs: [], cooldowns: {} } }).tier;
+        if (tier !== 'zero') {
+          const updated = recordFinOpsLlmRun(ledger, { pluginId: plugin.id, command: task.command, now, ok: !result.timedOut && result.ok, policy });
+          if (options.finops.ledger) {
+            options.finops.ledger.runs = updated.runs;
+            options.finops.ledger.cooldowns = updated.cooldowns;
+          } else {
+            writeFinOpsLedger(updated, options.finops.ledgerPath);
+          }
+        }
+      }
       const response = responseBody(result);
       const declaredStatus = response?.status;
       const review = !result.timedOut && declaredStatus === 'review' && (result.ok || result.exitCode === 2);
@@ -351,7 +379,7 @@ export async function start(options = {}) {
     if (running) return;
     running = true;
     try {
-      for (const r of await runDuePluginTasks({ core, projectRoot, respectLoad: true })) {
+      for (const r of await runDuePluginTasks({ core, projectRoot, respectLoad: true, finops: options.finops ?? {} })) {
         core.logger[r.ok ? 'info' : 'warn']('plugin-tasks', describeRun(r));
       }
     } catch (err) {

@@ -98,9 +98,25 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "prune", "label": "The only queue subcommand", "type": "string", "positional": true, "required": true },
-          { "name": "apply", "flag": "--apply", "label": "Cancel the planned tasks", "type": "boolean" },
-          { "name": "dryRun", "flag": "--dry-run", "label": "Preview only (the default)", "type": "boolean" }
+          {
+            "name": "prune",
+            "label": "The only queue subcommand",
+            "type": "string",
+            "positional": true,
+            "required": true
+          },
+          {
+            "name": "apply",
+            "flag": "--apply",
+            "label": "Cancel the planned tasks",
+            "type": "boolean"
+          },
+          {
+            "name": "dryRun",
+            "flag": "--dry-run",
+            "label": "Preview only (the default)",
+            "type": "boolean"
+          }
         ]
       },
       {
@@ -109,8 +125,20 @@
         "effect": "write",
         "output": "json",
         "args": [
-          { "name": "command", "label": "Composed command", "type": "string", "positional": true, "required": true },
-          { "name": "cron", "flag": "--cron", "label": "Local five-field cron", "type": "string", "required": true }
+          {
+            "name": "command",
+            "label": "Composed command",
+            "type": "string",
+            "positional": true,
+            "required": true
+          },
+          {
+            "name": "cron",
+            "flag": "--cron",
+            "label": "Local five-field cron",
+            "type": "string",
+            "required": true
+          }
         ]
       },
       {
@@ -119,14 +147,30 @@
         "timeout_ms": 125000,
         "effect": "write",
         "output": "json",
-        "args": [{ "name": "binding", "label": "Command or binding ID", "type": "string", "positional": true, "required": true }]
+        "args": [
+          {
+            "name": "binding",
+            "label": "Command or binding ID",
+            "type": "string",
+            "positional": true,
+            "required": true
+          }
+        ]
       },
       {
         "name": "unschedule",
         "description": "Remove a local schedule while retaining its command",
         "effect": "write",
         "output": "json",
-        "args": [{ "name": "binding", "label": "Command or binding ID", "type": "string", "positional": true, "required": true }]
+        "args": [
+          {
+            "name": "binding",
+            "label": "Command or binding ID",
+            "type": "string",
+            "positional": true,
+            "required": true
+          }
+        ]
       },
       {
         "name": "place",
@@ -160,9 +204,10 @@
   "tasks": [
     {
       "intent": "Dream every brain on this node",
-      "schedule": "0,10,20,30,40,50 3-6 * * *",
+      "schedule": "0 3 * * 0",
       "command": "dream --all-brains --scheduled",
-      "placement": "per-node"
+      "placement": "per-node",
+      "cost_tier": "local"
     }
   ],
   "runtime": {

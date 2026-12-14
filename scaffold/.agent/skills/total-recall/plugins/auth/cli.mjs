@@ -513,6 +513,19 @@ export async function run(argv = []) {
       }
       break;
     }
+    case 'link-status':
+    case 'link-connect':
+    case 'link-disconnect': {
+      const { linkStatus, linkConnect, linkDisconnect } = await import('./src/link-wallet.mjs');
+      if (rest.length !== 0) {
+        console.log(JSON.stringify({ok:false,error:'invalid_arguments'}));
+        process.exitCode=1;break;
+      }
+      const result=await (command==='link-status'?linkStatus():command==='link-connect'?linkConnect():linkDisconnect());
+      console.log(JSON.stringify(result));
+      if(!result.ok)process.exitCode=1;
+      break;
+    }
     case 'agent': {
       // Sign in an agent CLI that authenticates on its own terminal. The pty lives in
       // scripts/agent-login-pty.py because Node has none and this plugin carries no pty library;
@@ -589,6 +602,7 @@ export async function run(argv = []) {
       console.log('  key list|issue|revoke|usage|roles|role-set   Scoped tokens and role policies');
       console.log('  secret   Inspect and manage Total Recall secrets store keys');
       console.log('  password set --stdin [--force-reset]   Set encrypted dashboard credential');
+      console.log('  link-status | link-connect | link-disconnect   Native Link wallet enrollment and local disconnect');
       console.log('  agent list|login <agent>   Sign in an agent CLI that authenticates on its own terminal');
       console.log('  agent codex-login status|adopt|sync|refresh|homes   Codex ChatGPT login from mesh Auth (same as secret codex-login)');
       break;

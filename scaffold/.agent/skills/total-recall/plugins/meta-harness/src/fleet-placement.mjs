@@ -8,6 +8,7 @@ import { forwardRemoteOperation } from './remote-operation.mjs';
 import { cancellationResult, createProgress } from './worker.mjs';
 import { jobPaths } from './control.mjs';
 import { validCloudroomWorkspace } from './configuration.mjs';
+import { diskHoldReasons } from './capacity.mjs';
 
 const unsupported = ['autoReview', 'gate', 'orchestrator', 'agent', 'model', 'allowUnknownAuth',
   'resultSchema', 'goal', 'maxTurns', 'maxTokens', 'maxBudgetUsd', 'questionTimeoutMs', 'timeoutMs'];
@@ -65,7 +66,7 @@ export function currentCapacity(capacity, now = Date.now()) {
     Number.isSafeInteger(capacity.runningManagedJobs) && capacity.runningManagedJobs >= 0;
 }
 
-export const admitsCapacity = capacity => currentCapacity(capacity) && capacity.verdict === 'admit' && capacity.saturated === false;
+export const admitsCapacity = capacity => currentCapacity(capacity) && !diskHoldReasons(capacity).length && capacity.verdict === 'admit' && capacity.saturated === false;
 export const compareCapacity = (a, b) => a.loadPerCore - b.loadPerCore || a.runningManagedJobs - b.runningManagedJobs;
 
 async function destinationCapacity(target, mesh) {
@@ -133,8 +134,13 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
       let capacity;
       try { capacity = await readCapacity(target, mesh); }
       catch (error) { if (!request.allowBusy) throw error; }
+      const diskReasons = diskHoldReasons(capacity);
+      if (diskReasons.length) {
+        reports.push({ node: target.hostname, reason: 'Destination disk capacity is unavailable or held.', diskReasons });
+        return null;
+      }
       const measured = currentCapacity(capacity);
-      const admitted = measured && capacity.verdict === 'admit' && capacity.saturated === false;
+      const admitted = admitsCapacity(capacity);
       if (!admitted && !request.allowBusy) {
         reports.push({ node: target.hostname, ...(measured
           ? { reason: 'Destination capacity is held.', capacity }

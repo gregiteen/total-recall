@@ -1,6 +1,8 @@
 /** Headless reasoning belongs to Metaharness, including config, readiness and receipts. */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { readDiskAdmission } from './capacity.mjs';
 import { brainDir } from './paths.mjs';
 import { getActiveAdapters, inspectAgents } from './worker.mjs';
 import { dispatchTask } from './compat-harness.mjs';
@@ -67,7 +69,7 @@ async function observeBounded(request, { launch = launchBackgroundDispatch, look
 /** Publisher text and image inspection: exact local subscription model, bounded turns,
  * private disposable inputs, no writes/sends/destructive permissions, no quota replay.
  */
-export async function submitPublisherRead(body, { manualRefusal = manualOrchestrationRefusal, ...dependencies } = {}) {
+export async function submitPublisherRead(body, { manualRefusal = manualOrchestrationRefusal, diskAdmission = readDiskAdmission, ...dependencies } = {}) {
   const refusal = await manualRefusal();
   if (refusal) return refusal;
   if (process.env.TR_META_HARNESS_RUN) return { ok: false, failureKind: 'worker-submission', launchPrevented: true };
@@ -88,7 +90,10 @@ export async function submitPublisherRead(body, { manualRefusal = manualOrchestr
   // Transfer the inputs before launch; only the authenticated detached owner
   // may clean its snapshot once it finishes. An ambiguous launch preserves it.
   let staged;
-  try { staged = stagePublisherInputs(request.cwd, request.agent); }
+  try {
+    if (!(await diskAdmission({ cwd: request.cwd, scratch: os.tmpdir() })).ok) return { ok: false, failureKind: 'host-capacity', launchPrevented: true, error: 'Private input staging disk capacity is unavailable.' };
+    staged = stagePublisherInputs(request.cwd, request.agent);
+  }
   catch (error) { return { ok: false, failureKind: 'request', launchPrevented: true, error: error.message }; }
   const result = await observeBounded({ ...request, cwd: staged }, { ...dependencies,
     selection: { cwd: staged, exactModel: request.model, publisherScratch: true, publisherOwnedScratch: true } });
@@ -102,7 +107,7 @@ export async function submitPublisherRead(body, { manualRefusal = manualOrchestr
  * caller-selected harness, and transfers private evidence without embedding it
  * in the job title, router request or dispatch prompt. Text-only until a verified
  * native multimodal input contract exists. No automatic queue or paid fallback. */
-export async function submitApplicationRead(body,{manualRefusal=manualOrchestrationRefusal,route=routeTask,...dependencies}={}) {
+export async function submitApplicationRead(body,{manualRefusal=manualOrchestrationRefusal,route=routeTask,diskAdmission=readDiskAdmission,...dependencies}={}) {
   const refusal=await manualRefusal();
   if(refusal)return refusal;
   const refuse=(failureKind,error)=>({ok:false,failureKind,launchPrevented:true,error});
@@ -111,7 +116,10 @@ export async function submitApplicationRead(body,{manualRefusal=manualOrchestrat
   const slug=/^[a-z0-9][a-z0-9._-]{0,63}$/;
   if(!body || Object.keys(body).some(k=>!allowed.has(k)) || !slug.test(body.app||'') || !slug.test(body.use||'') || !Array.isArray(body.messages) || !body.messages.length || body.messages.length>100 || body.messages.some(m=>!m || !['system','user','assistant'].includes(m.role) || Object.keys(m).some(k=>!['role','content'].includes(k)) || !(typeof m.content==='string' || (Array.isArray(m.content)&&m.content.length&&m.content.every(p=>p?.type==='text'&&typeof p.text==='string'&&Object.keys(p).length===2)))) || !Number.isSafeInteger(body.maxTokens)||body.maxTokens<1||body.maxTokens>64000||!Number.isSafeInteger(body.timeoutMs)||body.timeoutMs<1||body.timeoutMs>540000 || (body.model!==undefined&&(typeof body.model!=='string'||!body.model.trim())) || (body.requiredHarness!==undefined&&!slug.test(body.requiredHarness))) return refuse('request','Invalid bounded application inference request.');
   let cwd;
-  try {cwd=stageApplicationInputs(body.messages);} catch {return refuse('request','Could not stage bounded private application evidence.');}
+  try {
+    if (!(await diskAdmission({ cwd: os.tmpdir(), scratch: os.tmpdir() })).ok) return refuse('host-capacity','Private input staging disk capacity is unavailable.');
+    cwd=stageApplicationInputs(body.messages);
+  } catch {return refuse('request','Could not stage bounded private application evidence.');}
   const goal=`Complete the ${body.app}/${body.use} application inference request.`;
   const permissions={read:true,write:false,send:false,destructive:false};
   let selection,request;
