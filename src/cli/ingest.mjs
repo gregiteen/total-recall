@@ -37,6 +37,8 @@ function printHelp() {
   total-recall ingest — Ingest data into Total Recall
 
   Subcommands:
+    chatgpt <path>         Ingest ChatGPT Data Export (conversations.json)
+                           Use 'total-recall ingest chatgpt --help' for details
     google-takeout <path>  Ingest Google Takeout export data
                            Use 'total-recall ingest google-takeout --help' for details
     okf <path>             Ingest an Open Knowledge Format (OKF) bundle directory
@@ -56,6 +58,7 @@ function printHelp() {
 
   Usage:
     total-recall ingest [options]
+    total-recall ingest chatgpt <path> [options]
     total-recall ingest google-takeout <path> [options]
     total-recall ingest okf <path> [options]
     total-recall ingest openwiki <path> [options]
@@ -69,6 +72,12 @@ function printHelp() {
 
 export default async function ingest(args) {
   // Route subcommands to specialized ingest modules
+  if (args[0] === 'chatgpt') {
+    const { runChatGptIngest } = await import('./ingest/parsers/chatgpt.mjs');
+    await runChatGptIngest(args.slice(1));
+    return;
+  }
+
   if (args[0] === 'google-takeout') {
     const { runGoogleTakeout } = await import('./ingest/index.mjs');
     await runGoogleTakeout(args.slice(1));

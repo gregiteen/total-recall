@@ -17,6 +17,7 @@
   window.__totalRecallContentScript = true;
 
   const TEXT_LIMIT = 12000;
+  const ChatGpt = self.TRChatGptThread;
 
   // ---- Page context -------------------------------------------------------
 
@@ -36,13 +37,18 @@
 
   function pageContext() {
     const root = readableRoot();
-    return {
+    const ctx = {
       url: location.href,
       title: document.title || metaContent('meta[property="og:title"]'),
       description: metaContent('meta[name="description"]') || metaContent('meta[property="og:description"]'),
       selection: String(window.getSelection ? window.getSelection() : '').trim(),
       text: root ? root.innerText.slice(0, TEXT_LIMIT) : '',
     };
+    if (ChatGpt && ChatGpt.isChatGptThreadUrl(location.href)) {
+      const chatgptThread = ChatGpt.extractChatGptThread(document, location.href);
+      if (chatgptThread) ctx.chatgptThread = chatgptThread;
+    }
+    return ctx;
   }
 
   // ---- Shadow UI ----------------------------------------------------------
@@ -271,6 +277,100 @@
     );
   }
 
+  // ---- Opt-in ChatGPT thread sync ----------------------------------------
+
+  const CHATGPT_SYNC_SETTLE_MS = 3000;
+  const CHATGPT_STREAMING_RETRY_MS = 2000;
+
+  let chatgptSyncEnabled = false;
+  let chatgptSyncTimer = null;
+  let chatgptObserver = null;
+  let chatgptUrlPoll = null;
+  let lastChatGptUrl = location.href;
+  const syncedThreadFingerprints = new Map();
+
+  function scheduleChatGptSync(delayMs = CHATGPT_SYNC_SETTLE_MS) {
+    if (!chatgptSyncEnabled || !ChatGpt || !ChatGpt.isChatGptThreadUrl(location.href)) return;
+    clearTimeout(chatgptSyncTimer);
+    chatgptSyncTimer = setTimeout(runChatGptSync, delayMs);
+  }
+
+  function runChatGptSync() {
+    if (!chatgptSyncEnabled || !ChatGpt || !ChatGpt.isChatGptThreadUrl(location.href)) return;
+    if (ChatGpt.isStreaming(document)) {
+      scheduleChatGptSync(CHATGPT_STREAMING_RETRY_MS);
+      return;
+    }
+    const thread = ChatGpt.extractChatGptThread(document, location.href);
+    if (!thread) return;
+    if (syncedThreadFingerprints.get(thread.threadId) === thread.fingerprint) return;
+
+    try {
+      chrome.runtime.sendMessage({ type: 'SYNC_CHATGPT_THREAD', thread }, (res) => {
+        if (chrome.runtime.lastError) return;
+        if (res && res.success) {
+          syncedThreadFingerprints.set(thread.threadId, thread.fingerprint);
+          if (res.synced) showToast('ChatGPT thread synced to your brain', 'success');
+        }
+      });
+    } catch {
+      // extension context invalidated (reloaded)
+    }
+  }
+
+  function stopChatGptSync() {
+    clearTimeout(chatgptSyncTimer);
+    chatgptSyncTimer = null;
+    if (chatgptObserver) {
+      chatgptObserver.disconnect();
+      chatgptObserver = null;
+    }
+    if (chatgptUrlPoll) {
+      clearInterval(chatgptUrlPoll);
+      chatgptUrlPoll = null;
+    }
+  }
+
+  function startChatGptSync() {
+    if (!ChatGpt || location.hostname.toLowerCase().replace(/^www\./, '') !== 'chatgpt.com') return;
+    if (!chatgptObserver && document.body) {
+      chatgptObserver = new MutationObserver(() => {
+        if (ChatGpt.isChatGptThreadUrl(location.href)) scheduleChatGptSync();
+      });
+      chatgptObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+    if (!chatgptUrlPoll) {
+      lastChatGptUrl = location.href;
+      chatgptUrlPoll = setInterval(() => {
+        if (location.href !== lastChatGptUrl) {
+          lastChatGptUrl = location.href;
+          if (ChatGpt.isChatGptThreadUrl(location.href)) scheduleChatGptSync();
+        }
+      }, 1500);
+    }
+    if (ChatGpt.isChatGptThreadUrl(location.href)) scheduleChatGptSync();
+  }
+
+  async function initChatGptSync() {
+    if (!ChatGpt || location.hostname.toLowerCase().replace(/^www\./, '') !== 'chatgpt.com') return;
+    try {
+      const settings = await chrome.storage.sync.get({ chatgptSync: false });
+      chatgptSyncEnabled = Boolean(settings.chatgptSync);
+      if (chatgptSyncEnabled) startChatGptSync();
+    } catch {
+      return;
+    }
+
+    if (chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'sync' || !changes.chatgptSync) return;
+        chatgptSyncEnabled = Boolean(changes.chatgptSync.newValue);
+        if (chatgptSyncEnabled) startChatGptSync();
+        else stopChatGptSync();
+      });
+    }
+  }
+
   // ---- Messages -----------------------------------------------------------
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -287,6 +387,10 @@
   });
 
   // Let the page settle before querying; recall is never urgent.
-  if (document.readyState === 'complete') setTimeout(runPageRecall, 1500);
-  else window.addEventListener('load', () => setTimeout(runPageRecall, 1500), { once: true });
+  const startBackgroundFeatures = () => {
+    setTimeout(runPageRecall, 1500);
+    initChatGptSync();
+  };
+  if (document.readyState === 'complete') startBackgroundFeatures();
+  else window.addEventListener('load', startBackgroundFeatures, { once: true });
 })();

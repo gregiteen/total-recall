@@ -175,6 +175,7 @@
     await chrome.storage.sync.set({
       pageRecall: $('opt-page-recall').checked,
       showPill: $('opt-show-pill').checked,
+      chatgptSync: $('opt-chatgpt-sync').checked,
       blocklist: unique,
     });
     $('blocklist').value = unique.join('\n');
@@ -213,13 +214,14 @@
   async function init() {
     const [local, sync] = await Promise.all([
       chrome.storage.local.get(['brainUrl', 'pat']),
-      chrome.storage.sync.get({ pageRecall: false, showPill: true, blocklist: [] }),
+      chrome.storage.sync.get({ pageRecall: false, showPill: true, chatgptSync: false, blocklist: [] }),
     ]);
     const config = await Brain.getConfig();
     $('brain-url').value = local.brainUrl || config.brainUrl;
     $('pat-token').value = config.pat || '';
     $('opt-page-recall').checked = !!sync.pageRecall;
     $('opt-show-pill').checked = sync.showPill !== false;
+    $('opt-chatgpt-sync').checked = !!sync.chatgptSync;
     $('blocklist').value = (sync.blocklist || []).join('\n');
     syncPillSetting();
     renderShortcuts();

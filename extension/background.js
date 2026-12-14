@@ -3,12 +3,13 @@
 // badge, and capture. The side panel and content script talk to the brain
 // through here or through BrainClient directly.
 
-importScripts('config.js', 'lib/brain-client.js', 'lib/ui-helpers.js');
+importScripts('config.js', 'lib/brain-client.js', 'lib/ui-helpers.js', 'lib/chatgpt-thread.js');
 
 const Brain = self.BrainClient;
 const UI = self.TRUi;
+const ChatGpt = self.TRChatGptThread;
 
-const SETTINGS_DEFAULTS = { pageRecall: false, showPill: true, blocklist: [] };
+const SETTINGS_DEFAULTS = { pageRecall: false, showPill: true, chatgptSync: false, blocklist: [] };
 
 async function getSettings() {
   return chrome.storage.sync.get(SETTINGS_DEFAULTS);
@@ -102,12 +103,22 @@ async function capture(tab, opts = {}) {
     const ctx = await pageContext(tab);
     const selection = opts.selection !== undefined ? opts.selection : ctx.selection;
     const url = ctx.url || tab.url;
-    payload = {
-      url,
-      title: ctx.title || tab.title || url,
-      excerpt: UI.buildCaptureExcerpt({ url, description: ctx.description, selection, text: ctx.text, note: opts.note }),
-      tags: ['web', UI.hostnameOf(url)].filter(Boolean),
-    };
+    if (!selection && ctx.chatgptThread && ChatGpt.isChatGptThreadUrl(ctx.chatgptThread.url)) {
+      const notePrefix = opts.note && opts.note.trim() ? `${opts.note.trim()}\n\n` : '';
+      payload = {
+        url: ctx.chatgptThread.url,
+        title: ctx.chatgptThread.title || ctx.title || tab.title || url,
+        excerpt: `${notePrefix}${ctx.chatgptThread.excerpt}`,
+        tags: ctx.chatgptThread.tags || ['chatgpt', 'chatgpt-sync', 'web', 'chatgpt.com'],
+      };
+    } else {
+      payload = {
+        url,
+        title: ctx.title || tab.title || url,
+        excerpt: UI.buildCaptureExcerpt({ url, description: ctx.description, selection, text: ctx.text, note: opts.note }),
+        tags: ['web', UI.hostnameOf(url)].filter(Boolean),
+      };
+    }
   }
 
   const result = await Brain.share({ ...payload, action: 'remember', source: 'chrome-extension' });
@@ -234,6 +245,76 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => relatedByTab.delete(tabId));
 
 // ---------------------------------------------------------------------------
+// Opt-in ChatGPT thread sync (https://chatgpt.com/c/*)
+// ---------------------------------------------------------------------------
+
+const CHATGPT_SYNC_SESSION_KEY = 'syncedChatGptThreads';
+const syncedChatGptThreads = new Map(); // threadId -> fingerprint
+
+async function getSyncedChatGptFingerprint(threadId) {
+  if (syncedChatGptThreads.has(threadId)) return syncedChatGptThreads.get(threadId);
+  try {
+    const data = await chrome.storage.session.get(CHATGPT_SYNC_SESSION_KEY);
+    const stored = data && data[CHATGPT_SYNC_SESSION_KEY];
+    if (stored && typeof stored === 'object' && stored[threadId]) {
+      syncedChatGptThreads.set(threadId, stored[threadId]);
+      return stored[threadId];
+    }
+  } catch { /* session storage unavailable */ }
+  return null;
+}
+
+async function markChatGptThreadSynced(threadId, fingerprint) {
+  syncedChatGptThreads.set(threadId, fingerprint);
+  try {
+    const data = await chrome.storage.session.get(CHATGPT_SYNC_SESSION_KEY);
+    const stored = (data && data[CHATGPT_SYNC_SESSION_KEY] && typeof data[CHATGPT_SYNC_SESSION_KEY] === 'object')
+      ? { ...data[CHATGPT_SYNC_SESSION_KEY] }
+      : {};
+    stored[threadId] = fingerprint;
+    await chrome.storage.session.set({ [CHATGPT_SYNC_SESSION_KEY]: stored });
+  } catch { /* session storage unavailable */ }
+}
+
+async function syncChatGptThread(thread, tabId) {
+  const settings = await getSettings();
+  if (!settings.chatgptSync) return { synced: false, skipped: true, reason: 'disabled' };
+  if (!thread || !ChatGpt.isChatGptThreadUrl(thread.url) || !thread.excerpt) {
+    return { synced: false, skipped: true, reason: 'invalid' };
+  }
+  if (UI.isBlocked(thread.url, settings.blocklist)) {
+    return { synced: false, skipped: true, reason: 'blocked' };
+  }
+
+  const threadId = thread.threadId || ChatGpt.extractChatGptThreadId(thread.url);
+  const fingerprint = String(thread.fingerprint || '');
+  if (threadId && fingerprint) {
+    const previous = await getSyncedChatGptFingerprint(threadId);
+    if (previous === fingerprint) {
+      return { synced: false, skipped: true, reason: 'unchanged' };
+    }
+  }
+
+  const result = await Brain.share({
+    url: thread.url,
+    title: thread.title || 'ChatGPT Thread',
+    excerpt: thread.excerpt,
+    tags: Array.isArray(thread.tags) && thread.tags.length
+      ? thread.tags
+      : ['chatgpt', 'chatgpt-sync', 'web', 'chatgpt.com'],
+    action: 'remember',
+    source: 'chrome-extension-chatgpt-sync',
+  });
+
+  if (threadId && fingerprint) {
+    await markChatGptThreadSynced(threadId, fingerprint);
+  }
+  if (tabId !== undefined) flashBadge(tabId, true);
+  chrome.runtime.sendMessage({ type: 'CAPTURED', result }).catch(() => {});
+  return { synced: true, result };
+}
+
+// ---------------------------------------------------------------------------
 // Messages from the content script and side panel
 // ---------------------------------------------------------------------------
 
@@ -243,6 +324,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       queryRelated(msg.page || {}, sender.tab?.id)
         .then((memories) => sendResponse({ memories }))
         .catch((err) => sendResponse({ memories: [], error: err.message }));
+      return true;
+
+    case 'SYNC_CHATGPT_THREAD':
+      syncChatGptThread(msg.thread, sender.tab?.id)
+        .then((outcome) => sendResponse({ success: true, ...outcome }))
+        .catch((err) => sendResponse({ success: false, error: err.message, code: err.code }));
       return true;
 
     case 'CAPTURE': {
