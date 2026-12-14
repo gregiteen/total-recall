@@ -1,6 +1,0 @@
-{
-  "expectedRevision": "d1428a851272311ef45f636a5b51ce3ab03b3b8eb9ea9acfe60bd9e44e6d0bf1",
-  "provenance": "session://ac4db76d30e2/turns/1-20, session://ac4db76d30e2/turns/41-50 (placements 848ea35f, f2a3cf74)",
-  "before": "Read the document conventions and the relevant operating mode from the task index when planning, triaging, reviewing or verifying. Discover real test/deploy commands; synthetic checks do not prove production readiness. Vault changes use their owning CLI/API. Delegation requires authorization, and an audit the user designates as synchronous is done in the current turn without handing it to new subagents.",
-  "after": "Read the document conventions and the relevant operating mode from the task index when planning, triaging, reviewing or verifying. Discover real test/deploy commands; synthetic checks do not prove production readiness. Vault changes use their owning CLI/API. Delegation requires authorization, and an audit the user designates as synchronous is done in the current turn without handing it to new subagents. Keep running continuously across the operator's active repositories only, and never touch an inactive repository. Own every dispatched job end to end: follow it from dispatch to verified completion instead of sending and forgetting, while Metaharness keeps ownership of all git operations for the jobs it runs."
-}

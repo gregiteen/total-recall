@@ -17,6 +17,7 @@ const PRIVATE_STATE_PATTERNS = [
   /(^|\/)\.snapshots\//,
   /(^|\/)\.events\//,
   /(^|\/)daemon\.pid$/,
+  /(^|\/)\.tmp(-[^/]+)?(\/|$)/,
   /^\.agent\/skills\/total-recall\/memory-vault\//,
 ];
 
@@ -32,6 +33,14 @@ describe('distribution pack hygiene (LR-4)', () => {
     const leaked = files
       .map(f => f.path)
       .filter(filePath => PRIVATE_STATE_PATTERNS.some(re => re.test(filePath)));
+    expect(leaked).toEqual([]);
+  });
+
+  it('keeps local .tmp / .tmp-* scratch directories untracked in git', () => {
+    const tracked = execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split('\n')
+      .filter(Boolean);
+    const leaked = tracked.filter(filePath => /(^|\/)\.tmp(-[^/]+)?(\/|$)/.test(filePath));
     expect(leaked).toEqual([]);
   });
 

@@ -177,3 +177,9 @@ docs/projects
 
 # Internal deployment record: local only, never tracked in the public repo.
 /HANDOFF.md
+
+# Local scratch / audit / verification temp directories (e.g., .tmp-lr/) — never commit
+.tmp/
+.tmp-*/
+.tmp-*
+
