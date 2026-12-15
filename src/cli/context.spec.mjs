@@ -241,4 +241,12 @@ describe('context delivers skill rules (R-RB10)', () => {
     expect(matchRoutedSkills('/push changes over mesh', '/work/repo', index)).toEqual(['mesh', 'push']);
     expect(matchRoutedSkills('repush unmeshed deployment', '/work/total-recall', index)).toEqual([]);
   });
+  it('auto-includes git and code-quality skill rules based on declared actions', () => {
+    const index = { git: {}, 'code-quality': {}, plugin: {} };
+    expect(matchRoutedSkills('inspect status', '/work/repo', index, ['read'])).toEqual([]);
+    expect(matchRoutedSkills('fix bug', '/work/repo', index, ['read', 'edit'])).toEqual(['git']);
+    expect(matchRoutedSkills('fix bug', '/work/repo', index, ['read', 'edit', 'test'])).toEqual(['code-quality', 'git']);
+    expect(matchRoutedSkills('ship package', '/work/repo', index, ['publish'])).toEqual(['code-quality', 'git']);
+    expect(matchRoutedSkills('fix bug', '/work/repo', { plugin: {} }, ['read', 'edit', 'test'])).toEqual([]);
+  });
 });

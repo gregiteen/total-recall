@@ -156,6 +156,26 @@ describe('CLI Semantic Index', () => {
     const loaded = loadCliSemanticIndex(tempDir);
     expect(loaded.verbs.every(v => Array.isArray(v.embedding) && v.embedding.length === 768)).toBe(true);
   });
+
+  it('filters stop words and boosts matching namespace/subcommand segments for multi-word tasks', async () => {
+    const sample = [
+      { id: 'plugin:replit:deploy', name: 'deploy', namespace: 'replit', verb: 'total-recall replit deploy', description: 'Deploy a repl to cloud hosting.' },
+      { id: 'plugin:release:publish', name: 'publish', namespace: 'release', verb: 'total-recall release publish', description: 'Publish packages to npm registry.' },
+      { id: 'plugin:stripe:sync', name: 'sync', namespace: 'stripe', verb: 'total-recall stripe sync', description: 'Sync billing data with Stripe.' },
+    ].map(v => ({ ...v, hash: hashVerb(v) }));
+    const uniformVec = new Array(768).fill(0);
+    uniformVec[1] = 1;
+    await buildCliSemanticIndex({ derivedDir: tempDir, force: true, semantic: true, harvest: () => sample });
+    const results = await queryCliSemanticIndex('we need to publish the release for our package to npm', {
+      derivedDir: tempDir,
+      limit: 3,
+      harvest: () => sample,
+      embed: async () => uniformVec,
+    });
+    expect(results).toHaveLength(3);
+    expect(results[0].verb).toBe('total-recall release publish');
+    expect(results[0].textScore).toBeGreaterThan(results[1].textScore);
+  });
 });
 
 describe('formatSubcommandArgs', () => {

@@ -85,6 +85,7 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
   const repo = path.basename(projectRoot).toLowerCase();
   const applicable = nodes.filter(node => {
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
+    if (/^\s*superseded\s*[:—–-]/i.test(String(node.title || ''))) return false;
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
     if (ruleRoutes(node).length && !isAlwaysInCapsuleInvariant(node)) return false;

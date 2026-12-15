@@ -617,8 +617,12 @@ export async function queryCliSemanticIndex(query, {
     }));
   }
 
-  // Tokenize query terms
-  const terms = cleanQuery.match(/[\p{L}\p{N}_-]+/gu) || [];
+  // Tokenize query terms, filtering common English stop words so multi-word task
+  // descriptions boost actual command/namespace tokens instead of drowning in filler.
+  const CLI_STOP = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'into', 'is', 'it', 'of', 'on', 'or', 'our', 'that', 'the', 'this', 'to', 'use', 'we', 'with']);
+  const rawTerms = cleanQuery.match(/[\p{L}\p{N}_-]+/gu) || [];
+  const filteredTerms = rawTerms.filter(t => t.length >= 2 && !CLI_STOP.has(t));
+  const terms = filteredTerms.length ? filteredTerms : rawTerms;
 
   // Generate query vector if available. There is no kill switch: when a vector
   // is absent the index is lexical-only by construction, and when the provider
@@ -664,10 +668,25 @@ export async function queryCliSemanticIndex(query, {
     }
     const overlapRatio = terms.length > 0 ? termMatches / terms.length : 0;
 
+    // Direct namespace/subcommand segment matches keep multi-word task queries anchored
+    // to the actual owning CLI commands instead of drowning in semantic noise.
+    const nsSegments = nsText ? nsText.split(/[-_\s]+/).filter(s => s.length >= 2) : [];
+    const cmdSegments = verbText.replace(/^total-recall\s+/, '').split(/[-_\s]+/).filter(s => s.length >= 2);
+    let nsHit = false;
+    let cmdHit = false;
+    for (const term of terms) {
+      if (term.length < 3) continue;
+      if (nsText && (nsText === term || nsSegments.includes(term))) nsHit = true;
+      if (nameText === term || cmdSegments.includes(term)) cmdHit = true;
+    }
+
     let textScore = overlapRatio * 0.5;
     if (exactVerb) textScore += 0.8;
     else if (exactName) textScore += 0.6;
     else if (exactNamespace) textScore += 0.5;
+    else if (nsHit && cmdHit) textScore += 0.45;
+    else if (nsHit) textScore += 0.3;
+    else if (cmdHit) textScore += 0.25;
 
     textScore = Math.min(1.0, textScore);
 

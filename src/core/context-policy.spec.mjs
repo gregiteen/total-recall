@@ -64,6 +64,14 @@ describe('explicit context policy', () => {
     const nodes = [rule('a', [], { body, subject: 'one' }), rule('b', [], { body, subject: 'two', supersedes: ['a'] })];
     expect(selectRules(nodes)).toHaveLength(2);
   });
+  it('excludes rules whose title is marked SUPERSEDED:', () => {
+    const nodes = [
+      rule('live-rule', ['context:universal'], { title: 'Active invariant' }),
+      rule('old-rule', ['context:universal'], { title: 'SUPERSEDED: Old invariant replaced by live-rule' }),
+      rule('old-dash', ['context:universal'], { title: '  Superseded — legacy workflow' }),
+    ];
+    expect(selectRules(nodes, { actions: ['read'] }).map(n => n.slug)).toEqual(['live-rule']);
+  });
   it('orders rules only by absolute priority, importance, then slug', () => {
     const nodes = [
       rule('zeta', [], { importance: 2 }),

@@ -117,6 +117,23 @@ describe('TASK-CONTEXT-01 task evidence', () => {
     expect(result.text).toContain('CRYSTALRESET');
     expect(result.text.length).toBeLessThanOrEqual(200);
   });
+
+  it('excludes archived/snapshot project nodes by default and boosts active in-progress trackers', async () => {
+    const nodes = [
+      fact('repo-docs-projects-archived-old-plan-tracker', 'Launch release checklist for total-recall.'),
+      fact('repo-docs-projects-in-progress-launch-plan-before-20261212-tracker', 'Launch release checklist snapshot for total-recall.'),
+      fact('repo-docs-projects-in-progress-launch-plan-tracker', 'Launch release checklist for total-recall active tracker.'),
+      fact('generic-note', 'Launch release checklist for total-recall generic note.'),
+    ];
+    const normal = await retrieveTaskKnowledge({ ...options, query: 'launch release checklist', nodes, loadIndex: () => freshIndex(nodes) });
+    const slugs = normal.summary.sources.map(s => s.slug);
+    expect(slugs).not.toContain('repo-docs-projects-archived-old-plan-tracker');
+    expect(slugs).not.toContain('repo-docs-projects-in-progress-launch-plan-before-20261212-tracker');
+    expect(slugs[0]).toBe('repo-docs-projects-in-progress-launch-plan-tracker');
+
+    const explicit = await retrieveTaskKnowledge({ ...options, query: 'archived launch release checklist', nodes, loadIndex: () => freshIndex(nodes) });
+    expect(explicit.summary.sources.map(s => s.slug)).toContain('repo-docs-projects-archived-old-plan-tracker');
+  });
 });
 
 describe('generic native context providers', () => {

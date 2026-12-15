@@ -68,8 +68,12 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
     try { queryVector = await embedding(String(query)); }
     catch (error) { diagnostics.push(`semantic unavailable; lexical fallback: ${String(error.message).replace(/\s+/g, ' ').slice(0, 120)}`); }
   } else diagnostics.push('semantic retrieval disabled; lexical ranking');
+  const wantsArchived = /\b(?:archiv(?:ed|e)|historical|superseded|before-\d{8})\b/i.test(String(query || ''));
+  const isArchivedProjectNode = slug => /(?:^|-)docs-projects-archived-|(?:^|-)before-\d{8}-/i.test(String(slug || ''));
+  const isActiveProjectNode = slug => /(?:^|-)docs-projects-in-progress-/i.test(String(slug || ''));
   const eligible = nodes.filter(node => node.status === 'active' && !node.superseded_by &&
     !RULE_CATEGORIES.has(node.category) && !node.tags?.includes('context:policy') &&
+    (wantsArchived || !isArchivedProjectNode(node.slug)) &&
     !(excludeGlobalRepoSync && (node._layer || 'project') === 'global' && node.tags?.includes('repo-sync')) &&
     !(node.expires_at && Date.parse(node.expires_at) <= Date.now()) && ruleAppliesToRepo(node, path.basename(projectRoot)));
   let vectors = 0, staleVectors = 0;
@@ -82,7 +86,8 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
     if (valid) vectors++;
     const lexical = overlap(matchers, `${node.title || ''}\n${body}`);
     const similarity = valid ? cosineSimilarity(queryVector, entry.embedding) : 0;
-    const score = valid ? Math.max(0, similarity) * .75 + lexical * .25 : lexical * .7;
+    const baseScore = valid ? Math.max(0, similarity) * .75 + lexical * .25 : lexical * .7;
+    const score = isActiveProjectNode(node.slug) ? baseScore + 0.15 : baseScore;
     return { node, layer, body, score, relevant: lexical >= minLexicalOverlap && lexical > 0 || similarity >= .35 };
   }).filter(row => row.relevant).sort((a, b) => b.score - a.score || a.node.slug.localeCompare(b.node.slug));
   const evidence = candidates.slice(0, 4).map(row => ({ id: `vault:${row.layer}:${row.node.slug}`, provider: 'vault', title: row.node.title || row.node.slug,

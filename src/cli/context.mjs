@@ -54,20 +54,26 @@ function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceR
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Find routed skill ids in `skillIndex` that are clearly referenced by the task query or
- * repository basename (for example `tr-plugin-*` -> `plugin`, `"project management"` -> `project-management`).
+ * Find routed skill ids in `skillIndex` that are clearly referenced by the task query,
+ * repository basename (for example `tr-plugin-*` -> `plugin`, `"project management"` -> `project-management`),
+ * or core workflow actions (`edit`/`test`/`publish` -> `git`; `test`/`build`/`publish` -> `code-quality`).
  */
-export function matchRoutedSkills(query, projectRoot, skillIndex = {}) {
+export function matchRoutedSkills(query, projectRoot, skillIndex = {}, actions = []) {
   const ids = Object.keys(skillIndex || {});
   if (!ids.length) return [];
   const haystacks = [
     String(query || '').toLowerCase(),
     projectRoot ? path.basename(String(projectRoot)).toLowerCase() : '',
   ].filter(Boolean);
-  if (!haystacks.length) return [];
+  const actionSet = new Set((Array.isArray(actions) ? actions : []).map(a => String(a || '').trim().toLowerCase()));
+  const actionAutoSkills = new Set();
+  if (actionSet.has('edit') || actionSet.has('test') || actionSet.has('publish')) actionAutoSkills.add('git');
+  if (actionSet.has('test') || actionSet.has('build') || actionSet.has('publish')) actionAutoSkills.add('code-quality');
   return ids.filter(id => {
     const normalized = String(id).trim().toLowerCase();
     if (!normalized) return false;
+    if (actionAutoSkills.has(normalized)) return true;
+    if (!haystacks.length) return false;
     const segments = normalized.split(/[-_]+/).filter(Boolean);
     if (!segments.length) return false;
     const last = segments[segments.length - 1];
@@ -158,7 +164,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   try {
     skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
   } catch { /* no routed skill index */ }
-  const routedSkills = matchRoutedSkills(query, projectRoot, skillIndex);
+  const routedSkills = matchRoutedSkills(query, projectRoot, skillIndex, actions);
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
     derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,

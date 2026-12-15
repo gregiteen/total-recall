@@ -139,7 +139,7 @@ export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query, p
   } catch { return []; }
 }
 
-const CORE_CLI_REFERENCE = '  Core CLI & OpenWiki: project-manager, openwiki, recall, git, auth, meta-harness, release, composable-cli, flag, remember (use `total-recall <cmd> --help`).';
+const CORE_CLI_REFERENCE = '  Core CLI & OpenWiki: project-manager, openwiki, recall, git, auth, meta-harness, release, composable-cli, flag, remember (discover all plugins: `total-recall plugin list` · `total-recall help "<topic>"`).';
 
 function formatTaskCommands(commands) {
   const lines = [CORE_CLI_REFERENCE];
