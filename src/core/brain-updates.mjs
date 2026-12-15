@@ -348,7 +348,7 @@ export function ensureBrainDefaults(opts = {}, { ensure = ensureRequiredPlugins 
 export function publishedBrainPackageVersions(exec = spawnSync) {
   const versions = {};
   for (const name of BRAIN_PACKAGES) {
-    const result = exec('npm', ['view', name, 'version'], { encoding: 'utf8', timeout: 15000 });
+    const result = exec('npm', ['view', name, 'version'], { encoding: 'utf8', timeout: 60000 });
     const value = result.stdout?.trim();
     if (result.status !== 0 || comparePackageVersions(value, value) !== 0) throw new Error(`npm-view-failed:${name}`);
     versions[name] = value;
