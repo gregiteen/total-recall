@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { readLessonEntries } from './lesson-sessions.mjs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { addTask, cancelTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
+import { cancelTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 
 /**
  * Operator rule (Greg, 2026-12-08): a Lesson Review item older than 30 minutes is
@@ -230,11 +230,12 @@ function owesAudit(task) {
 }
 
 /**
- * Archive every stale review at the window and queue the batched audit the
- * archive owes. Nothing is requeued and nothing is replayed. Idempotent: the
- * batch slug is derived from the archived set, so a repeat pass adds no duplicate
- * and leaves archived items alone once their batch exists. A chain that reaches
- * the audit limit stays archived and is reported as exhausted.
+ * Archive every stale review at the window and return the expired summary and
+ * repository-bound audit batches for immediate live-agent audit. Nothing is
+ * requeued, nothing is replayed, and NO unexpiring `lesson-audit-batch-*` files
+ * are written into `scheduler/queue/`. Idempotent: repeat passes leave archived
+ * items alone and never auto-enqueue audit files. A chain that reaches the
+ * audit limit stays archived and is reported as exhausted.
  */
 export async function sweepStaleLessonReviews(brainDir, {
   now = Date.now(),
@@ -254,7 +255,7 @@ export async function sweepStaleLessonReviews(brainDir, {
   );
   const result = {
     brainDir, queueDir, windowMs: maxAgeMs, considered: stale.length + all.filter(owesAudit).length,
-    archived: [], audits: [], superseded: [], exhausted: [], failures: [],
+    archived: [], expired: [], audits: [], auditBatches: [], superseded: [], exhausted: [], failures: [],
   };
   if (!apply) return result;
 
@@ -271,30 +272,35 @@ export async function sweepStaleLessonReviews(brainDir, {
       result.failures.push({ slug: task.slug, error: archived.error });
       continue;
     }
-    result.archived.push({ slug: task.slug, ageMs: taskAgeMs(task, now), generation });
+    const ageMs = taskAgeMs(task, now);
+    result.archived.push({ slug: task.slug, ageMs, generation });
+    result.expired.push(archivalEntry({
+      ...task,
+      cancelled_at: new Date(now).toISOString(),
+      cancellation_reason: reason,
+    }, now));
     // A chain that has reached the audit limit stays archived and is reported as
     // exhausted, so the daemon log names the item instead of folding it into the
     // archived count where nobody sees that its chain has run out of attempts.
     if (generation >= LESSON_STALE_MAX_GENERATIONS) {
-      result.exhausted.push({ slug: task.slug, ageMs: taskAgeMs(task, now), generation });
+      result.exhausted.push({ slug: task.slug, ageMs, generation });
     }
   }
 
   // Every archived item that still owes an audit, including ones archived by an
-  // earlier pass, is reviewed in batches so the evidence stays in use. Because the
-  // batch slug is a hash of its chunk, a changed owed set produces different
-  // slugs; any pending audit that no longer describes a current chunk is
-  // superseded, so the batches stay one clean partition instead of duplicates.
+  // earlier pass, is grouped by repository and returned in `result.auditBatches`
+  // for immediate live-agent batch audit — never auto-enqueued as unexpiring
+  // `lesson-audit-batch-*.md` files in `scheduler/queue/`.
   const current = listTasks(queueDir, { status: 'all' });
-  const archivedBySlug = new Map(current.map(task => [task.slug,task]));
+  const archivedBySlug = new Map(current.map(task => [task.slug, task]));
   for (const task of current) {
     if (task.category !== 'lesson-review-batch' || !task.payload?.batched ||
-        !['pending','failed'].includes(task.status) || task.execution_job) continue;
+        !['pending', 'failed'].includes(task.status) || task.execution_job) continue;
     const slugs = task.payload.archivedSlugs;
     if (!Array.isArray(slugs) || !slugs.length || !slugs.every(slug => owesAudit(archivedBySlug.get(slug)))) continue;
-    const retired = await cancelTask(queueDir, task.slug, {expectedStatus:task.status, reason:'Superseded legacy synthetic batch; original archives owned by repository-bound lesson audits'});
+    const retired = await cancelTask(queueDir, task.slug, { expectedStatus: task.status, reason: 'Superseded legacy synthetic batch; original archives returned for live-agent batch audit' });
     if (retired.success) result.superseded.push(task.slug);
-    else result.failures.push({slug:task.slug,error:retired.error});
+    else result.failures.push({ slug: task.slug, error: retired.error });
   }
   const owed = current.filter(owesAudit).sort((a, b) => a.slug.localeCompare(b.slug));
   const groups = new Map();
@@ -316,11 +322,10 @@ export async function sweepStaleLessonReviews(brainDir, {
   for (const { bound, items } of groups.values()) {
     for (let index = 0; index < items.length; index += batchSize) chunks.push({ bound, items: items.slice(index, index + batchSize) });
   }
-  const desired = new Map(chunks.map(({bound, items}) => [auditBatchSlug(items.map(item => item.slug)), bound.workspace]));
   const existing = new Map(current.map(task => [task.slug, task]));
-  // Never overwrite a completed audit's receipt or claim its per-item results were verified.
-  for (const {bound, items: batch} of chunks) {
-    if (result.audits.length >= limit) break;
+  // Never overwrite a completed audit's receipt or auto-queue unexpiring audit files.
+  for (const { bound, items: batch } of chunks) {
+    if (result.auditBatches.length >= limit) break;
     const slug = auditBatchSlug(batch.map(item => item.slug));
     const prior = existing.get(slug);
     if (prior?.status === 'completed') {
@@ -328,20 +333,21 @@ export async function sweepStaleLessonReviews(brainDir, {
       continue;
     }
     if (prior?.status === 'in-progress' || prior?.execution_job) continue;
-    if (prior?.status === 'pending' && prior.payload?.bound_workspace === bound.workspace) continue;
-    if (prior?.status === 'pending') {
-      const replaced = await cancelTask(queueDir, slug, {expectedStatus:'pending', reason:'Incorrect audit workspace; rebind to verified repository'});
-      if (!replaced.success) { result.failures.push({ slug, error: replaced.error }); continue; }
-    }
-    const queued = addTask(auditBatchFor(batch, { ...bound, now }), queueDir);
-    result.audits.push({ slug: queued.slug, items: batch.map(item => item.slug), revision: bound.revision, revisionSource: bound.reason, workspace: bound.workspace });
+    result.auditBatches.push({
+      slug,
+      items: batch.map(item => item.slug),
+      entries: batch.map(item => archivalEntry(item, now)),
+      revision: bound.revision,
+      revisionSource: bound.reason,
+      workspace: bound.workspace,
+    });
   }
   for (const task of current) {
     if (!['pending', 'failed'].includes(task.status) || task.execution_job) continue;
     const looksLikeAudit = task.executor === 'lesson-audit' || task.category === 'lesson-audit'
       || /^lesson-audit-/.test(String(task.slug)) || /-audit\d+$/.test(String(task.slug));
-    if (!looksLikeAudit || desired.has(task.slug)) continue;
-    const superseded = await cancelTask(queueDir, task.slug, { expectedStatus: task.status, reason: 'Superseded audit: repository-bound partition changed; original evidence retained' });
+    if (!looksLikeAudit) continue;
+    const superseded = await cancelTask(queueDir, task.slug, { expectedStatus: task.status, reason: 'Superseded auto-queued audit batch: expired lessons are returned for live-agent audit instead of queuing unexpiring audit files' });
     if (superseded.success) result.superseded.push(task.slug);
     else result.failures.push({ slug: task.slug, error: superseded.error });
   }
@@ -352,10 +358,11 @@ export async function sweepStaleLessonReviews(brainDir, {
 export function formatSweepResult(result) {
   if (!result) return 'Lesson staleness sweep: no result';
   if (!result.considered) return 'Lesson staleness sweep: no stale review work';
+  const readyBatches = result.auditBatches?.length ?? result.audits?.length ?? 0;
   const parts = [
     `${result.considered} stale item(s) in the ${Math.round(result.windowMs / 60_000)}-minute window`,
     `${result.archived.length} archived`,
-    `${result.audits.length} audit batch(es) queued against the current code`,
+    `${readyBatches} audit batch(es) ready for live audit`,
   ];
   if (result.exhausted.length) parts.push(`${result.exhausted.length} exhausted`);
   if (result.superseded.length) parts.push(`${result.superseded.length} superseded audit(s) cancelled`);
