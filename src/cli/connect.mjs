@@ -267,32 +267,19 @@ function parseArgs(args) {
   return opts;
 }
 
-function printHelp() {
+function printHelp(clients = CLIENTS) {
+  const clientLines = Object.keys(clients)
+    .filter(name => !['hermes-agent', 'deepseek-harness'].includes(name))
+    .sort()
+    .map(name => name === 'dot' ? '    dot               Prepare a manual local Markdown handoff' : `    ${name}`)
+    .join('\n');
   console.log(`
   total-recall connect — Configure an IDE or external system
 
   Usage: total-recall connect <client> [options]
 
   Clients:
-    cursor
-    cline
-    claude-code
-    codex
-    dot               Prepare a manual local Markdown handoff
-    antigravity
-    grok
-    replit
-    lovable
-    windsurf
-    devin
-    aider
-    pi
-    hermes
-    dsh
-    openclaw
-    http-api
-    obsidian
-    generic
+${clientLines}
 
   Options:
     --brain <url>      Brain base URL for API clients
@@ -757,7 +744,8 @@ export default async function connect(args) {
   if (args[0] === 'dot') return dotHandoff(args.slice(1));
   const opts = parseArgs(args);
   if (opts.help || !opts.client) {
-    printHelp();
+    const { clients } = await resolveConnectClients();
+    printHelp(clients);
     return;
   }
   // An option this command does not know used to be dropped, so `connect <client> --dry-run`
@@ -956,6 +944,17 @@ export default async function connect(args) {
       result.notes.push(`  DeepSeek Harness MEMORY.md → ${globalMemPath}`);
     }
     result.notes.push(`  DeepSeek Harness AGENTS.md → INSTRUCTIONS.md`);
+  } else if (preset.mode === 'config') {
+    const instructions = readInstructions(cwd, agentDir);
+    if (instructions && preset.target) {
+      result.projection = writeFileProjection(cwd, { ...preset, render: preset.render || (text => text) }, instructions, opts);
+    } else {
+      result.projection = { targetPath: preset.target || null, action: 'configured' };
+    }
+    if (preset.note) result.notes.push(`  ${preset.note}`);
+  } else if (preset.mode === 'documented') {
+    result.projection = { targetPath: preset.target || null, action: 'documented' };
+    if (preset.note) result.notes.push(`  ${preset.note}`);
   } else if (preset.mode === 'vault') {
     result.projection = writeVaultProjection(agentDir, preset, opts);
     const folderName = result.projection.folderName || preset.folderName;

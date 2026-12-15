@@ -616,16 +616,20 @@ export default async function setup(args) {
     hr();
   }
 
-  const ideOptions = [
-    { label: 'Claude Code',   value: 'claude-code' },
-    { label: 'Codex',         value: 'codex' },
-    { label: 'Antigravity',   value: 'antigravity' },
-    { label: 'Gemini CLI',    value: 'gemini' },
-    { label: 'Cursor',        value: 'cursor' },
-    { label: 'Aider',         value: 'aider' },
-    { label: 'Obsidian',      value: 'obsidian' },
-    { label: 'HTTP host app', value: 'http-api' },
-  ];
+  const { resolveConnectClients } = await import('./connect.mjs');
+  const { clients: discoveredClients } = await resolveConnectClients();
+  const preferredOrder = ['antigravity', 'claude-code', 'codex', 'cursor', 'aider', 'dsh', 'hermes', 'openclaw', 'obsidian', 'http-api'];
+  const seenValues = new Set();
+  const ideOptions = [];
+  for (const key of [...preferredOrder, ...Object.keys(discoveredClients).sort()]) {
+    const preset = discoveredClients[key];
+    if (!preset || seenValues.has(key)) continue;
+    if (key === 'agy' && discoveredClients.antigravity) continue;
+    if (key === 'claude' && discoveredClients['claude-code']) continue;
+    if (['hermes-agent', 'deepseek-harness', 'generic', 'dot'].includes(key)) continue;
+    seenValues.add(key);
+    ideOptions.push({ label: preset.label || key, value: key });
+  }
 
   const selectedIDEs = await chooseMultiple(
     'Which IDEs / apps do you use? (connect them to your brain)',
