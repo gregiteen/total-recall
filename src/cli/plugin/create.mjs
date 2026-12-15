@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { dependencyStorageStatus } from "../../core/dependency-storage.mjs";
 import { packageManagerSpawnSync } from "../../core/pnpm-launcher.mjs";
-import { validatePluginManifest, isCronExpression } from "../../core/plugin-loader.mjs";
+import { PACKAGE_ROOT, validatePluginManifest, isCronExpression } from "../../core/plugin-loader.mjs";
 import { installPlugin } from "../../core/plugin-store.mjs";
 import { readPluginEntries } from "../../core/plugin-bundle.mjs";
 
@@ -512,7 +511,7 @@ export default generateContext;
 
   // ── Standalone repository files ──────────────────────────────────────────
   const holder = gitOutput(['config', 'user.name']) || 'Plugin authors';
-  const core = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8'));
+  const core = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
   const layout = pluginDependencyLayout();
   fs.writeFileSync(path.join(pluginDir, 'package.json'), JSON.stringify({
     name: `tr-plugin-${id}`,

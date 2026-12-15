@@ -72,11 +72,16 @@ describe('plugin-store', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  const noOpInstallDependencies = async () => ({ installed: false, reason: 'injected' });
+
   it('every bundled plugin installs on a clean project', async () => {
     const ids = listBundledPlugins().map(p => p.id);
     expect(ids.length).toBeGreaterThan(0);
-    for (const id of ids) {
-      const res = await installPlugin(id, { projectRoot: projA });
+    // Real npm dependency installation is covered by `installPluginDependencies` and single-plugin tests below;
+    // inject a no-op here so installing all 12+ bundled plugins does not spawn 12 cold `npm install` processes.
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const res = await installPlugin(id, { projectRoot: projA, recompile: i === ids.length - 1, installDependencies: noOpInstallDependencies });
       expect(res.source.kind).toBe('bundled');
       expect(fs.existsSync(path.join(globalPluginsDir(), id, 'plugin.json'))).toBe(true);
       expect(fs.existsSync(path.join(projectPluginsDir(projA), id))).toBe(false);
@@ -88,7 +93,7 @@ describe('plugin-store', () => {
     const id = 'git';
     await expect(installPlugin(id, { projectRoot: projB, project: true })).rejects.toThrow(/only in the shared folder.*plugin on\|off/);
     expect(fs.existsSync(path.join(projectPluginsDir(projB), id))).toBe(false);
-    await installPlugin(id, { projectRoot: projA });
+    await installPlugin(id, { projectRoot: projA, installDependencies: noOpInstallDependencies });
     expect(listInstalledPlugins(projB).map(p => [p.id, p.scope])).toContainEqual([id, 'global']);
   });
 
@@ -109,7 +114,7 @@ describe('plugin-store', () => {
   });
 
   it('writes a plugin_record and an installed event through the Core Contract', async () => {
-    const res = await installPlugin('git', { projectRoot: projA });
+    const res = await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     const record = fs.readFileSync(sharedVaultFile('system', 'plugins', 'git.md'), 'utf8');
     expect(record).toContain('type: plugin_record');
     expect(record).toContain(`sha256: ${res.sha256}`);
@@ -118,7 +123,7 @@ describe('plugin-store', () => {
   });
 
   it('describes installed plugins with verifiable facts only', async () => {
-    await installPlugin('code-quality', { projectRoot: projA });
+    await installPlugin('code-quality', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     const [p] = listInstalledPlugins(projA);
     expect(p).toMatchObject({ id: 'code-quality', core: true, scope: 'global', shared: false, modified_since_install: false });
     expect(p.sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -126,14 +131,14 @@ describe('plugin-store', () => {
   });
 
   it('flags a plugin whose files changed since install', async () => {
-    await installPlugin('git', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     fs.appendFileSync(path.join(globalPluginsDir(), 'git', 'README.md'), '\nlocal edit\n');
     expect(listInstalledPlugins(projA)[0].modified_since_install).toBe(true);
   });
 
   it('shares only what the owner marks shared', async () => {
-    await installPlugin('git', { projectRoot: projA });
-    await installPlugin('code-quality', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
+    await installPlugin('code-quality', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     expect(listSharedPlugins(projA)).toEqual([]);
     expect(packSharedPlugin('git', projA)).toBeNull();
     expect(packPublicPlugin('git', projA)).toBeNull();
@@ -149,7 +154,7 @@ describe('plugin-store', () => {
   });
 
   it('does not publish a legacy mesh-only share', async () => {
-    await installPlugin('git', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     const plugin = listInstalledPlugins(projA)[0];
     const discovered = (await import('./plugin-loader.mjs')).discoverPlugins(projA)[0];
     await patchPluginRecord(discovered, { shared: true });
@@ -158,7 +163,7 @@ describe('plugin-store', () => {
   });
 
   it('installs from a mesh peer, verifying the content hash', async () => {
-    await installPlugin('git', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     await setPluginShared('git', true, { projectRoot: projA });
     const listing = { plugins: listSharedPlugins(projA).map(({ _plugin, ...rest }) => rest) };
     const bundle = packSharedPlugin('git', projA);
@@ -175,14 +180,14 @@ describe('plugin-store', () => {
       })
     };
 
-    const res = await installPlugin('peer:node-a/git', { projectRoot: projB, peerDeps });
+    const res = await installPlugin('peer:node-a/git', { projectRoot: projB, peerDeps, installDependencies: noOpInstallDependencies });
     expect(res.source).toEqual({ kind: 'peer', ref: 'peer:node-a/git', peer_hostname: 'node-a' });
     expect(res.sha256).toBe(listing.plugins[0].sha256);
     expect(listInstalledPlugins(projB)[0].shared).toBe(false);
   });
 
   it('installs from a public share link only when its content hash matches', async () => {
-    await installPlugin('git', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     await setPluginShared('git', true, { projectRoot: projA });
     const bundle = packSharedPlugin('git', projA);
     const source = `https://plugins.example.com/api/public/plugins/git/bundle#sha256=${bundle.sha256}`;
@@ -203,7 +208,7 @@ describe('plugin-store', () => {
         return request;
       }
     };
-    const result = await installPlugin(source, { projectRoot: projB, publicDeps });
+    const result = await installPlugin(source, { projectRoot: projB, publicDeps, installDependencies: noOpInstallDependencies });
     expect(result.source.kind).toBe('public');
     expect(result.sha256).toBe(bundle.sha256);
     expect(listInstalledPlugins(projB).find(plugin => plugin.id === 'git').share_url).toBe(source);
@@ -214,7 +219,7 @@ describe('plugin-store', () => {
   });
 
   it('rejects a tampered peer bundle and writes nothing', async () => {
-    await installPlugin('git', { projectRoot: projA });
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     await setPluginShared('git', true, { projectRoot: projA });
     const listing = { plugins: listSharedPlugins(projA).map(({ _plugin, ...rest }) => rest) };
     const bundle = packSharedPlugin('git', projA);
@@ -232,7 +237,7 @@ describe('plugin-store', () => {
   });
 
   it('installs globally and removes cleanly with its record', async () => {
-    await installPlugin('git', { projectRoot: projA, global: true });
+    await installPlugin('git', { projectRoot: projA, global: true, installDependencies: noOpInstallDependencies });
     expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(true);
     expect(listInstalledPlugins(projB).filter(p => p.id === 'git').map(p => [p.id, p.scope])).toEqual([['git', 'global']]);
 

@@ -566,7 +566,7 @@ export async function installPluginDependencies(dest, id, { allowScripts = false
 
   try {
     // Keep the manifest and lockfile bytes that were verified as plugin source.
-    const args = ['install', '--omit=dev', '--no-save', '--no-audit', '--no-fund', '--loglevel=error'];
+    const args = ['install', '--omit=dev', '--no-save', '--no-audit', '--no-fund', '--prefer-offline', '--loglevel=error'];
     if (!allowScripts) args.push('--ignore-scripts');
     await execFileAsync('npm', args, {
       cwd: dest,
@@ -778,7 +778,8 @@ export async function installPlugin(source, options = {}) {
       }
       if (sourceRecord.kind === 'git' && options.automatic) await checkAutomaticGitInstall(candidate, id, projectRoot);
       if (sourceRecord.kind !== 'link') {
-        dependencies = await installPluginDependencies(candidate, id, { allowScripts: previous?.allow_install_scripts === true });
+        const installDeps = options.installDependencies || installPluginDependencies;
+        dependencies = await installDeps(candidate, id, { allowScripts: previous?.allow_install_scripts === true });
         if (dependencies.reason === 'npm unavailable') throw new Error(`Plugin '${id}' needs npm to install its dependencies`);
       }
       sha256 = verifiedSha || hashPluginDir(candidate).sha256;

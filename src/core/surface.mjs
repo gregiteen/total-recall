@@ -726,6 +726,20 @@ export { mergeGlobalRuleNodes } from './rule-source.mjs';
 import { mergeGlobalRuleNodes } from './rule-source.mjs';
 
 
+function resolveVaultRootAlias(vaultDir) {
+  const abs = path.resolve(vaultDir);
+  if (fs.existsSync(abs)) return fs.realpathSync(abs);
+  const suffix = [];
+  let current = abs;
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return abs;
+    suffix.unshift(path.basename(current));
+    current = parent;
+  }
+  return path.join(fs.realpathSync(current), ...suffix);
+}
+
 function globalVaultFor(vaultDir) {
   const globalVault = path.join(globalBrainDir, 'memory-vault');
   return path.resolve(globalVault) === path.resolve(vaultDir) ? null : globalVault;
@@ -751,8 +765,9 @@ export async function compileSurface({
   const projectRoot = skillsDir ? path.dirname(path.dirname(skillsDir)) : path.resolve(vaultDir, '..', '..', '..', '..');
   const catalog = await buildPluginCatalogWithProviders(projectRoot, { commandDirs: commandDirsForWithProviders(skillsDir, projectRoot) });
   // A relocated brain has a supported access alias. Resolve the selected root
-  // here; the storage boundary still rejects links inside canonical storage.
-  await syncPluginCapabilities(catalog, fs.realpathSync(vaultDir));
+  // here (or its nearest existing ancestor when the vault directory has not
+  // been created yet); the storage boundary still rejects links inside canonical storage.
+  await syncPluginCapabilities(catalog, resolveVaultRootAlias(vaultDir));
   refreshPluginCatalog(derivedDir, projectRoot, { catalog });
   const globalVault = globalVaultFor(vaultDir);
   const ruleNodes = globalVault && fs.existsSync(globalVault)
