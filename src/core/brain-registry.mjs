@@ -166,3 +166,23 @@ export function findLocalBrain(brains, query) {
   const byName = brains.filter((b) => b.name.toLowerCase() === wanted.toLowerCase());
   return byName.length === 1 ? byName[0] : null;
 }
+
+/**
+ * Resolve a registered repository name (without slashes or external paths) to its
+ * canonical checkout root from `project-registry.json`, or null if not registered.
+ */
+export function resolveRegisteredRepoRoot(repoName, { globalBrainDir = globalBrainDirFor() } = {}) {
+  const wanted = String(repoName || '').trim();
+  if (!wanted || /[\/\\]/.test(wanted) || wanted === '.' || wanted === '..') return null;
+  const registry = readJson(registryPath(globalBrainDir), []);
+  if (!Array.isArray(registry)) return null;
+  const lower = wanted.toLowerCase();
+  const matches = registry.filter((entry) => {
+    if (!entry || typeof entry !== 'object' || typeof entry.path !== 'string' || !entry.path.trim()) return false;
+    const byName = typeof entry.name === 'string' && entry.name.trim().toLowerCase() === lower;
+    const byBase = path.basename(entry.path).toLowerCase() === lower;
+    return byName || byBase;
+  });
+  if (matches.length !== 1) return null;
+  return path.resolve(matches[0].path);
+}

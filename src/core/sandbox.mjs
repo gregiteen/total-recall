@@ -5,46 +5,192 @@ import os from 'os';
 import crypto from "node:crypto";
 import { logger } from './logger.mjs';
 
-let macSandboxProbe = null;
+const macSandboxProbeCache = new Map();
+let linuxBwrapProbe = null;
+let nodePermissionFlagProbe = undefined;
+
+export function resetSandboxProbesForTests() {
+  macSandboxProbeCache.clear();
+  linuxBwrapProbe = null;
+  nodePermissionFlagProbe = undefined;
+}
 
 function escapeSandboxPath(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function buildMacSandboxProfile({ allowNetwork }) {
+function uniqueRealPaths(paths) {
+  const out = new Set();
+  for (const p of paths) {
+    if (!p) continue;
+    const resolved = path.resolve(p);
+    out.add(resolved);
+    try {
+      out.add(fs.realpathSync(resolved));
+    } catch { /* path may not exist yet */ }
+  }
+  return [...out];
+}
+
+const CONTROL_PLANE_DIRS = ['.git', '.claude', '.agent', '.agents', '.codex', '.gemini'];
+const CONTROL_PLANE_FILES = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'INSTRUCTIONS.md',
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+];
+
+export function buildMacSandboxProfile({
+  allowNetwork = false,
+  cwd = process.cwd(),
+  homedir = os.homedir(),
+  tmpdir = os.tmpdir(),
+} = {}) {
+  const homeRoots = uniqueRealPaths([homedir]);
+  const writeRoots = uniqueRealPaths(['/private/tmp', '/tmp', cwd, tmpdir]);
+  const readDenyRules = [];
+  for (const home of homeRoots) {
+    for (const rel of ['.ssh', '.aws', '.gnupg', '.config/gcloud']) {
+      readDenyRules.push(`  (subpath "${escapeSandboxPath(path.join(home, rel))}")`);
+    }
+    readDenyRules.push(`  (literal "${escapeSandboxPath(path.join(home, '.netrc'))}")`);
+  }
+  // POSIX ERE only (no non-capturing groups)
+  readDenyRules.push('  (regex "^.*/secrets\\.enc$")');
+
+  const writeAllowRules = writeRoots.map((dir) => `  (subpath "${escapeSandboxPath(dir)}")`);
+  const controlPlaneWriteDenyRules = [
+    '  (regex "^.*/(\\.git|\\.claude|\\.agent|\\.agents|\\.codex|\\.gemini)(/.*)?$")',
+    '  (regex "^.*/(AGENTS\\.md|CLAUDE\\.md|INSTRUCTIONS\\.md|package\\.json|package-lock\\.json|pnpm-lock\\.yaml)$")',
+  ];
+
   return [
     '(version 1)',
     '(allow default)',
+    '(deny file-read*',
+    ...readDenyRules,
+    ')',
     '(deny file-write*)',
     '(allow file-write*',
-    `  (subpath "/private/tmp")`,
-    `  (subpath "/tmp")`,
-    `  (subpath "${escapeSandboxPath(process.cwd())}")`,
-    `  (subpath "${escapeSandboxPath(os.tmpdir())}")`,
-    `)`,
-    allowNetwork ? '' : '(deny network-outbound)'
+    ...writeAllowRules,
+    ')',
+    '(deny file-write*',
+    ...controlPlaneWriteDenyRules,
+    ')',
+    allowNetwork ? '' : '(deny network-outbound)',
   ].filter(Boolean).join('\n');
 }
 
-function canUseMacSandbox(profile) {
+function canUseMacSandbox(profile, { cacheKey = null } = {}) {
   if (process.platform !== 'darwin') return false;
-  if (macSandboxProbe !== null) return macSandboxProbe;
+  if (cacheKey !== null && macSandboxProbeCache.has(cacheKey)) {
+    return macSandboxProbeCache.get(cacheKey);
+  }
   const result = spawnSync('sandbox-exec', [
     '-p',
     profile,
     process.execPath,
     '--no-warnings',
     '-e',
-    'process.exit(0)'
+    'process.exit(0)',
   ], {
     encoding: 'utf8',
-    timeout: 1500
+    timeout: 1500,
   });
-  macSandboxProbe = result.status === 0;
-  if (!macSandboxProbe) {
-    logger.warn('sandbox', 'macOS sandbox-exec probe failed; falling back to Node process limits.');
+  const ok = !result.error && result.status === 0;
+  if (cacheKey !== null) macSandboxProbeCache.set(cacheKey, ok);
+  if (!ok) {
+    logger.warn('sandbox', 'macOS sandbox-exec probe failed.');
   }
-  return macSandboxProbe;
+  return ok;
+}
+
+export function probeLinuxBwrap() {
+  if (linuxBwrapProbe !== null) return linuxBwrapProbe;
+  const result = spawnSync('bwrap', [
+    '--ro-bind', '/', '/',
+    '--tmpfs', '/tmp',
+    '--proc', '/proc',
+    '--dev', '/dev',
+    '--',
+    process.execPath,
+    '--no-warnings',
+    '-e',
+    'process.exit(0)',
+  ], {
+    encoding: 'utf8',
+    timeout: 2000,
+  });
+  linuxBwrapProbe = !result.error && result.status === 0;
+  return linuxBwrapProbe;
+}
+
+export function probeNodePermissionFlag() {
+  if (nodePermissionFlagProbe !== undefined) return nodePermissionFlagProbe;
+  for (const flag of ['--permission', '--experimental-permission']) {
+    const result = spawnSync(process.execPath, [
+      flag,
+      '--no-warnings',
+      '-e',
+      'process.exit(0)',
+    ], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    if (!result.error && result.status === 0) {
+      nodePermissionFlagProbe = flag;
+      return nodePermissionFlagProbe;
+    }
+  }
+  nodePermissionFlagProbe = null;
+  return nodePermissionFlagProbe;
+}
+
+export function buildLinuxBwrapArgs(scriptPath, {
+  allowNetwork = false,
+  cwd = process.cwd(),
+  homedir = os.homedir(),
+} = {}) {
+  const args = [
+    '--ro-bind', '/', '/',
+    '--tmpfs', '/tmp',
+    '--proc', '/proc',
+    '--dev', '/dev',
+    '--die-with-parent',
+  ];
+  if (!allowNetwork) {
+    args.push('--unshare-net');
+  }
+  const resolvedCwd = path.resolve(cwd);
+  if (fs.existsSync(resolvedCwd)) {
+    args.push('--bind', resolvedCwd, resolvedCwd);
+    for (const rel of [...CONTROL_PLANE_DIRS, ...CONTROL_PLANE_FILES]) {
+      const target = path.join(resolvedCwd, rel);
+      if (fs.existsSync(target)) {
+        args.push('--ro-bind', target, target);
+      }
+    }
+  }
+  const resolvedScript = path.resolve(scriptPath);
+  const scriptDir = path.dirname(resolvedScript);
+  if (scriptDir.startsWith('/tmp')) {
+    args.push('--ro-bind', scriptDir, scriptDir);
+  }
+  const resolvedHome = path.resolve(homedir);
+  for (const rel of ['.ssh', '.aws', '.gnupg', '.config/gcloud']) {
+    const target = path.join(resolvedHome, rel);
+    if (fs.existsSync(target)) {
+      args.push('--tmpfs', target);
+    }
+  }
+  const netrc = path.join(resolvedHome, '.netrc');
+  if (fs.existsSync(netrc) && fs.existsSync('/dev/null')) {
+    args.push('--ro-bind', '/dev/null', netrc);
+  }
+  args.push('--', process.execPath, '--no-warnings', resolvedScript);
+  return args;
 }
 
 /**
@@ -101,9 +247,40 @@ export function validateCommand(commandLine, { argvSpawn = false } = {}) {
   }
 
   // Reverse shells and network exfiltration tools
-  const isReverseShell = /\b(?:nc|netcat)\s+-/i.test(scanned) || /bash\s+-i/i.test(scanned) || /sh\s+-i/i.test(scanned) || /\/dev\/(?:tcp|udp)\//i.test(scanned);
+  const isReverseShell = /\b(?:nc|ncat|netcat|socat)\b/i.test(scanned)
+    || /bash\s+-i/i.test(scanned)
+    || /sh\s+-i/i.test(scanned)
+    || /\/dev\/(?:tcp|udp)\//i.test(scanned);
   if (isReverseShell) {
-    throw new Error(`Security Exception: Potential reverse shell blocked: "${commandLine}"`);
+    throw new Error(`Security Exception: Potential reverse shell or network socket tool blocked: "${commandLine}"`);
+  }
+
+  // Inline script evaluators and OS scripting engines
+  const isInlineScriptExec = /\bperl\s+(?:-[a-zA-Z0-9]*[eE]|--eval)\b/i.test(scanned)
+    || /\bruby\s+(?:-[a-zA-Z0-9]*e|--eval)\b/i.test(scanned)
+    || /\bphp\s+(?:-[a-zA-Z0-9]*r)\b/i.test(scanned)
+    || /\bosascript\b/i.test(scanned);
+  if (isInlineScriptExec) {
+    throw new Error(`Security Exception: Inline interpreter or OS scripting command blocked: "${commandLine}"`);
+  }
+
+  // Remote transport / exfiltration tools
+  const isRemoteTransfer = /\b(?:ssh|scp|rsync)\b/i.test(scanned);
+  if (isRemoteTransfer) {
+    throw new Error(`Security Exception: Remote transfer or SSH command blocked: "${commandLine}"`);
+  }
+
+  // Command substitution and backticks
+  const isCommandSubstitution = /\$\(/.test(scanned) || /`/.test(scanned);
+  if (isCommandSubstitution) {
+    throw new Error(`Security Exception: Command substitution blocked: "${commandLine}"`);
+  }
+
+  // Redirections into .git or harness hook directories
+  const isControlPlaneRedirect = /(?:^|[\s\d])>>?\s*(?:['"])?(?:[^\s'"]*\/)?(?:\.git|\.claude|\.codex|\.gemini|\.agent|\.agents)(?:\/|['"\s]|$)/i.test(scanned)
+    || /\btee(?:\s+-[a-zA-Z]+)*\s+(?:['"])?(?:[^\s'"]*\/)?(?:\.git|\.claude|\.codex|\.gemini|\.agent|\.agents)(?:\/|['"\s]|$)/i.test(scanned);
+  if (isControlPlaneRedirect) {
+    throw new Error(`Security Exception: Redirection into control-plane or harness directory blocked: "${commandLine}"`);
   }
 
   return true;
@@ -114,9 +291,22 @@ export function validateCommand(commandLine, { argvSpawn = false } = {}) {
  * Executes untrusted agent code in a restricted container or OS-level sandbox.
  */
 export async function runInSandbox(scriptPath, timeoutMs = 5000, options = {}) {
+  // Support both (scriptPath, timeoutMs, options) and (scriptPath, options)
+  let effectiveTimeoutMs = timeoutMs;
+  let effectiveOptions = options;
+  if (timeoutMs && typeof timeoutMs === 'object') {
+    effectiveOptions = timeoutMs;
+    effectiveTimeoutMs = effectiveOptions.timeoutMs ?? 5000;
+  }
+  const opts = effectiveOptions && typeof effectiveOptions === 'object' ? effectiveOptions : {};
+
   // Allow short timeouts for tests; clamp upper bound for safety.
-  const cappedTimeout = Math.min(Math.max(Number(timeoutMs) || 5000, 200), 30000);
-  const allowNetwork = options.allowNetwork === true;
+  const cappedTimeout = Math.min(Math.max(Number(effectiveTimeoutMs) || 5000, 200), 30000);
+  const allowNetwork = opts.allowNetwork === true;
+  const allowUnsandboxedFallback = opts.allowUnsandboxedFallback === true;
+  const platform = opts.platform || process.platform;
+  const cwd = opts.cwd || process.cwd();
+  const homedir = opts.homedir || os.homedir();
 
   // Restrict environment variables
   const safeEnv = {};
@@ -128,27 +318,77 @@ export async function runInSandbox(scriptPath, timeoutMs = 5000, options = {}) {
   }
   safeEnv.NODE_OPTIONS = '--experimental-vm-modules';
 
-  // OS-specific sandboxing wrappers
-  // Prefer plain node + hard kill timeout. unshare --pid --fork can orphan infinite
-  // loops so the parent wait never ends on Linux CI.
-  let cmd = process.execPath;
-  let args = ['--no-warnings', scriptPath];
+  let cmd = null;
+  let args = null;
   let tempSbProfilePath = null;
+  let unavailableReason = null;
 
   try {
-    if (process.platform === 'darwin') {
-      // macOS sandbox-exec integration
-      const profile = buildMacSandboxProfile({ allowNetwork });
-      if (canUseMacSandbox(profile)) {
-        tempSbProfilePath = path.join(os.tmpdir(), `tr-sandbox-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.sb`);
-        fs.writeFileSync(tempSbProfilePath, profile, 'utf8');
-
+    if (platform === 'darwin') {
+      const profile = buildMacSandboxProfile({ allowNetwork, cwd, homedir });
+      const canUseMac = typeof opts._canUseMacSandbox === 'function'
+        ? opts._canUseMacSandbox(profile)
+        : canUseMacSandbox(profile, { cacheKey: `${allowNetwork}:${path.resolve(cwd)}:${path.resolve(homedir)}` });
+      if (canUseMac) {
+        tempSbProfilePath = path.join(os.tmpdir(), `tr-sandbox-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.sb`);
+        fs.writeFileSync(tempSbProfilePath, profile, { encoding: 'utf8', mode: 0o600 });
         cmd = 'sandbox-exec';
         args = ['-f', tempSbProfilePath, process.execPath, '--no-warnings', scriptPath];
+      } else {
+        unavailableReason = 'macOS sandbox-exec confinement is unavailable';
       }
+    } else if (platform === 'linux') {
+      const hasBwrap = typeof opts._probeLinuxBwrap === 'function'
+        ? opts._probeLinuxBwrap()
+        : probeLinuxBwrap();
+      if (hasBwrap) {
+        cmd = 'bwrap';
+        args = buildLinuxBwrapArgs(scriptPath, { allowNetwork, cwd, homedir });
+      } else {
+        const permFlag = typeof opts._probeNodePermissionFlag === 'function'
+          ? opts._probeNodePermissionFlag()
+          : probeNodePermissionFlag();
+        if (permFlag) {
+          const resolvedScript = path.resolve(scriptPath);
+          const scriptDir = path.dirname(resolvedScript);
+          cmd = process.execPath;
+          args = [
+            permFlag,
+            `--allow-fs-read=${resolvedScript}`,
+            `--allow-fs-read=${scriptDir}`,
+            '--no-warnings',
+            resolvedScript,
+          ];
+        } else {
+          unavailableReason = 'Linux confinement unavailable (neither bwrap nor Node permission model available)';
+        }
+      }
+    } else {
+      unavailableReason = `OS sandbox confinement is not supported on platform "${platform}"`;
     }
   } catch (err) {
-    logger.warn('sandbox', `Failed to configure OS-specific isolation: ${err.message}. Using default environment limits.`);
+    unavailableReason = `Failed to configure OS-specific isolation: ${err.message}`;
+    logger.warn('sandbox', unavailableReason);
+  }
+
+  if (!cmd || !args) {
+    if (!allowUnsandboxedFallback) {
+      const msg = `Sandbox unavailable (fail-closed): ${unavailableReason || 'no confinement backend available'}`;
+      logger.warn('sandbox', msg);
+      return {
+        ok: false,
+        success: false,
+        code: 126,
+        exitCode: 126,
+        signal: null,
+        output: msg,
+        stderr: msg,
+        reason: 'sandbox_unavailable',
+      };
+    }
+    logger.warn('sandbox', `${unavailableReason || 'Confinement unavailable'}; allowUnsandboxedFallback=true enabled.`);
+    cmd = process.execPath;
+    args = ['--no-warnings', scriptPath];
   }
 
   return new Promise((resolve) => {
@@ -181,10 +421,14 @@ export async function runInSandbox(scriptPath, timeoutMs = 5000, options = {}) {
       try {
         if (proc.pid) process.kill(proc.pid, 'SIGKILL');
       } catch { /* ignore */ }
+      const msg = stderr || stdout || `Sandbox timeout after ${cappedTimeout}ms`;
       finish({
+        ok: false,
         success: false,
-        output: stderr || stdout || `Sandbox timeout after ${cappedTimeout}ms`,
+        output: msg,
+        stderr: stderr || msg,
         code: null,
+        exitCode: null,
         signal: 'SIGKILL',
         timedOut: true,
       });
@@ -193,15 +437,15 @@ export async function runInSandbox(scriptPath, timeoutMs = 5000, options = {}) {
     proc.on('close', (code, signal) => {
       clearTimeout(timer);
       if (code === 0) {
-        finish({ success: true, output: stdout, code, signal });
+        finish({ ok: true, success: true, output: stdout, stderr, code, exitCode: code, signal });
       } else {
-        finish({ success: false, output: stderr || stdout, code, signal });
+        finish({ ok: false, success: false, output: stderr || stdout, stderr, code, exitCode: code, signal });
       }
     });
 
     proc.on('error', (err) => {
       clearTimeout(timer);
-      finish({ success: false, output: err.message, code: -1 });
+      finish({ ok: false, success: false, output: err.message, stderr: err.message, code: -1, exitCode: -1, signal: null });
     });
   });
 }

@@ -581,3 +581,64 @@ describe('acknowledge on a busy machine', () => {
     expect(result.problems).toEqual(['total-recall context did not return ready:true', 'context exit=2']);
   });
 });
+
+describe('receipt permissions and optional workspace scoping (A-SEC-06)', () => {
+  it('enforces 0o700 state directory and 0o600 receipt file permissions even when pre-existing', () => {
+    const file = receiptPath(root, home);
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    fs.chmodSync(dir, 0o755);
+    fs.writeFileSync(file, '{}', { mode: 0o644 });
+    fs.chmodSync(file, 0o644);
+
+    const res = acknowledge({ root, home, task: 'perm-check', run: run() });
+    expect(res.ok).toBe(true);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('enforces optional cwd, projectRoot, and brainDir workspace scoping while preserving legacy receipts', () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-other-scope-'));
+    try {
+      for (const rel of SKILLS) {
+        const f = path.join(other, rel);
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, `skill ${rel}`);
+      }
+      const brainA = path.join(root, '.agent', 'skills', 'total-recall');
+      const brainB = path.join(other, '.agent', 'skills', 'total-recall');
+
+      // Scoped receipt in root
+      const scoped = acknowledge({
+        root,
+        home,
+        task: 'scoped',
+        run: run(),
+        cwd: root,
+        projectRoot: root,
+        brainDir: brainA,
+      });
+      expect(scoped.ok).toBe(true);
+      expect(scoped.receipt.projectRoot).toBe(fs.realpathSync(root));
+      expect(scoped.receipt.brainDir).toBe(fs.realpathSync(brainA));
+
+      // Matching workspace & subfolder pass
+      expect(checkAnyReceipt(root, { home, cwd: path.join(root, 'sub'), projectRoot: root, brainDir: brainA }).ok).toBe(true);
+      // Mismatched projectRoot, cwd, or brainDir are rejected
+      expect(checkAnyReceipt(other, { home, projectRoot: other }).ok).toBe(false);
+      expect(checkAnyReceipt(other, { home }).ok).toBe(false);
+      expect(checkAnyReceipt(root, { home, brainDir: brainB }).ok).toBe(false);
+      expect(checkAnyReceipt(root, { home, cwd: other }).ok).toBe(false);
+
+      // Legacy metadata-free receipt remains compatible across repositories
+      const legacy = acknowledge({ root, home, task: 'legacy', run: run() });
+      expect(legacy.ok).toBe(true);
+      expect(legacy.receipt.cwd).toBeUndefined();
+      expect(legacy.receipt.projectRoot).toBeUndefined();
+      expect(legacy.receipt.brainDir).toBeUndefined();
+      expect(checkAnyReceipt(other, { home }).ok).toBe(true);
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+});

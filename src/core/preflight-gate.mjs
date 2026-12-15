@@ -49,6 +49,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_GATE_MODE } from './gate-mode.mjs';
 import { ACK_COMMAND } from './preflight-receipt.mjs';
+import { resolveRegisteredRepoRoot } from './brain-registry.mjs';
 
 export const TOOL_CLASSES = ['shell', 'read', 'write', 'search', 'web', 'mcp', 'agent', 'meta', 'ui', 'other'];
 export const SWEEP_CONSULT_MS = 15 * 60 * 1000;
@@ -152,9 +153,25 @@ export function isCheckCommand(command) {
     && /total-recall(?:\.mjs)?[ \t]+(?:tr-preflight|preflight)[ \t]+(?:--check|check)(?:[ \t]|$)/.test(blankLiterals(String(command || '').trim()));
 }
 
-/** The folder an acknowledgement applies to, when it starts by changing into one. */
-export function ackDirectory(command, cwd) {
-  const match = /^\s*(?:cd\s+("[^"]*"|'[^']*'|\S+)\s*&&|env\s+-C\s+("[^"]*"|'[^']*'|\S+)\s+)/.exec(String(command || ''));
+/** The folder an acknowledgement applies to, from `--repo <name>` or a leading `cd`/`env -C`. */
+export function ackDirectory(command, cwd, options = {}) {
+  const text = String(command || '');
+  const cmds = shellCommands(text);
+  const lastWords = cmds.at(-1)?.words || [];
+  for (let i = 0; i < lastWords.length; i += 1) {
+    const w = lastWords[i];
+    let repoName = null;
+    if (w === '--repo' && lastWords[i + 1]) {
+      repoName = lastWords[i + 1];
+    } else if (w.startsWith('--repo=')) {
+      repoName = w.slice('--repo='.length);
+    }
+    if (repoName) {
+      const resolved = resolveRegisteredRepoRoot(repoName, options);
+      if (resolved) return resolved;
+    }
+  }
+  const match = /^\s*(?:cd\s+("[^"]*"|'[^']*'|\S+)\s*&&|env\s+-C\s+("[^"]*"|'[^']*'|\S+)\s+)/.exec(text);
   const target = match?.[1] || match?.[2];
   return target ? path.resolve(cwd || process.cwd(), target.replace(/^(["'])([\s\S]*)\1$/, '$2')) : cwd;
 }
@@ -675,6 +692,162 @@ export function whenGateFails(call, err) {
  * session loaded, holds rules the session has not received; `command` says which of the two.
  * @param {{ check: () => { ok: boolean, problems: string[], ageMs?: number|null, limitMs?: number }, recentConsult?: () => boolean, readablePaths?: RegExp[], ownedCommands?: () => { plugin: string, pattern: string, use: string }[], sessionAcknowledged?: (receipt: object) => boolean, sessionLapsed?: () => (boolean | 'compacted'), arrival?: () => ({ brain: string, use: string, told: boolean } | null), promptPending?: () => boolean, mode?: (kind: 'owned', plugin: string) => string, ownerHealthy?: (plugin: string, use: string) => boolean }} deps
  */
+const CONTROL_PLANE_SHELL_WRITERS = new Set([
+  'tee', 'cp', 'mv', 'rm', 'ln', 'install', 'touch', 'truncate', 'chmod', 'chown', 'dd',
+]);
+
+function expandHome(target) {
+  return String(target || '').replace(/^~(?=$|\/)/, os.homedir());
+}
+
+function resolveControlPlanePath(target, cwd) {
+  const raw = expandHome(target).trim();
+  if (!raw) return '';
+  return path.resolve(cwd || process.cwd(), raw);
+}
+
+function classifyControlPlaneTarget(resolvedPath) {
+  if (!resolvedPath) return null;
+  const norm = resolvedPath.replace(/\\/g, '/');
+  if (/(?:^|\/)\.git(?:\/|$)/.test(norm)) return '.git';
+  if (/(?:^|\/)\.claude\/(?:hooks(?:\/|$)|settings(?:\.[^/]+)?\.json$)/.test(norm)) return '.claude hooks/settings';
+  if (/(?:^|\/)\.codex\/(?:config(?:\.[^/]+)?\.(?:toml|json|ya?ml)$|hooks(?:\/|$)|hooks\.json$)/.test(norm)) return '.codex config/hooks';
+  if (/(?:^|\/)\.gemini\/(?:[^/]+\/)*hooks(?:\/|$)/.test(norm)) return '.gemini hooks';
+  if (/\/node_modules\/(?:@[^/]+\/)?total-recall-brain(?:\/|$)/.test(norm)) return 'installed GATE_PACKAGE';
+  const gateNorm = GATE_PACKAGE.replace(/\\/g, '/');
+  if (gateNorm.includes('/node_modules/') && (norm === gateNorm || norm.startsWith(`${gateNorm}/`))) {
+    return 'installed GATE_PACKAGE';
+  }
+  return null;
+}
+
+function shellWritesControlPlane(command, cwd) {
+  if (!command || isPlainTotalRecall(command)) return null;
+  const text = String(command);
+
+  // 1. Shell redirections (> or >>)
+  const redirectRe = /(?:^|[\s\d])>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))/g;
+  for (const m of text.matchAll(redirectRe)) {
+    const rawTarget = m[1] || m[2] || m[3];
+    if (!rawTarget || rawTarget === '/dev/null' || rawTarget.startsWith('&')) continue;
+    const hit = classifyControlPlaneTarget(resolveControlPlanePath(rawTarget, cwd));
+    if (hit) return hit;
+  }
+
+  // 2. Shell write commands and inline mutators
+  for (const { words, heredoc } of shellCommands(text)) {
+    const unwrapped = unwrap(words);
+    if (!unwrapped.length) continue;
+    const base = path.basename(unwrapped[0]).toLowerCase();
+    const args = unwrapped.slice(1);
+
+    if (CONTROL_PLANE_SHELL_WRITERS.has(base)) {
+      for (const arg of args) {
+        if (!arg || arg === '-') continue;
+        if (base === 'dd' && arg.startsWith('of=')) {
+          const hit = classifyControlPlaneTarget(resolveControlPlanePath(arg.slice(3), cwd));
+          if (hit) return hit;
+          continue;
+        }
+        if (arg.startsWith('-')) continue;
+        const hit = classifyControlPlaneTarget(resolveControlPlanePath(arg, cwd));
+        if (hit) return hit;
+      }
+      continue;
+    }
+
+    if ((base === 'sed' || base === 'gsed') && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) {
+      for (const arg of args) {
+        if (!arg || arg.startsWith('-')) continue;
+        const hit = classifyControlPlaneTarget(resolveControlPlanePath(arg, cwd));
+        if (hit) return hit;
+      }
+      continue;
+    }
+
+    if (base === 'perl' && args.some((a) => /^-[A-Za-z0-9]*i/.test(a))) {
+      for (const arg of args) {
+        if (!arg || arg.startsWith('-')) continue;
+        const hit = classifyControlPlaneTarget(resolveControlPlanePath(arg, cwd));
+        if (hit) return hit;
+      }
+      continue;
+    }
+
+    if (Object.hasOwn(INLINE_FLAGS, base) || /^python3(\.\d+)?$/.test(base)) {
+      const code = [...args, heredoc].join('\n');
+      if (WRITES.test(code)) {
+        if (/(?:^|[\s'"`/])\.git(?:\/|['"`\s]|$)/.test(code)) return '.git';
+        if (/\.claude\/(?:hooks|settings)/.test(code)) return '.claude hooks/settings';
+        if (/\.codex\/(?:config|hooks)/.test(code)) return '.codex config/hooks';
+        if (/\.gemini\/(?:[^/'"`\s]+\/)*hooks/.test(code)) return '.gemini hooks';
+        if (/node_modules\/(?:@[^/]+\/)?total-recall-brain/.test(code)) return 'installed GATE_PACKAGE';
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Block agent writes (tool writes or shell writes) to control-plane files:
+ * .git, .claude hooks/settings, .codex config/hooks, .gemini hooks, and installed
+ * node_modules GATE_PACKAGE, unless TR_OPERATOR_CONTROL_PLANE_WRITE=1.
+ * Source-checkout repair of GATE_PACKAGE in whenGateFails remains unaffected.
+ */
+export function controlPlaneWriteDenial(payload, cwd) {
+  if (process.env.TR_OPERATOR_CONTROL_PLANE_WRITE === '1') return null;
+  if (!payload || typeof payload !== 'object') return null;
+  const baseCwd = typeof cwd === 'string' && cwd
+    ? cwd
+    : (typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
+
+  const input = payload.tool_input ?? payload.toolInput ?? payload.input ?? {};
+  const rawTool = String(payload.tool || payload.tool_name || payload.toolName || '').toLowerCase();
+  const isWriteTool = payload.tool === 'write'
+    || /^(?:write|edit|multiedit|write_file|edit_file|replace_file_content|multi_replace_file_content|apply_patch|notebookedit)$/i.test(rawTool);
+  const isShellTool = payload.tool === 'shell'
+    || SHELLS.has(rawTool)
+    || /^(?:run_command|exec_command|execute_command|terminal)$/i.test(rawTool);
+
+  if (isWriteTool) {
+    const candidates = [
+      payload.path,
+      payload.file_path,
+      payload.target,
+      input.path,
+      input.file_path,
+      input.notebook_path,
+      input.TargetFile,
+    ].filter((v) => typeof v === 'string' && v.trim());
+    for (const candidate of candidates) {
+      const hit = classifyControlPlaneTarget(resolveControlPlanePath(candidate, baseCwd));
+      if (hit) {
+        return deny(
+          'control-plane:write',
+          `TR-PREFLIGHT gate: writing to control-plane target (${hit}) is blocked. Set TR_OPERATOR_CONTROL_PLANE_WRITE=1 only for explicit operator maintenance.`,
+          'Set TR_OPERATOR_CONTROL_PLANE_WRITE=1 for operator maintenance',
+        );
+      }
+    }
+  }
+
+  if (isShellTool) {
+    const cmd = typeof payload.command === 'string'
+      ? payload.command
+      : (typeof input.command === 'string' ? input.command : (typeof input.CommandLine === 'string' ? input.CommandLine : ''));
+    const hit = shellWritesControlPlane(cmd, baseCwd);
+    if (hit) {
+      return deny(
+        'control-plane:write',
+        `TR-PREFLIGHT gate: shell write to control-plane target (${hit}) is blocked. Set TR_OPERATOR_CONTROL_PLANE_WRITE=1 only for explicit operator maintenance.`,
+        'Set TR_OPERATOR_CONTROL_PLANE_WRITE=1 for operator maintenance',
+      );
+    }
+  }
+
+  return null;
+}
+
 export function decide(call, deps) {
   try {
     // Adapters hand the call over in their own shape, and a harness may name the tool natively
@@ -691,6 +864,9 @@ export function decide(call, deps) {
       if ((deps.readablePaths || []).some((re) => re.test(target))) return allow('read:persisted-output');
     }
     if (tool === 'shell' && isSatisfyingCommand(call.command)) return allow('shell:satisfying-command');
+
+    const cpDenial = controlPlaneWriteDenial(call, call?.cwd);
+    if (cpDenial) return cpDenial;
 
     const pending = tool !== 'agent' && deps.pendingDelivery ? deps.pendingDelivery() : null;
     if (pending) {

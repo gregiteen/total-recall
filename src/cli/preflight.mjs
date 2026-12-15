@@ -9,7 +9,7 @@ import { ensureDependencies } from '../core/ensure-dependencies.mjs';
 import { currentRuleRevision } from '../core/rule-source.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
-import { globalBrainDirFor, isBrainEnabled } from '../core/brain-registry.mjs';
+import { globalBrainDirFor, isBrainEnabled, resolveRegisteredRepoRoot } from '../core/brain-registry.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
@@ -18,13 +18,13 @@ import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment
 import { AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
-  ack --task "<task>" [--action read,edit,test] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
+  ack --task "<task>" [--action read,edit,test] [--repo <name>] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
                                                             A new task always prints the capsule. Prints one line instead only when this session
                                                             acknowledged the same task with the same rules and skills in the last 15 minutes
                                                             Restores missing or stale locked dependencies for edit/test actions
   ack --continue                                            Read the next part of a native Codex or Antigravity acknowledgment
   ack --part <n>                                            Read part <n> of a paged Antigravity acknowledgment in order
-  check [--json]                                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
+  check [--repo <name>] [--json]                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
                                                             Run by hand, it reports this directory's receipt
   gate [--harness <id>]                                     Hook entry: read a call on stdin, answer allow or deny (exit 2 on deny)
   remind [--json]                                           Prompt-hook entry: records the new instruction, so the next tool call needs a new ack; always exits 0
@@ -71,7 +71,24 @@ function readStdin() {
 
 function flag(args, name) {
   const i = args.indexOf(name);
-  return i === -1 ? undefined : args[i + 1];
+  if (i !== -1) return args[i + 1];
+  const prefix = `${name}=`;
+  const eq = args.find((a) => typeof a === 'string' && a.startsWith(prefix));
+  return eq ? eq.slice(prefix.length) : undefined;
+}
+
+function resolveRepoFlagRoot(args) {
+  const repoName = flag(args, '--repo');
+  if (repoName === undefined) return { ok: true, root: findRoot() };
+  const resolved = resolveRegisteredRepoRoot(repoName);
+  if (!resolved) {
+    return {
+      ok: false,
+      root: null,
+      problems: [`Registered repository "${repoName}" not found. Run \`total-recall brain list\` to see registered repositories.`],
+    };
+  }
+  return { ok: true, root: findRoot(resolved) };
 }
 
 function printFailure(problems) {
@@ -83,7 +100,16 @@ function printFailure(problems) {
 }
 
 function check(args) {
-  const root = findRoot();
+  const target = resolveRepoFlagRoot(args);
+  if (!target.ok) {
+    if (args.includes('--json')) {
+      console.log(JSON.stringify({ ok: false, problems: target.problems, root: null, task: null, ageMs: null, fix: ACK_COMMAND }));
+      process.exitCode = 1;
+      return;
+    }
+    return printFailure(target.problems);
+  }
+  const root = target.root;
   // The gate names the session that is asking. Run by hand, this directory's receipt decides.
   const caller = takeCaller(root, 'check', { args: args.slice(1), details: true });
   const validate = caller?.codexNative ? checkCodexReceipt : checkAgentReceipt;
@@ -169,12 +195,22 @@ function formatInlineAckBody({ root, task, result, commands }) {
 }
 
 async function ack(args) {
-  const root = findRoot();
+  const wantsJson = args.includes('--json');
+  const target = resolveRepoFlagRoot(args);
+  if (!target.ok) {
+    if (wantsJson) {
+      console.log(JSON.stringify({ ok: false, problems: target.problems }));
+      process.exitCode = 1;
+    } else {
+      printFailure(target.problems);
+    }
+    return;
+  }
+  const root = target.root;
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
   const partArg = flag(args, '--part');
-  const wantsJson = args.includes('--json');
   const caller = takeCaller(root, 'ack', { args: args.slice(1), details: true });
   const codexCall = caller?.codexCall;
   const codexState = codexCall ? readCodexDelivery(caller.session) : null;

@@ -4,7 +4,7 @@ import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes, legacyRuleContributions, ruleSourceRevision } from '../core/rule-source.mjs';
 import { compileContext, capsuleResponse, renderCapsule } from '../core/context-compiler.mjs';
-import { isBrainEnabled } from '../core/brain-registry.mjs';
+import { isBrainEnabled, resolveRegisteredRepoRoot } from '../core/brain-registry.mjs';
 import { surfaceInputsHash } from '../core/command-surface.mjs';
 import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
@@ -42,10 +42,10 @@ export function loadContextNodes(layer, targetPath = process.cwd(), { strictRepo
  * knowledge in a note that lives for seconds: the caller claims that note when the command starts,
  * because building a capsule can outlive it.
  */
-function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope) {
+function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope, targetRoot = findRoot()) {
   try {
     if (!session) return;
-    const root = findRoot();
+    const root = targetRoot;
     recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills, sourceRevision, fullScope });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
   } catch { /* the only cost is one more printed capsule */ }
@@ -94,11 +94,11 @@ export function skillRulesLine(index) {
  * Deliver the rules held for skills (R-RB10). They are read from the vault now, never copied into
  * a skill package, so they cannot go stale there. The session is recorded as having received them.
  */
-function deliverSkillRules(skills, layer, args) {
-  const { nodes, projectRoot } = loadContextNodes(layer);
+function deliverSkillRules(skills, layer, args, targetPath = process.cwd()) {
+  const { nodes, projectRoot } = loadContextNodes(layer, targetPath);
   const curated = curatedRules(nodes);
   const index = routedRuleIndex(curated, { projectRoot });
-  const root = findRoot();
+  const root = findRoot(targetPath);
   try { writeSkillRuleIndex(root, Object.fromEntries(Object.entries(index).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }]))); } catch { /* the gate then asks for nothing */ }
   const delivered = {};
   for (const skill of skills) {
@@ -114,24 +114,53 @@ function deliverSkillRules(skills, layer, args) {
   } catch { /* the only cost is being asked again */ }
 }
 
+function takeRepoFlag(args) {
+  let repo = null;
+  const rest = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--repo') {
+      const val = args[++i];
+      if (!val || val.startsWith('--')) throw new Error('--repo requires a registered repository name. Run `total-recall brain list` to see them.');
+      repo = val;
+    } else if (args[i].startsWith('--repo=')) {
+      const val = args[i].slice('--repo='.length);
+      if (!val) throw new Error('--repo requires a registered repository name. Run `total-recall brain list` to see them.');
+      repo = val;
+    } else {
+      rest.push(args[i]);
+    }
+  }
+  return { repo, rest };
+}
+
 export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
-    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--project|--global]
-       total-recall context --skill <id>[,<id>]   Deliver the rules held for those skills. The gate requires this before a skill's commands run.
-Delivers each applicable rule as verified concise wording or its full original, with task evidence. Repository context includes explicitly shared global rules. Use --global to inspect the global brain. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
+    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--repo <name>] [--project|--global]
+       total-recall context --skill <id>[,<id>] [--repo <name>]   Deliver the rules held for those skills. The gate requires this before a skill's commands run.
+Delivers each applicable rule as verified concise wording or its full original, with task evidence. Repository context includes explicitly shared global rules. Use --global to inspect the global brain. Use --repo <name> to target a registered repository without changing directory. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
     return;
   }
-  const { layer, remainingArgs } = parseLayerFlag(args);
+  const { repo, rest: argsWithoutRepo } = takeRepoFlag(args);
+  let targetPath = process.cwd();
+  if (repo) {
+    const resolved = resolveRegisteredRepoRoot(repo);
+    if (!resolved) {
+      throw new Error(`Registered repository "${repo}" not found. Run \`total-recall brain list\` to see registered repositories.`);
+    }
+    targetPath = resolved;
+  }
+  const targetRoot = findRoot(targetPath);
+  const { layer, remainingArgs } = parseLayerFlag(argsWithoutRepo);
   const skillFlag = remainingArgs.indexOf('--skill');
   if (skillFlag !== -1) {
     const skills = String(remainingArgs[skillFlag + 1] || '').split(',').map(id => id.trim().toLowerCase()).filter(Boolean);
     if (!skills.length) throw new Error('context --skill needs a skill id');
-    return deliverSkillRules(skills, layer, args);
+    return deliverSkillRules(skills, layer, args, targetPath);
   }
   const query = remainingArgs[0];
   // The gate names the session that is about to run this command in a note that lives for seconds,
   // and a capsule build can outlive it. Claim the note now, and record the delivery with it below.
-  const caller = takeCaller(findRoot(), 'context', { args });
+  const caller = takeCaller(targetRoot, 'context', { args });
   const configuredBudget = (() => {
     for (const candidate of [layer === 'global' ? 'global' : 'project', 'global']) {
       try {
@@ -155,7 +184,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
     else throw new Error(`Unknown context option: ${flag}`);
   }
-  const scope = loadContextNodes(layer);
+  const scope = loadContextNodes(layer, targetPath);
   const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes } = scope;
   const derivedDir = derivedDirs[0];
   const contributions = legacyRuleContributions(legacySkillsDir);
@@ -175,7 +204,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   const response = capsuleResponse(result, { total: budget, debug, format });
   let output = renderCapsule(response, format);
   try {
-    writeSkillRuleIndex(findRoot(), Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
+    writeSkillRuleIndex(targetRoot, Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
   } catch { /* the gate then asks for nothing */ }
   const heldSkillIds = [...new Set([...taskSkills.map(({ skillId }) => skillId), ...routedSkills])].filter(id => Object.hasOwn(skillIndex, id));
   const heldSkills = Object.fromEntries(heldSkillIds.map(id => [id, skillIndex[id].hash]));
@@ -195,5 +224,5 @@ Delivers each applicable rule as verified concise wording or its full original, 
   } });
   if (!response.ready) process.exitCode = 2;
   else if (!receiptMetadata) noteDelivery(caller, query, result.stats.rules_hash, taskSkills, heldSkills, sourceRevision,
-    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)));
+    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)), targetRoot);
 }

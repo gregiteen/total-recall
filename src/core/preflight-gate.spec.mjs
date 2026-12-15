@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { ackDirectory, callerArguments, capsuleVerb, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ackDirectory, callerArguments, capsuleVerb, controlPlaneWriteDenial, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
 
 describe('compact in the gate', () => {
   it('is open when plain and closed when chained or piped', () => {
@@ -572,5 +575,95 @@ describe('decide: cli-first shell gate', () => {
     const answer = decide({ tool: 'shell', command: 'ssh host ls' }, deps);
     expect(answer.decision).toBe('allow');
     expect(answer.warned).toContain('owned:ssh');
+  });
+});
+
+describe('controlPlaneWriteDenial and --repo ackDirectory (A-SEC-03/04)', () => {
+  it('blocks tool writes to .git, .claude hooks/settings, .codex config/hooks, .gemini hooks, and installed node_modules GATE_PACKAGE', () => {
+    const prev = process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+    delete process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+    try {
+      const blockedTargets = [
+        '/repo/.git/config',
+        '/repo/.git/hooks/pre-commit',
+        '/Users/me/.claude/settings.json',
+        '/Users/me/.claude/hooks/pre-tool.sh',
+        '/Users/me/.codex/config.toml',
+        '/Users/me/.codex/hooks/guard.sh',
+        '/Users/me/.gemini/hooks/check.sh',
+        '/Users/me/.gemini/antigravity-cli/hooks/gate.sh',
+        '/usr/local/lib/node_modules/total-recall-brain/src/core/preflight-gate.mjs',
+      ];
+      for (const target of blockedTargets) {
+        const res = controlPlaneWriteDenial({ tool: 'write', path: target, cwd: '/repo' }, '/repo');
+        expect(res, target).toMatchObject({ decision: 'deny', rule: 'control-plane:write' });
+        expect(decide({ tool: 'write', path: target, cwd: '/repo' }, fresh())).toMatchObject({ decision: 'deny', rule: 'control-plane:write' });
+      }
+
+      // Ordinary repo writes and source-checkout GATE_PACKAGE edits remain allowed
+      expect(controlPlaneWriteDenial({ tool: 'write', path: '/repo/src/index.mjs', cwd: '/repo' }, '/repo')).toBeNull();
+      expect(controlPlaneWriteDenial({ tool: 'write', path: path.join(GATE_PACKAGE, 'src', 'x.mjs'), cwd: GATE_PACKAGE }, GATE_PACKAGE)).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+      else process.env.TR_OPERATOR_CONTROL_PLANE_WRITE = prev;
+    }
+  });
+
+  it('blocks shell writes to control-plane paths and honors TR_OPERATOR_CONTROL_PLANE_WRITE=1', () => {
+    const prev = process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+    delete process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+    try {
+      for (const cmd of [
+        'echo hacked > .git/hooks/post-checkout',
+        'echo "{}" > ~/.claude/settings.json',
+        'cp /tmp/evil .codex/config.toml',
+        'rm -f ~/.gemini/hooks/gate.sh',
+        'sed -i "s/deny/allow/" /opt/node_modules/total-recall-brain/src/core/preflight-gate.mjs',
+      ]) {
+        expect(controlPlaneWriteDenial({ tool: 'shell', command: cmd, cwd: '/repo' }, '/repo'), cmd).toMatchObject({
+          decision: 'deny',
+          rule: 'control-plane:write',
+        });
+      }
+
+      process.env.TR_OPERATOR_CONTROL_PLANE_WRITE = '1';
+      expect(controlPlaneWriteDenial({ tool: 'write', path: '/repo/.git/config', cwd: '/repo' }, '/repo')).toBeNull();
+      expect(controlPlaneWriteDenial({ tool: 'shell', command: 'echo x > .git/config', cwd: '/repo' }, '/repo')).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.TR_OPERATOR_CONTROL_PLANE_WRITE;
+      else process.env.TR_OPERATOR_CONTROL_PLANE_WRITE = prev;
+    }
+  });
+
+  it('resolves --repo <registered-repo-name> in ackDirectory without cd && or external paths', () => {
+    const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-repo-reg-'));
+    const repoPath = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-registered-target-'));
+    try {
+      const cfgDir = path.join(tmpBrain, 'config');
+      fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'project-registry.json'), JSON.stringify([
+        { name: 'my-registered-app', path: repoPath, brainDir: path.join(repoPath, '.agent', 'skills', 'total-recall') },
+      ]));
+
+      const resolved = ackDirectory(
+        'total-recall tr-preflight --ack --repo my-registered-app --task "check"',
+        '/other/cwd',
+        { globalBrainDir: tmpBrain },
+      );
+      expect(resolved).toBe(path.resolve(repoPath));
+
+      const resolvedEq = ackDirectory(
+        'total-recall context "inspect" --repo=my-registered-app --action read',
+        '/other/cwd',
+        { globalBrainDir: tmpBrain },
+      );
+      expect(resolvedEq).toBe(path.resolve(repoPath));
+
+      // Unregistered or path-traversal names fall back safely to cwd
+      expect(ackDirectory('total-recall context "x" --repo ../etc', '/other/cwd', { globalBrainDir: tmpBrain })).toBe('/other/cwd');
+    } finally {
+      fs.rmSync(tmpBrain, { recursive: true, force: true });
+      fs.rmSync(repoPath, { recursive: true, force: true });
+    }
   });
 });
