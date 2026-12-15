@@ -18,6 +18,7 @@ describe('ensureDependencies', () => {
   };
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr dependencies '));
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(root, '.xdg-config'));
     run = vi.fn(async () => {
       fs.mkdirSync(file('node_modules'), { recursive: true });
       return { exitCode: 0 };
@@ -276,6 +277,7 @@ describe('ensureDependencies never wipes a working tree it can trust', () => {
   };
   beforeEach(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-npm-tree-')));
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(root, '.xdg-config'));
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', workspaces: ['frontend'] }));
     fs.mkdirSync(path.join(root, 'frontend'));
     fs.writeFileSync(path.join(root, 'frontend', 'package.json'), JSON.stringify({ name: 'frontend', version: '1.0.0' }));
@@ -283,7 +285,7 @@ describe('ensureDependencies never wipes a working tree it can trust', () => {
     fs.mkdirSync(path.join(root, 'node_modules'));
     fs.symlinkSync('../frontend', path.join(root, 'node_modules', 'frontend'));
   });
-  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+  afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }); });
   const hidden = (packages) => fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages }));
   const onDisk = (name, version, directory = root) => {
     fs.mkdirSync(path.join(directory, 'node_modules', name), { recursive: true });

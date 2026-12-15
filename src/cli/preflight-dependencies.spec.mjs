@@ -26,6 +26,8 @@ describe('preflight dependency restoration through the real CLI', () => {
     repo = path.join(fixture, 'repo');
     const bin = path.join(fixture, 'bin');
     for (const dir of [home, repo, bin, path.join(fixture, 'tmp')]) fs.mkdirSync(dir);
+    fs.mkdirSync(path.join(home, '.agent', 'skills', 'total-recall', 'memory-vault'), { recursive: true });
+    fs.mkdirSync(path.join(repo, '.agent', 'skills', 'total-recall', 'memory-vault'), { recursive: true });
     for (const rel of SKILLS) {
       const target = path.join(repo, rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });

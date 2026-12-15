@@ -45,6 +45,15 @@ vi.mock('node:child_process', () => {
 const PID_FILE = '/mock/brain/daemon.pid';
 const LOG_FILE = '/mock/brain/logs/daemon.log';
 
+function mockPidFileRead(valueOrImpl) {
+  fs.readFileSync.mockImplementation((p) => {
+    if (p === PID_FILE) {
+      return typeof valueOrImpl === 'function' ? valueOrImpl(p) : valueOrImpl;
+    }
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  });
+}
+
 describe('daemon-control', () => {
   let readPid;
   let getDaemonStatus;
@@ -144,7 +153,7 @@ describe('daemon-control', () => {
       const { getHealthDaemonObservation, getDaemonObservation } = await import('./daemon-control.mjs');
       vi.stubEnv('DISABLE_DAEMON', 'true');
       vi.stubEnv('TR_SUPERVISED_DAEMON_ENTRY', '/supervised/src/core/daemon-loop.mjs');
-      fs.readFileSync.mockReturnValue('9876');
+      mockPidFileRead('9876');
       child_process.spawnSync.mockReturnValue({ status: 0, stdout: 'node /supervised/src/core/daemon-loop.mjs' });
       expect(getHealthDaemonObservation()).toMatchObject({ status: 'running', source: 'local-pid',
         expected_entry: '/supervised/src/core/daemon-loop.mjs', entry: '/supervised/src/core/daemon-loop.mjs',
@@ -157,7 +166,7 @@ describe('daemon-control', () => {
       expect(getHealthDaemonObservation().status).toBe('conflict');
     });
     it('retains unknown for an unreadable lock', () => {
-      fs.readFileSync.mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+      mockPidFileRead(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
       expect(getDaemonStatus()).toBe('unknown');
       expect(() => startDaemon()).toThrow('pid-unreadable');
       expect(child_process.spawn).not.toHaveBeenCalled();
@@ -230,7 +239,7 @@ describe('daemon-control', () => {
     });
     it.each(['node /other/src/core/daemon-loop.mjs', '', 'node /other/src/core/dream.mjs'])(
       'refuses start and ensure for an uncertain or foreign owner: %s', async stdout => {
-        fs.readFileSync.mockReturnValue('9876');
+        mockPidFileRead('9876');
         child_process.spawnSync.mockReturnValue({ status: 0, stdout });
         expect(() => startDaemon()).toThrow('refused');
         await expect(ensureDaemonRunning()).rejects.toThrow('refused');
@@ -240,7 +249,7 @@ describe('daemon-control', () => {
       });
 
     it.each(['9876junk', '0', '-1', ''])('refuses malformed lock %s without spawning', lock => {
-      fs.readFileSync.mockReturnValue(lock);
+      mockPidFileRead(lock);
       expect(() => startDaemon()).toThrow('invalid-pid');
       expect(child_process.spawn).not.toHaveBeenCalled();
     });
@@ -283,7 +292,7 @@ describe('daemon-control', () => {
     it('returns existing pid without re-spawning if daemon is already running', async () => {
       // Make readPid return a live pid
       fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue('9876\n');
+      mockPidFileRead('9876\n');
       killSpy.mockReturnValue(true); // alive
 
       const pid = await startDaemon();

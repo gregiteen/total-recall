@@ -31,9 +31,11 @@ describe('uniform brain updates', () => {
   beforeEach(() => {
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'brain-updates-')));
     vi.spyOn(os, 'homedir').mockReturnValue(tmp);
+    vi.stubEnv('HOME', tmp);
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(tmp, '.config'));
     delete process.env.TR_SYNC_REPOS;
   });
-  afterEach(() => { vi.restoreAllMocks(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('plans aliases and nested consumers without writing or installing', async () => {
     const root = manifest(path.join(tmp, 'app'), { dependencies: { '@ssss/cli': 'github:example/engine#old' } });
