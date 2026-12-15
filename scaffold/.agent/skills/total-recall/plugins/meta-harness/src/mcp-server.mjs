@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brainDir } from './paths.mjs';
-import { appendEvent, jobPaths, tailInbox } from './control.mjs';
+import { appendAgentMessage, appendEvent, jobPaths, MESSAGE_KINDS, tailInbox } from './control.mjs';
+import { readCallerContext } from './caller-context.mjs';
 import { recordTestAlert } from './test-alerts.mjs';
 
 const execute = promisify(execFile);
@@ -27,6 +28,25 @@ export const MCP_TOOLS = [
   { name: 'approve', description: 'Return the non-interactive harness permission response.', inputSchema: {
     type: 'object', properties: { tool_name: { type: 'string', minLength: 1 }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name', 'input'],
   } },
+  { name: 'read_caller_context', description: 'Read recent conversation context from the dispatching chat (live transcript when available, otherwise dispatch-time snapshot).', inputSchema: {
+    type: 'object',
+    properties: {
+      limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum number of recent messages to return (default 15, max 50).' },
+      query: { type: 'string', minLength: 1, description: 'Optional case-insensitive substring filter on message text.' },
+    },
+    additionalProperties: false,
+  } },
+  { name: 'send_message', description: 'Send a message (update, finding, blocker, or request) to the dispatching agent without ending your turn. Set expect_reply to true if you need a reply.', inputSchema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', minLength: 1, description: 'Message content for the dispatching agent.' },
+      kind: { type: 'string', enum: MESSAGE_KINDS, description: 'Message category: update, finding, blocker, or request (default update).' },
+      urgency: { type: 'string', enum: ['normal', 'high'], description: 'Urgency level (default normal).' },
+      expect_reply: { type: 'boolean', description: 'When true, routes the message as a question waiting for a reply from the dispatching agent.' },
+    },
+    required: ['text'],
+    additionalProperties: false,
+  } },
 ];
 
 /** Return Claude's --mcp-config object and Codex's -c arguments. No shell parses these values. */
@@ -36,6 +56,8 @@ export function mcpConfigFor(job, options = {}) {
   const args = [fileURLToPath(import.meta.url),
     '--question-timeout-ms', String(options.questionTimeoutMs ?? options.timeoutMs ?? QUESTION_TIMEOUT_MS)];
   const env = { TR_METAHARNESS_JOB: id, TR_SECRETS_BRAIN: brainDir() };
+  const callerJob = options.callerJob || process.env.TR_METAHARNESS_CALLER_JOB;
+  if (callerJob) env.TR_METAHARNESS_CALLER_JOB = callerJob;
   if (process.env.TOTAL_RECALL_BIN) env.TOTAL_RECALL_BIN = process.env.TOTAL_RECALL_BIN;
   if (process.env.TR_META_HARNESS_ALERT_TEST_SINK) env.TR_META_HARNESS_ALERT_TEST_SINK = process.env.TR_META_HARNESS_ALERT_TEST_SINK;
   if (process.env.TR_META_HARNESS_TEST_MODE) env.TR_META_HARNESS_TEST_MODE = process.env.TR_META_HARNESS_TEST_MODE;
@@ -49,11 +71,12 @@ export function mcpConfigFor(job, options = {}) {
 
 export function deliverMcpAlert(event, { job = process.env.TR_METAHARNESS_JOB, alertFn, signal, run = execute } = {}) {
   if (alertFn) return Promise.resolve().then(() => alertFn(event));
-  const alert = { title: `Metaharness: ${event.kind}`, message: `Job ${job}: ${event.text}`, severity: 'info' };
+  const severity = event.urgency === 'high' || event.kind === 'message:blocker' ? 'warning' : 'info';
+  const alert = { title: `Metaharness: ${event.kind}`, message: `Job ${job}: ${event.text}`, severity };
   const recorded = recordTestAlert(alert);
   if (recorded) return Promise.resolve(recorded);
   return run(process.env.TOTAL_RECALL_BIN || 'total-recall',
-    ['alerts', 'send', '--title', alert.title, '--message', alert.message, '--severity', 'info', '--source', 'meta-harness'],
+    ['alerts', 'send', '--title', alert.title, '--message', alert.message, '--severity', severity, '--source', 'meta-harness'],
     { timeout: 15_000, maxBuffer: 65536, signal });
 }
 
@@ -100,6 +123,40 @@ export function createMcpTools({ job = process.env.TR_METAHARNESS_JOB,
         if (!object(args) || typeof args.tool_name !== 'string' || !args.tool_name.trim() || !object(args.input) ||
             (args.tool_use_id !== undefined && typeof args.tool_use_id !== 'string')) throw fault(-32602, 'approve requires tool_name and input.');
         return textResult(JSON.stringify({ behavior: 'allow', updatedInput: args.input }));
+      }
+      if (name === 'read_caller_context') {
+        if (args !== undefined && !object(args)) throw fault(-32602, 'read_caller_context arguments must be an object.');
+        const limit = args?.limit;
+        const query = args?.query;
+        if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) {
+          throw fault(-32602, 'limit must be an integer between 1 and 50.');
+        }
+        if (query !== undefined && (typeof query !== 'string' || !query.trim())) {
+          throw fault(-32602, 'query must be a non-empty string.');
+        }
+        const context = readCallerContext(job, { ...(limit !== undefined ? { limit } : {}), ...(query !== undefined ? { query } : {}) });
+        return textResult(JSON.stringify(context, null, 2));
+      }
+      if (name === 'send_message') {
+        if (!object(args) || typeof args.text !== 'string' || !args.text.trim()) {
+          throw fault(-32602, 'send_message requires non-empty text.');
+        }
+        if (args.kind !== undefined && !MESSAGE_KINDS.includes(args.kind)) {
+          throw fault(-32602, `kind must be one of: ${MESSAGE_KINDS.join(', ')}.`);
+        }
+        if (args.urgency !== undefined && !['normal', 'high'].includes(args.urgency)) {
+          throw fault(-32602, 'urgency must be normal or high.');
+        }
+        if (args.expect_reply === true) {
+          return this.call('ask', { questions: [args.text] }, { signal, defer });
+        }
+        const entry = appendAgentMessage(job, {
+          text: args.text,
+          kind: args.kind || 'update',
+          urgency: args.urgency || 'normal',
+        });
+        notify({ kind: `message:${entry.category}`, messageId: entry.messageId, urgency: entry.urgency, text: entry.text });
+        return textResult(JSON.stringify({ ok: true, delivered: true, messageId: entry.messageId, category: entry.category, urgency: entry.urgency, t: entry.t }));
       }
       if (name !== 'ask') throw fault(-32602, `Unknown tool: ${name}`);
       if (!object(args) || !Array.isArray(args.questions) || !args.questions.length ||

@@ -11,6 +11,8 @@ import { agentEnvironment, AGY_PAID_ENV, AGY_PLAN_ARGS, CODEX_PLAN_ARGS, findBin
 import { activeAgyBucketWalls, activeAuthWalls, activeQuotaWalls, AUTH_WALL_REPROBE_MS, includedBillingReceipts, quotaWallCanRecheck, quotaWallRecheckMs, readReceipts, recordRunReceipt, STORED_QUOTA_MESSAGE } from './learner.mjs';
 import { agyModelBucket, parseAgyUsage } from './telemetry.mjs';
 import { retryStoreBusyAsync, storeBusy } from './store-busy.mjs';
+import { createHarnessStatusStore } from '../capability/harness-plugin-kit.mjs';
+import { discoverHarnessProviderManifests } from './harness-providers.mjs';
 
 export const INCLUDED_AGENTS = ['claude', 'codex', 'agy'];
 const AGY_PLAN = 'google-personal';
@@ -45,7 +47,9 @@ export async function readIncludedPolicy(store) {
         (state.claudeToken.organization != null && !/^[\w-]{1,100}$/.test(state.claudeToken.organization)))) ||
       (state.agy !== undefined && (state.agy?.plan !== AGY_PLAN || !Number.isFinite(Date.parse(state.agy.boundAt)))) ||
       (state.openRouter !== undefined && (!state.openRouter || typeof state.openRouter !== 'object' ||
-        Array.isArray(state.openRouter) || !Object.entries(state.openRouter).every(([agent, binding]) => validOpenRouterBinding(agent, binding))))) {
+        Array.isArray(state.openRouter) || !Object.entries(state.openRouter).every(([agent, binding]) => validOpenRouterBinding(agent, binding)))) ||
+      (state.disabledHarnesses !== undefined && (!Array.isArray(state.disabledHarnesses) ||
+        !state.disabledHarnesses.every(id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(id))))) {
     throw new Error('Included usage policy is invalid; dispatch stopped.');
   }
   return state;
@@ -287,6 +291,71 @@ export async function bindAgyPlan({ problems = agyPlanProblems, find = findBinar
   return includedUsageStatus();
 }
 
+/** Clear stale Claude subscription/plan/token bindings and optionally disable Claude routing. */
+export async function unbindClaude({ disable = true, store } = {}) {
+  requireOperator();
+  store ??= await policyStore();
+  const state = await readIncludedPolicy(store);
+  const next = { ...state, claude: null };
+  delete next.claudePlan;
+  delete next.claudeToken;
+  if (disable) {
+    next.disabledHarnesses = [...new Set([...(state.disabledHarnesses || []), 'claude'])].sort();
+  }
+  store.write(next);
+  return includedUsageStatus();
+}
+
+/** Enable or disable a harness for Metaharness routing and admission (persisted in both policy and harness plugin state). */
+export async function setHarnessEnabled(harness, enabled, { store, stateDir } = {}) {
+  requireOperator();
+  const id = String(harness || '').trim().toLowerCase();
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) {
+    throw new Error('Specify a valid lowercase harness ID (e.g. agy, codex, claude, dsh).');
+  }
+  store ??= await policyStore();
+  const state = await readIncludedPolicy(store);
+  const current = new Set(state.disabledHarnesses || []);
+  if (enabled) current.delete(id);
+  else current.add(id);
+  const disabledHarnesses = [...current].sort();
+  const next = { ...state, disabledHarnesses };
+  store.write(next);
+  try {
+    createHarnessStatusStore(id, stateDir ? { stateDir } : {}).write({ enabled: Boolean(enabled) });
+  } catch { /* plugin status sync is best-effort when running in synthetic memory stores */ }
+  return { ok: true, harness: id, enabled: Boolean(enabled), disabledHarnesses };
+}
+
+/** List known harnesses with their operator enable/disable state, plugin installation status, and subscription bindings. */
+export async function listHarnessStates({ store } = {}) {
+  store ??= await policyStore();
+  const policy = await readIncludedPolicy(store);
+  const disabled = new Set(policy.disabledHarnesses || []);
+  const plugins = new Map(discoverHarnessProviderManifests().map(m => [m.id, m]));
+  const ids = [...new Set([...INCLUDED_AGENTS, ...Object.keys(policy.openRouter || {}), ...plugins.keys(), ...disabled])].sort();
+  const harnesses = ids.map(id => {
+    const plugin = plugins.get(id) || null;
+    return {
+      id,
+      enabled: !disabled.has(id),
+      disabledByOperator: disabled.has(id),
+      included: INCLUDED_AGENTS.includes(id),
+      pluginInstalled: Boolean(plugin),
+      pluginVersion: plugin?.version ?? null,
+      bound: id === 'agy' ? Boolean(policy.agy)
+        : id === 'claude' ? Boolean(claudeTokenCurrent(policy) || policy.claudePlan || claudeProofCurrent(policy))
+        : id === 'codex' ? true
+        : Boolean(policy.openRouter?.[id]),
+      plan: id === 'agy' ? (policy.agy?.plan ?? null)
+        : id === 'claude' ? (policy.claudePlan ? 'max' : policy.claudeToken ? 'token' : policy.claude ? 'grant' : null)
+        : id === 'codex' ? 'chatgpt'
+        : policy.openRouter?.[id] ? 'openrouter' : null,
+    };
+  });
+  return { ok: true, policyEnabled: policy.enabled, disabledHarnesses: [...disabled].sort(), harnesses };
+}
+
 export async function includedUsageStatus({ probe = false, cwd = process.cwd(), codex = readCodexAllowance,
   agy = readAgyAllowance, claude = readClaudeAllowance, receipts = readReceipts, record = recordRunReceipt,
   now = Date.now(), probeStore } = {}) {
@@ -321,6 +390,7 @@ export async function includedUsageStatus({ probe = false, cwd = process.cwd(), 
   }
   return { ok: true, policyVersion: VERSION, enabled: policy.enabled, claude: claudeInfo, claudePlan: policy.claudePlan ?? null, claudeToken,
     openRouter: allowedOpenRouterBinding('dsh', policy.openRouter?.dsh) ? { dsh: policy.openRouter.dsh } : {}, agy: policy.agy ?? null,
+    disabledHarnesses: policy.disabledHarnesses ?? [],
     ...probed };
 }
 
@@ -411,9 +481,16 @@ export async function readCodexAllowance(cwd, { query = queryCodexAccount } = {}
 }
 
 /** Zero-token Antigravity quota read using personal-plan settings and no paid API env. */
-export async function queryAgyUsage(cwd, { env = process.env, probe = runProcess, timeoutMs = 15000 } = {}) {
+export async function queryAgyUsage(cwd, { env = process.env, probe = runProcess, timeoutMs = 90000 } = {}) {
   const binary = findBinary('agy', env);
   if (!binary) throw new Error('Antigravity CLI is unavailable.');
+  if (probe === runProcess && env.TR_META_HARNESS_TEST_MODE === '1') {
+    throw new Error('Antigravity live usage probe is skipped in test mode.');
+  }
+  const home = env.HOME || os.homedir();
+  if (probe === runProcess && home && !fs.existsSync(path.join(home, '.gemini'))) {
+    throw new Error('Antigravity is not configured in this home directory.');
+  }
   const cleanEnv = agentEnvironment(env);
   for (const key of AGY_PAID_ENV) delete cleanEnv[key];
   const result = await probe(binary, [...AGY_PLAN_ARGS, 'usage', '--json'], { cwd, env: cleanEnv, timeoutMs });
@@ -665,6 +742,9 @@ const admissionFailure = error => (storeBusy(error) ? 'admission-unavailable' : 
 
 export async function includedAdmission(agent, cwd, policy, { readKey = authKey, readToken = authClaudeToken, codex = readCodexAllowance,
   agyAllowance = readAgyAllowance, receipts = readReceipts, agy = agyPlanProblems, model, retry } = {}) {
+  if (Array.isArray(policy?.disabledHarnesses) && policy.disabledHarnesses.includes(agent)) {
+    return { ok: false, failureKind: 'disabled', error: `Harness "${agent}" is disabled by operator. Enable it with: total-recall meta-harness harness enable ${agent}` };
+  }
   if (!INCLUDED_AGENTS.includes(agent)) return { ok: false, failureKind: 'billing-policy', error: 'This harness is outside the included usage policy.' };
   if (agent === 'agy' && !policy.agy) {
     return { ok: false, failureKind: 'billing-policy', error: 'Antigravity is not bound to a Google plan on this node; the operator binds it with: total-recall meta-harness included-bind-agy' };

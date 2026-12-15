@@ -41,6 +41,7 @@ const DEFAULT_EMBED_MODEL = embedModel;
  * requires rebuilding every stored embedding.
  */
 export const EMBEDDING_DIMS = 768;
+export const EMBEDDINGS_DB_WARN_BYTES = 100 * 1024 * 1024;
 
 let dbInstance = null;
 let currentDbPath = null;
@@ -95,6 +96,15 @@ function getDb(derivedDir) {
   }
 
   fs.mkdirSync(derivedDir, { recursive: true });
+  try {
+    if (fs.existsSync(dbPath)) {
+      const sizeBytes = fs.statSync(dbPath).size;
+      if (sizeBytes > EMBEDDINGS_DB_WARN_BYTES) {
+        const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
+        logger.warn('embeddings', `embeddings.db is ${sizeMb} MB (>100 MB threshold) at ${dbPath}; consider pruning stale session/vault vectors.`);
+      }
+    }
+  } catch { /* non-fatal stat check */ }
   
   const db = new Database(dbPath);
   const vssOk = tryLoadSqliteVss(db);
@@ -457,14 +467,15 @@ export async function buildEmbeddingsIndex(nodes, derivedDir, opts = {}) {
   const { model = DEFAULT_EMBED_MODEL, force = false, onProgress } = opts;
   const db = getDb(derivedDir);
 
-  // A forced rebuild replaces each vector as its new one arrives. Deleting them first
-  // left an empty index whenever the provider was down.
-  const existing = loadEmbeddingsIndex(derivedDir);
+  // Read only lightweight slug + content_sha256 metadata to avoid loading all
+  // embedding vectors into memory (prevents OOM on large vaults).
+  const existingRows = db.prepare('SELECT slug, content_sha256 FROM vault_embeddings').all();
+  const existingHashes = new Map(existingRows.map(row => [row.slug, row.content_sha256]));
   
   // Clean up stale
   const activeSlugs = new Set(nodes.map(n => n.slug));
   const toDelete = [];
-  for (const slug of Object.keys(existing)) {
+  for (const slug of existingHashes.keys()) {
     if (!activeSlugs.has(slug)) toDelete.push(slug);
   }
   
@@ -486,8 +497,8 @@ export async function buildEmbeddingsIndex(nodes, derivedDir, opts = {}) {
     const text = nodeToEmbedText(node);
     const contentHash = crypto.createHash('sha256').update(text).digest('hex');
 
-    if (!force && existing[node.slug]) {
-      const cachedHash = existing[node.slug].content_sha256;
+    if (!force && existingHashes.has(node.slug)) {
+      const cachedHash = existingHashes.get(node.slug);
       if (cachedHash && cachedHash === contentHash) {
         skipped++;
         continue;
@@ -628,12 +639,15 @@ export async function buildSessionEmbeddingsIndex(sessionsDir, derivedDir, opts 
     db.exec('DELETE FROM session_embeddings;');
   }
 
-  const existing = force ? {} : loadSessionEmbeddingsIndex(derivedDir);
+  // Load only indexed keys (not embedding vectors) to prevent OOM on large session histories.
+  const existingKeys = force
+    ? new Set()
+    : new Set(db.prepare('SELECT key FROM session_embeddings').all().map(row => row.key));
   let indexed = 0, skipped = 0, failed = 0, totalChunks = 0;
 
   for (const file of files) {
     const sessionId = file.replace(/\.(jsonl|json)$/, '');
-    if (!force && (existing[sessionId] || existing[`${sessionId}:chunk-0`])) {
+    if (!force && (existingKeys.has(sessionId) || existingKeys.has(`${sessionId}:chunk-0`))) {
       skipped++;
       continue;
     }

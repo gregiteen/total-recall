@@ -1,9 +1,8 @@
 /** Local admission owned by Metaharness and measured by System Monitor. */
 import path from 'node:path';
-import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { activeManagedJobIds, processOwnsReceipt } from './jobs.mjs';
-import { configDir } from './paths.mjs';
+import { configDir, resolveScratchDir } from './paths.mjs';
 import { readMetaharnessConfiguration } from './configuration.mjs';
 
 const ownerAlive = ({ pid, recordedAt }) => processOwnsReceipt(pid, recordedAt);
@@ -60,9 +59,10 @@ export function canReserveCapacity(capacity, { readOnly = false } = {}) {
     (capacity.verdict === 'admit' || (readOnly && capacity.verdict === 'hold'));
 }
 
-async function admissionSource({ cwd = process.cwd(), scratch = os.tmpdir() } = {}) {
+async function admissionSource({ cwd = process.cwd(), scratch } = {}) {
   const { hostModule } = await import('./executor.mjs');
   const { maxLoadPerCore, maxManagedJobs, minDiskFreeBytes } = await readMetaharnessConfiguration();
+  const resolvedScratch = scratch ?? resolveScratchDir({ minDiskFreeBytes });
   const limits = { maxLoadPerCore, maxManagedJobs, minDiskFreeBytes };
   if (!Number.isSafeInteger(minDiskFreeBytes) || minDiskFreeBytes <= 0) throw new Error('Disk admission requires a positive whole byte floor.');
   if (!Number.isFinite(maxLoadPerCore) || maxLoadPerCore < 0 || !Number.isSafeInteger(maxManagedJobs) || maxManagedJobs < 0) {
@@ -75,7 +75,7 @@ async function admissionSource({ cwd = process.cwd(), scratch = os.tmpdir() } = 
   } catch { /* Missing capacity evidence holds a new launch. */ }
   return runningManagedJobs => {
     if (typeof read === 'function') {
-      const result = read({ runningManagedJobs, limits, diskPaths: { workspace: cwd, scratch } });
+      const result = read({ runningManagedJobs, limits, diskPaths: { workspace: cwd, scratch: resolvedScratch } });
       const reasons = [...new Set([...(result.reasons || []), ...diskHoldReasons({ ...result, limits })])];
       return { ...result, limits, reasons, verdict: reasons.length ? 'hold' : result.verdict };
     }

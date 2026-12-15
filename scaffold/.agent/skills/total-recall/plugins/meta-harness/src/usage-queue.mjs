@@ -39,7 +39,11 @@ export function applyRetryCap(next, prior, result, policy, now) {
   if (result.ok || result.cancelled) {
     return { ...next, failureCount: 0, quotaHoldCount: 0, nextRetryAt: null };
   }
-  if (isQuotaOrCapacityFailure(kind)) {
+  const isReviewQuotaHold = kind === 'review-unavailable' && (
+    result.review?.failureKind === 'quota' ||
+    (Array.isArray(result.subtasks) && result.subtasks.some(s => s?.review?.failureKind === 'quota'))
+  );
+  if (isQuotaOrCapacityFailure(kind) || isReviewQuotaHold) {
     const quotaHoldCount = (prior.quotaHoldCount || 0) + 1;
     const maxQuotaHolds = Number.isInteger(policy?.maxQuotaHolds) && policy.maxQuotaHolds > 0 ? policy.maxQuotaHolds : null;
     if (maxQuotaHolds && next.status === 'waiting' && quotaHoldCount >= maxQuotaHolds) {
@@ -196,9 +200,64 @@ function expiredLessonResult(job) {
   return { ok: false, cancelled: true, failureKind: job.reason, error: job.lastError, job: publicJob(job) };
 }
 
+const BLOCKED_WORKSPACES = new Set(['moogie_crm']);
+const RECENT_COMPLETE_DEDUP_MS = 30 * 60 * 1000;
+
+export function assertWorkspaceAllowed(workspace) {
+  const base = path.basename(path.resolve(String(workspace || ''))).toLowerCase();
+  if (BLOCKED_WORKSPACES.has(base)) {
+    throw new Error(`Workspace ${base} is permanently excluded by operator policy (no-work-on-moogie-crm).`);
+  }
+}
+
+export function assertBoundedDiscreteTask(task, controls = {}) {
+  if (controls?.crossRepo || (Array.isArray(controls?.peerWorkspaces) && controls.peerWorkspaces.length > 0)) return;
+  const text = String(task || '');
+  const mentioned = new Set((text.match(/\btr-plugin-[a-z0-9-]+\b/gi) || []).map(s => s.toLowerCase()));
+  if (mentioned.size >= 2) {
+    throw new Error(`Multi-repo batch rejected (${[...mentioned].join(', ')}): Metaharness jobs are capped at 1 repo / 1 bounded discrete objective per job (pass --peer-workspaces for an explicit cross-repo integration).`);
+  }
+  const phases = new Set((text.match(/\b(?:phase|wave)\s+[1-9a-z]\b/gi) || []).map(s => s.toLowerCase()));
+  if (phases.size >= 3 || /\b(?:all\s+\d+\s+plugins|every\s+plugin|all\s+repos(?:itories)?)\b/i.test(text)) {
+    throw new Error('Unbounded multi-phase or fleet-wide batch prompt rejected: split into discrete single-objective tasks before submitting to Metaharness.');
+  }
+}
+
+export const assertSingleRepoScope = assertBoundedDiscreteTask;
+
+export function normalizedTaskKey(workspace, task) {
+  const resolved = path.resolve(String(workspace || ''));
+  const normalized = String(task || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 240);
+  return `${resolved}::${normalized}`;
+}
+
+function isActiveDuplicateJob(job, key) {
+  if (normalizedTaskKey(job.workspace, job.task) !== key) return false;
+  return job.status === 'waiting' || job.status === 'running';
+}
+
+function isDuplicateJob(job, key, now = Date.now(), { includeCompleted = true } = {}) {
+  if (isActiveDuplicateJob(job, key)) return true;
+  if (includeCompleted && normalizedTaskKey(job.workspace, job.task) === key &&
+      job.status === 'completed' && job.finishedAt && now - Date.parse(job.finishedAt) < RECENT_COMPLETE_DEDUP_MS) {
+    return true;
+  }
+  return false;
+}
+
+export async function findMatchingActiveOrRecentJob(workspace, task, { excludeId, now = Date.now(), includeCompleted = true } = {}) {
+  const key = normalizedTaskKey(workspace, task);
+  const jobs = readRows(await queueStore());
+  const match = jobs.find(job => job.id !== excludeId && isDuplicateJob(job, key, now, { includeCompleted }));
+  return match ? publicJob(match) : null;
+}
+
 export async function startOrchestrationJob(id, task, workspace, controls) {
+  assertWorkspaceAllowed(workspace);
+  assertBoundedDiscreteTask(task, controls);
   const receipt = exactJob(id)?.record;
   const title = receipt?.explicitTitle ? receipt.title : undefined;
+  const key = normalizedTaskKey(workspace, task);
   return mutateQueue(jobs => {
     const prior = jobs.find(job => job.id === id);
     const replay = { kind: 'orchestrate', controls, checkpoint: { phase: 'planning' } };
@@ -210,6 +269,10 @@ export async function startOrchestrationJob(id, task, workspace, controls) {
       Object.assign(prior, { role: 'Orchestrator', replay, ...(title ? { title } : {}) });
       return;
     }
+    const duplicate = jobs.find(job => job.id !== id && isActiveDuplicateJob(job, key));
+    if (duplicate) {
+      throw new Error(`Duplicate job rejected: ${duplicate.id} (${duplicate.status}) already covers this workspace and task.`);
+    }
     jobs.push({ id, task, workspace, role: 'Orchestrator', status: 'running', attempts: 0,
       ...(title ? { title } : {}),
       ...(controls.lesson ? { lesson: controls.lesson } : {}),
@@ -220,9 +283,15 @@ export async function startOrchestrationJob(id, task, workspace, controls) {
 }
 
 export async function holdHostJob({ id, task, title, workspace, replay, lesson, priority }, capacity) {
+  assertWorkspaceAllowed(workspace);
   const outcome = heldForCapacity(id, capacity);
+  const key = normalizedTaskKey(workspace, task);
   return mutateQueue(jobs => {
     if (jobs.some(job => job.id === id)) throw new Error('The held job already exists.');
+    const duplicate = jobs.find(job => isActiveDuplicateJob(job, key));
+    if (duplicate) {
+      return { ...heldForCapacity(duplicate.id, capacity), deduplicated: true, existingJob: duplicate.id };
+    }
     jobs.push({ id, task, workspace, role: replay.kind === 'orchestrate' ? 'Orchestrator' : 'Capacity',
       ...(title ? { title: summarizeTaskTitle(title, { explicit: true }) } : {}),
       status: 'waiting', attempts: 0, needsReview: false, queuedAt: new Date().toISOString(),
@@ -721,9 +790,14 @@ export async function reorderIncludedJob(id, { targetIndex, beforeJobId, afterJo
   });
 }
 
+/** Reconcile dead-PID running rows and expired waiting lessons without launching new retries. */
+export async function reconcileQueueJobs(now = Date.now(), { notify } = {}) {
+  return reconcileRetryJobs(readRows(await queueStore()), now, notify);
+}
+
 /** Recheck every settled replay against live admission; reset times never substitute for route admission. */
 export async function eligibleRetries(now = Date.now(), { notify } = {}) {
-  const jobs = await reconcileRetryJobs(readRows(await queueStore()), now, notify);
+  const jobs = await reconcileQueueJobs(now, { notify });
   const busy = new Set(jobs.filter(job => retryInProgress(job) && !isolatedReplay(job)).map(retryWorkspace));
   const eligible = [];
   for (const job of jobs.toSorted(queueDrainOrder)) {

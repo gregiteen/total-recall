@@ -29,9 +29,11 @@ import { sessionOptions } from './session/run.mjs';
 import { readOnlyDispatch } from './dispatch-request.mjs';
 import { allowedOpenRouterBinding, authValue, readIncludedPolicy } from './included-usage.mjs';
 import { manualOrchestrationRefusal, readMetaharnessConfiguration } from './configuration.mjs';
+import { readCapacityStatus, readFleetCapacity } from './capacity.mjs';
 import { requestRoutingSelection } from './routing-decision.mjs';
 import { startOrchestrationJob, checkpointOrchestrationJob, finishOrchestrationJob,
-  canInspectContinuation, retryableDecisionOutcome, retainedAttempts } from './usage-queue.mjs';
+  canInspectContinuation, retryableDecisionOutcome, retainedAttempts,
+  assertWorkspaceAllowed, assertBoundedDiscreteTask, findMatchingActiveOrRecentJob } from './usage-queue.mjs';
 
 const PLAN_GOAL = 'Return a valid task plan with titled subtasks and dependency IDs. The orchestrator will execute the plan.';
 const RETRYABLE_PLANNING = new Set(['admission-unavailable', 'agent', 'circuit-breaker', 'goal', 'lost', 'not-ready', 'process', 'quota', 'schema', 'workspace-unborn']);
@@ -323,6 +325,7 @@ export async function recoverSubtask(subtask, failedResult, {
   const triedHarnesses = new Set(attempts.map(a => a.harness).filter(Boolean));
   if (failedResult?.route?.selected) triedHarnesses.add(failedResult.route.selected);
 
+  let resumeFailure = null;
   // Strategy 1: Resume saved session when available and failure is recoverable on that harness.
   if (sessionId && jobId && !failedResult?.needsLanding && !failedResult?.queued &&
       !['quota', 'billing-policy', 'auth', 'model', 'limit', 'decision', 'interrupted', 'security'].includes(failureKind)) {
@@ -337,7 +340,7 @@ export async function recoverSubtask(subtask, failedResult, {
       if (resumed?.ok) {
         return { recovered: true, strategy: 'resume', result: resumed, diagnosis: `Resumed saved session for ${subtask.title}` };
       }
-      return {
+      resumeFailure = {
         recovered: false,
         strategy: 'resume',
         result: resumed,
@@ -358,23 +361,30 @@ export async function recoverSubtask(subtask, failedResult, {
 
   // A route manages its own unfinished branch and quota replay. Recovery never creates a competing branch.
   if (triedHarnesses.size && !failedResult?.branch && !failedResult?.queued && !failedResult?.needsLanding &&
-      !['decision', 'limit', 'interrupted', 'billing-policy', 'security', 'not-ready', 'admission-unavailable'].includes(failureKind)) {
+      !['decision', 'limit', 'interrupted', 'billing-policy', 'security', 'not-ready', 'admission-unavailable'].includes(failureKind) &&
+      (!resumeFailure || !['quota', 'billing-policy', 'auth', 'limit', 'interrupted', 'security'].includes(resumeFailure.result?.failureKind))) {
     try {
       const retried = await routeFn(subtask.task, {
         ...routeOptions,
         cwd: subtask.cwd,
         excludeHarnesses: [...new Set([...(routeOptions.excludeHarnesses || []), ...triedHarnesses])],
-        stageContext: { ...routeOptions.stageContext, previousFailure: failedResult?.error ?? lastAttempt.error ?? null },
+        stageContext: { ...routeOptions.stageContext, previousFailure: resumeFailure?.diagnosis ?? failedResult?.error ?? lastAttempt.error ?? null },
       });
       const harness = retried?.harness || retried?.route?.selected || null;
-      return {
-        recovered: retried?.ok === true, strategy: 'failover', harness, result: retried,
-        diagnosis: retried?.ok ? `Recovered ${subtask.title}` : retried?.error || 'Failover returned no completed result.',
-      };
+      if (retried?.ok === true || !resumeFailure) {
+        return {
+          recovered: retried?.ok === true, strategy: 'failover', harness, result: retried,
+          diagnosis: retried?.ok ? `Recovered ${subtask.title}` : retried?.error || 'Failover returned no completed result.',
+        };
+      }
     } catch (error) {
-      return { recovered: false, strategy: 'failover', result: failedResult, diagnosis: `Failover failed: ${error.message}` };
+      if (!resumeFailure) {
+        return { recovered: false, strategy: 'failover', result: failedResult, diagnosis: `Failover failed: ${error.message}` };
+      }
     }
   }
+
+  if (resumeFailure) return resumeFailure;
 
   return {
     recovered: false,
@@ -384,14 +394,80 @@ export async function recoverSubtask(subtask, failedResult, {
   };
 }
 
-function buildPlannerPrompt(goal, cwd) {
+/** Run async work over `items` with at most `concurrency` in flight, preserving input order. */
+export async function mapWithConcurrency(items, concurrency, worker) {
+  const limit = Number.isSafeInteger(concurrency) && concurrency > 0 ? Math.min(concurrency, items.length || 1) : (items.length || 1);
+  const results = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function formatCapacityContext(capacity, fleet) {
+  const lines = [];
+  if (capacity?.ok) {
+    const load = Number.isFinite(capacity.loadPerCore) ? capacity.loadPerCore.toFixed(2) : 'unknown';
+    const maxLoad = capacity.limits?.maxLoadPerCore ?? 'unset';
+    const maxJobs = capacity.limits?.maxManagedJobs ?? 'unset';
+    const freeGb = Number.isFinite(capacity.disk?.workspaceFreeBytes)
+      ? `${(capacity.disk.workspaceFreeBytes / (1024 ** 3)).toFixed(1)} GiB`
+      : 'unknown';
+    lines.push(
+      `- Local host: verdict=${capacity.verdict}, loadPerCore=${load} (limit=${maxLoad}, saturated=${capacity.saturated}), ` +
+      `runningManagedJobs=${capacity.runningManagedJobs ?? 'unknown'} (limit=${maxJobs}), diskFree=${freeGb}`,
+    );
+  }
+  const peers = (fleet?.nodes || []).filter(node => !node.self);
+  for (const peer of peers) {
+    if (peer.capacity?.ok) {
+      const load = Number.isFinite(peer.capacity.loadPerCore) ? peer.capacity.loadPerCore.toFixed(2) : 'unknown';
+      lines.push(
+        `- Mesh peer ${peer.node}: verdict=${peer.capacity.verdict}, loadPerCore=${load}, ` +
+        `runningManagedJobs=${peer.capacity.runningManagedJobs ?? 'unknown'}` +
+        `${peer.capacity.reasons?.length ? ` (${peer.capacity.reasons.join(', ')})` : ''}`,
+      );
+    } else {
+      lines.push(`- Mesh peer ${peer.node}: ${peer.status || 'unavailable'}`);
+    }
+  }
+  return lines;
+}
+
+async function readPlannerCapacityLines(cwd, options = {}) {
+  try {
+    const readCap = options.readCapacity || readCapacityStatus;
+    const readFleet = options.readFleet || readFleetCapacity;
+    const capacity = await readCap({ cwd });
+    let fleet = null;
+    if (options.readFleet || (!options.dispatchFn && !options.routeFn)) {
+      try { fleet = await readFleet(); } catch { /* fleet probe is best-effort */ }
+    }
+    return formatCapacityContext(capacity, fleet);
+  } catch {
+    return [];
+  }
+}
+
+export function buildPlannerPrompt(goal, cwd, capacityLines = []) {
   return [
     'You are the Metaharness Orchestrator.',
     'Decompose the operator goal into the smallest clean set of independent, parallelizable subtasks.',
     `Default repository: ${cwd}`,
+    ...(capacityLines.length ? [
+      'Host & Fleet Capacity (system-monitor):',
+      ...capacityLines,
+    ] : []),
     'Rules:',
     '- Give every subtask a crisp human title (4-8 words, prefixed with project name if multi-repo).',
     '- Keep atomic single-repo requests as 1 subtask; split independent modules or repos into parallel subtasks.',
+    '- Respect host capacity limits (maxManagedJobs and loadPerCore); avoid over-splitting into unnecessary parallel subtasks when the host is busy.',
     '- Use dependsOn only when one subtask genuinely requires another to finish first.',
     '- Return the plan directly. Do not perform the subtasks or wait for workers.',
     '- Return ONLY valid JSON with keys: {"title":"...","subtasks":[{"id":"t1","title":"...","cwd":"...","task":"...","dependsOn":[]}]}',
@@ -420,10 +496,40 @@ export async function orchestrateGoal(goal, options = {}) {
       error: `Metaharness refuses to orchestrate tasks targeting its own repository (${SELF_REPO_ROOT}).`,
     };
   }
+  const targetWorkspace = path.resolve(options.cwd || process.cwd());
+  try {
+    assertWorkspaceAllowed(targetWorkspace);
+    assertBoundedDiscreteTask(goal, options);
+  } catch (error) {
+    return {
+      ok: false,
+      mode: 'orchestrate',
+      failureKind: 'scope-rejected',
+      launchPrevented: true,
+      recoverable: false,
+      error: error.message,
+    };
+  }
   const id = options.orchestrationId;
   // Planning also dispatches internally, so every orchestration entry runs inside the orchestrator context.
   if (!id || options.execute !== true) return runInOrchestratorContext(() => runOrchestration(goal, options));
   if (!options.retry) {
+    const existing = await findMatchingActiveOrRecentJob(targetWorkspace, goal, {
+      excludeId: id,
+      includeCompleted: !options.lesson,
+    });
+    if (existing) {
+      return {
+        ok: true,
+        mode: 'orchestrate',
+        deduplicated: true,
+        launchPrevented: true,
+        job: existing.id,
+        existingJob: existing,
+        status: existing.status,
+        message: `Existing ${existing.status} job ${existing.id} already covers this workspace and task.`,
+      };
+    }
     const { cwd, node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator, placement } = options;
     await startOrchestrationJob(id, goal, path.resolve(cwd || process.cwd()), {
       ...sessionOptions(options), node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator,
@@ -570,7 +676,8 @@ async function runOrchestration(goal, options, save = async () => {}) {
         excludeHarnesses: [...(options.excludeHarnesses || []), prior.harness],
         stageContext: { previousFailure: prior.kind } })
       : null;
-    const prompt = buildPlannerPrompt(goal, cwd);
+    const capacityLines = await readPlannerCapacityLines(cwd, options);
+    const prompt = buildPlannerPrompt(goal, cwd, capacityLines);
     const walled = [];
     let planner = alternate?.ok ? alternate : await routeTask(goal, { ...plannerOptions, ...(currentLimits || {}) });
     let planResult;
@@ -686,10 +793,18 @@ async function runOrchestration(goal, options, save = async () => {}) {
   await checkpoint('between-steps');
   const results = [];
 
+  let waveConcurrency = options.maxConcurrency;
+  if (!(Number.isSafeInteger(waveConcurrency) && waveConcurrency > 0)) {
+    try {
+      const cfg = options.configuration || await readMetaharnessConfiguration();
+      if (Number.isSafeInteger(cfg?.maxManagedJobs) && cfg.maxManagedJobs > 0) waveConcurrency = cfg.maxManagedJobs;
+    } catch { /* fall back to uncapped wave when configuration is unavailable */ }
+  }
+
   for (let w = 0; w < waves.length; w += 1) {
     if (cancellationResult()) break;
     const wave = waves[w];
-    const waveResults = await Promise.all(wave.map(async subtask => {
+    const waveResults = await mapWithConcurrency(wave, waveConcurrency, async subtask => {
       const saved = outcomes.get(subtask.id);
       const lessonRetry = options.lesson && saved &&
         (retryableDecisionOutcome(saved) || (saved.failureKind === 'goal' && saved.branch));
@@ -726,8 +841,8 @@ async function runOrchestration(goal, options, save = async () => {}) {
         retryId: options.orchestrationId,
         allowUnknownAuth: options.allowUnknownAuth === true,
         availableHarnesses: options.availableHarnesses, role: 'Subtask Implementer',
-        requireIndependentVerifier: options.allowSameFamily !== true,
-        allowSameFamily: options.allowSameFamily === true,
+        requireIndependentVerifier: options.allowSameFamily === false,
+        allowSameFamily: options.allowSameFamily !== false,
         stageContext: { parentGoal: goal, title: subtask.title, dependencies: subtask.dependsOn },
         orchestratorMarker: options.orchestratorMarker ?? orchestratorMarker(),
       };
@@ -749,7 +864,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
             evidence: { goalCheck: saved.goalCheck ?? null, gate: saved.gate ?? null }, dispatchFn: options.dispatchFn,
             ...(waitingReview.publishedCommit ? { publishedCommit: waitingReview.publishedCommit } : {}),
             allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
-            allowSameFamily: options.allowSameFamily === true,
+            allowSameFamily: options.allowSameFamily !== false,
             retryId: options.orchestrationId });
           runResult = { ...closeout, branch: waitingReview.branch, commit: waitingReview.commit,
             baseCommit: waitingReview.baseCommit, harness: waitingReview.author, gate: closeout.gate ?? saved.gate, goalCheck: saved.goalCheck };
@@ -921,7 +1036,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
       inFlight.delete(subtask.id);
       await checkpoint('executing');
       return entry;
-    }));
+    });
     results.push(...waveResults);
     await checkpoint('between-steps');
   }

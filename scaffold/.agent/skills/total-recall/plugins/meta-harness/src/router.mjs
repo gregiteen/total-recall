@@ -62,11 +62,30 @@ function fleetTelemetry(run = runHostCli) {
 
 const METERED_HARNESSES = new Set(['dsh', 'hermes', 'openclaw', 'pi', 'aider', 'goose', 'openhands', 'cline']);
 const METERED_TTL_MS = 5 * 60 * 1000;
+const QUOTA_CACHE_TTL_MS = 60 * 1000;
 const meteredCacheFile = () => path.join(derivedDir(), 'metered-quota.json');
+const quotaCacheFile = () => path.join(derivedDir(), 'quota-snapshot.json');
+
+export function readFleetQuotaSnapshot({ maxAgeMs = 15 * 60 * 1000 } = {}) {
+  try {
+    const cached = JSON.parse(fs.readFileSync(quotaCacheFile(), 'utf8'));
+    if (cached?.at && Date.now() - cached.at <= maxAgeMs && cached.result?.ok) return cached.result;
+  } catch { /* no usable snapshot */ }
+  return null;
+}
+
+function writeFleetQuotaSnapshot(result) {
+  try {
+    fs.mkdirSync(path.dirname(quotaCacheFile()), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(quotaCacheFile(), JSON.stringify({ at: Date.now(), result }), { mode: 0o600 });
+  } catch { /* best-effort cache */ }
+}
 
 /** The balance changes slowly and costs two secret reads and two requests. The file holds figures, never a key. */
 async function cachedMeteredQuota(options) {
-  if (!options.meteredTtlMs) return readMeteredQuota(options);
+  if (!options.meteredTtlMs || options.fresh || options.openRouterKey !== undefined || options.openRouterManagementKey !== undefined || options.fetchImpl) {
+    return readMeteredQuota(options);
+  }
   try {
     const cached = JSON.parse(fs.readFileSync(meteredCacheFile(), 'utf8'));
     if (Date.now() - cached.at < options.meteredTtlMs) return cached.quota;
@@ -134,9 +153,15 @@ export async function readMeteredQuota(options = {}) {
  * Never fabricates or hardcodes synthetic subscription percentages.
  */
 export async function inspectQuotas(options = {}) {
-  const policy = options.policy || await readIncludedPolicy();
-  const quotas = {};
   const remote = options.node && options.node !== 'local';
+  const useCache = !remote && !options.fresh && !options.all && !options.inspect && !options.inspectNodeFn && !options.fleet && !options.receipts && !options.policy && options.agyUsage === undefined;
+  if (useCache) {
+    const cached = readFleetQuotaSnapshot({ maxAgeMs: options.cacheTtlMs ?? QUOTA_CACHE_TTL_MS });
+    if (cached) return { ...cached, cached: true };
+  }
+  const policy = options.policy || await readIncludedPolicy();
+  const disabledSet = new Set(Array.isArray(policy.disabledHarnesses) ? policy.disabledHarnesses : []);
+  const quotas = {};
   const fleet = (options.fleet || fleetTelemetry)();
   const rowFor = node => fleet.nodes.find(row => [row.hostname, row.ip].includes(node) || String(row.hostname || '').split('.')[0] === node);
 
@@ -160,21 +185,44 @@ export async function inspectQuotas(options = {}) {
   // Harness state comes from the selected machine. Quota walls are this machine's receipts.
   const claudeToken = policy.enabled && claudeTokenCurrent(policy);
   const claudePlan = policy.enabled && !claudeToken ? policy.claudePlan?.organization : undefined;
+  const scopedIds = !remote && !options.all && policy.enabled
+    ? [...new Set([...INCLUDED_AGENTS, ...Object.keys(policy.openRouter || {})])].filter(id => !disabledSet.has(id))
+    : undefined;
   const inspected = remote ? await (options.inspectNodeFn || inspectNode)(options.node) :
-    await (options.inspect || inspectAgents)({ env: process.env, cwd: options.cwd, claudePlan });
+    await (options.inspect || inspectAgents)({ env: process.env, cwd: options.cwd, claudePlan, ...(scopedIds?.length ? { ids: scopedIds } : {}) });
   const codexLimits = remote ? null : readCodexRateLimits();
   const agyUsage = remote ? null : (options.agyUsage !== undefined
     ? options.agyUsage
-    : (inspected.agents?.some(a => a.id === 'agy' && a.installed) ? readAgyUsage() : null));
+    : (process.env.TR_META_HARNESS_TEST_MODE === '1'
+      ? null
+      : (inspected.agents?.some(a => a.id === 'agy' && a.installed) ? readAgyUsage() : null)));
   const receipts = remote ? [] : (policy.enabled ? includedBillingReceipts : runs => runs)(await (options.receipts || readReceipts)());
   const walls = remote ? {} : { ...activeQuotaWalls(receipts), ...(!policy.enabled ? measuredWalls(codexLimits) : {}) };
   const agyBucketWalls = remote ? {} : activeAgyBucketWalls(receipts);
   const metered = METERED_HARNESSES;
 
   const blocks = remote ? {} : activeIncludedAuthWalls(receipts, policy.enabled ? policy : null);
+  for (const disabledId of disabledSet) {
+    quotas[disabledId] = {
+      installed: null,
+      version: null,
+      billingModel: INCLUDED_AGENTS.includes(disabledId) ? 'subscription' : metered.has(disabledId) ? 'metered' : 'local',
+      rolling5hUsedPercent: null,
+      weeklyUsedPercent: null,
+      usagePercent: null,
+      quotaSource: 'operator',
+      quotaNote: `Disabled by operator (enable with: total-recall meta-harness harness enable ${disabledId})`,
+      status: 'disabled',
+      disabledByOperator: true,
+    };
+  }
   for (const installed of inspected.agents || []) {
-    const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan ?
-      { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) } : installed;
+    if (disabledSet.has(installed.id)) continue;
+    const agent = policy.enabled && !remote && installed.id === 'claude' && !claudePlan
+      ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) }
+      : policy.enabled && !remote && installed.id === 'agy' && policy.agy
+      ? { ...installed, authenticated: true }
+      : installed;
     const wall = walls[agent.id];
     const canRecheck = policy.enabled && quotaWallCanRecheck(agent.id, wall);
     const block = blocks[agent.id];
@@ -251,9 +299,10 @@ export async function inspectQuotas(options = {}) {
     quotas[agent.id] = quota;
   }
 
-  const meteredQuota = options.skipMetered || policy.enabled
+  const hasBoundOpenRouter = Boolean(policy.openRouter?.dsh || options.openRouterKey || options.openRouterManagementKey || options.readSecret || options.fetchImpl || options.fetch);
+  const meteredQuota = options.skipMetered || (policy.enabled && !hasBoundOpenRouter)
     ? { billingModel: 'metered', status: 'not-read', quotaNote: 'Not read: no metered harness is in this route pool' }
-    : await cachedMeteredQuota(options);
+    : await cachedMeteredQuota({ meteredTtlMs: METERED_TTL_MS, ...options });
   quotas.metered = meteredQuota;
   if (meteredQuota.status === 'exhausted') for (const id of ['dsh', 'hermes', 'pi']) {
     if (quotas[id]?.installed && !['needs_auth', 'blocked'].includes(quotas[id].status)) Object.assign(quotas[id], { status: 'exhausted', quotaNote: `Bills OpenRouter. ${meteredQuota.quotaNote}` });
@@ -270,7 +319,11 @@ export async function inspectQuotas(options = {}) {
     return `${id}: ${q.status}${q.status === 'exhausted' && q.resetsAt ? ` until ${q.resetsAt}` : ''}`;
   }).filter(Boolean).join(' | ');
 
-  return { ok: true, timestamp: new Date().toISOString(), node: options.node || 'local', ...(summary ? { summary } : {}), fleet: { ok: fleet.ok, error: fleet.error, machines: fleet.machines, answered: fleet.answered, nodes: fleet.nodes }, quotas };
+  const result = { ok: true, timestamp: new Date().toISOString(), node: options.node || 'local', ...(summary ? { summary } : {}), fleet: { ok: fleet.ok, error: fleet.error, machines: fleet.machines, answered: fleet.answered, nodes: fleet.nodes }, quotas };
+  if (!remote && !options.all && !options.inspect && !options.inspectNodeFn && !options.fleet && !options.receipts && !options.policy && options.agyUsage === undefined) {
+    writeFleetQuotaSnapshot(result);
+  }
+  return result;
 }
 
 /** Models with sourced figures, the leaderboards they came from, and pass rates measured on this machine. */
@@ -351,8 +404,13 @@ export async function routeTask(taskDescription, options = {}) {
   }
 
   const policy = options.policy ?? await readIncludedPolicy();
+  // Scope harness probes to the active routing profile (+ explicit verifier) so routeTask
+  // does not spawn unrelated CLIs (e.g. claude auth status) on every planner/worker handoff.
+  const probeHarnesses = approvedPairs?.length
+    ? [...new Set([...approvedPairs.map(pair => pair.harness), ...(options.verifierHarness ? [options.verifierHarness] : [])])]
+    : undefined;
   // Each observation is read once, and the same destination inventory backs admission and Decision.
-  const pool = await resolvePool({ ...options, policy, decision: true });
+  const pool = await resolvePool({ ...options, policy, decision: true, probeHarnesses });
   const catalog = options.modelCatalog ? await options.modelCatalog()
     : pool.ready.some(agent => agent.id === 'agy') && !options.excludeHarnesses?.includes('agy')
       ? await (options.ensureAgyCatalog || ensureAgyCatalog)() : getModelCatalog();

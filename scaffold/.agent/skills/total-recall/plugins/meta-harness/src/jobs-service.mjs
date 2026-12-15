@@ -12,7 +12,7 @@ import { hostModule } from './executor.mjs';
 import { readIncludedPolicy } from './included-usage.mjs';
 import { cancelJob, exactJob, jobDisplay, jobPage, validJobId, observeRecoveryAttempt, missingRecoveryReceipt } from './jobs.mjs';
 import { readProgressStatus } from './worker.mjs';
-import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, includedJobDisplay, includedJob, orchestrationJob, orchestrationResult } from './usage-queue.mjs';
+import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, includedJobDisplay, includedJob, orchestrationJob, orchestrationResult, assertWorkspaceAllowed, assertBoundedDiscreteTask } from './usage-queue.mjs';
 import { headCommit, isDirty, isGitRepo } from './worktree.mjs';
 import { heldForCapacity } from './capacity.mjs';
 import { meshCheckoutPath, validPlacementRepository } from './mesh-checkout.mjs';
@@ -149,14 +149,25 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
   if (model !== undefined) jobText(model, 'model', 256);
   if (brain !== undefined) jobText(brain, 'brain', 256);
   if (cwd !== undefined) jobText(cwd, 'cwd', 4096);
-  if (!allowsIncludedDispatch(agent, await usagePolicy())) {
+  const policy = await usagePolicy();
+  if (Array.isArray(policy?.disabledHarnesses) && policy.disabledHarnesses.includes(agent)) {
+    throw jobError(403, `Harness "${agent}" is disabled by operator.`);
+  }
+  if (!allowsIncludedDispatch(agent, policy)) {
     throw jobError(403, 'This job requires included usage on its execution node.');
   }
   const selection = await resolve(brain, cwd);
+  const targetCwd = cwd === undefined ? selection.cwd : workspace(cwd);
+  try {
+    assertWorkspaceAllowed(targetCwd);
+    assertBoundedDiscreteTask(prompt);
+  } catch (error) {
+    throw jobError(403, error.message);
+  }
   let request;
   try {
     request = validateDispatchRequest({
-      prompt, agent, ...(model === undefined ? {} : { model }), cwd: cwd === undefined ? selection.cwd : workspace(cwd),
+      prompt, agent, ...(model === undefined ? {} : { model }), cwd: targetCwd,
       ...controls, ...(role === undefined ? {} : { role }),
       ...(offloaded === undefined ? {} : { offloaded }),
     }, { background: true });

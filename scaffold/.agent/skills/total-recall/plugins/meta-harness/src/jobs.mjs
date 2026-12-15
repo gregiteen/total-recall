@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { configDir } from './paths.mjs';
 import { createProgress } from './worker.mjs';
+import { captureCallerContext } from './caller-context.mjs';
 
 const jobsDir = () => path.join(configDir(), 'jobs');
 export const newJobId = () => `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -183,6 +184,7 @@ export function startJob(operation, details) {
   fs.writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
   // The worker mirrors its live events into this file and owns the watchdog.
   const progress = createProgress({ file: path.join(directory, `${id}.events.jsonl`), harness: operation, watchdog: false, startFields: { record: 'job' } });
+  try { captureCallerContext(id, { cwd: details?.cwd, parentJob: details?.parentJob }); } catch { /* caller context is best-effort */ }
   fs.appendFileSync(log, `${JSON.stringify(record)}\n`, { mode: 0o600 });
   return { ...record, log, finish(result) {
     progress.close(result);
@@ -601,7 +603,7 @@ export function pruneJobs({ retentionDays = JOB_RETENTION_DAYS, now = Date.now()
   return { ok: true, removed: 0, kept: groups.size, freedBytes: 0, archiveRequired, archiveBytes };
 }
 
-export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100, exact = false } = {}) {
+export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100, killGraceMs = 10_000, exact = false } = {}) {
   const job = exact ? exactJob(target) : resolveJob(target);
   if (!job) throw new Error('Job not found.');
   if (job.result) throw new Error(`Job ${job.id} has finished${job.result.cancelled ? ' (cancelled)' : ''}.`);
@@ -616,14 +618,27 @@ export async function cancelJob(target, { timeoutMs = 60_000, pollMs = 100, exac
   }
   try { process.kill(pid, 'SIGTERM'); }
   catch (error) { throw new Error(`Cannot cancel job ${job.id}: ${error.code === 'ESRCH' ? 'the process has stopped' : error.message}.`); }
-  const deadline = Date.now() + Math.min(timeoutMs, 60_000);
+  const maxWait = Math.min(timeoutMs, 60_000);
+  const startedAt = Date.now();
+  const deadline = startedAt + maxWait;
+  const forceAt = startedAt + Math.min(killGraceMs, Math.max(500, Math.floor(maxWait / 2)));
+  let escalated = false;
   do {
     const { result } = readJob(job.log);
     if (result) {
       if (!result.cancelled) throw new Error(`Job ${job.id} finished before it could be cancelled.`);
       return { ...result, job: job.id, log: job.log };
     }
+    if (!escalated && Date.now() >= forceAt && pidAlive(pid)) {
+      escalated = true;
+      try { process.kill(-pid, 'SIGKILL'); }
+      catch { try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ } }
+    }
+    if (escalated && !pidAlive(pid)) {
+      try { fs.unlinkSync(pidFile); } catch { /* already removed */ }
+      return { ok: false, cancelled: true, forced: true, signal: 'SIGKILL', exitCode: 137, job: job.id, log: job.log };
+    }
     await new Promise(resolve => setTimeout(resolve, pollMs));
   } while (Date.now() < deadline);
-  throw new Error(`Job ${job.id} did not report cancellation within ${Math.min(timeoutMs, 60_000) / 1000} seconds. Log: ${job.log}`);
+  throw new Error(`Job ${job.id} did not report cancellation within ${maxWait / 1000} seconds. Log: ${job.log}`);
 }

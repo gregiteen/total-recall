@@ -1,7 +1,7 @@
 ---
 name: auth
 description: "Encrypted credentials, repository bindings, dashboard sign-in and access across brains and machines."
-version: 1.3.14
+version: 1.3.15
 repo_scoped: false
 ---
 

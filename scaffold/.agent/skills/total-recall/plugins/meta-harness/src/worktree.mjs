@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { claimWorkspaces } from './workspace-ownership.mjs';
+import { resolveScratchDir } from './paths.mjs';
 
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|secrets\.enc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?)$/i;
 const git = (cwd, args, timeout = 30000, options) => {
@@ -45,7 +46,7 @@ const WORKTREE_REMOVAL = { recursive: true, force: true, maxRetries: 5 };
 
 /** `branch` creates a new branch from `ref`. Without it, the checkout is detached at `ref` (read-only use). */
 export function createWorktree(cwd, { branch, ref = 'HEAD', prefix = 'meta-harness-', existingBranch = false } = {}) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const directory = fs.mkdtempSync(path.join(resolveScratchDir(), prefix));
   let release;
   try { release = claimWorkspaces([cwd, directory]); }
   catch (error) {
@@ -109,6 +110,12 @@ export function linkDependencies(cwd, directory) {
   const quality = path.join(root, '.agent/skills/code-quality');
   const target = path.join(directory, '.agent/skills/code-quality');
   if (fs.existsSync(quality) && !fs.existsSync(target)) fs.cpSync(quality, target, { recursive: true, filter: source => !source.includes(`${path.sep}reports`) });
+  // Copy gitignored frontend/dist into landing worktrees so dist-freshness gates do not reject clean commits.
+  const frontendDist = path.join(root, 'frontend', 'dist');
+  const targetDist = path.join(directory, 'frontend', 'dist');
+  if (fs.existsSync(frontendDist) && !fs.existsSync(targetDist) && !git(cwd, ['ls-files', '--', 'frontend/dist']).stdout.trim()) {
+    fs.cpSync(frontendDist, targetDist, { recursive: true });
+  }
 }
 /**
  * Give an agent's checkout its own dependencies before it starts (A-109). A link would let an
@@ -285,4 +292,64 @@ export function removeActiveWorktrees({ preserveChanges = false } = {}) {
     if (branch && (!preserveChanges || !saved.some(item => item.branch === branch))) deleteBranch(cwd, branch);
   }
   return saved;
+}
+
+/**
+ * Scan scratch dir for abandoned `meta-harness-*` temporary worktrees not owned by any live process,
+ * remove them cleanly via git worktree remove --force (and prune stale worktree metadata), and return a summary.
+ */
+export function pruneAbandonedWorktrees({ scratchDir = resolveScratchDir(), dryRun = false, activeDirs = new Set() } = {}) {
+  const removed = [];
+  const skipped = [];
+  const errors = [];
+  const reposToPrune = new Set();
+  let entries = [];
+  try { entries = fs.readdirSync(scratchDir, { withFileTypes: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return { ok: true, removed, skipped, errors };
+    return { ok: false, removed, skipped, errors: [{ path: scratchDir, error: error.message }] };
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith('meta-harness-')) continue;
+    const directory = path.join(scratchDir, entry.name);
+    if (ACTIVE_WORKTREES.has(directory) || activeDirs.has(directory)) {
+      skipped.push({ path: directory, reason: 'active' });
+      continue;
+    }
+    let ownerRepo = null;
+    try {
+      const dotGit = path.join(directory, '.git');
+      if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
+        const content = fs.readFileSync(dotGit, 'utf8');
+        const match = /^gitdir:\s*(.+)$/m.exec(content);
+        if (match) {
+          const gitDir = path.resolve(directory, match[1].trim());
+          const worktreesIdx = gitDir.lastIndexOf(`${path.sep}.git${path.sep}worktrees${path.sep}`);
+          if (worktreesIdx > 0) ownerRepo = gitDir.slice(0, worktreesIdx);
+        }
+      }
+    } catch { /* best-effort owner detection */ }
+    if (dryRun) {
+      removed.push({ path: directory, repo: ownerRepo, dryRun: true });
+      continue;
+    }
+    try {
+      if (ownerRepo && fs.existsSync(ownerRepo)) {
+        git(ownerRepo, ['worktree', 'remove', '--force', directory], 60000);
+        reposToPrune.add(ownerRepo);
+      }
+      if (fs.existsSync(directory)) {
+        fs.rmSync(directory, WORKTREE_REMOVAL);
+      }
+      removed.push({ path: directory, repo: ownerRepo });
+    } catch (error) {
+      errors.push({ path: directory, repo: ownerRepo, error: error.message });
+    }
+  }
+  if (!dryRun) {
+    for (const repo of reposToPrune) {
+      try { git(repo, ['worktree', 'prune'], 30000); } catch { /* best-effort */ }
+    }
+  }
+  return { ok: errors.length === 0, removed, skipped, errors };
 }

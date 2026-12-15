@@ -25,19 +25,23 @@ export function exclusionReason(agent, wall, credentialBlock, { allowUnknownAuth
 }
 
 /** An explicit list is the caller's decision and is not filtered. */
-export async function resolvePool({ availableHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy, model, codexRefusal = codexModelRefusal, decision = false, cwd } = {}) {
+export async function resolvePool({ availableHarnesses, probeHarnesses, inspect = inspectAgents, receipts = readReceipts, allowUnknownAuth = false, policy, model, codexRefusal = codexModelRefusal, decision = false, cwd } = {}) {
   policy ??= await readIncludedPolicy();
   if (!decision && !policy.enabled && Array.isArray(availableHarnesses) && availableHarnesses.length) return { ready: availableHarnesses.map(id => describe(id)), excluded: [], walls: {} };
   // A token bound from Total Recall Auth stands in for any per-machine login, so no native login is probed.
   const claudeToken = policy.enabled && claudeTokenCurrent(policy);
   const claudePlan = policy.enabled && !claudeToken ? policy.claudePlan?.organization : undefined;
-  // Probe only harnesses that can actually be admitted under the active policy/scope.
-  // Spawning all 15 installed CLIs (including slow Python binaries like aider/openhands)
-  // on every route starves fast CLIs like agy past their version timeout and adds 20-40s latency.
-  const probeIds = policy.enabled
+  const disabledSet = new Set(Array.isArray(policy.disabledHarnesses) ? policy.disabledHarnesses : []);
+  // Probe only harnesses that can actually be admitted under the active policy/scope/routing profile.
+  // Spawning all installed CLIs (including claude auth status with a 15s timeout) on every route
+  // starves fast CLIs like agy and adds 15-35s latency per stage handoff.
+  const baseIds = policy.enabled
     ? [...new Set([...INCLUDED_AGENTS, ...Object.keys(policy.openRouter || {})])]
-      .filter(id => !Array.isArray(availableHarnesses) || availableHarnesses.includes(id))
-    : (Array.isArray(availableHarnesses) && availableHarnesses.length ? [...new Set(availableHarnesses)] : undefined);
+      .filter(id => !disabledSet.has(id) && (!Array.isArray(availableHarnesses) || availableHarnesses.includes(id)))
+    : (Array.isArray(availableHarnesses) && availableHarnesses.length ? [...new Set(availableHarnesses)].filter(id => !disabledSet.has(id)) : undefined);
+  const probeIds = Array.isArray(probeHarnesses) && probeHarnesses.length
+    ? (baseIds ? baseIds.filter(id => probeHarnesses.includes(id)) : [...new Set(probeHarnesses)])
+    : baseIds;
   const [{ agents = [] }, entries] = await Promise.all([
     inspect({ env: process.env, cwd, claudePlan, ...(probeIds ? { ids: probeIds } : {}) }),
     receipts(),
@@ -46,7 +50,17 @@ export async function resolvePool({ availableHarnesses, inspect = inspectAgents,
   const walls = { ...activeQuotaWalls(billingEntries), ...(!policy.enabled ? measuredWalls() : {}) };
   const blocks = activeIncludedAuthWalls(billingEntries, policy.enabled ? policy : null);
   const ready = [], excluded = [];
+  for (const disabledId of disabledSet) {
+    if (!Array.isArray(availableHarnesses) || availableHarnesses.includes(disabledId)) {
+      excluded.push({
+        harness: disabledId,
+        reason: `disabled by operator (enable with: total-recall meta-harness harness enable ${disabledId})`,
+        failureKind: 'disabled',
+      });
+    }
+  }
   for (const installed of agents) {
+    if (disabledSet.has(installed.id)) continue;
     // Antigravity has no sign-in probe: the operator's plan binding is its evidence, and a signed-out CLI fails the run.
     const openRouterBound = policy.enabled && allowedOpenRouterBinding(installed.id, policy.openRouter?.[installed.id]);
     const agent = policy.enabled && installed.id === 'claude' && !claudePlan ? { ...installed, authenticated: claudeToken || claudeProofCurrent(policy) }

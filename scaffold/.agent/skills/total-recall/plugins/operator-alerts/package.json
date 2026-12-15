@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-operator-alerts",
-  "version": "1.1.17",
+  "version": "1.1.18",
   "type": "module",
   "description": "Send operator alerts through desktop, email, SMS, Web Push, webhooks, and issue trackers with deduplication, quiet hours, and delivery evidence.",
   "scripts": {

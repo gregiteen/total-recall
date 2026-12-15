@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import init, { connectDetectedClients } from './init.mjs';
 
 describe('init.mjs', () => {
@@ -30,6 +30,78 @@ describe('init --project', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   }, 60000);
+
+  it('completes non-interactively with --yes when stdin stays open, initializes project brain, and exits 0', async () => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-init-noninteractive-'));
+    const home = path.join(fixture, 'home');
+    const repo = path.join(fixture, 'repo');
+    fs.mkdirSync(home);
+    fs.mkdirSync(repo);
+    const bin = fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url));
+    const { AGENT_DIR, _TR_TEST_AGENT_DIR, ...baseEnv } = process.env;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        // Leave stdin open (never call child.stdin.end()) so any accidental
+        // prompt or stdin read hangs and trips the timeout.
+        const child = spawn(process.execPath, [bin, 'init', '--project', '--yes'], {
+          cwd: repo,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...baseEnv,
+            HOME: home,
+            TR_SECRETS_NO_KEYCHAIN: '1',
+            TR_ENV_FILE: path.join(fixture, 'missing.env'),
+            TR_SECRETS_PASSWORD: '',
+            TR_MASTER_PASSWORD: '',
+            OPENROUTER_API_KEY: '',
+            OPENAI_API_KEY: '',
+            GOOGLE_API_KEY: '',
+            ANTHROPIC_API_KEY: '',
+            TR_OLLAMA_URL: '',
+            TR_OLLAMA_EMBED_MODEL: '',
+            DISABLE_DAEMON: 'true',
+          },
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+        child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+        child.on('error', reject);
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(new Error(`init --project --yes hung past 45s\nstderr:\n${stderr}`));
+        }, 45_000);
+        child.on('close', (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal, stdout, stderr });
+        });
+      });
+
+      expect(result.signal).toBeNull();
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Total Recall initialized! (PROJECT brain)');
+
+      const brainDir = path.join(repo, '.agent', 'skills', 'total-recall');
+      const brainJson = JSON.parse(fs.readFileSync(path.join(brainDir, 'config', 'brain.json'), 'utf8'));
+      expect(brainJson.url).toBe('http://localhost:3000');
+      expect(typeof brainJson.project_id).toBe('string');
+      expect(brainJson.project_id.length).toBeGreaterThan(0);
+
+      const wizardCfg = JSON.parse(fs.readFileSync(path.join(brainDir, 'config', 'wizard-config.json'), 'utf8'));
+      expect(wizardCfg['deploy-mode']).toBe('local');
+      expect(fs.existsSync(path.join(brainDir, 'config', 'security.yml'))).toBe(true);
+      expect(fs.existsSync(path.join(repo, '.agent', 'skills', 'repo-expert', 'SKILL.md'))).toBe(true);
+      expect(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8')).toContain('.agent/skills/total-recall/config/brain.json');
+
+      const registry = JSON.parse(
+        fs.readFileSync(path.join(home, '.agent', 'skills', 'total-recall', 'config', 'project-registry.json'), 'utf8'),
+      );
+      expect(registry.some((entry) => fs.realpathSync(entry.path) === fs.realpathSync(repo))).toBe(true);
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('connectDetectedClients', () => {

@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { recordTestAlert } from './test-alerts.mjs';
 import { latestNativeCompletions, completionIdentity } from './execution-proof.mjs';
-import { receiptsFile } from './paths.mjs';
+import { brainDir, receiptsFile } from './paths.mjs';
 import { classifyFailure, parseResetTime } from './failure-classification.mjs';
 export { classifyFailure, parseResetTime } from './failure-classification.mjs';
 
@@ -354,11 +354,93 @@ export function findBinary(name, env = process.env) {
 }
 
 export const HARNESS_VERSION_TIMEOUT_MS = 15_000;
+export const HARNESS_VERSION_FAILURE_TTL_MS = 5 * 60_000;
+export const AGY_VERSION_TIMEOUT_MS = 90_000;
+
+const VERSION_CACHE = new Map();
+
+function versionCacheFile(env = process.env) {
+  return path.join(brainDir(env), 'memory-derived', 'meta-harness', 'version-cache.json');
+}
+
+function binaryFingerprint(binary) {
+  try {
+    const realPath = fs.realpathSync(binary);
+    const stat = fs.statSync(realPath);
+    if (!stat.isFile()) return null;
+    return { realPath, mtimeMs: Math.trunc(stat.mtimeMs), size: stat.size };
+  } catch {
+    return null;
+  }
+}
+
+function readCachedVersion(id, fingerprint, env, now = Date.now) {
+  if (!fingerprint) return null;
+  const key = `${id}:${fingerprint.realPath}:${fingerprint.mtimeMs}:${fingerprint.size}`;
+  const current = now();
+  const mem = VERSION_CACHE.get(key);
+  if (mem) {
+    if (!mem.failure) return { ...mem, cached: true };
+    if (Number.isFinite(mem.expiresAt) && mem.expiresAt > current) {
+      return { line: null, version: null, failure: mem.failure, cached: true };
+    }
+    VERSION_CACHE.delete(key);
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(versionCacheFile(env), 'utf8'));
+    const entry = raw?.[id];
+    if (entry && entry.realPath === fingerprint.realPath && entry.mtimeMs === fingerprint.mtimeMs &&
+        entry.size === fingerprint.size) {
+      if (typeof entry.version === 'string' && entry.version) {
+        const hit = { line: entry.line || entry.version, version: entry.version, failure: null };
+        VERSION_CACHE.set(key, hit);
+        return { ...hit, cached: true };
+      }
+      if (typeof entry.failure === 'string' && entry.failure && Number.isFinite(entry.expiresAt) && entry.expiresAt > current) {
+        const hit = { line: null, version: null, failure: entry.failure, expiresAt: entry.expiresAt };
+        VERSION_CACHE.set(key, hit);
+        return { line: null, version: null, failure: entry.failure, cached: true };
+      }
+    }
+  } catch { /* cache miss */ }
+  return null;
+}
+
+function writeCachedVersion(id, fingerprint, observed, env, now = Date.now) {
+  if (!fingerprint) return;
+  const isSuccess = Boolean(observed?.version && !observed.failure);
+  const isFailure = Boolean(observed?.failure && !observed?.version);
+  if (!isSuccess && !isFailure) return;
+  const key = `${id}:${fingerprint.realPath}:${fingerprint.mtimeMs}:${fingerprint.size}`;
+  const current = now();
+  const value = isSuccess
+    ? { line: observed.line, version: observed.version, failure: null }
+    : { line: null, version: null, failure: observed.failure, expiresAt: current + HARNESS_VERSION_FAILURE_TTL_MS };
+  VERSION_CACHE.set(key, value);
+  try {
+    const file = versionCacheFile(env);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    let data = {};
+    try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { data = {}; }
+    data[id] = isSuccess
+      ? { ...fingerprint, line: observed.line, version: observed.version, checkedAt: new Date(current).toISOString() }
+      : { ...fingerprint, failure: observed.failure, expiresAt: value.expiresAt, checkedAt: new Date(current).toISOString() };
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { /* cache write is best-effort */ }
+}
 
 /** Read the executable's version without launching a session or triggering the Muse launcher update. */
 export async function probeInstalledVersion(id, binary, {
-  run = runProcess, env = process.env, timeoutMs = HARNESS_VERSION_TIMEOUT_MS, now = Date.now,
+  run = runProcess, env = process.env, timeoutMs = HARNESS_VERSION_TIMEOUT_MS, now = Date.now, noCache = false,
 } = {}) {
+  const useCache = !noCache && run === runProcess;
+  const fingerprint = useCache ? binaryFingerprint(binary) : null;
+  if (useCache) {
+    const cached = readCachedVersion(id, fingerprint, env, now);
+    if (cached) return cached;
+  }
   const versionEnv = harnessEnvironment(env);
   if (id === 'muse') versionEnv.MUSE_NO_AUTO_UPDATE = '1';
   if (id === 'openhands') {
@@ -376,14 +458,17 @@ export async function probeInstalledVersion(id, binary, {
       : (!line ? 'no version in output' : null));
     return { line: failure ? null : line, version: failure ? null : line.match(pattern)[1], failure };
   };
-  if (id !== 'agy' || timeoutMs <= 6_000) return read(timeoutMs);
-  const deadline = now() + timeoutMs;
-  const first = await read(6_000);
-  const remaining = deadline - now();
-  if (remaining < 1 || !['timeout', 'no version in output'].includes(first.failure)) return first;
-  const retry = await read(remaining);
-  if (retry.failure) retry.failure = `${first.failure}; retry: ${retry.failure}`;
-  return retry;
+  let observed;
+  if (id !== 'agy' || timeoutMs <= 6_000) {
+    observed = await read(timeoutMs);
+  } else {
+    // Cold `agy --version` can take ~20s under load; give it one uninterrupted window
+    // instead of killing it at 6s+9s before it can populate the version cache.
+    const agyLimit = Math.max(timeoutMs, AGY_VERSION_TIMEOUT_MS);
+    observed = await read(agyLimit);
+  }
+  if (useCache && (observed.version || observed.failure)) writeCachedVersion(id, fingerprint, observed, env, now);
+  return observed;
 }
 
 /** Process groups this process started and has not finished, so termination can stop them. */
@@ -707,15 +792,6 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   const rulesOnly = (request.includedPlanOnly === true && !request.strictPlanner) || request.internalReasoning === true;
   const ruleArgs = rulesOnly ? ['--rules-only'] : [];
   const layerArgs = request.contextLayer === 'global' ? ['--global'] : [];
-  const capsule = JSON.parse(await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs, ...layerArgs]));
-  if (capsule.ready !== true || typeof capsule.context !== 'string') throw notReady('Required Total Recall context is not ready');
-  const evidenceStart = capsule.evidence_start;
-  const hasEvidence = evidenceStart !== undefined;
-  if (hasEvidence && (!Number.isInteger(evidenceStart) || evidenceStart < 0 ||
-      !capsule.context.startsWith('## Task knowledge\nSupporting evidence', evidenceStart) ||
-      (evidenceStart > 0 && capsule.context[evidenceStart - 1] !== '\n'))) {
-    throw notReady('Total Recall context has an invalid evidence boundary');
-  }
   const acknowledge = async directory => {
     let receipt;
     try { receipt = JSON.parse(await invoke(['preflight', 'ack', '--task', task, '--action', actions, '--json', ...ruleArgs], directory)); }
@@ -725,24 +801,44 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
     }
     if (receipt?.ok !== true || typeof receipt.receipt !== 'string' || !receipt.receipt) throw notReady('Total Recall preflight did not issue a receipt');
   };
-  await acknowledge(cwd);
-  // A receipt is per checkout, and the agent's own gate reads the one where it works.
-  if (request.cwd !== cwd) await acknowledge(request.cwd);
-  // A-121: give the agent the commands that match its task from the semantic CLI index, not whole
-  // inventories (the plugin and composed libraries were about 550 KB together). It looks up anything else.
-  const docs = JSON.parse(await invoke(['meta-harness', 'docs-ensure', '--agent', request.agent, '--json']));
-  if (docs.ok !== true) throw notReady('Official agent documentation is unavailable or stale');
-  // Node built-ins only here (this file ships to remote nodes): the result is the pretty-printed JSON after any log lines.
-  let found = null;
-  try {
-    const res = rulesOnly ? { stdout: '' } : await probe(binary, ['help', task, '--json'], { cwd, timeoutMs: 30000, maxBytes: 1024 * 1024, env: agentEnvironment(env) });
-    const out = String(res.stdout || '');
-    const at = out.indexOf('{\n');
-    if (at >= 0 || out.trim().startsWith('{')) found = JSON.parse(at >= 0 ? out.slice(at) : out);
+  const findCommands = async () => {
+    if (rulesOnly) return null;
+    try {
+      const res = await probe(binary, ['help', task, '--json'], { cwd, timeoutMs: 30000, maxBytes: 1024 * 1024, env: agentEnvironment(env) });
+      const out = String(res.stdout || '');
+      const at = out.indexOf('{\n');
+      if (at >= 0 || out.trim().startsWith('{')) return JSON.parse(at >= 0 ? out.slice(at) : out);
+      return null;
+    } catch (error) {
+      if (error.code === 'NOT_READY') throw error;
+      return null;
+    }
+  };
+  const loadCapsule = async () => {
+    const raw = await invoke(['context', task, '--action', actions, '--format', 'json', ...ruleArgs, ...layerArgs]);
+    const parsed = JSON.parse(raw);
+    if (parsed.ready !== true || typeof parsed.context !== 'string') throw notReady('Required Total Recall context is not ready');
+    return parsed;
+  };
+  const capsule = await loadCapsule();
+  const evidenceStart = capsule.evidence_start;
+  const hasEvidence = evidenceStart !== undefined;
+  if (hasEvidence && (!Number.isInteger(evidenceStart) || evidenceStart < 0 ||
+      !capsule.context.startsWith('## Task knowledge\nSupporting evidence', evidenceStart) ||
+      (evidenceStart > 0 && capsule.context[evidenceStart - 1] !== '\n'))) {
+    throw notReady('Total Recall context has an invalid evidence boundary');
   }
-  catch (error) { if (error.code === 'NOT_READY') throw error; found = null; }
+  await acknowledge(cwd);
+  if (request.cwd !== cwd) await acknowledge(request.cwd);
+  // Once context and preflight readiness succeed, fetch docs and command hints in parallel.
+  const [docsRaw, found] = await Promise.all([
+    invoke(['meta-harness', 'docs-ensure', '--agent', request.agent, '--json']),
+    findCommands(),
+  ]);
+  const docs = JSON.parse(docsRaw);
+  if (docs.ok !== true) throw notReady('Official agent documentation is unavailable or stale');
   const matches = Array.isArray(found?.matches) ? found.matches.slice(0, 12) : [];
-  const references = `${matches.length ? `Commands that match this task (Total Recall semantic command search):\n${matches.map(m => `- ${m.verb} — ${m.description}`).join('\n')}\n` : ''}For anything else, run total-recall help "<what you need>" to find the command, then total-recall <namespace> --help for its arguments. Do not load whole command inventories.`;
+  const references = `${matches.length ? `Commands that match this task (Total Recall semantic command search):\n${matches.map(m => `- ${m.verb} — ${m.description}`).join('\n')}\n` : ''}Core Total Recall CLIs: total-recall openwiki hubs --json, total-recall openwiki context "<question>", total-recall project-manager status, total-recall git, total-recall auth, total-recall flag, total-recall remember, total-recall composable-cli. For anything else, run total-recall help "<what you need>" to find the command, then total-recall <namespace> --help for its arguments. Do not load whole command inventories.`;
   const operatingContext = hasEvidence ? capsule.context.slice(0, evidenceStart).trimEnd() : capsule.context;
   const projectWorkflow = request.internalReasoning === true ? '' : '\nFor project work, load the project-management skill and work from the owning project\'s audit, requirements, architecture, development plan and tracker. Record changes and verification in its tracker.';
   const documentation = docs.remote ? `Official documentation is served by ${docs.sourceNode}. Read it through total-recall meta-harness docs-search and docs-read.`
@@ -781,8 +877,11 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
     const binary = findBinary(adapter.binary, env);
     const item = { id: adapter.id, name: adapter.name, installed: Boolean(binary), authenticated: binary ? 'unknown' : false, executionVerified: verified.has(adapter.id), ...(verified.has(adapter.id) ? { executionEvidence: completionIdentity(verified.get(adapter.id)) } : {}), docs: adapter.docs };
     if (binary) {
+      const versionTimeoutMs = ['agy', 'openhands'].includes(adapter.id)
+        ? (probe === runProcess && env.TR_META_HARNESS_TEST_MODE === '1' ? 5_000 : HARNESS_VERSION_TIMEOUT_MS)
+        : 8_000;
       const observed = await probeInstalledVersion(adapter.id, binary, {
-        run: probe, env, timeoutMs: ['agy', 'openhands'].includes(adapter.id) ? HARNESS_VERSION_TIMEOUT_MS : 8_000,
+        run: probe, env, timeoutMs: versionTimeoutMs,
       });
       item.version = observed.version;
       item.versionVerified = Boolean(item.version);
@@ -819,7 +918,7 @@ export async function inspectAgents({ probe = runProcess, env = process.env, ids
     }
     return item;
   }));
-  return { agents, evidence: 'Version and login probes only; actual execution requires a completed run' };
+  return { agents, observedAt: new Date().toISOString(), evidence: 'Version and login probes only; actual execution requires a completed run' };
 }
 
 export async function dispatchAgent(request, options) {

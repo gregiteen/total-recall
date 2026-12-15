@@ -145,9 +145,9 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
         row.detail = spec.owner;
         continue;
       }
-      const version = async () => {
+      const version = async ({ noCache = false } = {}) => {
         const { timeoutMs } = options(HARNESS_VERSION_TIMEOUT_MS);
-        const result = await probeInstalledVersion(harness, binary, { run, env, timeoutMs, now });
+        const result = await probeInstalledVersion(harness, binary, { run, env, timeoutMs, now, noCache });
         if (result.failure) throw new Error(`Could not verify the installed harness version (${result.failure}).`);
         return result.line;
       };
@@ -215,10 +215,10 @@ export async function updateHarnesses({ only = null, dryRun = false, env = proce
       const updated = await run(command[0], command[1], { ...options(updateMs), ...(uvEnv ? { env: uvEnv } : {}) });
       if (failedRun(updated)) {
         row.status = 'failed'; row.detail = tail(updated);
-        row.after = await version().catch(() => null);
+        row.after = await version({ noCache: true }).catch(() => null);
         continue;
       }
-      row.after = await version();
+      row.after = await version({ noCache: true });
       row.status = buildOf(row.after) !== buildOf(row.before) ? 'updated' : 'current';
       if (row.status === 'updated') {
         // A new release can rewrite the file its hooks live in, so the gate is put back at once.

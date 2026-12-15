@@ -20,7 +20,8 @@ export const DOC_SOURCES = [
   { id: 'grok', index: 'https://docs.grok.com/llms.txt', prefix: 'https://docs.grok.com/build/', catalog:true, markdownExport:true },
   { id: 'muse', index: 'https://dev.meta.ai/docs/muse-code', prefix: 'https://dev.meta.ai/docs/muse-code' },
   { id: 'pi', repo: 'badlogic/pi-mono', branch: 'main', directories: ['packages/coding-agent/docs/'], index: 'https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/README.md' },
-  { id: 'hermes', repo: 'NousResearch/hermes-agent', branch: 'main', directories: ['website/docs/'], index: 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/docs/reference/cli-commands.md' },
+  // NousResearch removed website/docs from the main repo and publishes llms.txt on hermesagent.com (checked 2026-12-14).
+  { id: 'hermes', index: 'https://hermesagent.com/docs/llms.txt', prefix: 'https://hermesagent.com/docs/', catalog:true, markdownExport:true },
   { id: 'devin', index: 'https://docs.devin.ai/llms.txt', prefix: 'https://docs.devin.ai/', catalog:true },
   { id: 'windsurf', index: 'https://docs.windsurf.com/llms.txt', prefix: 'https://docs.windsurf.com/', catalog:true },
   { id: 'cline', index: 'https://docs.cline.bot/llms.txt', prefix: 'https://docs.cline.bot/', catalog:true },
@@ -83,7 +84,7 @@ export function documentationStatus({ directory = documentationDirectory(), agen
   return { ok:agents.every(row=>row.fresh), directory, agents };
 }
 async function download(url, fetchImpl, declaredOrigin, accept = '*/*') {
-  const allowed = new Set(['code.claude.com','claude.com','platform.claude.com','docs.anthropic.com','anthropic.com','developers.openai.com','openai.com','help.openai.com','learn.chatgpt.com','chatgpt.com','antigravity.google','cursor.com','docs.x.ai','docs.grok.com','dev.meta.ai','docs.devin.ai','docs.windsurf.com','windsurf.com','docs.cline.bot','docs.openclaw.ai','aider.chat','docs.replit.com','docs.lovable.dev','docs.ollama.com','goose-docs.ai','block.github.io','docs.openhands.dev','raw.githubusercontent.com','api.github.com']);
+  const allowed = new Set(['code.claude.com','claude.com','platform.claude.com','docs.anthropic.com','anthropic.com','developers.openai.com','openai.com','help.openai.com','learn.chatgpt.com','chatgpt.com','antigravity.google','cursor.com','docs.x.ai','docs.grok.com','dev.meta.ai','docs.devin.ai','docs.windsurf.com','windsurf.com','docs.cline.bot','docs.openclaw.ai','aider.chat','docs.replit.com','docs.lovable.dev','docs.ollama.com','goose-docs.ai','block.github.io','docs.openhands.dev','hermesagent.com','hermes-agent.nousresearch.com','raw.githubusercontent.com','api.github.com']);
   let target = new URL(url);
   if (declaredOrigin) allowed.add(declaredOrigin);
   for(let redirects=0;redirects<5;redirects++) {
@@ -108,7 +109,7 @@ async function download(url, fetchImpl, declaredOrigin, accept = '*/*') {
   throw new Error('Too many documentation redirects');
 }
 function links(text,base,prefix) {
-  const values=base.endsWith('llms.txt')?[...text.matchAll(/https:\/\/[^\s<>"'\])]+/g)].map(match=>match[0]):[];
+  const values=base.endsWith('llms.txt')?[...text.matchAll(/https:\/\/[^\s<>"'\])]+/g)].map(match=>match[0].replace(/[.,;:!?]+$/,'')):[];
   for(const match of text.matchAll(/\]\(([^\s)]+)(?:\s+[^)]*)?\)/g)){try{values.push(new URL(match[1],base).href);}catch{}}
   for(const match of text.matchAll(/href=["']([^"']+)["']/g)) {try{values.push(new URL(match[1],base).href);}catch{}}
   return [...new Set(values.map(value=>{try{const url=new URL(value);url.hash='';url.search='';url.pathname=url.pathname.replace(/\/{2,}/g,'/').replace(/\/$/,'') || '/';return url.href;}catch{return '';}}))]
@@ -183,7 +184,7 @@ export async function refreshDocumentation({ directory = documentationDirectory(
           paths = tree.tree.filter(entry => entry.type === 'blob').map(entry => entry.path);
           treeSource = 'github-rest';
         } catch (error) {
-          if (!/^Documentation HTTP (403|429):|^Official repository documentation tree is truncated$/.test(error.message)) throw error;
+          if (error.code !== 'DOC_DOWNLOAD_LIMIT' && !/^Documentation HTTP (403|429):|^Official repository documentation tree is truncated$/.test(error.message)) throw error;
           paths = await readGitPaths(source);
           treeSource = 'github-git';
         }

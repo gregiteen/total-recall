@@ -8,11 +8,14 @@ import { configDir } from './paths.mjs';
 import { exactJob, resolveJob } from './jobs.mjs';
 
 const execute = promisify(execFile);
+export const MESSAGE_KINDS = ['update', 'finding', 'blocker', 'request'];
+export const MAX_MESSAGE_BYTES = 8192;
+
 export function jobPaths(job) {
   const id = typeof job === 'string' ? job : job?.id || job?.job;
   if (typeof id !== 'string' || !/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid job ID.');
   const base = path.join(configDir(), 'jobs', id);
-  return { id, inbox: `${base}.inbox.jsonl`, events: `${base}.events.jsonl` };
+  return { id, inbox: `${base}.inbox.jsonl`, events: `${base}.events.jsonl`, messages: `${base}.messages.jsonl` };
 }
 
 function readLines(file) {
@@ -29,6 +32,60 @@ export function appendEvent(job, event) {
   const entry = { ...event, t: new Date().toISOString() };
   fs.appendFileSync(events, JSON.stringify(entry) + '\n', { mode: 0o600 });
   return entry;
+}
+
+/** Record a non-blocking message from a worker to the dispatching agent. */
+export function appendAgentMessage(job, { text, kind = 'update', urgency = 'normal', metadata } = {}) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Message text is required.');
+  const trimmed = text.trim();
+  if (Buffer.byteLength(trimmed) > MAX_MESSAGE_BYTES) throw new Error(`Message exceeds ${MAX_MESSAGE_BYTES} bytes.`);
+  if (!MESSAGE_KINDS.includes(kind)) throw new Error(`Message kind must be one of: ${MESSAGE_KINDS.join(', ')}.`);
+  if (!['normal', 'high'].includes(urgency)) throw new Error('Message urgency must be normal or high.');
+  if (metadata !== undefined && (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata))) {
+    throw new Error('Message metadata must be a JSON object.');
+  }
+  const { messages } = jobPaths(job);
+  const messageId = randomUUID();
+  const payload = {
+    kind: 'agent-message',
+    messageId,
+    category: kind,
+    urgency,
+    text: trimmed,
+    sender: 'worker',
+    ...(metadata ? { metadata } : {}),
+  };
+  const entry = appendEvent(job, payload);
+  fs.mkdirSync(path.dirname(messages), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(messages, JSON.stringify(entry) + '\n', { mode: 0o600 });
+  return entry;
+}
+
+/** Read messages sent by a worker to the dispatching agent. */
+export function readAgentMessages(job, { limit = 50, since } = {}) {
+  let messagesFile;
+  let eventsFile;
+  if (typeof job === 'string' && job.endsWith('.events.jsonl')) {
+    eventsFile = job;
+    messagesFile = job.replace(/\.events\.jsonl$/, '.messages.jsonl');
+  } else if (typeof job === 'string' && job.endsWith('.messages.jsonl')) {
+    messagesFile = job;
+    eventsFile = job.replace(/\.messages\.jsonl$/, '.events.jsonl');
+  } else {
+    const paths = jobPaths(job);
+    messagesFile = paths.messages;
+    eventsFile = paths.events;
+  }
+  let rows = readLines(messagesFile);
+  if (!rows.length) {
+    rows = readLines(eventsFile).filter(row => row.kind === 'agent-message');
+  }
+  if (typeof since === 'string' && since.trim()) {
+    const cutoff = Date.parse(since);
+    if (!Number.isNaN(cutoff)) rows = rows.filter(row => Date.parse(row.t || '') > cutoff);
+  }
+  const capped = Math.max(1, Math.min(200, Number.isInteger(limit) ? limit : 50));
+  return rows.slice(-capped);
 }
 
 /** Read all requests, including requests older than watch's --tail. */

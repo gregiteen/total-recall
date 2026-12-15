@@ -7,7 +7,7 @@ description: Fork, resume, cancel, reply, approve, interrupt, set goals, manage 
 timestamp: "2026-11-14T08:51:00Z"
 intents: [control harness sessions, approve or interrupt run, watch session, inspect independent reviews, manage mcp]
 surfaces: [page]
-operations: [fork, resume, cancel, reply, approve, interrupt, goal, mcp, watch, reviews]
+operations: [fork, resume, cancel, reply, approve, interrupt, goal, caller-context, send-message, messages, mcp, watch, reviews]
 ---
 
 <section>

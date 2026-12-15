@@ -164,4 +164,34 @@ export async function loadHarnessProviders({ pluginDirs = defaultPluginDirs(), e
 
 export function clearHarnessProviderCache() {
   moduleCache.clear();
+  hydratedPromise = null;
+}
+
+let hydratedPromise = null;
+
+/**
+ * Hydrate all installed per-harness plugins (`tr-plugin-<harness>`) into Metaharness
+ * gate adapters, execution adapters, and official documentation sources.
+ * Safe to call repeatedly; memoized per process unless `force: true` is passed.
+ */
+export async function hydrateHarnessProviders(opts = {}) {
+  const force = opts.force === true || Boolean(opts.pluginDirs);
+  if (!force && hydratedPromise) return hydratedPromise;
+  const run = (async () => {
+    const { providers, errors } = await loadHarnessProviders(opts);
+    if (!providers.length) return { hydrated: 0, providers: [], errors };
+    const [{ registerGateAdapter }, { registerPluginExecutionAdapters }, { registerPluginDocSources }] = await Promise.all([
+      import('./gate-adapters/index.mjs'),
+      import('./worker.mjs'),
+      import('./documentation.mjs'),
+    ]);
+    for (const provider of providers) {
+      if (provider.gateAdapter) registerGateAdapter(provider.gateAdapter, provider.aliases);
+    }
+    registerPluginExecutionAdapters(providers.map(p => p.executionAdapter).filter(Boolean));
+    registerPluginDocSources(providers.map(p => p.docSource).filter(Boolean));
+    return { hydrated: providers.length, providers: providers.map(p => p.id), errors };
+  })();
+  if (!force) hydratedPromise = run;
+  return run;
 }

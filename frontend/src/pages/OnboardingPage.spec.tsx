@@ -1,4 +1,3 @@
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
@@ -17,55 +16,64 @@ describe('OnboardingPage', () => {
     return render(<BrowserRouter>{ui}</BrowserRouter>);
   };
 
-  it('renders welcome step first', async () => {
-    vi.mocked(api.listMemory).mockResolvedValue([] as never);
+  it('renders welcome step first', () => {
+    renderWithRouter(<OnboardingPage />);
+    expect(screen.getByText(/Tell your tools once\./i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Get started/i })).toBeInTheDocument();
+  });
+
+  it('saves and verifies a first memory with readback confirmation', async () => {
+    vi.mocked(api.createMemory).mockResolvedValue({ success: true } as never);
+    vi.mocked(api.readMemory).mockResolvedValue({
+      slug: 'onboarding-1',
+      content: 'Explain tradeoffs before changing an API.',
+    } as never);
 
     renderWithRouter(<OnboardingPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Get started/i }));
+
+    const input = screen.getByLabelText(/Your first memory/i);
+    fireEvent.change(input, { target: { value: 'Explain tradeoffs before changing an API.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save memory/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Welcome to Total Recall/i)).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent(/Saved and verified/i);
+    });
+    expect(api.createMemory).toHaveBeenCalledTimes(1);
+    expect(api.readMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces an alert when memory readback fails to confirm', async () => {
+    vi.mocked(api.createMemory).mockRejectedValue(new Error('HTTP 401: Unauthorized'));
+    vi.mocked(api.readMemory).mockResolvedValue(null as never);
+
+    renderWithRouter(<OnboardingPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Get started/i }));
+
+    fireEvent.change(screen.getByLabelText(/Your first memory/i), { target: { value: 'Keep tests deterministic.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save memory/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/HTTP 401: Unauthorized/i);
     });
   });
 
-  it('navigates to next step', async () => {
-    vi.mocked(api.listMemory).mockResolvedValue([] as never);
-    vi.mocked(api.scanEnvSecrets).mockResolvedValue({ candidates: [] } as never);
+  it('renders IDE client logo buttons and connects a tool', async () => {
+    vi.mocked(api.connectClient).mockResolvedValue({ success: true, message: 'Claude Code connected.' } as never);
 
     renderWithRouter(<OnboardingPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Get started/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Skip for now/i }));
 
-    const continueBtn = screen.getByText('Continue');
-    fireEvent.click(continueBtn);
+    expect(screen.getByAltText('Claude Code logo')).toHaveAttribute('src', '/brand/clients/claude-code.svg');
+    expect(screen.getByAltText('Codex logo')).toHaveAttribute('src', '/brand/clients/openai.svg');
+    expect(screen.getByAltText('Cursor logo')).toHaveAttribute('src', '/brand/clients/cursor.svg');
+    expect(screen.getByAltText('Gemini CLI logo')).toHaveAttribute('src', '/brand/clients/gemini.svg');
 
+    fireEvent.click(screen.getByRole('button', { name: /Claude Code/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Import your API keys/i)).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent(/Claude Code connected/i);
     });
-  });
-
-  it('handles scan import mode', async () => {
-    vi.mocked(api.listMemory).mockResolvedValue([] as never);
-    vi.mocked(api.scanEnvSecrets).mockResolvedValue({
-      candidates: [
-        {
-          key: 'TEST_KEY',
-          provider: 'test',
-          masked: 'sk-***',
-          source_label: '.env',
-          source: '.env',
-          length: 12,
-          known: true,
-        },
-      ],
-      count: 1,
-      sources_scanned: ['.env'],
-    });
-
-    renderWithRouter(<OnboardingPage />);
-
-    // Go to import step
-    fireEvent.click(screen.getByText('Continue'));
-
-    await waitFor(() => {
-      expect(screen.getByText(/TEST_KEY/i)).toBeInTheDocument();
-    });
+    expect(api.connectClient).toHaveBeenCalledWith('claude-code', window.location.origin);
   });
 });

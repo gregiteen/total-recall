@@ -8,6 +8,7 @@ import { createResumeDriver } from './resume.mjs';
 import { GOAL_SCHEMA, readResult } from './result.mjs';
 import { tailInbox, appendEvent, waitingRequests } from '../control.mjs';
 import { mcpConfigFor, createMcpTools, NO_ANSWER, QUESTION_TIMEOUT_MS } from '../mcp-server.mjs';
+import { captureCallerContext, readCallerContext } from '../caller-context.mjs';
 
 // A routed attempt or coordination stage shares its CLI job's limits. Each
 // driver reports its own usage; the job sums those reports without double count.
@@ -117,10 +118,12 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
   let goal = options.goal || request.contextTask || request.prompt;
   if (internal) { delete options.goal; options.ephemeral = true; } else options.goal = goal.slice(0, 4000);
   const job = request.jobId || process.env.TR_METAHARNESS_JOB || `session-${randomUUID()}`;
+  const callerJob = process.env.TR_METAHARNESS_CALLER_JOB || job;
+  try { captureCallerContext(job, { cwd: request.contextCwd || request.cwd, parentJob: callerJob !== job ? callerJob : undefined }); } catch { /* best-effort */ }
   const budget = budgets.get(job) || new Map();
   budgets.set(job, budget);
   const runId = randomUUID();
-  const config = mcpConfigFor(job, options);
+  const config = mcpConfigFor(job, { ...options, callerJob });
   if (adapter.id === 'claude') options.mcpConfig = config.claude;
   if (adapter.id === 'codex') {
     // exec flags belong to the old one-shot surface, not app-server.
@@ -197,7 +200,7 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
     ...(options.maxBudgetUsd !== undefined ? { maxBudgetUsd: Math.max(0, options.maxBudgetUsd - used.costUsd) } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: Math.max(1, options.maxTokens - used.inputTokens - used.outputTokens) } : {}) };
   driver = factory({ harness: adapter, binary, args, cwd: request.cwd,
-    env: { ...env, TR_METAHARNESS_JOB: job }, job: { id: job }, options: driverOptions, onEvent, onFrame,
+    env: { ...env, TR_METAHARNESS_JOB: job, TR_METAHARNESS_CALLER_JOB: callerJob }, job: { id: job }, options: driverOptions, onEvent, onFrame,
     ...(runAs ? { runAs } : {}) });
   tools = controlToolsFactory({ job, questionTimeoutMs: options.questionTimeoutMs });
   const unregister = register(() => { stop('cancelled', 'Job cancelled.'); void driver.close(); });
@@ -218,7 +221,12 @@ export async function runSession({ request, adapter, binary, args, env, prompt, 
       return { ok: false, failureKind: 'limit', error: 'Job limit reached before launch.', usage, turns };
     }
     if (options.maxBudgetUsd === 0) return { ok: false, failureKind: 'limit', error: 'Job budget limit reached before launch.', usage, turns };
-    await wait(driver.start(internal ? `${INTERNAL_JOB_MARKER}\n${prompt}` : `${prompt}\n\nJob goal: ${goal}`));
+    const callerAvailable = !internal && readCallerContext(job, { limit: 1 }).available;
+    const callerHint = !internal
+      ? `\n\nDispatching agent channel: use MCP tool \`send_message\` (or \`total-recall meta-harness send-message "<text>"\`) to message the dispatching agent` +
+        (callerAvailable ? `, and \`read_caller_context\` (or \`total-recall meta-harness caller-context\`) to read recent context from the dispatching chat.` : '.')
+      : '';
+    await wait(driver.start(internal ? `${INTERNAL_JOB_MARKER}\n${prompt}` : `${prompt}\n\nJob goal: ${goal}${callerHint}`));
     if (stopResult) return stopResult;
     emit({ kind: 'capabilities', text: 'Session controls reported.', capabilities: capabilities() });
     deferredWatcher = tailInbox(job, command => {

@@ -21,6 +21,36 @@ export function harnessStateDir(harnessId, env = process.env) {
   return path.join(agentDir, 'skills', 'total-recall', 'config', 'harness-plugins', harnessId);
 }
 
+/** Per-harness plugin status store (enabled/disabled, plan, last observed quota). */
+export function createHarnessStatusStore(harnessId, { stateDir } = {}) {
+  const dir = stateDir || harnessStateDir(harnessId);
+  const filePath = path.join(dir, 'status.json');
+  function read() {
+    const saved = readJsonSafe(filePath, {});
+    return {
+      harness: harnessId,
+      enabled: saved.enabled !== false,
+      plan: saved.plan ?? null,
+      quota: saved.quota ?? null,
+      updatedAt: saved.updatedAt ?? null,
+      path: filePath,
+    };
+  }
+  function write(patch = {}) {
+    const current = readJsonSafe(filePath, {});
+    const next = {
+      harness: harnessId,
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled !== false,
+      plan: patch.plan !== undefined ? patch.plan : (current.plan ?? null),
+      quota: patch.quota !== undefined ? patch.quota : (current.quota ?? null),
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(filePath, next);
+    return { ...next, path: filePath };
+  }
+  return { filePath, read, write };
+}
+
 function readJsonSafe(filePath, fallback) {
   try {
     if (!fs.existsSync(filePath)) return fallback;

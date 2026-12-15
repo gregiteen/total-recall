@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { FileLeaseStore } from '@gregiteen/ssss-cli/leases';
 import { readReceipts, activeQuotaWalls } from './learner.mjs';
-import { readSessionUsageAnalytics } from './telemetry.mjs';
+import { readSessionUsageAnalytics, readCodexRateLimits, codexWindowsByLength } from './telemetry.mjs';
 import { configDir } from './paths.mjs';
 import { recordTestAlert } from './test-alerts.mjs';
 
@@ -97,13 +97,20 @@ export function readMetaharnessJobs({ now = Date.now(), windowMs = 3600_000, dir
 export function readBreakerUsage({ now = Date.now(), jobsDir, claudeHome, codexHome } = {}) {
   const jobs = readMetaharnessJobs({ now, ...(jobsDir ? { dir: jobsDir } : {}) });
   const backgroundSessionIds = new Set(jobs.flatMap(job => job.sessionIds));
-  return { ...readSessionUsageAnalytics({ now, claudeHome, codexHome, windowMs: 3600_000, rollingHour: true, backgroundSessionIds }), jobs };
+  let weeklyUsedPercent = null;
+  try {
+    const limits = readCodexRateLimits({ now });
+    const weekly = codexWindowsByLength(limits)?.weekly;
+    if (typeof weekly?.used_percent === 'number') weeklyUsedPercent = weekly.used_percent;
+  } catch { /* telemetry unavailable */ }
+  return { ...readSessionUsageAnalytics({ now, claudeHome, codexHome, windowMs: 3600_000, rollingHour: true, backgroundSessionIds }), jobs, weeklyUsedPercent };
 }
 
 export const DEFAULT_BREAKER_LIMITS = Object.freeze({
-  maxInternalRunsPer15m: 15,
-  maxDispatchesPer15m: 40,
-  maxHourlyTokenBurn: 15_000_000,
+  maxInternalRunsPer15m: 5,
+  maxDispatchesPer15m: 8,
+  maxHourlyTokenBurn: 1_500_000,
+  maxWeeklyUsagePercent: null,
 });
 
 export async function notifyAlert({ title = 'Metaharness', message = '', severity = 'info', eventId, dryRun = false,
@@ -190,10 +197,15 @@ export function evaluateRunawayBreakers({ analytics = readBreakerUsage(), limits
   if (tokens1h > limits.maxHourlyTokenBurn) {
     reasons.push(`1h background token burn (${tokens1h.toLocaleString()}) exceeded limit (${limits.maxHourlyTokenBurn.toLocaleString()})`);
   }
+  const weeklyUsedPercent = typeof analytics?.weeklyUsedPercent === 'number' ? analytics.weeklyUsedPercent : null;
+  const maxWeeklyUsagePercent = typeof limits?.maxWeeklyUsagePercent === 'number' ? limits.maxWeeklyUsagePercent : null;
+  if (weeklyUsedPercent !== null && maxWeeklyUsagePercent !== null && weeklyUsedPercent >= maxWeeklyUsagePercent) {
+    reasons.push(`weekly subscription usage (${weeklyUsedPercent}%) reached hard-stop limit (${maxWeeklyUsagePercent}%)`);
+  }
   return {
     tripped: reasons.length > 0,
     reasons,
-    metrics: { internal15m, background15m, tokens1h, unloggedJobTokens1h, interactiveTokens1h, jobs1h: jobs.length },
+    metrics: { internal15m, background15m, tokens1h, unloggedJobTokens1h, interactiveTokens1h, jobs1h: jobs.length, ...(weeklyUsedPercent !== null ? { weeklyUsedPercent } : {}) },
     limits,
   };
 }
@@ -225,7 +237,7 @@ export async function enforceVelocityCircuitBreaker({ kind = 'dispatch', analyti
 }
 
 /** Alert on quota walls, measured usage over threshold, and runaway velocity/token burn. */
-export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false, analytics } = {}) {
+export async function checkAlerts({ quotas = {}, threshold = 70, dryRun = false, analytics } = {}) {
   const walls = activeQuotaWalls(await readReceipts());
   const candidates = Object.entries(walls)
     .filter(([harness]) => !(harness === 'agy' && quotas.agy?.status === 'ready'))
@@ -254,7 +266,7 @@ export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false,
             candidates.push({
               title: `Metaharness: agy (${bucket.label}) is at ${used}%`,
               message: `Measured usage on agy ${bucket.label} is above ${threshold}%.`,
-              severity: 'warning', eventId: `meta-harness-usage-agy-${bucket.key}-${new Date().toISOString().slice(0, 10)}`,
+              severity: used >= 80 ? 'critical' : 'warning', eventId: `meta-harness-usage-agy-${bucket.key}-${new Date().toISOString().slice(0, 10)}`,
             });
           }
         }
@@ -263,7 +275,7 @@ export async function checkAlerts({ quotas = {}, threshold = 85, dryRun = false,
     }
     if (typeof quota?.usagePercent === 'number' && quota.usagePercent > threshold && quota.billingModel !== 'local') candidates.push({
       title: `Metaharness: ${id} is at ${quota.usagePercent}%`, message: `Measured usage on ${id} is above ${threshold}%.`,
-      severity: 'warning', eventId: `meta-harness-usage-${id}-${new Date().toISOString().slice(0, 10)}`,
+      severity: quota.usagePercent >= 80 ? 'critical' : 'warning', eventId: `meta-harness-usage-${id}-${new Date().toISOString().slice(0, 10)}`,
     });
   }
   const breaker = evaluateRunawayBreakers({ analytics: analytics ?? await readBreakerUsage() });

@@ -14,6 +14,7 @@ import { readIncludedPolicy } from './included-usage.mjs';
 import { routeTask } from './router.mjs';
 import { validateDispatchRequest, readOnlyDispatch } from './dispatch-request.mjs';
 import { manualOrchestrationRefusal } from './configuration.mjs';
+import { assertWorkspaceAllowed } from './usage-queue.mjs';
 import { launchBackgroundDispatch } from './background-dispatch.mjs';
 import { exactJob } from './jobs.mjs';
 import { publisherInputs, stagePublisherInputs, releasePublisherInputs } from './publisher-inputs.mjs';
@@ -421,6 +422,10 @@ const maintenanceRefusal = error => ({ ok: false, failureKind: 'submission-bypas
 export async function selectLessonFixTarget(task, { cwd, approvedPairs, ...constraints } = {}, { route = routeTask, manualRefusal = manualOrchestrationRefusal } = {}) {
   const refusal = await manualRefusal();
   if (refusal) return { ...refusal, selected: null, model: null, deferred: null };
+  if (cwd) {
+    try { assertWorkspaceAllowed(cwd); }
+    catch (error) { return { ok: false, selected: null, model: null, deferred: null, failureKind: 'scope-rejected', launchPrevented: true, error: error.message }; }
+  }
   if (process.env.TR_META_HARNESS_RUN) return { ...maintenanceRefusal('Managed workers cannot select maintenance jobs.'), selected: null, model: null, deferred: null };
   if (!Array.isArray(approvedPairs) || !approvedPairs.length ||
       approvedPairs.some(pair => typeof pair?.harness !== 'string' || !pair.harness || typeof pair.model !== 'string' || !pair.model)) {
@@ -448,6 +453,10 @@ export async function submitSelectedMaintenance(body, selection, { launch = laun
   const refusal = await manualRefusal();
   if (refusal) return refusal;
   if (process.env.TR_META_HARNESS_RUN) return maintenanceRefusal('Managed workers cannot submit maintenance jobs.');
+  if (body?.cwd) {
+    try { assertWorkspaceAllowed(body.cwd); }
+    catch (error) { return maintenanceRefusal(error.message); }
+  }
   const owner = selection && selectedMaintenance.get(selection);
   const allowed = new Set(['agent', 'model', 'cwd', 'prompt', 'backgroundKey', 'includedPlanOnly', 'queueIfExhausted', 'permissions']);
   if (!owner || owner.expires < Date.now() || !body || Object.keys(body).some(key => !allowed.has(key)) ||

@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.73",
+  "version": "0.5.77",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
@@ -9,13 +9,13 @@
         "name": "maxLoadPerCore",
         "label": "Maximum one-minute load per core (0 = no limit)",
         "type": "number",
-        "default": 0
+        "default": 0.85
       },
       {
         "name": "maxManagedJobs",
         "label": "Maximum active managed jobs (0 = no limit)",
         "type": "number",
-        "default": 0
+        "default": 2
       },
       {
         "name": "minDiskFreeBytes",
@@ -39,7 +39,13 @@
         "name": "retryMaxAttempts",
         "label": "Maximum consecutive non-quota failures before a queued job stops retrying",
         "type": "number",
-        "default": 5
+        "default": 2
+      },
+      {
+        "name": "retryMaxQuotaHolds",
+        "label": "Maximum consecutive quota/capacity holds before a queued job stops retrying",
+        "type": "number",
+        "default": 3
       },
       {
         "name": "retryBackoffBaseMinutes",
@@ -157,6 +163,33 @@
         "effect": "read",
         "output": "json",
         "terminal_only": true,
+        "args": []
+      },
+      {
+        "name": "harness",
+        "description": "List, enable, or disable harnesses for Metaharness routing and admission",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "action",
+            "type": "string",
+            "positional": true,
+            "label": "Action (list | enable | disable)"
+          },
+          {
+            "name": "harness",
+            "type": "string",
+            "positional": true,
+            "label": "Harness ID (e.g. agy, codex, claude, dsh)"
+          }
+        ]
+      },
+      {
+        "name": "included-unbind-claude",
+        "description": "Clear stale Claude subscription/plan/token bindings and disable Claude routing",
+        "effect": "write",
+        "output": "json",
         "args": []
       },
       {
@@ -897,6 +930,88 @@
           }
         ],
         "timeout_ms": 65000
+      },
+      {
+        "name": "caller-context",
+        "description": "Read recent conversation context from the dispatching chat for a job",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Job ID (defaults to $TR_METAHARNESS_CALLER_JOB or $TR_METAHARNESS_JOB)",
+            "positional": true
+          },
+          {
+            "name": "limit",
+            "flag": "--limit",
+            "type": "number",
+            "label": "Maximum number of recent messages to return (1..50)"
+          },
+          {
+            "name": "query",
+            "flag": "--query",
+            "type": "string",
+            "label": "Optional case-insensitive substring filter"
+          }
+        ],
+        "timeout_ms": 15000
+      },
+      {
+        "name": "send-message",
+        "description": "Send a non-blocking message from a worker to the dispatching agent",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Job ID (optional when $TR_METAHARNESS_JOB is set)",
+            "positional": true
+          },
+          {
+            "name": "text",
+            "type": "string",
+            "label": "Message text",
+            "positional": true,
+            "required": true
+          },
+          {
+            "name": "kind",
+            "flag": "--kind",
+            "type": "string",
+            "label": "Message kind: update, finding, blocker, or request"
+          },
+          {
+            "name": "urgency",
+            "flag": "--urgency",
+            "type": "string",
+            "label": "Urgency level: normal or high"
+          }
+        ],
+        "timeout_ms": 30000
+      },
+      {
+        "name": "messages",
+        "description": "Read messages sent by a worker to the dispatching agent",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "job",
+            "type": "string",
+            "label": "Job ID (defaults to $TR_METAHARNESS_JOB)",
+            "positional": true
+          },
+          {
+            "name": "limit",
+            "flag": "--limit",
+            "type": "number",
+            "label": "Maximum number of messages to return (1..200)"
+          }
+        ],
+        "timeout_ms": 15000
       },
       {
         "name": "mcp",

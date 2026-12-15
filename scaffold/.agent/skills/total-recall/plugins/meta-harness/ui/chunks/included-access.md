@@ -7,7 +7,7 @@ description: Review the saved usage policy and the separate approval paths for p
 timestamp: "2026-12-03T06:20:00Z"
 intents: [check included usage policy, inspect harness billing bindings, verify approved connector access, bind a signed-in plan]
 surfaces: [page, right]
-operations: [included-status, included-enforce, included-bind-claude, included-bind-claude-plan, included-bind-claude-token, included-bind-agy, openrouter-bind]
+operations: [included-status, included-enforce, included-bind-claude, included-bind-claude-plan, included-bind-claude-token, included-unbind-claude, included-bind-agy, openrouter-bind, harness]
 data: ["included-status:/enabled", "included-status:/policyVersion"]
 ---
 

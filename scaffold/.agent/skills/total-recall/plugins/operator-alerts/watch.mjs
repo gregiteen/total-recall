@@ -397,19 +397,30 @@ export function evaluateAuthQuota({ quota, status, auth } = {}) {
 /* -------------------------------------------------------------------------- */
 /* Domain 4: Sustained capacity / Cloudroom issues                            */
 /* -------------------------------------------------------------------------- */
-export function evaluateCapacityCloudroom({ capacity, systemCapacity, cloudroom } = {}, { config = DEFAULT_WATCH_CONFIG } = {}) {
+export function evaluateCapacityCloudroom({ capacity, fleetCapacity, cloudroomCapacity, systemCapacity, cloudroom } = {}, { config = DEFAULT_WATCH_CONFIG } = {}) {
   const conditions = [];
 
+  const fleetNodes = Array.isArray(fleetCapacity?.nodes) ? fleetCapacity.nodes : [];
+  const localCap = capacity || fleetNodes.find(entry => entry?.self)?.capacity || null;
   const sample = systemCapacity?.sample || {};
-  const maxLoad = Number(capacity?.limits?.maxLoadPerCore ?? config.maxLoadPerCore);
-  const loadPerCore = Number(capacity?.loadPerCore ?? sample.loadPerCore);
+  const maxLoad = Number(localCap?.limits?.maxLoadPerCore ?? config.maxLoadPerCore);
+  const loadPerCore = Number(localCap?.loadPerCore ?? sample.loadPerCore);
   const diskFree = Number(sample.diskFree);
+  const swapUsed = Number(sample.swapUsed);
+  const swapTotal = Number(sample.swapTotal);
   const reasons = [];
-  if (capacity?.verdict === 'hold') reasons.push(`verdict=hold (${(capacity.reasons || []).join(',') || 'capacity'})`);
-  if (capacity?.saturated === true) reasons.push('host saturated');
+  if (localCap?.verdict === 'hold') reasons.push(`verdict=hold (${(localCap.reasons || []).join(',') || 'capacity'})`);
+  if (localCap?.saturated === true) reasons.push('host saturated');
   if (Number.isFinite(loadPerCore) && loadPerCore >= maxLoad) reasons.push(`loadPerCore=${loadPerCore.toFixed(2)} >= ${maxLoad}`);
   if (Number.isFinite(diskFree) && diskFree > 0 && diskFree < config.minDiskFreeBytes) {
     reasons.push(`diskFree=${(diskFree / (1024 ** 3)).toFixed(1)} GiB`);
+  }
+  if (Number.isFinite(swapUsed) && swapUsed > 0 && (
+    (Number.isFinite(swapTotal) && swapTotal > 0 && swapUsed / swapTotal >= 0.7) || swapUsed >= 2 * 1024 ** 3
+  )) {
+    const swapGiB = (swapUsed / (1024 ** 3)).toFixed(1);
+    const totalGiB = Number.isFinite(swapTotal) && swapTotal > 0 ? `/${(swapTotal / (1024 ** 3)).toFixed(1)} GiB` : ' GiB';
+    reasons.push(`swapUsed=${swapGiB}${totalGiB}`);
   }
   if (reasons.length > 0) {
     conditions.push({
@@ -424,6 +435,45 @@ export function evaluateCapacityCloudroom({ capacity, systemCapacity, cloudroom 
       operation: 'system-monitor capacity',
       evidenceSummary: reasons.join('; '),
     });
+  }
+
+  for (const peer of fleetNodes) {
+    if (!peer?.node || peer.self) continue;
+    if (peer.status === 'access-unavailable' || peer.status === 'offline') continue;
+    const peerReasons = [];
+    let hardBlock = false;
+    if (peer.status === 'unavailable') {
+      peerReasons.push(safeAlertText(peer.error || 'capacity probe unavailable', 140));
+      hardBlock = true;
+    } else if (peer.capacity && typeof peer.capacity === 'object') {
+      if (peer.capacity.verdict === 'hold') {
+        const holdList = Array.isArray(peer.capacity.reasons) && peer.capacity.reasons.length
+          ? peer.capacity.reasons.join(', ')
+          : 'capacity';
+        peerReasons.push(`verdict=hold (${holdList})`);
+        if (peer.capacity.reasons?.some(r => ['disk-free-limit', 'capacity-disk-unavailable', 'capacity-source-unavailable'].includes(r))) {
+          hardBlock = true;
+        }
+      }
+      if (!peer.capacity.disk || peer.capacity.disk.version !== 1) {
+        peerReasons.push('capacity-disk-unavailable (missing disk telemetry)');
+        hardBlock = true;
+      }
+    }
+    if (peerReasons.length > 0) {
+      conditions.push({
+        key: `capacity:peer-blocked:${peer.node}`,
+        domain: 'capacity-cloudroom',
+        severity: 'high',
+        title: `Mesh node cannot accept jobs: ${peer.node}`,
+        message: `Peer ${peer.node} is unable to accept Metaharness jobs: ${peerReasons.join('; ')}.`,
+        owner: 'meta-harness',
+        respond: false,
+        sustainedRequired: hardBlock ? 1 : config.sustainedChecks,
+        operation: 'meta-harness capacity-status --all',
+        evidenceSummary: peerReasons.join('; '),
+      });
+    }
   }
 
   if (cloudroom && typeof cloudroom === 'object') {
@@ -442,13 +492,46 @@ export function evaluateCapacityCloudroom({ capacity, systemCapacity, cloudroom 
         key: 'cloudroom:unhealthy',
         domain: 'capacity-cloudroom',
         severity: 'high',
-        title: 'Sustained Cloudroom issue',
-        message: `Cloudroom reports sustained degradation: ${unique.join('; ')}.`,
+        title: 'Cloudroom unhealthy',
+        message: `Cloudroom reports degradation: ${unique.join('; ')}.`,
         owner: 'cloudroom',
         respond: true,
-        sustainedRequired: config.sustainedChecks,
+        sustainedRequired: 1,
         operation: 'cloudroom status',
         evidenceSummary: unique.join('; '),
+      });
+    }
+  }
+
+  if (cloudroomCapacity && typeof cloudroomCapacity === 'object') {
+    const accounts = Array.isArray(cloudroomCapacity.accounts) ? cloudroomCapacity.accounts : [];
+    if (cloudroomCapacity.ok === false || cloudroomCapacity.eligiblePairs === 0) {
+      conditions.push({
+        key: 'cloudroom:no-eligible-accounts',
+        domain: 'capacity-cloudroom',
+        severity: 'high',
+        title: 'Cloudroom has no eligible harness accounts',
+        message: safeAlertText(cloudroomCapacity.error || 'Cloudroom reports 0 eligible harness/model pairs.', 200),
+        owner: 'cloudroom',
+        respond: false,
+        sustainedRequired: 1,
+        operation: 'meta-harness capacity-status --cloudroom',
+        evidenceSummary: `ok=${cloudroomCapacity.ok}, eligiblePairs=${cloudroomCapacity.eligiblePairs ?? 0}`,
+      });
+    }
+    for (const account of accounts) {
+      if (!account?.harness || account.state === 'connected') continue;
+      conditions.push({
+        key: `cloudroom:account-degraded:${account.harness}`,
+        domain: 'capacity-cloudroom',
+        severity: 'high',
+        title: `Cloudroom ${account.harness} account not connected`,
+        message: `Cloudroom ${account.harness} account is ${account.state || 'unavailable'} (${account.reason || 'unconnected'}).`,
+        owner: 'cloudroom',
+        respond: false,
+        sustainedRequired: 1,
+        operation: 'meta-harness capacity-status --cloudroom',
+        evidenceSummary: `harness=${account.harness}, state=${account.state}, reason=${account.reason}`,
       });
     }
   }
@@ -682,12 +765,13 @@ async function probeDomain(domain, { exec, state, now, config }) {
     return { conditions: evaluateAuthQuota({ quota, status, auth }) };
   }
   if (domain === 'capacity-cloudroom') {
-    const [capacity, systemCapacity, cloudroom] = await Promise.all([
-      call(['meta-harness', 'capacity-status', '--json']),
+    const [fleetCapacity, cloudroomCapacity, systemCapacity, cloudroom] = await Promise.all([
+      call(['meta-harness', 'capacity-status', '--all', '--json']),
+      call(['meta-harness', 'capacity-status', '--cloudroom', '--json']),
       call(['system-monitor', 'capacity', '--json']),
       call(['cloudroom', 'status', '--json']),
     ]);
-    return { conditions: evaluateCapacityCloudroom({ capacity, systemCapacity, cloudroom }, { config }) };
+    return { conditions: evaluateCapacityCloudroom({ fleetCapacity, cloudroomCapacity, systemCapacity, cloudroom }, { config }) };
   }
   if (domain === 'project-manager') {
     const data = await call(['project-manager', 'status', '--json']);

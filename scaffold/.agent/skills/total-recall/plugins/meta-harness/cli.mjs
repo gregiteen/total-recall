@@ -30,7 +30,8 @@ import { stopOnTermination, finishCancellation } from './src/termination.mjs';
 import { cancellationResult, readProgressStatus } from './src/worker.mjs';
 import { startJob, recordHeldJob, newJobId, cancelJob, exactJob, isProjectManagerTrackingTitle, resolveJob, jobForBranch, jobSuccessors, jobSummary } from './src/jobs.mjs';
 import { heldForCapacity, readCapacityStatus, readDiskAdmission, readFleetCapacity, readManagedJobCount, reserveCapacity } from './src/capacity.mjs';
-import { appendCommand, waitingRequests } from './src/control.mjs';
+import { appendAgentMessage, appendCommand, readAgentMessages, waitingRequests } from './src/control.mjs';
+import { readCallerContext } from './src/caller-context.mjs';
 import { sessionOptions } from './src/session/run.mjs';
 import { placementOptions, workspaceProjectId } from './src/fleet-placement.mjs';
 import { continueJob } from './src/session-jobs.mjs';
@@ -49,7 +50,7 @@ VALUE_FLAGS.push('--ids', '--fingerprint', '--resets-at');
 VALUE_FLAGS.push('--peer-workspaces', '--sandbox-workspace');
 VALUE_FLAGS.push('--root', '--repo', '--missing', '--land');
 VALUE_FLAGS.push('--set');
-VALUE_FLAGS.push('--priority', '--role', '--exclude-harnesses');
+VALUE_FLAGS.push('--priority', '--role', '--exclude-harnesses', '--limit', '--kind', '--urgency');
 const EVALUATION_FLAGS = ['--baseline', '--candidate', '--node', '--source', '--verify-node', '--verify-source'];
 VALUE_FLAGS.push(...EVALUATION_FLAGS.filter(flag => !VALUE_FLAGS.includes(flag)));
 const BOOLEAN_VALUES = ['true', 'false'];
@@ -197,7 +198,11 @@ export async function run(argv = [], { backgroundJobId, placementAdmission } = {
       (command === 'process' && parseArguments(args).positional[0] === 'spawn'))) {
     const refusal = await manualOrchestrationRefusal(command === 'orchestrate' && flagOn(args, '--manual'));
     if (refusal) {
-      if (command === 'usage-drain') console.log(JSON.stringify({ ok: true, status: 'idle', reason: refusal.failureKind }));
+      if (command === 'usage-drain') {
+        const { reconcileQueueJobs } = await import('./src/usage-queue.mjs');
+        await reconcileQueueJobs();
+        console.log(JSON.stringify({ ok: true, status: 'idle', reason: refusal.failureKind }));
+      }
       else {
         process.exitCode = 1;
         console.log(JSON.stringify(refusal));
@@ -416,7 +421,7 @@ export function orchestrationOptions(value, has) {
     ...(has('--manual') ? { manual: true } : {}),
     ...(has('--direct') || has('--no-plan') ? { direct: true } : {}),
     autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' },
-    allowSameFamily: has('--allow-same-family'), node: value('--node') || 'local', cwd: value('--cwd'),
+    allowSameFamily: !has('--require-cross-family'), node: value('--node') || 'local', cwd: value('--cwd'),
     allowUnknownAuth: has('--allow-unknown-auth'), model: value('--model'),
     ...(priorityOption(value) ? { priority: priorityOption(value) } : {}),
     ...timeoutOption(value) };
@@ -500,6 +505,12 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     return;
   }
   if (operation !== 'dispatch' && taskMode(args).detached) return detachRun(argv);
+  if (['status', 'inspect', 'setup', 'maintenance', 'docs-status', 'docs-refresh', 'docs-ensure', 'docs-sources', 'docs-search', 'docs-read', 'catalog', 'adapter', 'route', 'coordinate', 'orchestrate', 'dispatch', 'harness'].includes(operation)) {
+    try {
+      const { hydrateHarnessProviders } = await import('./src/harness-providers.mjs');
+      await hydrateHarnessProviders();
+    } catch { /* broken or missing optional harness plugins never block Metaharness CLI */ }
+  }
   const controls = () => commandControls(value);
   const modelOption = () => (value('--model') === undefined ? {} : { model: value('--model') });
   let result;
@@ -643,7 +654,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
   else if (operation === 'quota') {
     const node = value('--node') || 'local';
     const { operatorUsageResets } = await import('./src/included-usage.mjs');
-    result = await inspectQuotas({ node, ...(node === 'local' ? { operatorResets: await operatorUsageResets() } : {}) });
+    result = await inspectQuotas({ node, all: has('--all'), fresh: has('--fresh'), ...(node === 'local' ? { operatorResets: await operatorUsageResets() } : {}) });
   }
   else if (operation === 'configuration') {
     const { readMetaharnessConfiguration, saveMetaharnessConfiguration } = await import('./src/configuration.mjs');
@@ -685,10 +696,23 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const { bindOpenRouter } = await import('./src/included-usage.mjs');
     result = await bindOpenRouter(positional[0], positional[1], value('--model'));
   }
-  else if (['included-status', 'included-enforce', 'included-bind-claude', 'included-bind-claude-plan', 'included-bind-claude-token', 'included-bind-agy'].includes(operation)) {
+  else if (operation === 'harness') {
+    const usage = await import('./src/included-usage.mjs');
+    const action = (positional[0] || 'list').toLowerCase();
+    if (action === 'list' || action === 'status') {
+      result = await usage.listHarnessStates();
+    } else if (action === 'enable' || action === 'disable') {
+      if (!positional[1]) throw new Error(`Usage: total-recall meta-harness harness ${action} <harness-id> [--json]`);
+      result = await usage.setHarnessEnabled(positional[1], action === 'enable');
+    } else {
+      throw new Error(`Unsupported harness action "${action}". Use list, enable <id>, or disable <id>.`);
+    }
+  }
+  else if (['included-status', 'included-enforce', 'included-bind-claude', 'included-bind-claude-plan', 'included-bind-claude-token', 'included-unbind-claude', 'included-bind-agy'].includes(operation)) {
     const usage = await import('./src/included-usage.mjs');
     if (operation === 'included-status') result = await usage.includedUsageStatus({ probe: has('--probe') });
     else if (operation === 'included-bind-agy') result = await usage.bindAgyPlan();
+    else if (operation === 'included-unbind-claude') result = await usage.unbindClaude({ disable: !has('--keep-enabled') });
     else if (operation === 'included-enforce') result = await usage.enforceIncludedUsage();
     else if (operation === 'included-bind-claude-token') result = await usage.bindClaudeToken({ keyName: value('--key') || 'CLAUDE_CODE_OAUTH_TOKEN' });
     else {
@@ -866,7 +890,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     else {
     result = await coordinateTask(task, {
       ...controls(), mode: value('--mode') || 'pipeline', execute: has('--execute'), retryId: originalJobId, orchestrator: value('--orchestrator'), explorer: value('--explorer'), architect: value('--architect'), implementer: value('--implementer'), verifier: value('--verifier'),
-      branch: value('--branch'), subagents: !has('--no-subagents'), autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' }, allowSameFamily: has('--allow-same-family'), reviewer: value('--reviewer'),
+      branch: value('--branch'), subagents: !has('--no-subagents'), autoReview: has('--auto-review'), gate: has('--gate'), gateOptions: { tier: value('--tier') || 'fast' }, allowSameFamily: !has('--require-cross-family'), reviewer: value('--reviewer'),
       node: value('--node') || 'local', cwd: value('--cwd'), allowUnknownAuth: has('--allow-unknown-auth'), ...modelOption(), ...remoteTimeout(),
     });
     }
@@ -931,7 +955,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     // The operator-facing review of a diff is an internal reviewer launch, not a new job submission.
     result = await runInOrchestratorContext(() => executeCodeReview({ target: positional[0] || null, reviewer: value('--reviewer'), author: value('--author'),
       threadId: value('--thread'), staged: has('--staged'), node: value('--node') || 'local', cwd: value('--cwd'),
-      allowUnknownAuth: has('--allow-unknown-auth'), allowSameFamily: has('--allow-same-family'), ...remoteTimeout() }));
+      allowUnknownAuth: has('--allow-unknown-auth'), allowSameFamily: !has('--require-cross-family'), ...remoteTimeout() }));
     if (!result.ok) process.exitCode = 1;
   }
   else if (operation === 'learn') {
@@ -1006,7 +1030,15 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     if (selected>=0 && (!args[selected+1] || args[selected+1].startsWith('-'))) throw new Error('--agent requires an adapter identifier');
     const options = selected>=0 ? {agent:args[selected+1]} : {};
     if(operation==='maintenance') {
-      if (args.includes('--branches')) {
+      if (args.includes('--worktrees')) {
+        const { pruneAbandonedWorktrees } = await import('./src/worktree.mjs');
+        const { reconcileQueueJobs } = await import('./src/usage-queue.mjs');
+        const worktrees = pruneAbandonedWorktrees({ dryRun: has('--dry-run') });
+        const orphans = has('--dry-run') ? { ok: true, dryRun: true } : { ok: true, reconciled: (await reconcileQueueJobs()).length };
+        result = { ok: worktrees.ok && orphans.ok, worktrees, orphans };
+        if (!result.ok) process.exitCode = 1;
+      }
+      else if (args.includes('--branches')) {
         const allowed = new Set(['--branches', '--apply', '--dry-run', '--root', '--repo', '--detail', '--table', '--missing', '--land', '--json']);
         if (!has('--branches') || positional.length || args.slice(1).some(arg => arg.startsWith('--') && !allowed.has(arg))) {
           throw new Error('Use only the declared branch maintenance flags.');
@@ -1118,6 +1150,50 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
       ...(operation === 'approve' ? { requestId: positional[1], value: positional[2] } : operation === 'interrupt' ? {} : { text: positional[1] }) },
     { local: has('--local-delivery') });
   }
+  else if (operation === 'caller-context') {
+    const target = positional[0] || process.env.TR_METAHARNESS_CALLER_JOB || process.env.TR_METAHARNESS_JOB;
+    const rawLimit = value('--limit');
+    if (rawLimit !== undefined && (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50)) {
+      throw new Error('--limit must be an integer between 1 and 50.');
+    }
+    const query = value('--query');
+    result = readCallerContext(target, {
+      ...(rawLimit !== undefined ? { limit: Number(rawLimit) } : {}),
+      ...(query !== undefined ? { query } : {}),
+    });
+  }
+  else if (operation === 'send-message') {
+    let target;
+    let text;
+    if (positional.length === 1 && process.env.TR_METAHARNESS_JOB) {
+      target = process.env.TR_METAHARNESS_JOB;
+      text = positional[0];
+    } else if (positional.length === 2) {
+      [target, text] = positional;
+    } else {
+      throw new Error('send-message requires [job] and quoted text (job defaults to $TR_METAHARNESS_JOB).');
+    }
+    const kind = value('--kind') || 'update';
+    const urgency = value('--urgency') || 'normal';
+    const entry = appendAgentMessage(target, { text, kind, urgency });
+    const { deliverMcpAlert } = await import('./src/mcp-server.mjs');
+    await deliverMcpAlert({ kind: `message:${entry.category}`, messageId: entry.messageId, urgency: entry.urgency, text: entry.text }, { job: target }).catch(() => {});
+    result = { ok: true, job: target, delivered: true, message: entry };
+  }
+  else if (operation === 'messages') {
+    const target = positional[0] || process.env.TR_METAHARNESS_JOB;
+    if (!target) throw new Error('messages requires a job ID.');
+    const rawLimit = value('--limit');
+    if (rawLimit !== undefined && (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 200)) {
+      throw new Error('--limit must be an integer between 1 and 200.');
+    }
+    const local = exactJob(target);
+    const snapshot = local ? await (await import('./src/jobs-service.mjs')).loadJob(local.id, local) : null;
+    const activeAttempt = snapshot?.attemptId && ['running', 'stalled'].includes(snapshot.state) ? snapshot.attemptId : null;
+    const limit = rawLimit !== undefined ? Number(rawLimit) : 50;
+    const messages = activeAttempt ? readAgentMessages(activeAttempt, { limit }) : readAgentMessages(target, { limit });
+    result = { ok: true, job: target, count: messages.length, messages };
+  }
   else if (operation === 'mcp') {
     const { runMcpServer, QUESTION_TIMEOUT_MS } = await import('./src/mcp-server.mjs');
     await runMcpServer({ questionTimeoutMs: value('--question-timeout-ms') === undefined ? QUESTION_TIMEOUT_MS : Number(value('--question-timeout-ms')) });
@@ -1169,7 +1245,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
     const receipt = exact?.record;
     const queued = isProjectManagerTrackingTitle(receipt?.title) || receipt?.operation === 'usage-retry'
       ? await includedJobDisplay(receipt.parentJob || id) : null;
-    result = { ok: true, file, job: jobSummary(id, { queued }), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file) };
+    result = { ok: true, file, job: jobSummary(id, { queued }), ...readProgress(file, Number(value('--tail') || 20)), waiting: waitingRequests(file), messages: readAgentMessages(file, { limit: 20 }) };
     const snapshot = exact ? await (await import('./src/jobs-service.mjs')).loadJob(id, exact) : null;
     if (snapshot) {
       const finished = ['finished', 'failed', 'cancelled'].includes(snapshot.state);
@@ -1181,6 +1257,7 @@ async function runOperation(argv, { background = false, preparedDispatch, origin
         ...(snapshot.queueId ? { queueId: snapshot.queueId } : {}),
         job: { ...result.job, finished, ok: snapshot.state === 'finished' },
         waiting: finished || snapshot.finalizing ? [] : active && attemptFile ? waitingRequests(attemptFile) : result.waiting,
+        messages: active && attemptFile ? readAgentMessages(attemptFile, { limit: 20 }) : result.messages,
         ...(snapshot.finalizing ? { finalizing: true } : {}),
         status: { ...(snapshot.status || result.status), state: snapshot.state, result: outcome } };
       if (snapshot.state === 'queued' && snapshot.recovery) result.recovery = snapshot.recovery;

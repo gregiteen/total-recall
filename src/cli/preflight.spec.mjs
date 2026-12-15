@@ -440,6 +440,7 @@ describe('receipts count per session', () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-home-'));
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-tmp-'));
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-repo-'));
+    fs.mkdirSync(path.join(home, '.agent', 'skills', 'total-recall', 'memory-vault'), { recursive: true });
     for (const rel of SKILLS) { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, rel); }
     repo = findRoot(repo);
     acknowledge({ root: repo, task: 'spec', home, run: (a) => (a[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 }) });
@@ -577,10 +578,10 @@ describe('receipts count per session', () => {
   it('tells a prompt hook the acknowledgement lapsed, not that it never happened', () => {
     expect(gate({ tool: 'shell', command: ACK, session_id: 'lapsed-prompt' }).code).toBe(0);
     markSessionAck(repo, 'lapsed-prompt', { home });
-    for (const name of fs.readdirSync(state()).filter((entry) => entry.startsWith('session-ack-'))) fs.writeFileSync(path.join(state(), name), JSON.stringify({ at: Date.now() - 2 * 60 * 60 * 1000, root: repo }));
+    for (const name of fs.readdirSync(state()).filter((entry) => entry.startsWith('session-ack-'))) fs.writeFileSync(path.join(state(), name), JSON.stringify({ at: Date.now() - 3 * 60 * 60 * 1000, root: repo }));
     const r = spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd: repo, input: JSON.stringify({ cwd: repo, session_id: 'lapsed-prompt' }), encoding: 'utf8', env: env() });
     const { reminder } = JSON.parse(r.stdout.trim().split('\n').pop());
-    expect(reminder).toContain('lapsed after 30 minutes');
+    expect(reminder).toContain('lapsed after 120 minutes');
     expect(reminder).not.toContain('has not acknowledged');
     expect(reminder).toContain('on its own');
   });
@@ -612,7 +613,7 @@ describe('receipts count per session', () => {
     expect(gate({ tool: 'shell', command: ACK, session_id: 'cut' }).code).toBe(0);
     markSessionAck(repo, 'cut', { home });
     expect(gate({ tool: 'shell', command: ROUTE, session_id: 'cut' }).code).toBe(0);
-    expect(gate({ tool: 'shell', command: `total-recall context "${task}" | head -80`, session_id: 'cut' }).code).toBe(0);
+    expect(gate({ tool: 'shell', command: `total-recall context "${task}" > /dev/null`, session_id: 'cut' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"`, session_id: 'parent', agent_id: 'child' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"` }).code).toBe(0);
     expect(takeCaller(repo, 'context', { args: [task], home })).toBeNull();

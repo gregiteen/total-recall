@@ -179,14 +179,25 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       const stepType = stepUpdate.step_type || stepUpdate.stepType || '';
       if (stepType && !['user_input', 'agent_response'].includes(stepType)) {
         if (stepUpdate.state === 'ACTIVE') emit({ kind: 'step-start', text: stepUpdate.tool_name || stepType });
-        else if (stepUpdate.state === 'DONE') emit({ kind: 'step-end', text: stepUpdate.tool_name || stepType });
+        else if (stepUpdate.state === 'DONE') {
+          // A subsequent successful tool step proves the session recovered from any earlier step error.
+          if (agyPrint) run.lastStepError = null;
+          emit({ kind: 'step-end', text: stepUpdate.tool_name || stepType });
+        }
       }
       if (typeof stepUpdate.text_delta === 'string' && stepUpdate.text_delta) {
         emit({ kind: 'message', text: stepUpdate.text_delta });
       }
       if (stepUpdate.state === 'ERROR' || stepUpdate.error) {
-        run.error = String(errorText(stepUpdate.error) || stepUpdate.message || 'Agent step failed');
-        emit({ kind: 'error', text: run.error });
+        const stepMsg = String(errorText(stepUpdate.error) || stepUpdate.message || 'Agent step failed');
+        // Intermediate tool-step errors in agy (e.g., a failing test before the agent fixes it)
+        // are recoverable; only treat them as fatal if the session itself fails or yields no response.
+        if (agyPrint && stepType && !['agent_response', 'turn'].includes(stepType)) {
+          run.lastStepError = stepMsg;
+        } else {
+          run.error = stepMsg;
+        }
+        emit({ kind: 'error', text: stepMsg });
       }
     }
     const text = type === 'text' ? value.text : type === 'message_update' ? value.assistantMessageEvent?.delta
@@ -336,8 +347,9 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
           typeof (f.result ?? f.response ?? f.text ?? f.result?.response ?? f.result?.text) === 'string');
         const textFrames = frames.filter(f => f.type === 'text' && typeof f.text === 'string').map(f => f.text);
         const stepDeltas = frames
-          .filter(f => f.event === 'step_update' && f.step_update?.step_type === 'agent_response' && typeof f.step_update?.text_delta === 'string')
-          .map(f => f.step_update.text_delta);
+          .filter(f => f.event === 'step_update' && f.step_update?.step_type === 'agent_response')
+          .map(f => f.step_update?.text_delta ?? f.step_update?.text ?? f.step_update?.response ?? '')
+          .filter(text => typeof text === 'string' && text.length > 0);
         const msgFrames = frames.filter(f => (f.type === 'assistant' || f.type === 'message' || f.type === 'message_end') &&
           (typeof f.text === 'string' || f.message?.role === 'assistant')).map(f => typeof f.text === 'string' ? f.text : textOf(f.message?.content)).filter(Boolean);
         response = resultFrame ? (resultFrame.result?.response ?? resultFrame.result?.text ?? resultFrame.result ?? resultFrame.response ?? resultFrame.text)
@@ -353,8 +365,8 @@ export function createResumeDriver({ harness, binary, args = [], cwd, env, job,
       if (id === 'openclaw') response = (last?.result?.payloads || last?.payload?.payloads || last?.payloads || []).map(p => p.text || '').join('\n') || response;
       if (PLAIN.has(id) || id === 'muse' || !COMMANDS[id] || harness?.custom) response ||= run.stdout.trim();
       const error = run.spawnError || agentError || (run.stopReason ? `Agent stopped: ${run.stopReason}` : null) ||
-        (code !== 0 ? run.stderr.trim() || `Agent process exited ${code ?? signalName}` : null) ||
-        (typeof response !== 'string' || !response.trim() ? 'Agent returned no completed result.' : null);
+        (code !== 0 ? run.stderr.trim() || run.lastStepError || `Agent process exited ${code ?? signalName}` : null) ||
+        (typeof response !== 'string' || !response.trim() ? run.lastStepError || 'Agent returned no completed result.' : null);
       finish({ ok: !error, response: typeof response === 'string' ? response : null, structured: run.structured ?? null,
         ...(options.captureExecution ? { execution: { stdout: run.stdout, stderr: run.stderr, exitCode: code } } : {}),
         error, failureKind: error ? run.spawnError || run.stopReason ? 'process' : failureKind(error) : null });
