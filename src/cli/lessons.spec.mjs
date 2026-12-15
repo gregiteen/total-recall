@@ -77,11 +77,18 @@ it('previews and enqueues per-plugin and per-repo CLI curator runs through lesso
   const preview = run(['curate']);
   expect(preview.status, preview.stderr).toBe(0);
   const previewJson = JSON.parse(preview.stdout);
-  expect(previewJson.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, due: 0, pending: 0 });
+  expect(previewJson).toMatchObject({ owner: 'composable-cli', enabled: false });
+  expect(previewJson.counts).toMatchObject({ totalTargets: 2, enabled: 0, plugins: 1, repos: 1, due: 0, pending: 0 });
 
   const idle = run(['curate', '--apply', '--kind', 'plugin']);
   expect(idle.status, idle.stderr).toBe(0);
-  expect(JSON.parse(idle.stdout).queued).toHaveLength(0);
+  expect(JSON.parse(idle.stdout)).toMatchObject({ owner: 'composable-cli', enabled: false, disabled: true, queued: [] });
+  const toggledOn = run(['curate', '--on']);
+  expect(toggledOn.status, toggledOn.stderr).toBe(0);
+  expect(JSON.parse(toggledOn.stdout)).toMatchObject({ owner: 'composable-cli', enabled: true });
+  const toggledOff = run(['curate', '--off', '--all-repos']);
+  expect(toggledOff.status, toggledOff.stderr).toBe(0);
+  expect(JSON.parse(toggledOff.stdout)).toMatchObject({ owner: 'composable-cli', enabled: false });
   const applied = run(['curate', '--apply', '--force', '--kind', 'plugin']);
   expect(applied.status, applied.stderr).toBe(0);
   const appliedJson = JSON.parse(applied.stdout);

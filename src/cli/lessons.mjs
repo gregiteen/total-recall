@@ -11,7 +11,7 @@ import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUn
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit, settleLessonPlacement } from '../core/lesson-placement.mjs';
 import { loadRuntimeConfig } from '../core/runtime.mjs';
-import { enqueueCliCuratorRuns, getCliCuratorStatus } from '../core/cli-curator.mjs';
+import { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } from '../core/cli-curator.mjs';
 import { consolidateLessonReviews } from '../core/lesson-consolidation.mjs';
 import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS, isStaleArchiveReason } from '../core/lesson-staleness.mjs';
 
@@ -48,7 +48,7 @@ export default async function lessons(args) {
   const { layer, remainingArgs } = parseLayerFlag(args);
   const [command, ...flags] = remainingArgs;
   if (!command || flags.includes('--help') || ['--help', '-h'].includes(command)) {
-    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons sweep [--apply] [--max-age-minutes N] [--limit N] [--global]\n       total-recall lessons expire [--max-age-hours N] [--all-brains] [--global|--project]\n       total-recall lessons audit [--limit N] [--all-brains] [--global|--project]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons consolidate [--apply] [--global|--project]\n       total-recall lessons curate [--apply] [--force] [--target ID] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nsweep archives review work older than the window and queues its batched audit against the current code; preview by default.\nexpire archives stale pending lesson reviews older than lessonQueueMaxAgeHours (default 30m).\naudit runs capacity-gated HEAD-code verification for expired/pending lesson reviews and lesson fixes.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate previews evidence/revision-driven CLI curation; --apply enqueues due runs; --force explicitly requests a pass.');
+    console.log('Usage: total-recall lessons tick|session-end|scan [--session ID] [--transcript PATH] [--harness ID] [--interval N] [--hold]\n       total-recall lessons pause [--cancel-pending] | resume | status [--global]\n       total-recall lessons sweep [--apply] [--max-age-minutes N] [--limit N] [--global]\n       total-recall lessons expire [--max-age-hours N] [--all-brains] [--global|--project]\n       total-recall lessons audit [--limit N] [--all-brains] [--global|--project]\n       total-recall lessons placement <id> [--global|--project]\n       total-recall lessons replay [--apply] [--limit N] [--global]\n       total-recall lessons consolidate [--apply] [--global|--project]\n       total-recall lessons curate [--on|--off] [--all-repos] [--apply] [--force] [--target ID|PATH] [--kind plugin|repo] [--interval-hours N] [--global]\n       total-recall lessons hold-fixes|resume-fixes <absolute workspace>... [--global]\nHooks pass JSON on stdin. Stop queues completed turn ranges; session-end queues the remaining turns. scan reviews locally ingested sessions.\npause stops queueing and running automatic lesson reviews; --cancel-pending cancels queued automatic lesson work.\nsweep archives review work older than the window and queues its batched audit against the current code; preview by default.\nexpire archives stale pending lesson reviews older than lessonQueueMaxAgeHours (default 30m).\naudit runs capacity-gated HEAD-code verification for expired/pending lesson reviews and lesson fixes.\nreplay previews recovery from retained transcripts. --apply resumes up to N recoverable reviews (default 50).\ncurate manages composable-cli owned CLI curation (toggled OFF by default across all repos); --on/--off toggles it; --apply enqueues due enabled runs; --force explicitly requests a pass.');
     return;
   }
   if (command === 'consolidate') {
@@ -59,6 +59,9 @@ export default async function lessons(args) {
   if (command === 'curate') {
     let apply = false;
     let force = false;
+    let toggleOn = false;
+    let toggleOff = false;
+    let allRepos = false;
     let targetFilter = null;
     let kindFilter = null;
     let intervalMs;
@@ -66,6 +69,9 @@ export default async function lessons(args) {
       const flag = flags[i];
       if (flag === '--apply') apply = true;
       else if (flag === '--force') force = true;
+      else if (flag === '--on') toggleOn = true;
+      else if (flag === '--off') toggleOff = true;
+      else if (flag === '--all-repos') allRepos = true;
       else if (flag === '--target' && flags[i + 1]) targetFilter = flags[++i];
       else if (flag === '--kind' && ['plugin', 'repo'].includes(flags[i + 1])) kindFilter = flags[++i];
       else if (flag === '--interval-hours' && /^\d+(\.\d+)?$/.test(flags[i + 1] || '') && Number(flags[i + 1]) > 0) {
@@ -74,10 +80,16 @@ export default async function lessons(args) {
         throw new Error(`Invalid lessons curate option: ${flag}`);
       }
     }
+    if (toggleOn && toggleOff) throw new Error('Specify either --on or --off, not both');
     const brainDir = resolveBrainDir(layer);
-    const result = apply
-      ? enqueueCliCuratorRuns({ brainDir, targetFilter, kindFilter, intervalMs, force })
-      : getCliCuratorStatus({ brainDir, targetFilter, kindFilter, intervalMs });
+    const result = (toggleOn || toggleOff)
+      ? setCliCuratorEnabled(brainDir, toggleOn, {
+        targetCwd: targetFilter && path.isAbsolute(targetFilter) ? targetFilter : null,
+        allRepos,
+      })
+      : (apply
+        ? enqueueCliCuratorRuns({ brainDir, targetFilter, kindFilter, intervalMs, force })
+        : getCliCuratorStatus({ brainDir, targetFilter, kindFilter, intervalMs }));
     console.log(JSON.stringify(result));
     return;
   }

@@ -680,10 +680,12 @@ async function main() {
       if (BRAIN_DIR === globalBrainDirFor() && Date.now() - lastCliCuratorScan >= CLI_CURATOR_SCAN_INTERVAL_MS) {
         lastCliCuratorScan = Date.now();
         try {
-          const { enqueueCliCuratorRuns } = await import('./cli-curator.mjs');
-          const curated = enqueueCliCuratorRuns({ brainDir: BRAIN_DIR });
-          if (curated.queued?.length) {
-            logger.info('daemon-loop', `Queued ${curated.queued.length} CLI curator run(s): ${curated.queued.map(item => item.id).join(', ')}`);
+          const { enqueueCliCuratorRuns, hasAnyCliCuratorEnabled } = await import('./cli-curator.mjs');
+          if (hasAnyCliCuratorEnabled(BRAIN_DIR)) {
+            const curated = enqueueCliCuratorRuns({ brainDir: BRAIN_DIR });
+            if (curated.queued?.length) {
+              logger.info('daemon-loop', `Queued ${curated.queued.length} CLI curator run(s): ${curated.queued.map(item => item.id).join(', ')}`);
+            }
           }
         } catch (error) { logger.warn('daemon-loop', `CLI curator scheduling failed: ${error.message}`); }
       }

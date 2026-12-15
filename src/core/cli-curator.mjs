@@ -9,6 +9,12 @@ import { isEphemeralWorkdir } from './post-mortem.mjs';
 import { addTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { isLessonsPaused, readLessonControl } from './internal-sessions.mjs';
 
+/** Owning capability for automated CLI curation (never a standalone plugin). */
+export const CLI_CURATOR_OWNER = 'composable-cli';
+
+/** CLI curation is toggled OFF by default across all repositories until explicitly enabled. */
+export const DEFAULT_CLI_CURATOR_ENABLED = false;
+
 /** Default per-target cadence for automated CLI curation (24 hours). */
 export const DEFAULT_CLI_CURATOR_INTERVAL_MS = 24 * 60 * 60_000;
 
@@ -27,6 +33,118 @@ const hash12 = value => crypto.createHash('sha256').update(String(value)).digest
 
 const stateFileFor = brainDir => path.join(brainDir, 'memory-derived', 'cli-curator-state.json');
 const changelogFileFor = brainDir => path.join(brainDir, 'memory-derived', 'cli-curator-changelog.jsonl');
+const composableCliConfigFileFor = brainDir => path.join(brainDir, 'config', 'composable-cli.json');
+
+function readComposableCliConfigFile(brainDir) {
+  const file = composableCliConfigFileFor(brainDir);
+  if (!fs.existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // Fall back to defaults when config file is invalid.
+  }
+  return {};
+}
+
+/**
+ * Read Composable CLI's curator configuration.
+ * CLI curation is toggled OFF by default across all repos (`enabled: false`).
+ */
+export function readCliCuratorConfig(brainDir = globalBrainDirFor()) {
+  const fileConfig = readComposableCliConfigFile(brainDir);
+  const section = fileConfig.cliCurator && typeof fileConfig.cliCurator === 'object' && !Array.isArray(fileConfig.cliCurator)
+    ? fileConfig.cliCurator
+    : {};
+  let legacyInterval;
+  try {
+    legacyInterval = Number(readLessonControl(brainDir)?.cliCurator?.intervalMs);
+  } catch {
+    legacyInterval = NaN;
+  }
+  const configuredInterval = Number(section.intervalMs);
+  const intervalMs = Number.isFinite(configuredInterval) && configuredInterval > 0
+    ? configuredInterval
+    : (Number.isFinite(legacyInterval) && legacyInterval > 0 ? legacyInterval : DEFAULT_CLI_CURATOR_INTERVAL_MS);
+  const rawTargets = section.targets && typeof section.targets === 'object' && !Array.isArray(section.targets)
+    ? section.targets
+    : {};
+  const targets = {};
+  for (const [cwd, entry] of Object.entries(rawTargets)) {
+    if (!path.isAbsolute(cwd) || !entry || typeof entry !== 'object') continue;
+    if (typeof entry.enabled === 'boolean') {
+      targets[path.resolve(cwd)] = { enabled: entry.enabled, updatedAt: entry.updatedAt || null };
+    }
+  }
+  return {
+    owner: CLI_CURATOR_OWNER,
+    enabled: section.enabled === true ? true : DEFAULT_CLI_CURATOR_ENABLED,
+    intervalMs,
+    targets,
+  };
+}
+
+/**
+ * Check whether CLI curation is enabled globally or for a specific repository/plugin path.
+ * Defaults to OFF (`false`) across all repos unless explicitly toggled on.
+ */
+export function isCliCuratorEnabled(brainDir = globalBrainDirFor(), targetCwd = null) {
+  const config = readCliCuratorConfig(brainDir);
+  if (typeof targetCwd === 'string' && path.isAbsolute(targetCwd)) {
+    const override = config.targets[path.resolve(targetCwd)];
+    if (override && typeof override.enabled === 'boolean') return override.enabled;
+  }
+  return config.enabled === true;
+}
+
+/** True only when global curation or at least one explicit per-repo target override is enabled. */
+export function hasAnyCliCuratorEnabled(brainDir = globalBrainDirFor()) {
+  const config = readCliCuratorConfig(brainDir);
+  if (config.enabled === true) return true;
+  return Object.values(config.targets).some(entry => entry?.enabled === true);
+}
+
+/**
+ * Toggle Composable CLI's automated CLI curator on or off globally, across all repos,
+ * or for one specific repository/plugin path.
+ */
+export function setCliCuratorEnabled(
+  brainDir = globalBrainDirFor(),
+  enabled,
+  { targetCwd = null, allRepos = false, now = Date.now() } = {},
+) {
+  const flag = Boolean(enabled);
+  const timestamp = new Date(now).toISOString();
+  const fileConfig = readComposableCliConfigFile(brainDir);
+  const current = readCliCuratorConfig(brainDir);
+  const nextTargets = { ...current.targets };
+  let nextEnabled = current.enabled;
+
+  if (targetCwd && !allRepos) {
+    if (!path.isAbsolute(targetCwd)) throw new Error('CLI curator target toggle requires an absolute path');
+    nextTargets[path.resolve(targetCwd)] = { enabled: flag, updatedAt: timestamp };
+  } else {
+    nextEnabled = flag;
+    if (allRepos) {
+      for (const key of Object.keys(nextTargets)) {
+        delete nextTargets[key];
+      }
+    }
+  }
+
+  const nextSection = {
+    owner: CLI_CURATOR_OWNER,
+    enabled: nextEnabled,
+    intervalMs: current.intervalMs,
+    targets: nextTargets,
+    updatedAt: timestamp,
+  };
+  const updated = { ...fileConfig, cliCurator: nextSection };
+  const file = composableCliConfigFileFor(brainDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  atomicWrite(file, `${JSON.stringify(updated, null, 2)}\n`);
+  return nextSection;
+}
 
 function readPluginManifestId(dir) {
   const manifestPath = path.join(dir, 'plugin.json');
@@ -246,14 +364,7 @@ export function cliCuratorPrompt(target, { evidence = [], stages = CLI_CURATOR_S
 
 function resolveCuratorIntervalMs(brainDir, overrideMs) {
   if (Number.isFinite(overrideMs) && overrideMs > 0) return overrideMs;
-  try {
-    const config = readLessonControl(brainDir);
-    const configured = Number(config?.cliCurator?.intervalMs);
-    if (Number.isFinite(configured) && configured > 0) return configured;
-  } catch {
-    // Use default interval when lessons.json is missing or invalid.
-  }
-  return DEFAULT_CLI_CURATOR_INTERVAL_MS;
+  return readCliCuratorConfig(brainDir).intervalMs;
 }
 
 function matchesFilter(target, { targetFilter, kindFilter }) {
@@ -321,8 +432,34 @@ export function enqueueCliCuratorRuns({
   revisionForTarget = curatorRevision,
 } = {}) {
   const effectiveIntervalMs = resolveCuratorIntervalMs(brainDir, intervalMs);
+  const globalEnabled = isCliCuratorEnabled(brainDir);
+  if (!force && !hasAnyCliCuratorEnabled(brainDir)) {
+    return {
+      ok: true,
+      owner: CLI_CURATOR_OWNER,
+      enabled: false,
+      disabled: true,
+      paused: false,
+      intervalMs: effectiveIntervalMs,
+      discovered: 0,
+      eligible: 0,
+      queued: [],
+      skipped: [],
+    };
+  }
   if (!force && isLessonsPaused(brainDir)) {
-    return { ok: true, paused: true, intervalMs: effectiveIntervalMs, discovered: 0, eligible: 0, queued: [], skipped: [] };
+    return {
+      ok: true,
+      owner: CLI_CURATOR_OWNER,
+      enabled: globalEnabled,
+      disabled: false,
+      paused: true,
+      intervalMs: effectiveIntervalMs,
+      discovered: 0,
+      eligible: 0,
+      queued: [],
+      skipped: [],
+    };
   }
 
   const queueDir = resolveQueueDir(brainDir);
@@ -347,6 +484,10 @@ export function enqueueCliCuratorRuns({
       continue;
     }
     const key = targetKey(target);
+    if (!force && !isCliCuratorEnabled(brainDir, key)) {
+      skipped.push({ id: target.id, cwd: key, reason: 'disabled' });
+      continue;
+    }
     if (!force && isHeldPath(key, holdPaths)) {
       skipped.push({ id: target.id, cwd: key, reason: 'fix-held' });
       continue;
@@ -391,6 +532,7 @@ export function enqueueCliCuratorRuns({
       priority: 35,
       intent: `Curate CLI surface for ${target.kind} ${target.name}`,
       payload: {
+        owner: CLI_CURATOR_OWNER,
         target,
         cwd: key,
         targetKind: target.kind,
@@ -399,8 +541,8 @@ export function enqueueCliCuratorRuns({
         evidence: Array.isArray(evidence) ? evidence : [],
       },
       status: 'pending',
-      created_by: 'cli-curator',
-      origin: { agent: 'cli-curator' },
+      created_by: CLI_CURATOR_OWNER,
+      origin: { agent: CLI_CURATOR_OWNER, subsystem: 'cli-curator' },
     }, queueDir);
 
     state.targets[key] = {
@@ -423,6 +565,9 @@ export function enqueueCliCuratorRuns({
 
   return {
     ok: true,
+    owner: CLI_CURATOR_OWNER,
+    enabled: globalEnabled,
+    disabled: false,
     paused: false,
     intervalMs: effectiveIntervalMs,
     discovered: targets.length,
@@ -464,11 +609,13 @@ export function getCliCuratorStatus({
     const lastQueuedMs = Date.parse(record.lastQueuedAt || '');
     const activeTask = activeByCwd.get(key) || null;
     const held = isHeldPath(key, holdPaths);
+    const targetEnabled = isCliCuratorEnabled(brainDir, key);
     const signal = curationSignal(record, revisionForTarget(target), evidenceFor(target, evidenceByTarget));
-    const due = !held && !activeTask && signal.changed && (!Number.isFinite(lastQueuedMs) || now - lastQueuedMs >= effectiveIntervalMs);
+    const due = targetEnabled && !held && !activeTask && signal.changed && (!Number.isFinite(lastQueuedMs) || now - lastQueuedMs >= effectiveIntervalMs);
     return {
       ...target,
       cwd: key,
+      enabled: targetEnabled,
       held,
       activeSlug: activeTask?.slug || null,
       activeStatus: activeTask?.status || null,
@@ -481,10 +628,13 @@ export function getCliCuratorStatus({
   });
 
   return {
+    owner: CLI_CURATOR_OWNER,
+    enabled: isCliCuratorEnabled(brainDir),
     paused: isLessonsPaused(brainDir),
     intervalMs: effectiveIntervalMs,
     counts: {
       totalTargets: rows.length,
+      enabled: rows.filter(r => r.enabled).length,
       plugins: rows.filter(r => r.kind === 'plugin').length,
       repos: rows.filter(r => r.kind === 'repo').length,
       due: rows.filter(r => r.due).length,

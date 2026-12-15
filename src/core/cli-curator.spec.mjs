@@ -4,14 +4,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CLI_CURATOR_OWNER,
   CLI_CURATOR_STAGES,
+  DEFAULT_CLI_CURATOR_ENABLED,
   DEFAULT_CLI_CURATOR_INTERVAL_MS,
   cliCuratorPrompt,
   discoverCliCuratorTargets,
   enqueueCliCuratorRuns,
   getCliCuratorStatus,
+  hasAnyCliCuratorEnabled,
+  isCliCuratorEnabled,
+  readCliCuratorConfig,
   readCliCuratorState,
   recordCliCuratorOutcome,
+  setCliCuratorEnabled,
 } from './cli-curator.mjs';
 import { listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { isAutomaticLessonTask, lessonFixHeld, setLessonFixHolds, setLessonsPaused } from './internal-sessions.mjs';
@@ -71,6 +77,45 @@ describe('CLI Curator target discovery (CLI-CURATOR-01)', () => {
 });
 
 describe('CLI Curator queueing, cadence, holds, and prompts', () => {
+  it('is owned by composable-cli and toggled OFF by default across all repos until enabled', () => {
+    const root = tmp();
+    const brainDir = path.join(root, 'brain');
+    const repoDir = path.join(root, 'service-repo');
+    fs.mkdirSync(brainDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+
+    expect(CLI_CURATOR_OWNER).toBe('composable-cli');
+    expect(DEFAULT_CLI_CURATOR_ENABLED).toBe(false);
+    expect(isCliCuratorEnabled(brainDir)).toBe(false);
+    expect(isCliCuratorEnabled(brainDir, repoDir)).toBe(false);
+    expect(hasAnyCliCuratorEnabled(brainDir)).toBe(false);
+    expect(readCliCuratorConfig(brainDir)).toMatchObject({ owner: 'composable-cli', enabled: false });
+
+    const targets = [
+      { id: 'repo:service-repo', name: 'service-repo', kind: 'repo', cwd: repoDir, brainDir: null, pluginId: null, hasPluginManifest: false },
+    ];
+    const evidenceByTarget = { 'repo:service-repo': [{ name: 'service-check' }] };
+    const blocked = enqueueCliCuratorRuns({ brainDir, discoverTargets: () => targets, evidenceByTarget });
+    expect(blocked).toMatchObject({ ok: true, owner: 'composable-cli', enabled: false, disabled: true, queued: [] });
+    expect(listTasks(resolveQueueDir(brainDir), { status: 'all' })).toHaveLength(0);
+
+    const statusOff = getCliCuratorStatus({ brainDir, discoverTargets: () => targets, evidenceByTarget });
+    expect(statusOff).toMatchObject({ owner: 'composable-cli', enabled: false });
+    expect(statusOff.counts).toMatchObject({ totalTargets: 1, enabled: 0, due: 0, pending: 0 });
+    expect(statusOff.targets[0]).toMatchObject({ enabled: false, due: false });
+
+    // Enabling one target allows only that target, and --all-repos off clears every override.
+    setCliCuratorEnabled(brainDir, true, { targetCwd: repoDir });
+    expect(isCliCuratorEnabled(brainDir)).toBe(false);
+    expect(isCliCuratorEnabled(brainDir, repoDir)).toBe(true);
+    expect(hasAnyCliCuratorEnabled(brainDir)).toBe(true);
+
+    setCliCuratorEnabled(brainDir, false, { allRepos: true });
+    expect(isCliCuratorEnabled(brainDir)).toBe(false);
+    expect(isCliCuratorEnabled(brainDir, repoDir)).toBe(false);
+    expect(hasAnyCliCuratorEnabled(brainDir)).toBe(false);
+  });
+
   it('enqueues due targets once, deduplicates active tasks, enforces cooldown, and respects pause and fix holds', () => {
     const root = tmp();
     const brainDir = path.join(root, 'brain');
@@ -88,6 +133,9 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
     const t0 = Date.parse('2026-12-07T00:00:00Z');
     const evidenceByTarget = { 'plugin:gamma': [{name: 'gamma-check'}], 'repo:service-repo': [{name: 'service-check'}] };
 
+    // Explicitly toggle CLI curator ON under composable-cli for this test.
+    setCliCuratorEnabled(brainDir, true);
+
     // Hold service-repo so only plugin:gamma is queued initially.
     setLessonFixHolds(brainDir, [repoDir], true);
     const first = enqueueCliCuratorRuns({ brainDir, now: t0, discoverTargets, evidenceByTarget });
@@ -100,9 +148,10 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
     expect(tasks[0]).toMatchObject({
       executor: 'cli-curator',
       category: 'cli-curator',
-      created_by: 'cli-curator',
+      created_by: 'composable-cli',
       priority: 35,
     });
+    expect(tasks[0].payload.owner).toBe('composable-cli');
     expect(isAutomaticLessonTask(tasks[0])).toBe(true);
     expect(resolveExecutor(tasks[0]).id).toBe('cli-curator');
     expect(listExecutorIds()).toContain('cli-curator');
@@ -127,12 +176,15 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
 
     // Status reflects both targets and queue counts.
     const status = getCliCuratorStatus({ brainDir, now: t0 + 180_000, discoverTargets });
+    expect(status.owner).toBe('composable-cli');
+    expect(status.enabled).toBe(true);
     expect(status.intervalMs).toBe(DEFAULT_CLI_CURATOR_INTERVAL_MS);
-    expect(status.counts).toMatchObject({ totalTargets: 2, plugins: 1, repos: 1, pending: 2, due: 0 });
+    expect(status.counts).toMatchObject({ totalTargets: 2, enabled: 2, plugins: 1, repos: 1, pending: 2, due: 0 });
   });
 
   it('baselines existing targets without dispatching and schedules only on new evidence or revision', () => {
     const brainDir = tmp();
+    setCliCuratorEnabled(brainDir, true);
     const target = { id: 'repo:example', name: 'example', kind: 'repo', cwd: path.join(brainDir, 'repo') };
     let revision = 'rev1';
     const args = { brainDir, discoverTargets: () => [target], revisionForTarget: () => revision, intervalMs: 1000 };

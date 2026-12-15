@@ -7,6 +7,8 @@ import { isSafeRelativePath, validatePluginManifest } from '../core/plugin-loade
 import { CLI_COMMANDS } from '../core/cli-commands.mjs';
 import { readCliChangeHistory, recordCliChange } from '../core/cli-change-history.mjs';
 import { defaultCliHistoryDir, handleCliMutation } from '../core/cli-change-sync.mjs';
+import { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } from '../core/cli-curator.mjs';
+import { globalBrainDirFor } from '../core/brain-registry.mjs';
 
 const COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
@@ -165,6 +167,8 @@ function printHelp() {
     total-recall command remove <name> [--global]            Remove a custom CLI command
     total-recall command history [name] [--diff] [--global] [--json]
                                                              Show git-like version and diff history for CLI changes
+    total-recall command curate [--on|--off] [--all-repos] [--target <id|path>] [--kind plugin|repo] [--apply] [--force] [--interval-hours N] [--json]
+                                                             Manage Composable CLI's automated CLI curator (toggled OFF by default across all repos)
     total-recall command list [--global] [--json]            List custom CLI commands
 
   Examples:
@@ -396,13 +400,13 @@ export default async function commandCmd(rawArgs = []) {
     return;
   }
 
-  if (!name && action !== 'list' && action !== 'history') {
+  if (!name && action !== 'list' && action !== 'history' && action !== 'curate') {
     console.error(`Error: Missing command name.`);
     console.error(`Usage: total-recall command ${action} <name> [--global]`);
     process.exit(1);
   }
 
-  if (name) {
+  if (name && action !== 'curate') {
     try { safeCommandName(name); }
     catch (error) { console.error(`Error: ${error.message}`); process.exitCode = 2; return; }
   }
@@ -561,6 +565,54 @@ export default async function commandCmd(rawArgs = []) {
     if (!foundAny) {
       console.log('No custom commands found.');
     }
+  } else if (action === 'curate') {
+    const curateFlags = cleanArgs.slice(1);
+    if (curateFlags.includes('--help') || curateFlags.includes('-h')) {
+      console.log('Usage: total-recall command curate [--on|--off] [--all-repos] [--target <id|path>] [--kind plugin|repo] [--apply] [--force] [--interval-hours N] [--json]\nCLI curation is owned by composable-cli and toggled OFF by default across all repos.');
+      return;
+    }
+    let apply = false;
+    let force = false;
+    let toggleOn = false;
+    let toggleOff = false;
+    let allRepos = false;
+    let targetFilter = null;
+    let kindFilter = null;
+    let intervalMs;
+    for (let i = 0; i < curateFlags.length; i++) {
+      const flag = curateFlags[i];
+      if (flag === '--apply') apply = true;
+      else if (flag === '--force') force = true;
+      else if (flag === '--on') toggleOn = true;
+      else if (flag === '--off') toggleOff = true;
+      else if (flag === '--all-repos') allRepos = true;
+      else if (flag === '--target' && curateFlags[i + 1]) targetFilter = curateFlags[++i];
+      else if (flag === '--kind' && ['plugin', 'repo'].includes(curateFlags[i + 1])) kindFilter = curateFlags[++i];
+      else if (flag === '--interval-hours' && /^\d+(\.\d+)?$/.test(curateFlags[i + 1] || '') && Number(curateFlags[i + 1]) > 0) {
+        intervalMs = Math.round(Number(curateFlags[++i]) * 60 * 60_000);
+      } else {
+        console.error(`Error: Invalid command curate option: ${flag}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    if (toggleOn && toggleOff) {
+      console.error('Error: Specify either --on or --off, not both.');
+      process.exitCode = 1;
+      return;
+    }
+    const brainDir = globalBrainDirFor();
+    let result;
+    if (toggleOn || toggleOff) {
+      const targetCwd = targetFilter && path.isAbsolute(targetFilter) ? targetFilter : null;
+      result = setCliCuratorEnabled(brainDir, toggleOn, { targetCwd, allRepos });
+    } else if (apply) {
+      result = enqueueCliCuratorRuns({ brainDir, targetFilter, kindFilter, intervalMs, force });
+    } else {
+      result = getCliCuratorStatus({ brainDir, targetFilter, kindFilter, intervalMs });
+    }
+    console.log(JSON.stringify(result));
+    return;
   } else if (action === 'history') {
     const historyDir = defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal });
     const entries = readCliChangeHistory({ historyDir, name: name || null });
