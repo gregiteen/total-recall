@@ -340,21 +340,36 @@ export async function defaultResolveNpmToken({ loadSecrets, brainDir, storePath 
     const secrets = await loader(secretsBrainDir);
     const entry = secrets?.npm_token || secrets?.NPM_TOKEN;
     const val = typeof entry === 'string' ? entry : entry?.value;
-    if (val) return String(val);
+    if (val && String(val).trim()) return String(val).trim();
   } catch {
     /* fall back to existing npm auth */
   }
   return null;
 }
 
-export async function doPublish(dir, { otp, exec = spawnSync, timeoutMs, resolveNpmToken = defaultResolveNpmToken } = {}) {
+function redactSecret(text, secret) {
+  if (!secret || !text) return text;
+  return text.split(secret).join('[REDACTED]');
+}
+
+export async function doPublish(dir, {
+  otp,
+  exec = spawnSync,
+  timeoutMs,
+  resolveNpmToken = defaultResolveNpmToken,
+  env = process.env,
+} = {}) {
   const args = ['publish', '--ignore-scripts=false'];
   if (otp) args.push('--otp', otp);
 
-  const token = await resolveNpmToken();
+  const envToken = (env?.NODE_AUTH_TOKEN || env?.NPM_TOKEN || '').trim() || null;
+  const resolved = envToken ? null : await resolveNpmToken();
+  const token = typeof resolved === 'string' && resolved.trim() ? resolved.trim() : null;
+  const hasAuthToken = Boolean(envToken || token);
   let userconfigPath = null;
   let userconfigDir = null;
   const execOpts = { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: timeoutMs };
+  if (env !== process.env) execOpts.env = { ...env };
 
   try {
     if (token) {
@@ -362,10 +377,17 @@ export async function doPublish(dir, { otp, exec = spawnSync, timeoutMs, resolve
       userconfigPath = path.join(userconfigDir, '.npmrc');
       fs.writeFileSync(userconfigPath, `//registry.npmjs.org/:_authToken=${token}\n`, { mode: 0o600 });
       fs.chmodSync(userconfigPath, 0o600);
-      execOpts.env = { ...process.env, NPM_CONFIG_USERCONFIG: userconfigPath };
+      execOpts.env = { ...env, NPM_CONFIG_USERCONFIG: userconfigPath };
     }
     const res = exec('npm', args, execOpts);
-    return { ok: res.status === 0, output: `${res.stdout || ''}${res.stderr || ''}`.trim() };
+    const ok = res.status === 0;
+    let output = `${res.stdout || ''}${res.stderr || ''}`.trim();
+    output = redactSecret(output, token);
+    output = redactSecret(output, envToken);
+    if (!ok && !hasAuthToken && /\b(E401|E404|ENEEDAUTH)\b/i.test(output)) {
+      output = `${output}\nHint: npm publish failed without an npm_token in Total Recall Auth or environment (NODE_AUTH_TOKEN/NPM_TOKEN). Store one with: total-recall auth secret set npm_token`;
+    }
+    return { ok, output };
   } finally {
     if (userconfigPath) {
       try { fs.rmSync(userconfigPath, { force: true }); } catch { /* ignore */ }
@@ -502,6 +524,7 @@ export async function run(argv = process.argv, deps = {}) {
           otp: opts.otp,
           timeoutMs: opts.timeoutMs,
           ...(deps.resolveNpmToken ? { resolveNpmToken: deps.resolveNpmToken } : {}),
+          ...(deps.env ? { env: deps.env } : {}),
         });
         entry.gate = pub.ok ? 'passed' : 'unverified';
         report.steps.push({ step: 'prepublish', pkg, ok: pub.ok, skipped: !source.pkgJson.scripts?.prepublishOnly });

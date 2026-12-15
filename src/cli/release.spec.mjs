@@ -173,6 +173,71 @@ describe('release publication lifecycle', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('skips Auth lookup when NODE_AUTH_TOKEN or NPM_TOKEN is already set in env', async () => {
+    const root = tmp();
+    const resolveNpmToken = vi.fn(async () => 'should_not_be_used');
+    const exec = vi.fn(() => ({ status: 0, stdout: '+ pkg@1.0.0\n', stderr: '' }));
+
+    try {
+      const res = await doPublish(root, {
+        exec,
+        resolveNpmToken,
+        env: { NODE_AUTH_TOKEN: 'env_existing_token' },
+      });
+      expect(res.ok).toBe(true);
+      expect(resolveNpmToken).not.toHaveBeenCalled();
+      const [, , opts] = exec.mock.calls[0];
+      expect(opts.env?.NPM_CONFIG_USERCONFIG).toBeUndefined();
+      expect(opts.env?.NODE_AUTH_TOKEN).toBe('env_existing_token');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts raw token from publish output and cleans up temp userconfig on non-zero exit', async () => {
+    const root = tmp();
+    const secret = 'npm_super_secret_leaked_in_stderr';
+    let seenUserconfig = null;
+    const exec = vi.fn((_cmd, _args, opts) => {
+      seenUserconfig = opts?.env?.NPM_CONFIG_USERCONFIG ?? null;
+      return { status: 1, stdout: '', stderr: `npm error code E401 failed with token ${secret}` };
+    });
+
+    try {
+      const res = await doPublish(root, {
+        exec,
+        resolveNpmToken: async () => secret,
+        env: {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.output).not.toContain(secret);
+      expect(res.output).toContain('[REDACTED]');
+      expect(res.output).not.toContain('total-recall auth secret set npm_token');
+      expect(seenUserconfig).toBeTruthy();
+      expect(fs.existsSync(seenUserconfig)).toBe(false);
+      expect(fs.existsSync(path.dirname(seenUserconfig))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['E401', 'E404'])('surfaces a clear auth hint when publish fails with %s without npm_token', async (code) => {
+    const root = tmp();
+    const exec = vi.fn(() => ({ status: 1, stdout: '', stderr: `npm error code ${code} Not Found` }));
+
+    try {
+      const res = await doPublish(root, {
+        exec,
+        resolveNpmToken: async () => null,
+        env: {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.output).toContain('total-recall auth secret set npm_token');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('readSourcePackage', () => {
