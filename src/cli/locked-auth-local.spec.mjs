@@ -27,7 +27,7 @@ it('keeps local CLI and installed help usable when Auth is locked', () => {
     TR_OLLAMA_URL: '', TR_OLLAMA_EMBED_MODEL: '',
     OPENROUTER_API_KEY: '', GOOGLE_API_KEY: '', OPENAI_API_KEY: '',
   };
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: root, env, encoding: 'utf8', timeout: 12_000 });
+  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: root, env, encoding: 'utf8', timeout: 12_000, maxBuffer: 16 * 1024 * 1024 });
   try {
     fs.mkdirSync(path.join(brain, 'plugins'), { recursive: true });
     fs.symlinkSync(auth, path.join(brain, 'plugins', 'auth'), 'dir');

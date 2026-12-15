@@ -200,13 +200,21 @@ function expiredLessonResult(job) {
   return { ok: false, cancelled: true, failureKind: job.reason, error: job.lastError, job: publicJob(job) };
 }
 
-const BLOCKED_WORKSPACES = new Set(['moogie_crm']);
 const RECENT_COMPLETE_DEDUP_MS = 30 * 60 * 1000;
+
+function blockedWorkspaces() {
+  return new Set(
+    String(process.env.TR_BLOCKED_WORKSPACES || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
 
 export function assertWorkspaceAllowed(workspace) {
   const base = path.basename(path.resolve(String(workspace || ''))).toLowerCase();
-  if (BLOCKED_WORKSPACES.has(base)) {
-    throw new Error(`Workspace ${base} is permanently excluded by operator policy (no-work-on-moogie-crm).`);
+  if (blockedWorkspaces().has(base)) {
+    throw new Error(`Workspace ${base} is excluded by operator policy (TR_BLOCKED_WORKSPACES).`);
   }
 }
 

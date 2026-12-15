@@ -256,6 +256,9 @@ export async function run(argv = []) {
       if (!id || !catalog.plugins.some(plugin => plugin.id === id)) throw new Error('Selected plugin is not installed');
       catalog.plugins = catalog.plugins.filter(plugin => plugin.id === id);
       catalog.commands = catalog.commands.filter(entry => entry.plugin === id);
+      if (Array.isArray(catalog.capabilities)) {
+        catalog.capabilities = catalog.capabilities.filter(entry => entry.plugin === id);
+      }
     }
     if (rest.includes('--json')) console.log(JSON.stringify(catalog));
     else for (const entry of catalog.commands) console.log(`${entry.command} [${entry.effect || 'undeclared effect'}] — ${entry.description}`);

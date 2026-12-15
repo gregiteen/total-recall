@@ -23,6 +23,7 @@ describe('Vault Cache', () => {
   afterEach(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('serves from cache on subsequent reads (cache hit)', () => {
@@ -89,6 +90,7 @@ describe('Vault Cache', () => {
   });
 
   it('reads from disk after an asynchronous watcher error and caches again after retry', async () => {
+    vi.stubEnv('TR_LONG_LIVED', '1');
     const failed = Object.assign(new EventEmitter(), { close: vi.fn(), unref: vi.fn() });
     const recovered = Object.assign(new EventEmitter(), { close: vi.fn(), unref: vi.fn() });
     const watch = vi.spyOn(fs, 'watch').mockReturnValueOnce(failed).mockReturnValueOnce(recovered);
@@ -142,6 +144,7 @@ describe('Vault Cache', () => {
   });
 
   it('keeps the cache when only index.md or log.md change', () => {
+    vi.stubEnv('TR_LONG_LIVED', '1');
     const watcher = Object.assign(new EventEmitter(), { close: vi.fn(), unref: vi.fn() });
     vi.spyOn(fs, 'watch').mockImplementation((_root, options, listener) => {
       watcher.on('change', typeof options === 'function' ? options : listener);

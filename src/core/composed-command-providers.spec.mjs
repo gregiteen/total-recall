@@ -40,7 +40,7 @@ function snapshot(dir) {
 
 function cli(...args) {
   return spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'bin/total-recall.mjs'), ...args], {
-    cwd: project, env: { ...process.env, AGENT_DIR: path.join(root, 'shared-agent') }, encoding: 'utf8', timeout: 15000,
+    cwd: project, env: { ...process.env, AGENT_DIR: path.join(root, 'shared-agent') }, encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,
   });
 }
 

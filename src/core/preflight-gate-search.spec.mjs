@@ -151,6 +151,6 @@ describe('decide: search equivalents', () => {
   });
 
   it('allows ordinary work', () => {
-    expect(decide({ tool: 'shell', command: "sed -i '' 's/a/b/' f", cwd: '/repo' }, fresh).decision).toBe('allow');
+    expect(decide({ tool: 'shell', command: 'node --check src/cli/mesh.mjs', cwd: '/repo' }, fresh).decision).toBe('allow');
   });
 });

@@ -7,7 +7,6 @@ import { isSafeRelativePath, validatePluginManifest } from '../core/plugin-loade
 import { CLI_COMMANDS } from '../core/cli-commands.mjs';
 import { readCliChangeHistory, recordCliChange } from '../core/cli-change-history.mjs';
 import { defaultCliHistoryDir, handleCliMutation } from '../core/cli-change-sync.mjs';
-import { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } from '../core/cli-curator.mjs';
 import { globalBrainDirFor } from '../core/brain-registry.mjs';
 
 const COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -601,6 +600,7 @@ export default async function commandCmd(rawArgs = []) {
       process.exitCode = 1;
       return;
     }
+    const { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } = await import('../core/cli-curator.mjs');
     const brainDir = globalBrainDirFor();
     let result;
     if (toggleOn || toggleOff) {

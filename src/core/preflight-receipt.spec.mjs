@@ -98,8 +98,8 @@ describe('checkReceipt', () => {
   it('rejects a stale receipt, a changed skill and a receipt that is not ready', () => {
     const now = Date.now();
     acknowledge({ root, run: run(), home, now });
-    expect(checkReceipt(root, { home, now: now + 31 * 60000 }).problems).toContain('preflight receipt is stale; re-run --ack');
-    expect(checkReceipt(root, { home, now: now + 29 * 60000 }).ok).toBe(true);
+    expect(checkReceipt(root, { home, now: now + 121 * 60000 }).problems).toContain('preflight receipt is stale; re-run --ack');
+    expect(checkReceipt(root, { home, now: now + 119 * 60000 }).ok).toBe(true);
     write(SKILLS[0], 'edited skill');
     expect(checkReceipt(root, { home, now }).problems[0]).toContain('changed since the receipt');
     write(SKILLS[0], `skill ${SKILLS[0]}`);
@@ -452,7 +452,7 @@ describe('the gate tells a capsule command who is running it', () => {
   it('answers null once the note is old, so the capsule gets printed', () => {
     const now = Date.now();
     noteCaller(root, 's1', 'ack', command, { home, now });
-    expect(takeCaller(root, 'ack', { args: command, home, now: now + 16000 })).toBeNull();
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 61000 })).toBeNull();
   });
   it('does not attribute identical overlapping invocations to either session', () => {
     const now = Date.now();
@@ -460,8 +460,8 @@ describe('the gate tells a capsule command who is running it', () => {
     noteCaller(root, 'second', 'ack', command, { home, now: now + 1 });
     expect(takeCaller(root, 'ack', { args: command, home, now: now + 2 })).toBeNull();
     expect(takeCaller(root, 'ack', { args: command, home, now: now + 3 })).toBeNull();
-    noteCaller(root, 'retry', 'ack', command, { home, now: now + 16000 });
-    expect(takeCaller(root, 'ack', { args: command, home, now: now + 16001 })).toBe('retry');
+    noteCaller(root, 'retry', 'ack', command, { home, now: now + 61000 });
+    expect(takeCaller(root, 'ack', { args: command, home, now: now + 61001 })).toBe('retry');
   });
   it('keeps distinct task arguments and action flags independent', () => {
     const edit = [...command, '--action', 'edit'];
@@ -532,13 +532,13 @@ describe('an agent is not bound to one repository', () => {
     expect(checkAgentReceipt(other, 'never', { home }).ok).toBe(false);
   });
   it('reports the receipt that lapsed, not the repository the session moved into', () => {
-    acknowledged(root, { now: Date.now() - TWO_HOURS });
+    acknowledged(root, { now: Date.now() - TWO_HOURS - 60_000 });
     markSessionAck(root, 's1', { home });
     expect(checkAgentReceipt(other, 's1', { home }).problems[0]).toContain('stale');
   });
   it('accepts a fresh receipt from anywhere for a caller nobody can name, and nothing else', () => {
     expect(checkAnyReceipt(other, { home }).ok).toBe(false);
-    acknowledged(root, { now: Date.now() - TWO_HOURS });
+    acknowledged(root, { now: Date.now() - TWO_HOURS - 60_000 });
     expect(checkAnyReceipt(other, { home }).ok).toBe(false);
     acknowledged(root);
     expect(checkAnyReceipt(other, { home })).toMatchObject({ ok: true, receipt: { repo: root } });

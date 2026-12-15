@@ -47,7 +47,9 @@ export function getNodes(vaultDir) {
   }
   logger.debug('Vault cache miss, loading nodes from disk', { vaultDir: resolvedDir });
   const nodes = loadNodes(resolvedDir);
-  entry.nodes = nodes;
+  if (entry.watcher || process.env.TR_LONG_LIVED !== '1') {
+    entry.nodes = nodes;
+  }
   return nodes;
 }
 

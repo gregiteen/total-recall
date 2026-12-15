@@ -3,7 +3,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadPluginModule as __loadOwnedPlugin } from '../../core/plugin-runtime.mjs';
 import { getPlugin, getPluginMonetization, validatePluginManifest } from '../../core/plugin-loader.mjs';
-const { getSecret, setSecret, defaultBrainDir } = await __loadOwnedPlugin('auth', 'secrets-store');
+
+let _secretsStore;
+async function loadSecretsStore() {
+  if (!_secretsStore) _secretsStore = await __loadOwnedPlugin('auth', 'secrets-store');
+  return _secretsStore;
+}
 
 /**
  * Handle `total-recall plugin license <id> [status|activate|checkout|verify]`
@@ -35,6 +40,7 @@ export async function managePluginLicense(args = []) {
       process.exit(1);
     }
     const secretKey = mon.license_key_secret || `${pluginId.toUpperCase().replace(/-/g, '_')}_LICENSE_KEY`;
+    const { setSecret, defaultBrainDir } = await loadSecretsStore();
     await setSecret(defaultBrainDir(), secretKey, key, { actor: 'plugin-license' });
     if (json) {
       console.log(JSON.stringify({ activated: true, plugin: pluginId, secret_key: secretKey }));
@@ -140,6 +146,7 @@ export async function managePluginLicense(args = []) {
       return;
     }
     const secretKey = mon.license_key_secret;
+    const { getSecret, defaultBrainDir } = secretKey ? await loadSecretsStore() : {};
     const currentKey = secretKey ? await getSecret(defaultBrainDir(), secretKey, { actor: 'plugin-license' }) : null;
     if (!currentKey?.found || !currentKey?.value) {
       if (json) {
@@ -167,6 +174,7 @@ export async function managePluginLicense(args = []) {
 
   // Default: status
   if (json) {
+    const { getSecret, defaultBrainDir } = mon.license_key_secret ? await loadSecretsStore() : {};
     const currentKey = mon.license_key_secret ? await getSecret(defaultBrainDir(), mon.license_key_secret, { actor: 'plugin-license' }) : null;
     console.log(JSON.stringify({
       id: pluginId,
@@ -190,6 +198,7 @@ export async function managePluginLicense(args = []) {
   if (mon.take_rate_basis_points) console.log(`   Platform Fee:       ${mon.take_rate_basis_points / 100}%`);
   if (mon.recipient) console.log(`   Payout Recipient:   ${mon.recipient.type} (${mon.recipient.account_id})`);
   if (mon.license_key_secret) {
+    const { getSecret, defaultBrainDir } = await loadSecretsStore();
     const currentKey = await getSecret(defaultBrainDir(), mon.license_key_secret, { actor: 'plugin-license' });
     console.log(`   License Secret:     ${mon.license_key_secret}`);
     console.log(`   License Status:     ${currentKey?.found ? 'Configured · active' : '⚠️ Unconfigured'}`);
