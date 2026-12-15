@@ -5,7 +5,7 @@ import { loadPluginModule as __loadOwnedPlugin } from '../../core/plugin-runtime
 import { getPlugin, getPluginMonetization, validatePluginManifest } from '../../core/plugin-loader.mjs';
 
 let _secretsStore;
-async function loadSecretsStore() {
+export async function loadSecretsStore() {
   if (!_secretsStore) _secretsStore = await __loadOwnedPlugin('auth', 'secrets-store');
   return _secretsStore;
 }

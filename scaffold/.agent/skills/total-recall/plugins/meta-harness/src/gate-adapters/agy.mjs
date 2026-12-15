@@ -63,6 +63,8 @@ export const agyAdapter = {
       tool = 'meta';
     } else if (/^(invoke_subagent|define_subagent|send_message|manage_subagents|swarm|run_workflow)$/.test(name)) {
       tool = 'agent';
+    } else if (/^(webview_browser|browser_subagent|read_browser_page|open_browser_url)$/.test(name)) {
+      tool = 'browser';
     } else if (name === 'call_mcp_tool') {
       tool = 'mcp';
     }
@@ -106,7 +108,7 @@ export const agyAdapter = {
       path: parsed.path,
       cwd: parsed.cwd
     });
-    return this.emit({ ...decision, readOnly: ['read', 'search', 'web', 'meta', 'ui', 'agent'].includes(parsed.tool) }, parsed.event, parsed.cwd);
+    return this.emit({ ...decision, readOnly: ['read', 'search', 'web', 'meta', 'ui', 'agent', 'browser'].includes(parsed.tool) }, parsed.event, parsed.cwd);
   },
 
   install({ home = os.homedir(), dryRun = false, remove = false, off = false } = {}) {

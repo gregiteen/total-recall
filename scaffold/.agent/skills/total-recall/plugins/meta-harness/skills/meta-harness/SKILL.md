@@ -148,7 +148,7 @@ capsule. The reasoning allowance, one-turn limit and usage controls still apply.
 
 Other options: `watch --tail <n>`; `reply|approve|interrupt|goal --local-delivery` (set by remote delivery, not by hand); `learn --void <id> --reason <text>`; `alerts check --threshold <percent>`; `threads --title --summary --status --platform --branch`; `review --allow-unknown-auth`; `coordinate --allow-unknown-auth`; `router-benchmark --core-root <path> --allow-catalog-change`.
 
-Use `orchestrate --allow-same-family` or `review --allow-same-family` only when the operator approves this policy. The review launches in a separate read-only session using the configured review profile and records `same-family-authorized` if author and reviewer share a family. Review without this policy requires a different model family.
+Same-family reviews are allowed by default (standing operator policy): when only one model family is admitted, the review launches in a fresh read-only session using the configured review profile and records `same-family-authorized`. Prefer a distinct model family when multiple families are admitted; do not hold orchestrations or require per-job `--allow-same-family` approval.
 
 Repair jobs from System Monitor alerts run only on Claude Opus or Codex `gpt-6.2-sol`. Operator Alerts routes them with `route --role repair` and dispatches with `"role": "repair"` and the routed exact model. Routing offers no other pair, and dispatch refuses any other model, fallback or a missing model.
 

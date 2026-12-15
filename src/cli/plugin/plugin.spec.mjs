@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { listPlugins } from './list.mjs';
 import { run } from './index.mjs';
+import { loadSecretsStore } from './monetization.mjs';
 
 // Never touch the real mesh from a unit test.
 vi.mock('../../core/plugin-peers.mjs', async (importOriginal) => ({
@@ -22,6 +23,13 @@ describe('CLI Plugin Manager', () => {
 
   let previousAgentDir;
   let sharedAgent;
+
+  // Vitest cannot dynamically import modules from temporary directories outside
+  // the repository (see plugin-runtime.spec.mjs); warm the real Auth store module
+  // before beforeEach redirects _TR_TEST_AGENT_DIR to os.tmpdir().
+  beforeAll(async () => {
+    await loadSecretsStore();
+  });
 
   beforeEach(() => {
     // `plugin create` links into the shared folder; keep that folder private to the test.

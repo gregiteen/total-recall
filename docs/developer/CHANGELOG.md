@@ -1,3 +1,9 @@
+## 3.52.27 — 2026-12-15
+
+- Fix context-capsule & CLI-discovery gaps: surface `total-recall plugin list` / `total-recall help "<topic>"` pointers in preflight without bloating capsules, auto-include `git`/`code-quality` skills for matching actions, exclude `SUPERSEDED:` rules from capsules, filter archived/snapshot docs in task context while boosting `in-progress` plans, and improve semantic CLI index ranking.
+- Harden plugin lifecycle, CLI cold-start, and daemon stability: lazy-load Auth secrets store and CLI curator so `plugin --help` and CLI commands work when Auth is locked; filter `plugin library --plugin <id>` capabilities; guard `vault-cache` against caching when `fs.watch` fails in long-lived mode; fix fail-closed rule-contradiction safety; add embeddings index OOM prevention and `>100 MB` size warnings; and raise `publishedBrainPackageVersions` `npm view` timeout to 60s.
+- Rebuild dashboard bundle with missing onboarding client brand SVGs, sync bundled `tr-plugin-meta-harness@0.5.79` (env-driven `TR_BLOCKED_WORKSPACES` hygiene fix), and clear all remaining `R7` quality gate baseline failures (9/9 gates, 505/505 test files).
+
 ## 3.52.26 — 2026-12-11
 
 - Ship a restricted memory-only daemon that ingests sessions, syncs repository memory, and compiles without semantic inference. Skip task dispatch, cron, plugin services, and automatic updates in this mode.

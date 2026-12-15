@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.77",
+  "version": "0.5.79",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
@@ -2421,14 +2421,14 @@
   "tasks": [
     {
       "intent": "Keep official agent documentation and Total Recall integrations current",
-      "schedule": "0 */6 * * *",
+      "schedule": "0 4 * * 0",
       "command": "maintenance",
       "placement": "selected-node",
       "timeout_ms": 600000
     },
     {
-      "intent": "Automated daily model and benchmark catalog refresh into offline living documents",
-      "schedule": "0 3 * * *",
+      "intent": "Automated weekly model and benchmark catalog refresh into offline living documents",
+      "schedule": "0 3 * * 0",
       "command": "maintenance --models",
       "placement": "selected-node",
       "timeout_ms": 300000
