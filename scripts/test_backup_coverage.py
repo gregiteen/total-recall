@@ -32,5 +32,29 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 backup.registry_roots(inventory)
 
+class ReceiptTests(unittest.TestCase):
+    def test_failed_attempt_preserves_last_success(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp) / 'status.json'
+            success = pathlib.Path(tmp) / 'last-success.json'
+            good = {'ok': True, 'snapshot': 'fixture'}
+            backup.record_receipt(state, success, good)
+            backup.record_receipt(state, success, {'ok': False, 'error': 'fixture'})
+            self.assertEqual(json.loads(success.read_text()), good)
+            self.assertFalse(json.loads(state.read_text())['ok'])
+            self.assertEqual(success.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(p.name for p in pathlib.Path(tmp).iterdir()),
+                             ['last-success.json', 'status.json'])
+
+    def test_new_success_replaces_old_receipt(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp) / 'status.json'
+            success = pathlib.Path(tmp) / 'last-success.json'
+            backup.record_receipt(state, success, {'ok': True, 'snapshot': 'first'})
+            backup.record_receipt(state, success, {'ok': True, 'snapshot': 'second'})
+            self.assertEqual(json.loads(success.read_text())['snapshot'], 'second')
+
 if __name__ == '__main__':
     unittest.main()

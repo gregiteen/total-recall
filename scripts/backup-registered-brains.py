@@ -19,6 +19,25 @@ def registry_roots(inventory):
 def coverage_delta(captured,current):
     return {'added_roots':len(current-captured),'removed_roots':len(captured-current),'coverage_current':captured==current}
 
+def record_atomic(destination,data):
+    fd,tmp=tempfile.mkstemp(dir=destination.parent,prefix='.backup-status-')
+    try:
+        os.fchmod(fd,0o600)
+        with os.fdopen(fd,'w') as f:
+            json.dump(data,f);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,destination)
+        directory=os.open(destination.parent,os.O_RDONLY)
+        try:os.fsync(directory)
+        finally:os.close(directory)
+    finally:
+        pathlib.Path(tmp).unlink(missing_ok=True)
+
+def record_receipt(state,last_success,data):
+    # An attempted or failed run must not destroy evidence of a good backup.
+    if data.get('ok') is True:
+        record_atomic(last_success,data)
+    record_atomic(state,data)
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--base',required=True);parser.add_argument('--branch',required=True);parser.add_argument('--remote',required=True);parser.add_argument('--require-mount');parser.add_argument('--verify-data',action='store_true');a=parser.parse_args()
     if not re.fullmatch(r'[a-z0-9-]+',a.branch):raise ValueError('Invalid backup branch')
@@ -27,6 +46,7 @@ def main():
     repo=base/('github-'+a.branch+'-restic');key=base/'recovery-keys'/(a.branch+'-restic.pass')
     if not key.is_file() or key.is_symlink() or key.stat().st_mode&0o077:raise RuntimeError('Recovery credential unavailable or unsafe permissions')
     state=base/(a.branch+'-backup-status.json')
+    last_success=base/(a.branch+'-last-success.json')
     lock_path=base/(a.branch+'-backup.lock')
     lock=os.fdopen(os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600),'r+')
     opened=os.fstat(lock.fileno());named=os.stat(lock_path,follow_symlinks=False)
@@ -35,9 +55,11 @@ def main():
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:raise RuntimeError('Backup already active')
     def record(data):
-        fd,tmp=tempfile.mkstemp(dir=base,prefix='.backup-status-');os.fchmod(fd,0o600)
-        with os.fdopen(fd,'w') as f:json.dump(data,f);f.flush();os.fsync(f.fileno())
-        os.replace(tmp,state)
+        record_receipt(state,last_success,data)
+    # Preserve a prior successful legacy receipt before the first new attempt.
+    if state.is_file() and not last_success.exists():
+        previous=json.loads(state.read_text())
+        if previous.get('ok') is True:record_atomic(last_success,previous)
     result={'ok':False,'branch':a.branch,'started_at':now()};record(result)
     try:
         info=json.loads(output(['gh','repo','view',a.remote,'--json','nameWithOwner,isPrivate']))
@@ -71,5 +93,5 @@ def main():
         if not result['coverage_current']:raise RuntimeError('Registry changed during backup; incremental backup required')
         result.update(ok=True,finished_at=now());record(result);print(json.dumps(result),flush=True)
     except Exception as e:
-        result.update(error=str(e),finished_at=now());record(result);raise
+        result.update(ok=False,error=str(e),finished_at=now());record(result);raise
 if __name__=='__main__':main()
