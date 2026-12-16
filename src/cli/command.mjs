@@ -6,7 +6,7 @@ import { resolveBrainLayer } from '../core/local-config.mjs';
 import { isSafeRelativePath, validatePluginManifest } from '../core/plugin-loader.mjs';
 import { CLI_COMMANDS } from '../core/cli-commands.mjs';
 import { readCliChangeHistory, recordCliChange } from '../core/cli-change-history.mjs';
-import { defaultCliHistoryDir, handleCliMutation } from '../core/cli-change-sync.mjs';
+import { prepareCliHistoryDir, readableCliHistoryDir, handleCliMutation } from '../core/cli-change-sync.mjs';
 import { globalBrainDirFor } from '../core/brain-registry.mjs';
 
 const COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -331,7 +331,7 @@ export function syncPluginCommands(pluginDir, { global: isGlobal = false } = {})
     const generated = generatePluginCommand(pluginDir, entry.name, commandsDir);
     try {
       recordCliChange({
-        historyDir: defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
+        historyDir: prepareCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
         name: entry.name,
         action: before ? 'update' : 'create',
         scope: isGlobal ? 'global' : 'project',
@@ -360,7 +360,7 @@ export function removePluginCommands(pluginId, { global: isGlobal = false } = {}
       const commandName = name.replace(/\.mjs$/, '');
       try {
         recordCliChange({
-          historyDir: defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
+          historyDir: prepareCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
           name: commandName,
           action: 'remove',
           scope: isGlobal ? 'global' : 'project',
@@ -614,7 +614,7 @@ export default async function commandCmd(rawArgs = []) {
     console.log(JSON.stringify(result));
     return;
   } else if (action === 'history') {
-    const historyDir = defaultCliHistoryDir({ projectRoot: process.cwd(), isGlobal });
+    const historyDir = readableCliHistoryDir({ projectRoot: process.cwd(), isGlobal });
     const entries = readCliChangeHistory({ historyDir, name: name || null });
     if (asJson) {
       console.log(JSON.stringify({ name: name || null, historyDir, entries }, null, 2));

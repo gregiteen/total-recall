@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { handleCliMutation, syncCliChangesToMesh } from './cli-change-sync.mjs';
-import { readCliChangeHistory, snapshotCommandFiles } from './cli-change-history.mjs';
+import { defaultCliHistoryDir, prepareCliHistoryDir, readableCliHistoryDir, handleCliMutation, syncCliChangesToMesh } from './cli-change-sync.mjs';
+import { readCliChangeHistory, recordCliChange, snapshotCommandFiles } from './cli-change-history.mjs';
 import { compileSurface } from './surface.mjs';
 import { queryCliSemanticIndex } from './cli-semantic-index.mjs';
 
@@ -17,6 +17,43 @@ describe('cli-change-sync', () => {
 
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('keeps history outside project checkouts and separates project identities', () => {
+    const home = path.join(root, 'home');
+    const a = path.join(root, 'a'), b = path.join(root, 'b');
+    fs.mkdirSync(a); fs.mkdirSync(b);
+    const env = { HOME: home, AGENT_DIR: path.join(home, '.agent'), TR_RUNTIME_PLUGINS_DIR: path.join(root, 'stage') };
+    const first = defaultCliHistoryDir({ projectRoot: a, env });
+    const second = defaultCliHistoryDir({ projectRoot: b, env });
+    expect(first).not.toBe(second);
+    expect(first.startsWith(env.AGENT_DIR + path.sep)).toBe(true);
+    expect(second.startsWith(env.AGENT_DIR + path.sep)).toBe(true);
+    expect(defaultCliHistoryDir({ projectRoot: a, isGlobal: true, env })).toBe(path.join(env.AGENT_DIR, 'skills', 'total-recall', 'cli-history'));
+    const alias = path.join(root, 'alias'); fs.symlinkSync(a, alias);
+    expect(defaultCliHistoryDir({ projectRoot: alias, env })).toBe(first);
+    expect(fs.readdirSync(a)).toEqual([]);
+  });
+
+  it('preserves legacy history during copy-first migration and continues its versions', () => {
+    const projectRoot = path.join(root, 'repo');
+    const legacy = path.join(projectRoot, '.agent', 'skills', 'total-recall', 'cli-history');
+    const env = { AGENT_DIR: path.join(root, 'home', '.agent') };
+    const options = { projectRoot, env };
+    const name = 'existing-command';
+    const entry = JSON.stringify({ version: 1, name, action: 'create' }) + '\n';
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, `${name}.jsonl`), entry);
+    expect(readableCliHistoryDir(options)).toBe(path.join(fs.realpathSync(projectRoot), '.agent', 'skills', 'total-recall', 'cli-history'));
+    expect(fs.existsSync(defaultCliHistoryDir(options))).toBe(false);
+    const target = prepareCliHistoryDir(options);
+    expect(fs.readFileSync(path.join(target, `${name}.jsonl`), 'utf8')).toBe(entry);
+    expect(fs.readFileSync(path.join(legacy, `${name}.jsonl`), 'utf8')).toBe(entry);
+    expect(fs.statSync(path.join(target, `${name}.jsonl`)).mode & 0o777).toBe(0o600);
+    expect(readableCliHistoryDir(options)).toBe(target);
+    expect(prepareCliHistoryDir(options)).toBe(target);
+    expect(recordCliChange({ historyDir: target, name, action: 'update', before: 'old', after: 'new' }).version).toBe(2);
+    expect(fs.readFileSync(path.join(legacy, `${name}.jsonl`), 'utf8')).toBe(entry);
   });
 
   it('syncs and reloads CLI commands across all reachable mesh nodes while skipping offline and non-runtime peers', async () => {
@@ -159,7 +196,9 @@ describe('cli-change-sync', () => {
     );
     expect(updated.status, updated.stderr).toBe(0);
 
-    const historyDir = path.join(brainDir, 'cli-history');
+    const historyDir = defaultCliHistoryDir({ projectRoot: root, env });
+    expect(historyDir).toContain(path.join(brainDir, 'config', 'cli-history', 'projects'));
+    expect(fs.existsSync(path.join(brainDir, 'cli-history'))).toBe(false);
     const entries = readCliChangeHistory({ historyDir, name: 'audit-ping' });
     expect(entries.length).toBeGreaterThanOrEqual(2);
     expect(entries[0].action).toBe('create');

@@ -6,7 +6,10 @@
  *   3. Automatically sync/reload updated CLI commands across all reachable mesh nodes.
  */
 import path from 'node:path';
-import { globalPluginsDir, projectPluginsDir } from './plugin-loader.mjs';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { globalBrainDirFor } from './brain-registry.mjs';
+import { readProjectId } from './project-id.mjs';
 import { recompileAfterPluginMutation } from './plugin-store.mjs';
 import { diffCommandSnapshots, recordCliChange } from './cli-change-history.mjs';
 
@@ -20,14 +23,59 @@ function shellSingleQuote(value) {
 }
 
 /**
- * Resolve the durable CLI change-history directory for a brain layer.
- * Lives inside `<brainDir>/cli-history` (never inside `<repo>/.agent/commands`
- * and outside disposable `memory-derived/`).
+ * Keep command history in machine-owned state, never a repository's .agent.
+ * Separate project histories by registered identity (or physical checkout path
+ * for an unregistered project). Runtime plugin staging must not move state.
  */
-export function defaultCliHistoryDir({ projectRoot = process.cwd(), isGlobal = false } = {}) {
-  const pluginsDir = isGlobal ? globalPluginsDir() : projectPluginsDir(projectRoot);
-  const brainDir = path.dirname(pluginsDir);
-  return path.join(brainDir, 'cli-history');
+export function defaultCliHistoryDir({ projectRoot = process.cwd(), isGlobal = false, env = process.env } = {}) {
+  const brainDir = globalBrainDirFor(env);
+  if (isGlobal) return path.join(brainDir, 'cli-history');
+  const root = fs.realpathSync(projectRoot);
+  const id = readProjectId(path.join(root, '.agent', 'skills', 'total-recall'));
+  const identity = typeof id === 'string' && id.trim() ? `project:${id}` : `path:${root}`;
+  const bucket = createHash('sha256').update(identity).digest('hex');
+  return path.join(brainDir, 'config', 'cli-history', 'projects', bucket);
+}
+
+function legacyProjectHistory({ projectRoot = process.cwd(), isGlobal = false, env = process.env } = {}) {
+  if (isGlobal) return null;
+  const legacy = path.join(fs.realpathSync(projectRoot), '.agent', 'skills', 'total-recall', 'cli-history');
+  const stat = fs.lstatSync(legacy, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe legacy CLI history directory');
+  const shared = defaultCliHistoryDir({ isGlobal: true, env });
+  if (fs.existsSync(shared) && fs.realpathSync(legacy) === fs.realpathSync(shared)) return null;
+  return legacy;
+}
+
+/** Read old history without changing it until the first successful migration. */
+export function readableCliHistoryDir(options = {}) {
+  const target = defaultCliHistoryDir(options);
+  return fs.existsSync(target) ? target : legacyProjectHistory(options) || target;
+}
+
+/** Copy legacy history atomically before the first new record; never erase it. */
+export function prepareCliHistoryDir(options = {}) {
+  const target = defaultCliHistoryDir(options);
+  if (fs.existsSync(target)) return target;
+  const legacy = legacyProjectHistory(options);
+  if (!legacy) return target;
+  const files = fs.readdirSync(legacy, { withFileTypes: true });
+  if (files.some(file => !file.isFile() || !/^[a-z0-9-]+\.jsonl$/.test(file.name))) throw new Error('Unexpected legacy CLI history entry');
+  const parent = path.dirname(target);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const stage = fs.mkdtempSync(path.join(parent, '.history-'));
+  try {
+    for (const file of files) {
+      const source = path.join(legacy, file.name);
+      const bytes = fs.readFileSync(source);
+      for (const line of bytes.toString('utf8').split('\n').filter(Boolean)) JSON.parse(line);
+      fs.writeFileSync(path.join(stage, file.name), bytes, { flag: 'wx', mode: 0o600 });
+    }
+    try { fs.renameSync(stage, target); }
+    catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code) || !fs.statSync(target).isDirectory()) throw error; }
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+  return target;
 }
 
 /**
@@ -180,7 +228,7 @@ export async function handleCliMutation({
   skipRecompile = false,
   skipMesh = false,
 } = {}) {
-  const resolvedHistoryDir = historyDir || defaultCliHistoryDir({ projectRoot, isGlobal });
+  const resolvedHistoryDir = historyDir || prepareCliHistoryDir({ projectRoot, isGlobal });
   const recorded = [];
 
   if (beforeSnapshot || afterSnapshot) {
@@ -219,7 +267,13 @@ export async function handleCliMutation({
   let compilation = { ok: true, skipped: true };
   if (!skipRecompile && process.env.TR_COMMAND_NO_COMPILE !== '1') {
     const runRecompile = recompile || recompileAfterPluginMutation;
-    compilation = await runRecompile(projectRoot, isGlobal);
+    // Composed command storage can be used in an uninitialized repository.
+    // Refresh the machine catalog there, but never implicitly provision a brain.
+    const projectBrain = path.join(projectRoot, '.agent', 'skills', 'total-recall');
+    const initialized = fs.existsSync(path.join(projectBrain, 'SKILL.md')) || fs.existsSync(path.join(projectBrain, 'memory-vault'));
+    compilation = initialized
+      ? await runRecompile(projectRoot, isGlobal)
+      : await runRecompile(null, true);
   }
 
   let mesh = { ok: true, skipped: true, attempted: 0, synced: 0, failed: 0, results: [] };

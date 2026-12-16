@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const ctx = vi.hoisted(() => ({ dir: '', resolve: null }));
+const ctx = vi.hoisted(() => ({ dir: '', home: '', resolve: null }));
+// Status enumerates IDE session directories. Never scan an operator's real home.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal();
+  const fsm = await import('node:fs');
+  const pathm = await import('node:path');
+  ctx.home = fsm.mkdtempSync(pathm.join(actual.tmpdir(), 'tr-relay-home-'));
+  const homedir = () => ctx.home;
+  return { ...actual, homedir, default: { ...actual.default, homedir } };
+});
 vi.mock('../core/config.mjs', async () => {
   const fsm = await import('node:fs'); const osm = await import('node:os'); const pathm = await import('node:path');
   ctx.dir = fsm.mkdtempSync(pathm.join(osm.tmpdir(), 'tr-relay-'));
@@ -28,7 +37,10 @@ describe('relay status credential', () => {
     log = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());
-  afterAll(() => fs.rmSync(ctx.dir, { recursive: true, force: true }));
+  afterAll(() => {
+    fs.rmSync(ctx.dir, { recursive: true, force: true });
+    fs.rmSync(ctx.home, { recursive: true, force: true });
+  });
   const out = () => log.mock.calls.flat().join('\n');
 
   it('reports the Auth-resolved token for the configured endpoint, naming the legacy file only as a context', async () => {
