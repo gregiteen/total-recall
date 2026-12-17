@@ -35,7 +35,7 @@
   "omnibox": { "keyword": "tr" },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
-    "js": ["content-script.js"],
+    "js": ["lib/chatgpt-thread.js", "content-script.js"],
     "css": ["content-script.css"],
     "run_at": "document_idle"
   }],

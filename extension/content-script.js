@@ -275,6 +275,11 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg) return false;
+    if (msg.type === 'GET_CHATGPT_CAPTURE' && _sender.id === chrome.runtime.id && window.top === window) {
+      try { sendResponse(self.TRChatGptThread.extract(document, location.href)); }
+      catch (error) { sendResponse({ error: error.message }); }
+      return false;
+    }
     if (msg.type === 'GET_PAGE_CONTEXT') {
       sendResponse(pageContext());
       return false;

@@ -3,7 +3,7 @@
 // badge, and capture. The side panel and content script talk to the brain
 // through here or through BrainClient directly.
 
-importScripts('config.js', 'lib/brain-client.js', 'lib/ui-helpers.js');
+importScripts('config.js', 'lib/brain-client.js', 'lib/ui-helpers.js', 'lib/chatgpt-thread.js');
 
 const Brain = self.BrainClient;
 const UI = self.TRUi;
@@ -35,6 +35,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   for (const menu of menus) {
     chrome.contextMenus.create({ ...menu, documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   }
+  chrome.contextMenus.create({ id: 'remember-chatgpt-thread', title: 'Save visible ChatGPT conversation to selected brain', contexts: ['page'], documentUrlPatterns: ['https://chatgpt.com/c/*'] });
   // If already pre-configured with a token, do not interrupt with the options page.
   const config = await Brain.getConfig();
   if (details.reason === 'install' && !config.pat) {
@@ -135,8 +136,29 @@ async function captureWithFeedback(tab, opts) {
 // Context menus + commands
 // ---------------------------------------------------------------------------
 
+async function captureChatGpt(tab) {
+  try {
+    const config = await Brain.getConfig();
+    const settings = await getSettings();
+    if (!self.TRChatGptThread.canonical(tab?.url) || tab.incognito || UI.isBlocked(tab.url, settings.blocklist)) throw Error('Conversation capture unavailable or blocked.');
+    const reply = await chrome.tabs.sendMessage(tab.id, { type: 'GET_CHATGPT_CAPTURE' }, { frameId: 0 });
+    if (reply?.error) throw Error(reply.error);
+    const current = await chrome.tabs.get(tab.id);
+    const latest = await Brain.getConfig();
+    const privacy = await getSettings();
+    const payload = self.TRChatGptThread.verifiedPayload(tab, current, reply, config, latest, UI.isBlocked(tab.url, privacy.blocklist));
+    const result = await Brain.request('/api/share/chatgpt', { body: payload, config });
+    if (result?.brainId !== payload.brainId || !result.slug) throw Error('Capture destination receipt missing.');
+    notifyTab(tab.id, 'Saved conversation to '+payload.brainId, 'success');
+    flashBadge(tab.id, true);
+  } catch (error) { if (tab?.id) notifyTab(tab.id, error.message || 'Conversation capture failed', 'error'); }
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   switch (info.menuItemId) {
+    case 'remember-chatgpt-thread':
+      captureChatGpt(tab);
+      break;
     case 'remember-page':
       captureWithFeedback(tab, { selection: '' });
       break;
