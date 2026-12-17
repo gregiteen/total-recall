@@ -1,16 +1,32 @@
 #!/usr/bin/env node
-/** Inspect npm's actual artifact inventory; never publish or modify the package. */
+/** Inspect npm's actual artifact inventory and required native runtime; never publish or modify the package. */
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import Database from 'better-sqlite3';
+import bcrypt from 'bcrypt';
 import { scaffoldVaultSeeds, syncScaffold } from './sync-scaffold.mjs';
 import { parseNpmPackInventory } from '../src/core/npm-pack-inventory.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { manifest } = syncScaffold(root, { check: true });
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+// A matching package.json version is not evidence that npm ran its native
+// lifecycle build. Fail the fast release gate before starting the full suite.
+const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+for (const name of ['better-sqlite3', 'bcrypt']) {
+  const version = lock.packages?.[`node_modules/${name}`]?.version;
+  assert(version && pkg.allowScripts?.[`${name}@${version}`] === true,
+    `Missing exact-version native install-script approval: ${name}@${version ?? 'unknown'}`);
+}
+const db = new Database(':memory:');
+try {
+  assert.equal(db.prepare('SELECT 1 AS ready').get().ready, 1, 'SQLite native runtime unavailable');
+} finally { db.close(); }
+const probe = 'total-recall-native-check';
+assert(bcrypt.compareSync(probe, bcrypt.hashSync(probe, 4)), 'bcrypt native runtime unavailable');
 const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8' });
 if (packed.error || packed.status !== 0) throw new Error(packed.error?.message || packed.stderr);
 const inventory = parseNpmPackInventory(packed.stdout, pkg.name);
@@ -56,4 +72,4 @@ const authRoot = 'scaffold/.agent/skills/total-recall/plugins/auth';
 for (const relative of ['plugin.json', 'src/server-auth.mjs', 'src/session-credentials.mjs', 'src/access-keys.mjs', 'src/google-oauth.mjs', 'src/routes/auth.mjs', 'src/routes/keys.mjs', 'src/secrets-gateway.mjs']) assert(files.has(`${authRoot}/${relative}`), `Missing bundled shared auth: ${relative}`);
 for (const file of files.keys()) assert(!/^scaffold\/\.agent\/skills\/total-recall\/plugins\/[^/]+\/(?:.*\/)?\.(?:agent|agents|ssss|tr)(?:\/|$)/.test(file), `Private plugin brain in package: ${file}`);
 for (const exported of Object.values(pkg.exports).filter(value => !value.includes('*'))) assert(files.has(exported.replace(/^\.\//, '')));
-console.log(JSON.stringify({ ok: true, version: pkg.version, files: files.size, memoryFiles: memoryFiles.length, compatiblePluginScaffold: true, unpackedBytes: inventory.unpackedSize }));
+console.log(JSON.stringify({ ok: true, version: pkg.version, files: files.size, memoryFiles: memoryFiles.length, compatiblePluginScaffold: true, nativeDependencies: ['better-sqlite3', 'bcrypt'], unpackedBytes: inventory.unpackedSize }));
