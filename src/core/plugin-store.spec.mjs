@@ -369,6 +369,25 @@ describe('plugin-store', () => {
     expect(fs.existsSync(path.join(archive, 'not-an-archive'))).toBe(true);
   });
 
+  it('explicitly relinks a recorded dangling checkout without replacing live links', async () => {
+    const oldCheckout = path.join(tmp, 'old-relink');
+    const newCheckout = path.join(tmp, 'new-relink');
+    fs.mkdirSync(oldCheckout);
+    writeFixturePlugin(oldCheckout, { id: 'relink-test', name: 'Relink test', version: '1.0.0', description: 'Fixture' }, { fs, path });
+    await installPlugin(oldCheckout, { projectRoot: projA, link: true, recompile: false });
+    fs.renameSync(oldCheckout, newCheckout);
+    const linkPath = path.join(globalPluginsDir(), 'relink-test');
+    expect(fs.existsSync(linkPath)).toBe(false);
+    expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    await expect(installPlugin(newCheckout, { projectRoot: projA, link: true, recompile: false })).rejects.toThrow(/already installed/);
+    await expect(installPlugin(newCheckout, { projectRoot: projA, replace: true, recompile: false })).rejects.toThrow(/linked checkout/);
+    const result = await installPlugin(newCheckout, { projectRoot: projA, link: true, replace: true, recompile: false });
+    expect(fs.readlinkSync(linkPath)).toBe(newCheckout);
+    expect(fs.readlinkSync(result.previousDirectory)).toBe(oldCheckout);
+    expect(fs.existsSync(path.join(newCheckout, 'plugin.json'))).toBe(true);
+    await expect(installPlugin(newCheckout, { projectRoot: projA, link: true, replace: true, recompile: false })).rejects.toThrow(/linked checkout/);
+  });
+
   it("refuses to replace a linked install and preserves its checkout", async () => {
     const checkout = path.join(tmp, 'checkout', 'linked');
     fs.mkdirSync(checkout, { recursive: true });

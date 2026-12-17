@@ -650,8 +650,14 @@ export function pruneReplacementArchives(archiveDir, { id, keep = 1, apply = tru
   return { archiveDir, kept, removed, stripped, bytesFreed };
 }
 
-function assertReplaceablePlugin(id, dest, installed) {
+function assertReplaceablePlugin(id, dest, installed, { relink = false } = {}) {
   const stat = fs.lstatSync(dest);
+  // Only an explicitly requested link replacement may repair a recorded missing
+  // target. Never replace a reachable checkout, a mismatched link or an I/O error.
+  if (relink && stat.isSymbolicLink() && installed?.source?.kind === 'link' &&
+      path.isAbsolute(installed.source.ref || '') && fs.readlinkSync(dest) === installed.source.ref) {
+    try { fs.statSync(dest); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  }
   if (stat.isSymbolicLink() || installed?.source?.kind === 'link') throw new Error(`Plugin '${id}' is a linked checkout and cannot be replaced`);
   if (!stat.isDirectory()) throw new Error(`Plugin '${id}' is not an installed directory`);
   const gitMetadata = fs.lstatSync(path.join(dest, '.git'), { throwIfNoEntry: false });
@@ -769,7 +775,7 @@ export async function installPlugin(source, options = {}) {
       const previous = readPluginRecord({ id, scope, pluginsDir });
       const exists = Boolean(fs.lstatSync(dest, { throwIfNoEntry: false }));
       if (!options.replace) assertNotInstalled(id, pluginsDir);
-      if (exists) assertReplaceablePlugin(id, dest, previous);
+      if (exists) assertReplaceablePlugin(id, dest, previous, { relink: options.replace === true && link === true && !options.automatic && sourceRecord.kind === 'link' });
       if (exists && sourceRecord.kind === 'git' && sameSource(sourceRecord, previous?.source)) {
         return { plugin, source: previous.source, sha256: previous.sha256, dependencies, previousDirectory: null, unchanged: true, compilation: { skipped: true } };
       }
@@ -786,7 +792,7 @@ export async function installPlugin(source, options = {}) {
 
       // A checkout may have changed while dependencies were being installed.
       if (exists) {
-        assertReplaceablePlugin(id, dest, previous);
+        assertReplaceablePlugin(id, dest, previous, { relink: options.replace === true && link === true && !options.automatic && sourceRecord.kind === 'link' });
         archive = path.join(replacementArchiveDir(pluginsDir), `${id}-${crypto.randomUUID()}`);
         fs.mkdirSync(path.dirname(archive), { recursive: true });
         fs.renameSync(dest, archive);
