@@ -9,8 +9,10 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function backupHealth(owner){
   let data;
   try{data=await owner(['automations','list','--local','--json']);}catch{return {coverage:'unread',jobs:[]};}
-  if(!data||typeof data!=='object'||Array.isArray(data))return {coverage:'unread',jobs:[]};
-  const byId=new Map(),conflicts=new Set(),visited=new Set(),now=Date.now();
+  if(data?.schema_version!==1||!Array.isArray(data.nodes)||data.nodes.length!==1)return {coverage:'unread',jobs:[]};
+  const node=data.nodes[0];
+  if(node?.self!==true||typeof node.node_id!=='string'||!node.node_id||!Array.isArray(node.automations))return {coverage:'unread',jobs:[]};
+  const byId=new Map(),conflicts=new Set(),now=Date.now();
   const str=x=>typeof x==='string'?x:null;
   // Do not infer backup integrity from a scheduler success, a loaded job or a duplicate record.
   const outcome=j=>{
@@ -21,13 +23,11 @@ export async function backupHealth(owner){
     }
     return 'unverified-outcome';
   };
-  const pending=[data];let inspected=0,truncated=false;
-  while(pending.length){
-    if(++inspected>20000){truncated=true;break;}
-    const x=pending.pop();
-    if(!x||typeof x!=='object'||visited.has(x))continue;
-    visited.add(x);
-    if(!Array.isArray(x)&&typeof x.id==='string'&&typeof x.source==='string'&&/backup|restic/i.test([x.name,x.intent,x.command].filter(v=>typeof v==='string').join(' '))){
+  // Only the owner-defined local automation collection is authoritative. Nested actions and diagnostics are not jobs.
+  let incomplete=node.automations.length>20000;
+  for(const x of node.automations.slice(0,20000)){
+    if(!x||typeof x!=='object'||Array.isArray(x)||x.node_id!==node.node_id||typeof x.id!=='string'||!x.id||typeof x.source!=='string'||!x.source){incomplete=true;continue;}
+    if(/backup|restic/i.test([x.name,x.intent,x.command].filter(v=>typeof v==='string').join(' '))){
       const j={id:x.id,name:str(x.name),source:x.source,schedule:str(x.schedule),
         enabled:typeof x.enabled==='boolean'?x.enabled:null,state:str(x.state)??'unknown',
         lastRun:x.last_run&&typeof x.last_run==='object'?{at:str(x.last_run.at),state:str(x.last_run.state)??'unknown',exitCode:Number.isInteger(x.last_run.exit_code)?x.last_run.exit_code:null}:null,
@@ -36,7 +36,6 @@ export async function backupHealth(owner){
       if(previous&&JSON.stringify(previous)!==JSON.stringify(j))conflicts.add(j.id);
       else if(!previous)byId.set(j.id,j);
     }
-    for(const value of Object.values(x))if(value&&typeof value==='object')pending.push(value);
   }
   const jobs=[...byId.values()].map(j=>{
     if(conflicts.has(j.id))return {...j,name:null,schedule:null,enabled:null,state:'conflicting-evidence',lastRun:null,outcome:'conflicting-evidence',lastRunAgeMs:null};
@@ -46,7 +45,7 @@ export async function backupHealth(owner){
     return {...j,outcome:result==='reported-success'&&lastRunAgeMs===null?'unverified-outcome':result,lastRunAgeMs};
   });
   const summary={failed:jobs.filter(j=>j.outcome==='failed').length,reportedSuccess:jobs.filter(j=>j.outcome==='reported-success').length,unobserved:jobs.filter(j=>j.outcome==='unobserved').length,unverifiedOutcome:jobs.filter(j=>j.outcome==='unverified-outcome').length,conflicting:conflicts.size,restoreVerified:0};
-  return {coverage:'local-automation-metadata-only',observedAt:new Date(now).toISOString(),sourceComplete:data.complete===true&&!truncated&&conflicts.size===0,summary,jobs};
+  return {coverage:'local-automation-metadata-only',observedAt:new Date(now).toISOString(),sourceComplete:data.complete===true&&!incomplete&&conflicts.size===0,summary,jobs};
 }
 export async function restoreDrill(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'storage-drill-')));
