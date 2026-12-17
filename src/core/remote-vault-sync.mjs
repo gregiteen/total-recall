@@ -10,6 +10,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { createHash } from 'node:crypto';
 import { createEngine } from '@ssss/cli/engine';
+import { assertLegacySsssWriter } from './ssss-event-signing.mjs';
 import { remoteVaultSync } from './config.mjs';
 import { logger } from './logger.mjs';
 
@@ -59,7 +60,8 @@ function remoteRegistryDir() {
 /**
  * Replay bundle documents through the SSSS engine with an explicit registry.
  */
-export function importRemoteBundle(bundle, vaultDir, registryDir) {
+export async function importRemoteBundle(bundle, vaultDir, registryDir) {
+  assertLegacySsssWriter('remote vault import');
   const files = Array.isArray(bundle?.files) ? bundle.files : [];
   if (files.length === 0) {
     return { imported: 0 };
@@ -70,7 +72,7 @@ export function importRemoteBundle(bundle, vaultDir, registryDir) {
   const engine = createEngine({ registryDir });
   const failures = [];
   for (const file of files) {
-    const result = engine.processOperation(
+    const result = await engine.processOperation(
       {
         type: 'operation',
         idempotency_key: createHash('sha256')
@@ -128,6 +130,7 @@ export async function runSync() {
   }
 
   try {
+    assertLegacySsssWriter('remote vault sync');
     const bundleUrl = `${remoteVaultSync.baseUrl.replace(/\/+$/, '')}/api/admin/export-bundle`;
     const tmpBundle = path.join(tenantDir, `tmp-bundle-${process.pid}-${Date.now()}.json`);
     const bundleStream = fs.createWriteStream(tmpBundle);
@@ -153,7 +156,7 @@ export async function runSync() {
     if (!fs.existsSync(remoteVaultSync.vaultDir)) {
       fs.mkdirSync(remoteVaultSync.vaultDir, { recursive: true });
     }
-    importRemoteBundle(bundleContent, remoteVaultSync.vaultDir, registryDir);
+    await importRemoteBundle(bundleContent, remoteVaultSync.vaultDir, registryDir);
 
     const assetsUrl = `${remoteVaultSync.baseUrl.replace(/\/+$/, '')}/api/admin/export-assets`;
     if (!fs.existsSync(remoteVaultSync.assetsDir)) {

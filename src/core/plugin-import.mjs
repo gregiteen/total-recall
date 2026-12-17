@@ -1,3 +1,4 @@
+import { assertLegacySsssWriter } from './ssss-event-signing.mjs';
 /** Passive plugin conversion through the canonical SSSS bundle contract. */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -247,6 +248,7 @@ function toBundle(inspected) {
 }
 
 export async function importPluginSource(input, options = {}) {
+  assertLegacySsssWriter('plugin import');
   check(typeof options.output === 'string', 'Explicit fresh --output directory required');
   const output = noLinks(options.output);
   check(!fs.existsSync(output), 'Output namespace already exists');

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createKernel } from '@ssss/cli/kernel';
 import { FileSystemVfs } from '@ssss/cli/vfs';
 import { JsonlEventStore } from '@ssss/cli/events';
+import * as eventCapabilities from '@ssss/cli/events';
+import { assertLegacySsssWriter, ssssEventSigningPolicy, resolveSsssEventSigning } from './ssss-event-signing.mjs';
 import { FileIdempotencyStore } from '@ssss/cli/idempotency';
 import { FileLeaseStore } from '@ssss/cli/leases';
 import { loadRegistries, composeRegistryLayers } from '@ssss/cli/registry';
@@ -32,6 +34,8 @@ export async function executePluginDocument({ plugin, vaultRoot, extension, enve
   if (!path.isAbsolute(vaultRoot)) throw new Error('Explicit absolute plugin vault required');
   const stat = fs.lstatSync(vaultRoot, { throwIfNoEntry: false });
   if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('Unsafe plugin vault');
+  const policy = ssssEventSigningPolicy();
+  const signing = await resolveSsssEventSigning(policy, { pqSupported: Object.hasOwn(eventCapabilities, 'postQuantumEventResolver') });
   fs.mkdirSync(vaultRoot, { recursive: true, mode: 0o700 });
   const roots = ['.events', '.idempotency', '.leases'];
   for (const name of roots) {
@@ -43,7 +47,7 @@ export async function executePluginDocument({ plugin, vaultRoot, extension, enve
     capabilities: [`${plugin}:*`, 'write:event', 'ssss:asset:*'], authentication: { provider: 'native-plugin-host', assurance: 'verified' } };
   const leases = new FileLeaseStore(path.join(vaultRoot, '.leases'));
   const kernel = createKernel({ validator: createValidator({ registrySet: registry }),
-    vfs: new FileSystemVfs(vaultRoot), eventStore: new JsonlEventStore(path.join(vaultRoot, '.events')),
+    vfs: new FileSystemVfs(vaultRoot), eventStore: new JsonlEventStore(path.join(vaultRoot, '.events'), { signing, requirePostQuantum: !!policy }),
     idempotencyStore: new FileIdempotencyStore(path.join(vaultRoot, '.idempotency')), leaseStore: leases });
   const operation = { ...envelope, workspace_id: plugin, operation_id: envelope.operation_id || crypto.randomUUID(),
     idempotency_key: envelope.idempotency_key || crypto.randomUUID() };
@@ -63,6 +67,7 @@ export async function executePluginDocument({ plugin, vaultRoot, extension, enve
 
 /** Synchronous compatibility transport; persistence itself uses the async kernel. */
 export function pluginDocumentOperation(envelope, { plugin, vaultRoot, extension }) {
+  assertLegacySsssWriter('synchronous plugin document worker');
   const result = spawnSync(process.execPath, [worker, '--native-document-worker'], {
     input: JSON.stringify({ envelope, plugin, vaultRoot: path.resolve(vaultRoot), extension }),
     encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createKernel } from '@ssss/cli/kernel';
+import { assertLegacySsssWriter } from './ssss-event-signing.mjs';
 import { FileSystemVfs } from '@ssss/cli/vfs';
 import { JsonlEventStore } from '@ssss/cli/events';
 import { FileIdempotencyStore } from '@ssss/cli/idempotency';
@@ -117,6 +118,7 @@ function readCurrent(root, relative, plugin) {
 
 /** Asynchronous native kernel entry. This is not exposed as a public server route. */
 export async function executePluginState(request, runtime = {}) {
+  assertLegacySsssWriter('native plugin state worker');
   const { file, plugin, action, value, values, expectedVersion, idempotencyKey = crypto.randomUUID() } = request;
   const { root, relative } = location(file, plugin);
   safeRoot(root, true);
@@ -218,6 +220,7 @@ export async function executePluginState(request, runtime = {}) {
 }
 
 function nativeWrite(request) {
+  assertLegacySsssWriter('native plugin state worker');
   const child = spawnSync(process.execPath, [worker, '--native-state-worker'], {
     input: JSON.stringify(request), encoding: 'utf8', timeout: WORKER_TIMEOUT_MS, maxBuffer: WORKER_BUFFER_BYTES,
     // No provider credentials or ambient brain selection cross this transport.
@@ -229,6 +232,7 @@ function nativeWrite(request) {
 
 /** The same worker as nativeWrite, off the caller's thread. */
 function nativeWriteAsync(request) {
+  assertLegacySsssWriter('native plugin state worker');
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [worker, '--native-state-worker'], {
       stdio: ['pipe', 'pipe', 'pipe'],

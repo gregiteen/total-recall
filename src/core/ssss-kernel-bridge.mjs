@@ -14,6 +14,8 @@ import crypto from 'node:crypto';
 import matter from './frontmatter.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createEngine, resolveContainedPath } from '@ssss/cli/engine';
+import * as eventCapabilities from '@ssss/cli/events';
+import { ssssEventSigningPolicy, resolveSsssEventSigning, isAuthResolvedSsssSigning } from './ssss-event-signing.mjs';
 import { createValidator } from '@ssss/cli/validator';
 import {
   composeRegistryLayers,
@@ -190,9 +192,13 @@ export function createTotalRecallRegistrySet(options = {}) {
 }
 
 export function getTotalRecallEngine(options = {}) {
+  const signingPolicy = ssssEventSigningPolicy();
+  if (signingPolicy && (!isAuthResolvedSsssSigning(options.eventSigning, signingPolicy) || !Object.hasOwn(eventCapabilities, 'postQuantumEventResolver'))) {
+    throw new Error('SSSS strict post-quantum engine requires an Auth-resolved key and compatible package');
+  }
   const registrySet = createTotalRecallRegistrySet(options);
   const key = `${[...registrySet.types.keys()].sort().join(',')}|${options.leaseStore || ''}`;
-  if (!cachedEngine || cachedRegistryKey !== key || options.forceNew) {
+  if (signingPolicy || !cachedEngine || cachedRegistryKey !== key || options.forceNew) {
     const baseValidator = createValidator({ registrySet });
     const validator = {
       ...baseValidator,
@@ -218,13 +224,16 @@ export function getTotalRecallEngine(options = {}) {
           field_errors: [...result.field_errors, ...policy.errors.map(issue => ({ field: '__body__', issue }))] };
       },
     };
-    cachedEngine = createEngine({
+    const engine = createEngine({
       registrySet,
       validator,
       leaseStore: options.leaseStore,
+      ...(signingPolicy ? { eventSigning: options.eventSigning, requirePostQuantumEvents: true } : {}),
       verifyPrincipal: async (envelope, callOptions) =>
         mapTrPrincipal(envelope, callOptions, callOptions.vaultRoot || options.vaultRoot || ''),
     });
+    if (signingPolicy) return engine; // Never retain a stale private key in the global engine cache.
+    cachedEngine = engine;
     cachedRegistryKey = key;
   }
   return cachedEngine;
@@ -374,7 +383,12 @@ export function prepareEnvelopeForKernel(envelope, options = {}) {
  * Injects actor.role for the engine façade when only agentRole is supplied.
  */
 export async function processViaPackageKernel(envelope, vaultRoot, options = {}) {
+  const signingPolicy = ssssEventSigningPolicy();
+  const eventSigning = await resolveSsssEventSigning(signingPolicy, {
+    pqSupported: Object.hasOwn(eventCapabilities, 'postQuantumEventResolver'),
+  });
   const engine = getTotalRecallEngine({
+    eventSigning,
     leaseStore: options.leaseStore,
     vaultRoot,
     registryDir: options.registryDir,
@@ -446,7 +460,7 @@ export async function processViaPackageKernel(envelope, vaultRoot, options = {})
 
   // Handle successful commit TR-specific audit log
   if (response.success && !env.dry_run) {
-    if (response.type !== 'event') {
+    if (response.type !== 'event' && !signingPolicy) {
       const eventsDir = path.join(vaultRoot, '.events');
       if (!fs.existsSync(eventsDir)) fs.mkdirSync(eventsDir, { recursive: true });
       const auditLog = {
