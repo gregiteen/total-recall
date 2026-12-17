@@ -135,20 +135,35 @@ export function rollbackVault(snapshotId) {
       return { success: false, error: `Failed to create pre-rollback safety snapshot: ${preRollback.error}` };
     }
 
-    // Purge current vault
-    if (fs.existsSync(vaultDir)) {
-      fs.rmSync(vaultDir, { recursive: true, force: true });
+    // Extract on the same filesystem before touching the live vault. Retain
+    // the original directory until recovery has been independently verified.
+    const staging = fs.mkdtempSync(path.join(path.dirname(vaultDir), '.vault-restore-'));
+    const candidate = path.join(staging, 'candidate');
+    const previous = path.join(staging, 'previous');
+    let moved = false;
+    try {
+      fs.mkdirSync(candidate, { mode: 0o700 });
+      const result = spawnSync('tar', ['-xzf', tarball, '-C', candidate], { stdio: 'pipe' });
+      if (result.status !== 0) {
+        throw new Error(`tar extraction failed: ${result.error?.message || result.stderr?.toString() || 'unknown error'}`);
+      }
+      fs.renameSync(vaultDir, previous);
+      moved = true;
+      fs.renameSync(candidate, vaultDir);
+    } catch (err) {
+      if (moved) {
+        try { fs.renameSync(previous, vaultDir); }
+        catch (restoreError) {
+          throw new Error(`${err.message}; original vault retained at ${previous}; promotion recovery failed: ${restoreError.message}`);
+        }
+      }
+      // Only remove the isolated candidate, never the live vault.
+      fs.rmSync(staging, { recursive: true, force: true });
+      throw err;
     }
-    fs.mkdirSync(vaultDir, { recursive: true });
 
-    // Restore from tarball
-    const result = spawnSync('tar', ['-xzf', tarball, '-C', vaultDir], { stdio: 'pipe' });
-    if (result.status !== 0) {
-      throw new Error(`tar extraction failed: ${result.stderr.toString()}`);
-    }
-
-    logger.info('snapshot', `Rolled back ${vaultDir} to snapshot ${snapshotId}`);
-    return { success: true, vault_dir: vaultDir };
+    logger.info('snapshot', `Rolled back ${vaultDir} to snapshot ${snapshotId}; previous vault retained at ${previous}`);
+    return { success: true, vault_dir: vaultDir, previous_vault_dir: previous };
   } catch (err) {
     logger.error('snapshot', `Rollback failed: ${err.message}`);
     return { success: false, error: err.message };

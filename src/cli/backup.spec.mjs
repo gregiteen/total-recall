@@ -40,6 +40,7 @@ describe('CLI Backup — --push-git mode', () => {
   let tmpHome;
 
   beforeEach(() => {
+    vi.clearAllMocks();
     tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-test-'));
     const testAgentDir = path.join(tmpHome, '.agent');
     fs.mkdirSync(path.join(testAgentDir, 'skills', 'total-recall'), { recursive: true });
@@ -60,6 +61,8 @@ describe('CLI Backup — --push-git mode', () => {
       if (cmd === 'git') {
         // status --porcelain should return non-empty so commit is attempted
         if (args.includes('--porcelain')) return { status: 0, stdout: Buffer.from('M file.md'), stderr: Buffer.from('') };
+        if (args.includes('rev-parse') && args.includes('HEAD')) return { status: 0, stdout: Buffer.from('a'.repeat(40)), stderr: Buffer.from('') };
+        if (args.includes('ls-remote')) return { status: 0, stdout: Buffer.from(spawnMock.mock.calls.filter(c => c[0] === 'git' && c[1].includes('push')).length ? 'a'.repeat(40)+'\trefs/heads/main' : ''), stderr: Buffer.from('') };
         // remote get-url → fail (no remote yet)
         if (args.includes('get-url')) return { status: 1, stdout: Buffer.from(''), stderr: Buffer.from('') };
         return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
@@ -94,7 +97,7 @@ describe('CLI Backup — --push-git mode', () => {
         if (args.includes('--porcelain')) return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
         if (args.includes('get-url')) return { status: 0, stdout: Buffer.from('git@github.com:test/brain.git'), stderr: Buffer.from('') };
         if (args.includes('rev-parse')) return { status: 0, stdout: Buffer.from(LOCAL), stderr: Buffer.from('') };
-        if (args.includes('ls-remote')) return { status: 0, stdout: Buffer.from(`${REMOTE_BEHIND}\trefs/heads/main`), stderr: Buffer.from('') };
+        if (args.includes('ls-remote')) return { status: 0, stdout: Buffer.from(`${spawnMock.mock.calls.some(c => c[0] === 'git' && c[1].includes('push')) ? LOCAL : REMOTE_BEHIND}\trefs/heads/main`), stderr: Buffer.from('') };
         return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
       }
       return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
@@ -114,12 +117,31 @@ describe('CLI Backup — --push-git mode', () => {
     spawnMock.mockRestore();
   });
 
+  it('rejects a failed push without forcing history', async () => {
+    const mock = vi.spyOn(cp, 'spawnSync').mockImplementation((cmd,args) => {
+      const out = (status=0,stdout='') => ({status,stdout:Buffer.from(stdout),stderr:Buffer.from('')});
+      if (cmd==='which') return out(0,'/usr/bin/git');
+      if (args.includes('get-url')) return out(0,'git@github.com:test/brain.git');
+      if (args.includes('rev-parse')&&args.includes('HEAD')) return out(0,'a'.repeat(40));
+      if (args.includes('ls-remote')) return out(0,'b'.repeat(40)+'\trefs/heads/main');
+      if (args.includes('push')) return out(1);
+      return out();
+    });
+    await expect(backup(['--push-git','backup'])).rejects.toThrow('remote history preserved');
+    const pushes=mock.mock.calls.filter(c=>c[0]==='git'&&c[1].includes('push'));
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0][1]).not.toContain('--force');
+    expect(pushes[0][1]).not.toContain('--force-with-lease');
+  });
+
   it('skips commit and push when vault is unchanged', async () => {
     const spawnMock = vi.spyOn(cp, 'spawnSync').mockImplementation((cmd, args) => {
       if (cmd === 'which') return { status: 0, stdout: Buffer.from('/usr/bin/git'), stderr: Buffer.from('') };
       if (cmd === 'git') {
         if (args.includes('--porcelain')) return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
         if (args.includes('get-url')) return { status: 0, stdout: Buffer.from('git@github.com:test/brain.git'), stderr: Buffer.from('') };
+        if (args.includes('rev-parse') && args.includes('HEAD')) return { status: 0, stdout: Buffer.from('a'.repeat(40)), stderr: Buffer.from('') };
+        if (args.includes('ls-remote')) return { status: 0, stdout: Buffer.from('a'.repeat(40)+'\trefs/heads/main'), stderr: Buffer.from('') };
         return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
       }
       return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };

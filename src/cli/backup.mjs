@@ -304,60 +304,34 @@ async function pushGitBackup(remote, layer = 'auto') {
     process.exit(1);
   }
 
-  // Stage all changes
-  git(SKILL_DIR, 'add', '-A');
+  // The legacy plaintext backup must never replace remote history or report an
+  // unverified push as success. The selected remote (not a hardcoded name) is
+  // used for all operations. A remote with no main branch is a first push.
+  const staged = git(SKILL_DIR, 'add', '-A');
+  if (!staged.ok) throw new Error('Backup staging failed; no push attempted');
   const status = git(SKILL_DIR, 'status', '--porcelain');
+  if (!status.ok) throw new Error('Backup status failed');
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-
-  if (!status.stdout) {
-    // A clean working tree does NOT mean the remote is current. Two scheduled
-    // jobs pointing the shared "backup" remote at different URLs is enough to
-    // break this: whichever ran second re-pointed the remote, found the tree
-    // clean, and returned "nothing to push" — so that destination silently
-    // froze for months while every run reported success. Only skip when the
-    // remote actually has our HEAD.
-    const head = git(SKILL_DIR, 'rev-parse', 'HEAD');
-    const localSha = head.ok ? (head.stdout || '').trim() : '';
-    const remoteHead = git(SKILL_DIR, 'ls-remote', remote, 'main');
-    const remoteSha = remoteHead.ok ? (remoteHead.stdout || '').split(/\s+/)[0] : '';
-    // No local commit to compare, or the remote already has it: genuinely
-    // nothing to do. Only a KNOWN mismatch justifies pushing a clean tree.
-    if (!localSha || remoteSha === localSha) {
-      console.error(`  ✅ Brain unchanged — nothing to push (${stamp})`);
-      return;
-    }
-    if (remoteSha) {
-      console.error(`  📤 Working tree clean but ${remote} is behind — pushing existing commits...`);
-      const p = git(SKILL_DIR, 'push', remote, 'HEAD:main');
-      if (p.ok) console.error(`  ✅ Brain pushed to backup (${stamp})`);
-      else console.error(`  ❌ Push failed: ${p.stderr || p.stdout}`);
-      return;
-    }
-    console.error(`  ✅ Brain unchanged — nothing to push (${stamp})`);
+  if (status.stdout) {
+    let commit = git(SKILL_DIR, 'commit', '-m', `backup: ${stamp}`);
+    if (!commit.ok) commit = git(SKILL_DIR, '-c', 'user.email=backup@total-recall', '-c', 'user.name=Total Recall', 'commit', '-m', `backup: ${stamp}`);
+    if (!commit.ok) throw new Error('Backup commit failed');
+  }
+  const head = git(SKILL_DIR, 'rev-parse', 'HEAD');
+  if (!head.ok || !/^[a-f0-9]{40,64}$/.test(head.stdout)) throw new Error('No valid backup commit');
+  const before = git(SKILL_DIR, 'ls-remote', remote, 'refs/heads/main');
+  if (!before.ok) throw new Error('Backup remote unreachable');
+  const remoteHead = before.stdout.split(/\s+/)[0];
+  if (remoteHead === head.stdout) {
+    console.error(`  ✅ Brain unchanged — remote verified (${stamp})`);
     return;
   }
-
-  // Commit (fall back to embedded identity if git config is missing)
-  let commit = git(SKILL_DIR, 'commit', '-m', `backup: ${stamp}`);
-  if (!commit.ok) {
-    commit = git(SKILL_DIR, '-c', 'user.email=backup@total-recall', '-c', 'user.name=Total Recall', 'commit', '-m', `backup: ${stamp}`);
-    if (!commit.ok) {
-      console.error(`  ❌ Commit failed: ${commit.stderr}`);
-      process.exit(1);
-    }
-  }
-
-  // Push (use --force-with-lease to guard against diverged history)
-  console.error(`  📤 Pushing brain to ${remote}...`);
-  let push = git(SKILL_DIR, 'push', 'backup', 'HEAD:main', '--force-with-lease');
-  if (!push.ok) {
-    push = git(SKILL_DIR, 'push', 'backup', 'HEAD:main', '--force');
-    if (!push.ok) {
-      console.error(`  ❌ Push failed: ${push.stderr}`);
-      process.exit(1);
-    }
-  }
-  console.error(`  ✅ Brain pushed to ${remote} (${stamp})`);
+  console.error(`  📤 Backup remote behind or empty — pushing to ${remote}...`);
+  const pushed = git(SKILL_DIR, 'push', remote, 'HEAD:main');
+  if (!pushed.ok) throw new Error('Backup push rejected; remote history preserved');
+  const after = git(SKILL_DIR, 'ls-remote', remote, 'refs/heads/main');
+  if (!after.ok || after.stdout.split(/\s+/)[0] !== head.stdout) throw new Error('Backup remote HEAD verification failed');
+  console.error(`  ✅ Brain pushed and verified (${stamp})`);
 }
 
 function obsidianBackup(vaultPath, layer = 'auto') {
