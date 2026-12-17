@@ -57,3 +57,5 @@ A separate Linux rollback-only laboratory capability is implemented in the stand
 Use `total-recall wifi helper-status --json` to check the target-local macOS helper. Use `total-recall wifi helper-build --json` for explicit local compilation and verification. Neither performs an association. The Home exposes read-only Link Health, Signing Readiness and Native Helper Readiness. The build is not an automatic lifecycle script or a remote operation.
 
 Fleet coverage distinguishes offline, unsupported-platform, inventory-only unobserved, unconfigured and transport/status failures. Linux hosts with verified absence of registered Wi-Fi in a readable kernel view report not-applicable; they are excluded from eligibleCount, not falsely marked connected. All other unresolved records remain visible and count toward degraded coverage.
+
+macOS preferred-network removal verifies exact saved SSID identity and post-removal absence. Active, ambiguous or unknown/redacted active associations are refused; no remote disruptive operation is enabled by this check.

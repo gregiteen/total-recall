@@ -96,6 +96,7 @@ class WifiHome extends HTMLElement {
     this.confirmPowerOff = null;
     this.timer = null;
     this.connected = false;
+    this.target = { node: "", interface: "" };
   }
 
   connectedCallback() {
@@ -120,12 +121,40 @@ class WifiHome extends HTMLElement {
     if (!this.host || typeof this.host.run !== "function") {
       throw new Error("The host did not provide a command runner.");
     }
-    const raw = await this.host.run(subcommand, [...args, "--json"]);
+    const scopedReads = ["status","scan","preferred","diagnose","recovery","health"];
+    const scoped = [...args];
+    if (this.target.node && !scopedReads.includes(subcommand) && subcommand !== "fleet") {
+      throw new Error("This action is available only on the local host.");
+    }
+    if (scopedReads.includes(subcommand)) {
+      if (this.target.node) scoped.push("--node", this.target.node);
+      if (this.target.interface) scoped.push("--interface", this.target.interface);
+    } else if (subcommand === "observe" && this.target.interface) scoped.push("--interface", this.target.interface);
+    const raw = await this.host.run(subcommand, [...scoped, "--json"]);
     const parsed = asObject(raw);
     if (!parsed || parsed.ok !== true) {
       throw new Error(parsed?.error?.message || `Command "${subcommand}" failed.`);
     }
     return parsed;
+  }
+
+  async applyTarget() {
+    if (this.busy) return;
+    const node = this.shadowRoot.querySelector("#target-node").value.trim();
+    const iface = this.shadowRoot.querySelector("#target-interface").value.trim();
+    const error = this.shadowRoot.querySelector("#target-error");
+    if ((node && !/^[a-zA-Z0-9][a-zA-Z0-9._ '’-]{0,63}$/.test(node)) ||
+        (iface && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(iface))) {
+      error.textContent = "Invalid node or interface identifier.";
+      return;
+    }
+    error.textContent = "";
+    this.target = { node, interface: iface };
+    this.reading = null;
+    this.lastError = null;
+    this.confirmPowerOff = null;
+    this.shadowRoot.querySelector("#detail-output").textContent = "";
+    await this.readStatus();
   }
 
   async readStatus() {
@@ -136,7 +165,7 @@ class WifiHome extends HTMLElement {
     this.paint();
     try {
       const next = await this.runCommand("status");
-      if (!freshReading(next) || typeof next.interface !== "string" || !["darwin","linux"].includes(next.platform) || !["on","off","unknown"].includes(next.power)) throw new Error("Invalid or stale Wi-Fi status.");
+      if (!freshReading(next) || typeof next.interface !== "string" || !next.interface || (this.target.interface && next.interface !== this.target.interface) || !["darwin","linux"].includes(next.platform) || !["on","off","unknown"].includes(next.power) || ![true,false,null].includes(next.connected)) throw new Error("Invalid or stale Wi-Fi status.");
       this.reading = next;
       this.lastError = null;
     } catch (err) {
@@ -148,7 +177,7 @@ class WifiHome extends HTMLElement {
   }
 
   async togglePower() {
-    if (!freshReading(this.reading) || this.busy || this.lastError || !["on", "off"].includes(this.reading.power)) { this.confirmPowerOff = null; this.paint(); return; }
+    if (this.target.node || !freshReading(this.reading) || this.busy || this.lastError || !["on", "off"].includes(this.reading.power)) { this.confirmPowerOff = null; this.paint(); return; }
     const nextState = this.reading.power === "on" ? "off" : "on";
     const identity = this.reading.platform + ":" + this.reading.interface + ":" + this.reading.observedAt;
     const confirmed = this.confirmPowerOff?.identity === identity && this.confirmPowerOff.until >= Date.now();
@@ -216,6 +245,11 @@ class WifiHome extends HTMLElement {
     const stale = !!r && (Boolean(this.lastError) || !freshReading(r));
     if (this.confirmPowerOff && this.confirmPowerOff.until < Date.now()) this.confirmPowerOff = null;
     for (const button of this.shadowRoot.querySelectorAll("button:not(#toggle-power)")) button.disabled = this.busy;
+    for (const id of ["#btn-observe","#btn-helper","#btn-evidence"]) {
+      this.shadowRoot.querySelector(id).disabled = this.busy || Boolean(this.target.node);
+    }
+    for (const input of this.shadowRoot.querySelectorAll(".target-fields input")) input.disabled = this.busy;
+    this.shadowRoot.querySelector("#active-target").textContent = "Inspecting: " + (this.target.node || "Local host") + (this.target.interface ? " · " + this.target.interface : " · Automatic interface");
     if (!r) {
       stateEl.dataset.state = this.lastError ? "error" : "idle";
       stateEl.textContent = this.lastError ? "Error" : "Not read";
@@ -236,7 +270,7 @@ class WifiHome extends HTMLElement {
     if (stale) stateEl.dataset.state = "warn";
 
     if (powerBtn) {
-      powerBtn.disabled = this.busy || stale || !["on", "off"].includes(r.power);
+      powerBtn.disabled = Boolean(this.target.node) || this.busy || stale || !["on", "off"].includes(r.power);
       const scope = r.platform === "linux" ? "All Wi-Fi Radios" : "Radio";
       powerBtn.textContent = r.power === "on" ? (this.confirmPowerOff ? `Confirm: turn off ${scope}` : `Turn Off ${scope}`) : `Turn On ${scope}`;
     }
@@ -294,6 +328,10 @@ class WifiHome extends HTMLElement {
         #state[data-state="warn"] { color: var(--w-warn); border-color: var(--w-warn); }
         #state[data-state="error"] { color: var(--w-danger); border-color: var(--w-danger); }
         .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+        .target-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 10px; }
+        .target-fields label { display: grid; gap: 4px; flex: 1 1 160px; min-width: 0; font-size: 12px; }
+        .target-fields input { min-width: 0; width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--w-line); border-radius: var(--w-radius); background: transparent; color: inherit; font: inherit; }
+        .target-fields input:focus-visible { outline: 2px solid var(--w-primary); }
         button { min-height: 44px; padding: 8px 14px; font: inherit; font-size: 12px; font-weight: 600; border-radius: var(--w-radius); border: 1px solid var(--w-line); background: transparent; color: var(--w-text); cursor: pointer; transition: border-color var(--w-motion); }
         button:hover { border-color: var(--w-primary); }
         button:focus-visible { outline: 2px solid var(--w-primary); outline-offset: 1px; }
@@ -325,6 +363,14 @@ class WifiHome extends HTMLElement {
             <button type="button" id="toggle-power" disabled>Toggle Radio</button>
           </div>
         </div>
+        <div class="target-fields" aria-label="Inspection target">
+          <label>Mesh node (blank = local)<input id="target-node" maxlength="64" autocomplete="off" placeholder="Local host"></label>
+          <label>Interface (blank = automatic)<input id="target-interface" maxlength="32" autocomplete="off" placeholder="Automatic"></label>
+          <button type="button" id="apply-target">Inspect target</button>
+        </div>
+        <p id="active-target" class="note" role="status"></p>
+        <p class="note">Remote inspection is read-only. Radio and signed observation controls require the local host.</p>
+        <p id="target-error" class="error" role="alert"></p>
         <p class="error" id="error" role="alert" hidden></p>
         <div id="body"></div>
       </section>
@@ -345,6 +391,7 @@ class WifiHome extends HTMLElement {
       </section>
     `;
 
+    this.shadowRoot.querySelector("#apply-target")?.addEventListener("click", () => void this.applyTarget());
     this.shadowRoot.querySelector("#refresh")?.addEventListener("click", () => void this.readStatus());
     this.shadowRoot.querySelector("#toggle-power")?.addEventListener("click", () => void this.togglePower());
     this.shadowRoot.querySelector("#btn-scan")?.addEventListener("click", () => void this.runDetail("scan", "Scanning nearby networks"));

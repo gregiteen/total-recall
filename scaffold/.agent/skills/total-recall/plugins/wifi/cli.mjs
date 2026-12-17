@@ -17,6 +17,7 @@ import {
   validateSsid,
 } from "./capability/index.mjs";
 import { defaultRunner } from "./capability/validate.mjs";
+import { verifyDiagnosticReceipt } from "./capability/diagnose.mjs";
 import { recordObservation, observationReadiness } from "./observation.mjs";
 import { projectHealth, sanitizeHealth } from "./capability/health.mjs";
 import { buildMacHelper, verifyMacHelper } from "./capability/mac-helper.mjs";
@@ -313,8 +314,11 @@ export async function runFleet(flags, options = {}) {
           code: status.error?.code || "STATUS_FAILED",
           reason: "Node returned a Wi-Fi status failure.",
         };
-        if (typeof status.interface !== "string" || !status.interface.trim()) {
-          throw new WifiError("STATUS_UNVERIFIED", "Status did not identify a Wi-Fi interface.");
+        if (typeof status.interface !== "string" || !validateInterfaceName(status.interface) ||
+            !["darwin","linux"].includes(status.platform) || !["on","off","unknown"].includes(status.power) ||
+            ![true,false,null].includes(status.connected) ||
+            typeof status.observedAt !== "string" || !Number.isFinite(Date.parse(status.observedAt))) {
+          throw new WifiError("STATUS_UNVERIFIED", "Wi-Fi status lacks a verified interface, link state or observation time.");
         }
         return {
           node: node.name,
@@ -343,6 +347,20 @@ export async function runFleet(flags, options = {}) {
     }
   }));
 
+  // Evaluate at report completion: a slow fleet must not promote expired
+  // earlier reads to current observations. Never render stale link state as live.
+  const completedAt = Date.now();
+  for (let i = 0; i < results.length; i++) {
+    const row = results[i];
+    if (!row.ok) continue;
+    const age = completedAt - Date.parse(row.status.observedAt);
+    if (age > 60000 || age < -5000) {
+      results[i] = { node: row.node, ip: row.ip, ok: false,
+        state: age > 60000 ? "stale" : "status-error",
+        code: age > 60000 ? "STATUS_STALE" : "STATUS_UNVERIFIED",
+        reason: age > 60000 ? "Wi-Fi observation expired before fleet completion." : "Wi-Fi observation is future-dated." };
+    }
+  }
   const okCount = results.filter((r) => r.ok).length;
   const notApplicableCount = results.filter(r => r.state === "not-applicable").length;
   const eligibleCount = results.length - notApplicableCount;
@@ -356,7 +374,8 @@ export async function runFleet(flags, options = {}) {
     coverage: results.length === 0 ? "unobserved" : eligibleCount === 0 ? "not-applicable" :
       okCount === eligibleCount ? "complete" : "degraded",
     nodes: results,
-    observedAt,
+    startedAt: observedAt,
+    observedAt: new Date(completedAt).toISOString(),
   };
 }
 
@@ -511,6 +530,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
       }
       result = await runOnMeshNode(flags.node, subcommand, flags, options);
       if (result.ok !== true) throw new WifiError(result.error?.code || "REMOTE_OPERATION_FAILED", result.error?.message || "Remote Wi-Fi operation did not succeed.");
+      if (subcommand === "diagnose") result = verifyDiagnosticReceipt(result, { interface: flags.interface });
     } else if (subcommand === "status" || subcommand === "diagnose" || subcommand === "recovery") {
       result = await getStatus({
         interface: flags.interface,
@@ -518,7 +538,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
         platform: options.platform,
         runner: options.runner,
       });
-      if (subcommand === "diagnose") result = diagnoseStatus(result);
+      if (subcommand === "diagnose") result = verifyDiagnosticReceipt(diagnoseStatus(result), { interface: flags.interface });
       if (subcommand === "recovery") result = await assessRecovery(result, { runner: options.runner });
     } else if (subcommand === "scan") {
       result = await scanNetworks({

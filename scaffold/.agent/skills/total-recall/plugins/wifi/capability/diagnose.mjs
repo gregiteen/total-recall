@@ -1,3 +1,29 @@
+import { WifiError, validateInterfaceName } from "./validate.mjs";
+
+// Validate current CLI receipts separately from the historical observation projection.
+export function verifyDiagnosticReceipt(report, { interface: expectedInterface, now = Date.now() } = {}) {
+  const fail = () => { throw new WifiError("DIAGNOSIS_UNVERIFIED", "Current passive Wi-Fi diagnosis could not be verified."); };
+  if (report?.ok !== true || report.scope !== "passive" || !["darwin","linux"].includes(report.platform) ||
+      typeof report.interface !== "string" || !report.interface ||
+      (expectedInterface && report.interface !== expectedInterface) ||
+      typeof report.observedAt !== "string" || !Number.isFinite(Date.parse(report.observedAt))) fail();
+  try { validateInterfaceName(report.interface); } catch { fail(); }
+  const age = now - Date.parse(report.observedAt);
+  if (age > 60000 || age < -5000) fail();
+  const allowed = {
+    radio: {ok:"RADIO_ON",blocked:"RADIO_OFF",unknown:"RADIO_UNOBSERVED"},
+    association: {ok:"ASSOCIATED",blocked:"NOT_ASSOCIATED",unknown:"LINK_UNOBSERVED"},
+    ip: {ok:"ADDRESS_REPORTED",unknown:"ADDRESS_NOT_OBSERVED"},
+    gateway: {observed:"GATEWAY_REPORTED",unknown:"GATEWAY_NOT_OBSERVED"},
+    dns:{untested:"NO_ACTIVE_PROBE"}, internet:{untested:"NO_ACTIVE_PROBE"}, mesh:{untested:"NO_ACTIVE_PROBE"}
+  };
+  for (const [key, states] of Object.entries(allowed)) {
+    const layer = report.layers?.[key];
+    if (!layer || !Object.hasOwn(states,layer.state) || states[layer.state] !== layer.reason) fail();
+  }
+  return report;
+}
+
 // Passive, privacy-minimized interpretation of existing owner observations.
 export function diagnoseStatus(status) {
   const layer = (state, reason) => ({ state, reason });

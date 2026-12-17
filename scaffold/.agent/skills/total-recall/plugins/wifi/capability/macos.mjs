@@ -163,16 +163,19 @@ export function parseMacAirPortData(jsonText, ifaceName) {
   return { current, nearby, scanAvailable };
 }
 
-export function parseMacPreferredNetworks(output) {
+export function parseMacPreferredNetworks(output, expectedInterface) {
   const lines = String(output || "").split(/\r?\n/);
-  const networks = [];
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    if (/^Preferred networks on /i.test(line.trim())) continue;
-    if (/^There are no preferred networks/i.test(line.trim())) continue;
-    networks.push(line.replace(/^\t/, "").trim());
+  while (lines.at(-1) === "") lines.pop();
+  const header = lines.shift() ?? "";
+  const match = header.match(/^Preferred networks on ([\w.-]+):$/i);
+  const empty = header.match(/^There are no preferred networks on ([\w.-]+)\.$/i);
+  if (empty && !lines.length && (!expectedInterface || empty[1] === expectedInterface)) return [];
+  if (!match || (expectedInterface && match[1] !== expectedInterface) ||
+      lines.some(line => !line.startsWith("\t") || !line.slice(1) || /[\x00-\x1f\x7f]/.test(line.slice(1)))) {
+    throw new WifiError("PROFILE_UNVERIFIED", "macOS preferred-network inventory could not be verified.");
   }
-  return networks;
+  // Strip only the documented list indentation; SSID spaces are significant.
+  return lines.map(line => line.slice(1));
 }
 
 async function resolveMacWifiPort(requestedInterface, runner) {
@@ -302,7 +305,7 @@ export async function listMacPreferred(options = {}) {
   const port = await resolveMacWifiPort(options.interface, runner);
 
   const res = await runner("networksetup", ["-listpreferredwirelessnetworks", port.device]);
-  const preferred = parseMacPreferredNetworks(res.stdout);
+  const preferred = parseMacPreferredNetworks(res.stdout, port.device);
 
   return {
     ok: true,
@@ -370,11 +373,34 @@ export async function forgetMacNetwork(ssid, options = {}) {
   const safeSsid = validateSsid(ssid);
   const runner = options.runner || defaultRunner;
   const port = await resolveMacWifiPort(options.interface, runner);
+  const readPreferred = async () => {
+    try {
+      return parseMacPreferredNetworks((await runner("networksetup",
+        ["-listpreferredwirelessnetworks", port.device])).stdout, port.device);
+    } catch {
+      throw new WifiError("PROFILE_UNVERIFIED", "macOS preferred-network inventory could not be verified.");
+    }
+  };
+  const before = await readPreferred();
+  const matches = before.filter(name => name === safeSsid).length;
+  if (!matches) throw new WifiError("PROFILE_NOT_FOUND", "No exact matching preferred Wi-Fi network was observed.");
+  if (matches !== 1) throw new WifiError("PROFILE_AMBIGUOUS", "Multiple exact preferred-network entries were observed.");
+  const status = await getMacStatus({ interface: port.device, runner, includeProfiler: false });
+  if (status.power !== "off") {
+    if (status.connected !== false && (status.connected !== true || status.ssidRedacted || !status.ssid)) {
+      throw new WifiError("PROFILE_UNVERIFIED", "Current association identity is unknown; refusing preferred-network removal.");
+    }
+    if (status.connected === true && status.ssid.trim() === safeSsid.trim()) {
+      throw new WifiError("PROFILE_ACTIVE", "Refusing to remove an active or indistinguishable Wi-Fi profile.");
+    }
+  }
   try {
     await runner("networksetup", ["-removepreferredwirelessnetwork", port.device, safeSsid]);
-  } catch (err) {
-    const raw = err.stderr || err.stdout || err.message || "Failed to remove preferred network.";
-    throw new WifiError("FORGET_FAILED", raw.trim());
+  } catch {
+    throw new WifiError("FORGET_FAILED", "macOS could not remove the verified preferred network.");
+  }
+  if ((await readPreferred()).includes(safeSsid)) {
+    throw new WifiError("FORGET_UNVERIFIED", "The preferred network remains after the deletion command.");
   }
   return {
     ok: true,
@@ -382,6 +408,7 @@ export async function forgetMacNetwork(ssid, options = {}) {
     interface: port.device,
     ssid: safeSsid,
     action: "forget",
+    verification: "profile-absent",
     observedAt: new Date().toISOString(),
   };
 }
