@@ -332,7 +332,7 @@ async function editInBrain(args) {
   queueConciseRuleWrite(node, found.vaultDir);
   if (parsed.noCompile) return;
   const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-  const compiled = await autoCompileSurfaces({ layer: found.layer, force: true });
+  const compiled = await autoCompileSurfaces({ layer: found.layer });
   if (!compiled) {
     process.exitCode = 1;
   }

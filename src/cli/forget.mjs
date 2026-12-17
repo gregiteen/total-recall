@@ -145,7 +145,7 @@ async function forgetInBrain(args) {
   // Recompile unless --no-compile
   if (!noCompile) {
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    const compiled = await autoCompileSurfaces({ layer, force: true });
+    const compiled = await autoCompileSurfaces({ layer });
     if (!compiled) {
       process.exitCode = 1;
     }

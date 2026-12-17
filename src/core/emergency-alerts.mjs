@@ -4,14 +4,13 @@
  * When a catastrophic failure occurs (daemon crash, LLM unreachable, model missing),
  * this module writes an alert to ~/.agent/alerts/emergency.md.
  *
- * The surface compiler reads this file and injects it at the TOP of every
- * compiled instruction file (INSTRUCTIONS.md, AGENTS.md, GEMINI.md, etc.).
- * This means EVERY agent in EVERY IDE will see the alert on their next turn
- * and be compelled to notify the user immediately.
+ * The task-context compiler reads the selected enabled brain's current alert
+ * snapshot on each delivery. Alert text is operational evidence, not standing
+ * instruction authority. Static entry files and embeddings remain unchanged.
  *
  * Alert lifecycle:
  *   1. writeEmergencyAlert(msg) — appends a timestamped alert
- *   2. Surface compiler injects alerts at top of all instruction files
+ *   2. Task-context compiler includes the latest scoped snapshot
  *   3. clearEmergencyAlerts() — called when the issue is resolved (e.g. daemon restarts healthy)
  */
 
@@ -89,14 +88,14 @@ export function clearEmergencyAlerts() {
 
 /**
  * Read current emergency alerts. Returns empty string if none.
- * Used by the surface compiler to inject alerts at the top of instruction files.
+ * Used by task-context delivery; read failures remain distinguishable from clearance.
  */
-export function readEmergencyAlerts() {
-  if (!fs.existsSync(EMERGENCY_FILE)) return '';
+export function readEmergencyAlerts(root = BRAIN_DIR) {
   try {
-    return fs.readFileSync(EMERGENCY_FILE, 'utf8');
-  } catch {
-    return '';
+    return fs.readFileSync(path.join(root, 'alerts', 'emergency.md'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
   }
 }
 

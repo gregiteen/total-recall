@@ -94,6 +94,13 @@ describe('autoCompileSurfaces writes the surface where the harness reads it', ()
     expect(compileProjects).not.toHaveBeenCalled();
   });
 
+  it('defaults to independent projection hashes without disabling semantic indexing', async () => {
+    process.env.AGENT_DIR = path.join(root, '.agent');
+    const compile = vi.fn().mockResolvedValue({ skipped: true, reason: 'vault-hash-unchanged' });
+    expect(await autoCompileSurfaces({ layer: 'global', silent: true }, { compile })).toBe(true);
+    expect(compile).toHaveBeenCalledWith(expect.objectContaining({ force: false, semantic: true, rebuildVectors: false }));
+  });
+
   it('accepts a verified unchanged projection without project fanout', async () => {
     process.env.AGENT_DIR = path.join(root, '.agent');
     const compile = vi.fn().mockResolvedValue({ skipped: true, reason: 'vault-hash-unchanged' });

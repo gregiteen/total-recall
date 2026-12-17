@@ -422,8 +422,8 @@ async function rememberInBrain(args) {
 
   // Automatically recompile surfaces and local indexes
   const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-  const compiled = await autoCompileSurfaces({ layer, force: true });
-  const globalCompiled = !vaultResult.archivedGlobal || await autoCompileSurfaces({ layer: 'global', force: true });
+  const compiled = await autoCompileSurfaces({ layer });
+  const globalCompiled = !vaultResult.archivedGlobal || await autoCompileSurfaces({ layer: 'global' });
   if (!compiled || !globalCompiled) {
     process.exitCode = 1;
   }

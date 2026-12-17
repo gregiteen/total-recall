@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./context-providers.mjs', () => ({ retrievePluginContext: async () => ({ candidates: [], diagnostics: [], coverage: [] }) }));
 vi.mock('./embeddings.mjs', async original => ({ ...await original(), getEmbedding: async () => { throw new Error('fixture provider unavailable'); } }));
@@ -53,6 +56,57 @@ describe('verified native instruction delivery', () => {
     const revised = await compile([{ ...editRule, slug: 'a-edit' }, rule], ['read', 'edit']);
     expect(planInstructionDelivery(revised.instructionDelivery, { ...host, retained: receipt }))
       .toMatchObject({ mode: 'replace', text: revised.context });
+  });
+
+  it('refreshes and clears scoped alert evidence without invalidating retained instructions', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-alert-context-'));
+    try {
+      const derivedDir = path.join(root, 'memory-derived');
+      const alertDir = path.join(root, 'alerts');
+      fs.mkdirSync(alertDir);
+      const alertFile = path.join(alertDir, 'emergency.md');
+      const compile = () => compileContext({ nodes: [rule], projectRoot: root, derivedDir,
+        includeKnowledge: false, includeInstructionDelivery: true, budget: { total: 1 } });
+      const original = await compile();
+      const { receipt } = planInstructionDelivery(original.instructionDelivery, host);
+      fs.writeFileSync(alertFile, 'Temporary failure');
+      const active = await compile();
+      expect(active.context).toMatch(/^## Live emergency alert snapshot/);
+      expect(active.context).toContain('> Temporary failure');
+      expect(active.stats.rules_hash).toBe(original.stats.rules_hash);
+      expect(planInstructionDelivery(active.instructionDelivery, { ...host, retained: receipt }))
+        .toMatchObject({ mode: 'reuse', text: '', supporting: expect.stringContaining('Temporary failure') });
+      fs.unlinkSync(alertFile);
+      const cleared = await compile();
+      expect(cleared.context).not.toContain('Temporary failure');
+      expect(cleared.context).toContain('No active emergency alerts');
+      expect(cleared.stats.rules_hash).toBe(original.stats.rules_hash);
+      fs.mkdirSync(alertFile);
+      expect((await compile()).context).toContain('Alert status unavailable');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('includes only explicitly selected brain alert snapshots', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-alert-scopes-'));
+    try {
+      const project = path.join(root, 'project');
+      const global = path.join(root, 'global');
+      for (const [dir, message] of [[project, 'Project incident'], [global, 'Global incident']]) {
+        fs.mkdirSync(path.join(dir, 'alerts'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'alerts', 'emergency.md'), message);
+      }
+      const own = { layer: 'project', derivedDir: path.join(project, 'memory-derived') };
+      const shared = { layer: 'global', derivedDir: path.join(global, 'memory-derived') };
+      const options = { nodes: [rule], projectRoot: project, derivedDir: own.derivedDir, includeKnowledge: false };
+      const both = await compileContext({ ...options, indexScopes: [own, shared] });
+      expect(both.context).toContain('Project incident');
+      expect(both.context).toContain('Global incident');
+      const local = await compileContext({ ...options, indexScopes: [own] });
+      expect(local.context).toContain('Project incident');
+      expect(local.context).not.toContain('Global incident');
+      expect((await compileContext({ ...options, indexScopes: [] })).context).not.toContain('incident');
+      expect(both.stats.rules_hash).toBe(local.stats.rules_hash);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   it('delivers fresh supporting text independently of unchanged instructions', async () => {

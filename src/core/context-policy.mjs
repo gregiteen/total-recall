@@ -161,7 +161,8 @@ export function assembleContext(contributions, { total = 4000, allowRequiredOver
   }
   const isEvidence = item => item.taskEvidence && !item.required;
   const evidence = selected.filter(isEvidence);
-  const ordered = [...selected.filter(item => !isEvidence(item)), ...evidence];
+  const isAttention = item => item.attention && !item.required && !isEvidence(item);
+  const ordered = [...selected.filter(isAttention), ...selected.filter(item => !isEvidence(item) && !isAttention(item)), ...evidence];
   const context = render(ordered);
   const evidenceText = render(evidence);
   const totalTokens = estimateTokens(context);

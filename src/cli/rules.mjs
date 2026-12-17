@@ -472,7 +472,7 @@ async function sort(args) {
       if (node?.status === 'active' && RULE_CATEGORIES.has(node.category)) { try { queueConciseRuleWrite(node, vaultOf('here')); } catch { /* the rule is served in full until reviewed */ } }
     }
     const { autoCompileSurfaces } = await import('../core/auto-compile.mjs');
-    compilation = { ok: await autoCompileSurfaces({ layer: isGlobal ? 'global' : 'project', force: true, silent: true }) };
+    compilation = { ok: await autoCompileSurfaces({ layer: isGlobal ? 'global' : 'project', silent: true }) };
     if (!compilation.ok) {
       console.error('Rules were saved, but automatic compilation failed. Run total-recall compile to retry.');
       process.exitCode = 1;

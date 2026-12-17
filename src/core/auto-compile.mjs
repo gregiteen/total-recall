@@ -11,7 +11,7 @@ import { compileRegisteredProjects } from '../cli/rebuild.mjs';
  * @param {Object} options
  * @param {'global'|'project'|'auto'} [options.layer='auto']
  * @param {boolean} [options.semantic=true] - Whether to generate vector embeddings
- * @param {boolean} [options.force=true] - Force recompilation
+ * @param {boolean} [options.force=false] - Explicit repair override; normally use projection hashes
  * @param {boolean} [options.silent=false] - Suppress console output
  * @returns {Promise<boolean>}
  *
@@ -21,7 +21,7 @@ import { compileRegisteredProjects } from '../cli/rebuild.mjs';
  * index on the exact writes that changed it. When no embedding provider is
  * available the build degrades to the labelled lexical fallback on its own.
  */
-export async function autoCompileSurfaces({ layer = 'auto', semantic = true, force = true, silent = false } = {}, { compile = compileSurface, compileProjects = compileRegisteredProjects } = {}) {
+export async function autoCompileSurfaces({ layer = 'auto', semantic = true, force = false, silent = false } = {}, { compile = compileSurface, compileProjects = compileRegisteredProjects } = {}) {
   try {
     const resolvedAgentDir = resolveAgentDir(layer);
     const resolvedBrainDir = resolveBrainDir(layer);
