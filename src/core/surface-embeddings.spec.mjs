@@ -62,10 +62,12 @@ describe('compileSurface embedding build', () => {
     expect(src()).toMatch(/rebuildVectors = force,/);
   });
 
-  it('a save or plugin change never rebuilds unchanged vectors', () => {
-    // Both compile with force so the surfaces refresh; vectors stay incremental by content.
-    expect(read('src/core/auto-compile.mjs')).toMatch(/semantic, force, rebuildVectors: false/);
-    expect(read('src/core/plugin-store.mjs')).toMatch(/force: true, rebuildVectors: false/);
+  // Plugin mutation options are exercised through the actual exported function in
+  // plugin-compilation-status.spec.mjs; automatic saves are covered in auto-compile.spec.mjs.
+  it('defaults surface and semantic refresh to independent projection hashes', () => {
+    expect(src()).toMatch(/force = false, semantic = true/);
+    expect(src()).toMatch(/const vaultCurrent = !force && stored\(hashFile\) === currentHash/);
+    expect(src()).toMatch(/const cliCurrent = !force && stored\(cliHashFile\) === catalog\.fingerprint/);
   });
 
   it('still defaults to the real embeddings builder when no seam is injected', () => {
