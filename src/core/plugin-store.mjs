@@ -651,7 +651,7 @@ export function pruneReplacementArchives(archiveDir, { id, keep = 1, apply = tru
   return { archiveDir, kept, removed, stripped, bytesFreed };
 }
 
-function assertReplaceablePlugin(id, dest, installed, { relink = false } = {}) {
+function assertReplaceablePlugin(id, dest, installed, { relink = false, reviewedInstalledSha256, reviewedOrigin } = {}) {
   const stat = fs.lstatSync(dest);
   // Only an explicitly requested link replacement may repair a recorded missing
   // target. Never replace a reachable checkout, a mismatched link or an I/O error.
@@ -666,7 +666,15 @@ function assertReplaceablePlugin(id, dest, installed, { relink = false } = {}) {
   if (gitMetadata && execFileSync('git', ['-C', dest, 'status', '--porcelain', '--untracked-files=normal'], { timeout: 30_000 }).length) {
     throw new Error(`Plugin '${id}' is a dirty Git checkout and cannot be replaced`);
   }
-  if (installed?.sha256 && !matchesInstalledPluginHash(dest, installed.sha256)) {
+  if (reviewedInstalledSha256 !== undefined) {
+    if (gitMetadata) throw new Error(`Plugin '${id}' is a Git checkout, not a reviewed copied installation`);
+    if (installed?.source?.kind !== 'git' || installed.source.ref !== reviewedOrigin || !installed.sha256 ||
+        hashPluginDir(dest).sha256 !== reviewedInstalledSha256) {
+      throw new Error(`Plugin '${id}' does not match the reviewed installed hash and Git origin`);
+    }
+    // Only an explicitly reviewed copied Git install may proceed. The caller
+    // retains the entire previous directory and journals its prior receipt.
+  } else if (installed?.sha256 && !matchesInstalledPluginHash(dest, installed.sha256)) {
     throw new Error(`Plugin '${id}' has local changes and cannot be replaced`);
   }
 }
@@ -699,6 +707,10 @@ export async function installPlugin(source, options = {}) {
   if (!source || typeof source !== 'string') throw new Error('Missing plugin source');
   source = source.trim();
   const pin = options.commit;
+  const reviewedInstalledSha256 = options.reviewedInstalledSha256;
+  if (reviewedInstalledSha256 !== undefined && (typeof reviewedInstalledSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(reviewedInstalledSha256) || !options.replace || options.automatic || link || pin === undefined || !isGitSource(source))) {
+    throw new Error('Reviewed replacement requires --replace, an exact Git commit, and one full installed SHA-256; manual copied Git installs only');
+  }
   if (pin !== undefined && (typeof pin !== 'string' || !/^[0-9a-f]{40}$/i.test(pin))) {
     throw new Error('Git commit pin must be a full 40-character hexadecimal object ID');
   }
@@ -796,8 +808,10 @@ export async function installPlugin(source, options = {}) {
       const previous = readPluginRecord({ id, scope, pluginsDir });
       const exists = Boolean(fs.lstatSync(dest, { throwIfNoEntry: false }));
       if (!options.replace) assertNotInstalled(id, pluginsDir);
-      if (exists) assertReplaceablePlugin(id, dest, previous, { relink: options.replace === true && link === true && !options.automatic && sourceRecord.kind === 'link' });
-      if (exists && sourceRecord.kind === 'git' && sameSource(sourceRecord, previous?.source)) {
+      if (reviewedInstalledSha256 !== undefined && (!exists || sourceRecord.kind !== 'git')) throw new Error('Reviewed replacement requires an existing copied Git installation');
+      const replaceOptions = { relink: options.replace === true && link === true && !options.automatic && sourceRecord.kind === 'link', reviewedInstalledSha256, reviewedOrigin: source };
+      if (exists) assertReplaceablePlugin(id, dest, previous, replaceOptions);
+      if (exists && reviewedInstalledSha256 === undefined && sourceRecord.kind === 'git' && sameSource(sourceRecord, previous?.source)) {
         return { plugin, source: previous.source, sha256: previous.sha256, dependencies, previousDirectory: null, unchanged: true, compilation: { skipped: true } };
       }
       if (expectedSource && (!exists || !sameSource(expectedSource, previous?.source))) {
@@ -814,7 +828,13 @@ export async function installPlugin(source, options = {}) {
 
       // A checkout may have changed while dependencies were being installed.
       if (exists) {
-        assertReplaceablePlugin(id, dest, previous, { relink: options.replace === true && link === true && !options.automatic && sourceRecord.kind === 'link' });
+        if (reviewedInstalledSha256 !== undefined) {
+          const currentRecord = readPluginRecord({ id, scope, pluginsDir });
+          if (!sameSource(previous?.source, currentRecord?.source) || previous?.sha256 !== currentRecord?.sha256) {
+            throw new Error(`Plugin '${id}' installation record changed after review`);
+          }
+        }
+        assertReplaceablePlugin(id, dest, previous, replaceOptions);
         archive = path.join(replacementArchiveDir(pluginsDir), `${id}-${crypto.randomUUID()}`);
         fs.mkdirSync(path.dirname(archive), { recursive: true });
         fs.renameSync(dest, archive);
@@ -829,7 +849,8 @@ export async function installPlugin(source, options = {}) {
         switched = true;
         await writeRecord({ id, manifest, scope, pluginsDir, source: sourceRecord, sha256, shared: previous?.shared || false });
         recorded = true;
-        await emit(vaultRoot, id, 'installed', { version, scope, source: sourceRecord, sha256 });
+        await emit(vaultRoot, id, 'installed', { version, scope, source: sourceRecord, sha256,
+          ...(reviewedInstalledSha256 !== undefined ? { reviewed_replacement: { previous_source: previous.source, previous_sha256: previous.sha256, reviewed_sha256: reviewedInstalledSha256, retained_directory: path.basename(archive) } } : {}) });
       } catch (error) {
         if (switched) fs.rmSync(dest, { recursive: true, force: true });
         if (archive) fs.renameSync(archive, dest);

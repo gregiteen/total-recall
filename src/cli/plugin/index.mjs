@@ -60,6 +60,7 @@ Commands:
                               <path>              a local directory
                               --link, -l    Symlink a local directory instead of copying
                               --commit SHA  Require the exact 40-character Git commit; do not auto-update
+                              --reviewed-installed-sha256 SHA  Manual same-origin Git replacement only; require --replace and --commit, verify current portable hash and retain prior source
                               --replace     Replace an install, retain previous source and restore on failure
                             Every plugin installs into the shared folder for all repositories;
                             a repository switches it with 'plugin on|off <id>'.

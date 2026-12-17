@@ -5,7 +5,7 @@ export async function installPlugin(args = []) {
   // Every plugin installs into the shared folder; `--global` is accepted and changes nothing.
   const isLink = args.includes('--link') || args.includes('-l');
   const values = [];
-  let commit;
+  let commit, reviewedInstalledSha256;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--commit' || arg.startsWith('--commit=')) {
@@ -16,7 +16,20 @@ export async function installPlugin(args = []) {
         return;
       }
       commit = pin;
+    } else if (arg === '--reviewed-installed-sha256' || arg.startsWith('--reviewed-installed-sha256=')) {
+      const sha = arg === '--reviewed-installed-sha256' ? args[++i] : arg.slice('--reviewed-installed-sha256='.length);
+      if (reviewedInstalledSha256 !== undefined || !/^[a-f0-9]{64}$/.test(sha || '')) {
+        console.error('Reviewed installed SHA-256 must be supplied once as 64 lowercase hexadecimal characters');
+        process.exitCode = 1;
+        return;
+      }
+      reviewedInstalledSha256 = sha;
     } else if (!arg.startsWith('-')) values.push(arg);
+    else if (!['--replace','--link','-l','--global','-g','--project'].includes(arg)) {
+      console.error('Unknown plugin install option: ' + arg);
+      process.exitCode = 1;
+      return;
+    }
   }
   const source = values[0];
   if (values.length > 1) {
@@ -36,7 +49,7 @@ export async function installPlugin(args = []) {
   }
 
   try {
-    const result = await install(source, { projectRoot: process.cwd(), link: isLink, replace:args.includes('--replace'), commit });
+    const result = await install(source, { projectRoot: process.cwd(), link: isLink, replace:args.includes('--replace'), commit, reviewedInstalledSha256 });
     const from = result.source.kind === 'peer' ? `peer ${result.source.peer_hostname}` : result.source.kind;
     console.log(`\n✅ Installed '${result.plugin.name}' (id: ${result.plugin.id}, v${result.plugin.version}) from ${from}`);
     console.log(`   Location: ${result.plugin.dir}`);
