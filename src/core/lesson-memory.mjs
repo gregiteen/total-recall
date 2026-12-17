@@ -83,7 +83,7 @@ export async function rememberLessonRule(content, { brainDir, title, sourceRef, 
     queueConciseRuleWrite(candidate, vaultDir);
     const { compileSurface } = await import('./surface.mjs');
     await compileSurface({ vaultDir, derivedDir: path.join(brainDir, 'memory-derived'), skillsDir: path.join(agentDir, 'skills'),
-      instructionsFile: path.join(isGlobal ? agentDir : repository, 'INSTRUCTIONS.md'), semantic: true, force: true, rebuildVectors: false });
+      instructionsFile: path.join(isGlobal ? agentDir : repository, 'INSTRUCTIONS.md'), semantic: true, force: false, rebuildVectors: false });
   }
   return saved;
 }

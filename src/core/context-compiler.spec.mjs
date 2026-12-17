@@ -131,6 +131,25 @@ describe('verified native instruction delivery', () => {
     expect(attentionProvider).toHaveBeenCalledTimes(3);
   });
 
+  it('includes recent effective lesson notices in local attention revisions without adding rule authority', async () => {
+    const lessonAttentionProvider = vi.fn(async () => [{id:'attention:effective-lessons',attention:true,retain:true,text:'Verified lesson marker A'}]);
+    const options = {nodes:[rule], projectRoot:'/project', includeKnowledge:false,
+      includeInstructionDelivery:true, includeLocalAttention:true, attentionProvider:async()=>[], lessonAttentionProvider,
+      indexScopes:[{layer:'project'}]};
+    const first=await compileContext(options);
+    expect(first.context).toMatch(/^Verified lesson marker A/);
+    expect(lessonAttentionProvider.mock.calls[0][0].map(n=>n.slug)).toEqual([rule.slug]);
+    const {receipt}=planInstructionDelivery(first.instructionDelivery,host);
+    lessonAttentionProvider.mockResolvedValue([]);
+    const second=await compileContext(options);
+    expect(second.context).not.toContain('Verified lesson marker A');
+    expect(second.stats.rules_hash).toBe(first.stats.rules_hash);
+    expect(second.stats.attention_hash).not.toBe(first.stats.attention_hash);
+    expect(planInstructionDelivery(second.instructionDelivery,{...host,retained:receipt}).mode).toBe('reuse');
+    await compileContext({...options,includeLocalAttention:false});
+    expect(lessonAttentionProvider).toHaveBeenCalledTimes(2);
+  });
+
   it('delivers fresh supporting text independently of unchanged instructions', async () => {
     const original = await compile([rule]);
     const { receipt } = planInstructionDelivery(original.instructionDelivery, host);

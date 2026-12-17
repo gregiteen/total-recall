@@ -11,6 +11,7 @@ import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs'
 import { taskSkillLayers } from './task-skills.mjs';
 import { readEmergencyAlerts } from './emergency-alert-reader.mjs';
 import { retrievePluginAttention } from './local-attention.mjs';
+import { effectiveLessonAttention } from './lesson-attention.mjs';
 
 // ─── Token Budget Defaults ──────────────────────────────────────────────────
 
@@ -74,6 +75,7 @@ export async function compileContext({
   nodes, contributions = [], versionInputs = '', includeKnowledge = true, indexScopes,
   knowledgeOptions = {}, skillSelection, routedSkills = [], globalScope = false, includeInstructionDelivery = false,
   includeLocalAttention = false, attentionProvider = retrievePluginAttention,
+  lessonAttentionProvider = effectiveLessonAttention,
 } = {}) {
   const startTime = Date.now();
   const b = { ...DEFAULT_BUDGET, ...budget };
@@ -152,6 +154,8 @@ export async function compileContext({
   // access to a private owner projection from a generic memory grant.
   const localAttention = includeLocalAttention && !globalScope && indexScopes?.some(scope => scope.layer === 'project')
     ? await attentionProvider({ projectRoot, actions }) : [];
+  const lessonAttention = includeLocalAttention && !globalScope && indexScopes?.some(scope => scope.layer === 'project')
+    ? await lessonAttentionProvider(rules, indexScopes) : [];
   const instructions = skills.map(({ skillId, scope, source, content }) => ({
     id: `skill:${scope}:${skillId}`, required: true,
     text: `## Skill: ${skillId} (${scope}, revision ${source.revision})\n\n${content}`,
@@ -160,7 +164,7 @@ export async function compileContext({
     supporting.push({ id: 'skill-manager:unavailable', text: `Skill Manager could not resolve task skills. ${skillSelection.detail}` });
   }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
-  const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...liveAlerts, ...localAttention, ...contributions], {
+  const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...liveAlerts, ...localAttention, ...lessonAttention, ...contributions], {
     total: b.total, allowRequiredOverflow: true, includeSections: includeInstructionDelivery,
   });
   if (includeInstructionDelivery) {
@@ -186,7 +190,7 @@ export async function compileContext({
     .digest('hex').slice(0, 16);
   // Independent delivery revision: informational attention is not rule authority.
   result.stats.attention_hash = crypto.createHash('sha256')
-    .update(JSON.stringify([...liveAlerts, ...localAttention].map(({ id, text }) => [id, text.trim()])))
+    .update(JSON.stringify([...liveAlerts, ...localAttention, ...lessonAttention].map(({ id, text }) => [id, text.trim()])))
     .digest('hex');
   result.stats.retrieval = knowledge.summary;
   if (skillSelection) result.stats.task_skills = {
