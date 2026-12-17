@@ -502,9 +502,21 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     } else if (subcommand === "health") {
       if (flags.secretKey || flags.state || flags.ssid || flags.confirmRemote) throw new WifiError("HEALTH_SCOPE", "Health supports read-only observations only.");
       try {
-        result = flags.node ? sanitizeHealth(await runOnMeshNode(flags.node, "health", flags, options)) :
-          projectHealth(await getStatus({ interface: flags.interface, platform: options.platform, runner: options.runner, timeoutMs: flags.timeout ?? undefined }));
-      } catch { throw new WifiError("HEALTH_UNVERIFIED", "Wi-Fi health evidence could not be verified."); }
+        if (flags.node) {
+          const remote = await runOnMeshNode(flags.node, "health", flags, options);
+          if (remote.ok === false && remote.error?.code === "WIFI_NOT_APPLICABLE") {
+            throw new WifiError("WIFI_NOT_APPLICABLE", "No registered Wi-Fi device observed in the current kernel view.");
+          }
+          result = sanitizeHealth(remote);
+        } else {
+          result = projectHealth(await getStatus({ interface: flags.interface, platform: options.platform, runner: options.runner, timeoutMs: flags.timeout ?? undefined, wirelessInventory: options.wirelessInventory }));
+        }
+      } catch (err) {
+        if (err instanceof WifiError && err.code === "WIFI_NOT_APPLICABLE") {
+          throw new WifiError("WIFI_NOT_APPLICABLE", "No registered Wi-Fi device observed in the current kernel view.");
+        }
+        throw new WifiError("HEALTH_UNVERIFIED", "Wi-Fi health evidence could not be verified.");
+      }
     } else if (subcommand === "evidence-status") {
       if (flags.node || flags.interface || flags.secretKey || flags.state || flags.ssid || flags.confirmRemote || flags.timeout !== null) {
         throw new WifiError("EVIDENCE_STATUS_SCOPE", "Evidence status accepts only local read-only JSON or help options.");

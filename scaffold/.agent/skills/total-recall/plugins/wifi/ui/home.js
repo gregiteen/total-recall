@@ -307,6 +307,23 @@ class WifiHome extends HTMLElement {
     this.paint();
     output.textContent = "Connecting on the local execution host…";
     try {
+      if (this.reading.platform === "darwin") {
+        const helper = await this.runCommand("helper-status");
+        if (helper.readiness === "missing") {
+          output.textContent = "Preparing the native Wi-Fi helper…";
+          const built = await this.runCommand("helper-build");
+          if (built.readiness !== "verified") throw new Error("Helper not verified");
+        } else if (helper.readiness !== "verified") {
+          throw new Error("Helper requires explicit repair");
+        }
+        // A build may take longer than the status freshness window. Revalidate the
+        // exact approved interface before releasing a credential to the owner.
+        const current = await this.runCommand("status");
+        if (!this.connected || this.target.node || !freshReading(current) || current.platform !== "darwin" ||
+            current.interface !== iface || current.power !== "on") throw new Error("Local Wi-Fi target changed");
+      }
+      if (!this.connected || this.target.node) throw new Error("Local scope changed");
+      output.textContent = "Connecting on the local execution host…";
       const pending = mode === "password" ? this.runCommand("connect", args, { stdin: password }) : this.runCommand("connect", args);
       password = "";
       const result = await pending;
@@ -489,7 +506,7 @@ class WifiHome extends HTMLElement {
       </section>
       <section class="card detail" aria-labelledby="join-title">
         <h2 id="join-title">Connect to Wi-Fi</h2>
-        <p class="note">Local execution host only. Changing networks may interrupt this connection. Linux requires an existing saved profile.</p>
+        <p class="note">Local execution host only. Connecting prepares a missing native helper if needed. Changing networks may interrupt this connection. Linux requires an existing saved profile.</p>
         <form id="join-form" class="target-fields">
           <label>Network name<input id="join-ssid" list="join-networks" maxlength="32" autocomplete="off"><datalist id="join-networks"></datalist></label>
           <label>Credential<select id="join-mode"><option value="password">Enter password</option><option value="auth">Saved Auth credential</option><option value="open">Open network</option></select></label>
