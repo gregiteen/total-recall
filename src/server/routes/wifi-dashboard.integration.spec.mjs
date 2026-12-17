@@ -13,7 +13,8 @@ vi.mock('../../core/plugin-runner.mjs', async importOriginal => ({
   ...await importOriginal(),
   runPluginCommand: async (plugin, options) => {
     if (plugin.id !== 'wifi') throw new Error('Unexpected fixture plugin');
-    fixture.calls.push({ subcommand: options.subcommand, args: options.args });
+    fixture.calls.push({ subcommand: options.subcommand, args: options.args, ...(options.stdinText !== undefined ? {fixtureStdin: options.stdinText === 'wifi-test-only-credential'} : {}) });
+    if (options.subcommand === 'connect') return {ok:true, output:''};
     const output = options.subcommand === 'status'
       ? {ok:true, platform:'darwin', interface:'en1', power:'on', connected:true,
         observedAt:new Date(Date.now() - (fixture.stale ? 120000 : 0)).toISOString()}
@@ -64,9 +65,9 @@ afterAll(async()=>{
   vi.unstubAllEnvs();
   if(root) fs.rmSync(root,{recursive:true,force:true});
 });
-const run=(subcommand,args,token)=>fetch(origin+'/api/plugins/wifi/run',{
+const run=(subcommand,args,token,stdin)=>fetch(origin+'/api/plugins/wifi/run',{
   method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
-  body:JSON.stringify({subcommand,args,brainId:'global'}),
+  body:JSON.stringify({subcommand,args,brainId:'global',...(stdin!==undefined?{stdin}:{})}),
 });
 it('denies unauthenticated and insufficiently scoped power commands before dispatch',async()=>{
   const args=['--state','off','--interface','en1','--json'];
@@ -122,4 +123,21 @@ it('Chromium requires confirmation and invalidates it on a stale observation',as
       {subcommand:'power',args:['--state','off','--interface','en1','--json']}
     ]);
   } finally { fixture.stale=false; await browser.close(); }
+},60000);
+
+it('WiFi connection requires write authority and admits only declared secret stdin',async()=>{
+  fixture.calls.length=0;
+  const args=['--ssid','Fixture','--interface','en1','--json'];
+  const secret='wifi-test-only-credential';
+  expect((await run('connect',args,undefined,secret)).status).toBe(401);
+  expect((await run('connect',args,readKey.token,secret)).status).toBe(403);
+  expect((await run('connect',args,narrowKey.token,secret)).status).toBe(403);
+  expect((await run('status',['--json'],writeKey.token,secret)).status).toBe(400);
+  expect(fixture.calls).toEqual([]);
+  const response=await run('connect',args,writeKey.token,secret);
+  expect(response.status).toBe(200);
+  const body=await response.json();
+  expect(body.success).toBe(true);
+  expect(JSON.stringify(body)).not.toContain(secret);
+  expect(fixture.calls).toEqual([{subcommand:'connect',args,fixtureStdin:true}]);
 },60000);
