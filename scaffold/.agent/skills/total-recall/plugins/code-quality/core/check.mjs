@@ -972,15 +972,20 @@ async function main() {
  * runs and Metaharness admits fewer agent jobs. The reservation names this process, so it ends when the run exits.
  */
 async function registerManagedLoad() {
+  // The Cloudroom host has already admitted this isolated worker and reserved
+  // its resources. Do not load a host scheduler inside the sandbox.
+  // This marker changes advisory accounting only, never locks or gate verdicts.
+  if (process.env.TR_CODE_QUALITY_EXECUTION === 'cloudroom') return null;
   try {
     const runtime = pathToFileURL(path.join(hostRoot(), 'src/core/plugin-runtime.mjs'));
     const { loadPluginModule } = await import(runtime.href);
-    const capacity = await loadPluginModule('meta-harness', 'capacity', { projectRoot: REPO_ROOT });
+    const capacity = await loadPluginModule('meta-harness', 'capacity', { projectRoot: REPO_ROOT, activeRequired: true });
     if (typeof capacity.registerExternalLoad !== 'function') throw new Error('Metaharness has no external load registration.');
     const id = `code-quality-${path.basename(REPO_ROOT).replace(/[^a-zA-Z0-9._-]/g, '-')}-${process.pid}`.slice(0, 160);
     return await capacity.registerExternalLoad(id, { pid: process.pid });
   } catch (error) {
-    console.error(` [code-quality] Metaharness admission does not count this run: ${error.message}`);
+    if (error.message !== 'Plugin meta-harness is inactive')
+      console.error(` [code-quality] Metaharness admission does not count this run: ${error.message}`);
     return null;
   }
 }

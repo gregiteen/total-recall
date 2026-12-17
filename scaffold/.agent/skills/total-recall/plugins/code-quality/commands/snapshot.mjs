@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { inspectCommit, packCommit } from './commit-source.mjs';
 
 export const PLUGINS_REL = path.join('.agent', 'skills', 'total-recall', 'plugins');
 
@@ -207,7 +208,15 @@ export default function snapshot(args = [], { root = process.cwd(), run = spawnS
   const omitEnv=args.includes('--omit-env');
   const includePaths=repeatedFlags(args,'--include-path'),excludePaths=repeatedFlags(args,'--exclude-path');
   if(sourceOnly&&!args.includes('--dry-run')&&!includePaths.length)throw new Error('Source-only transfer requires explicit --include-path scope');
-  const { entries, denied, warnings, excludedLiveState, excludedEnv, excludedScope } = buildSnapshot(repoRoot, { run, sourceOnly, omitEnv, includePaths, excludePaths });
+  const committed=args.includes('--committed');
+  validateScope(includePaths);validateScope(excludePaths);
+  if(committed&&(!sourceOnly||!omitEnv||!includePaths.length||excludePaths.length||args.includes('--install')))
+    throw new Error('Committed snapshots require full reviewed source-only scope, omit-env and no exclusions or install');
+  const configRel='.agent/skills/code-quality/config.json';
+  const commit=committed?inspectCommit(repoRoot,includePaths,configRel,{run,isDenied,isLiveBrainState}):null;
+  const { entries, denied, warnings, excludedLiveState, excludedEnv, excludedScope } = commit
+    ? {entries:[],denied:[],warnings:[],excludedLiveState:0,excludedEnv:[],excludedScope:0}
+    : buildSnapshot(repoRoot, { run, sourceOnly, omitEnv, includePaths, excludePaths });
   if (denied.length) throw new Error(`Refusing to snapshot: secret-looking files are tracked or not ignored:\n  ${denied.join('\n  ')}`);
   const installCommand=args.includes('--install')?snapshotInstallCommand(repoRoot):null;
   if(installCommand){
@@ -216,13 +225,22 @@ export default function snapshot(args = [], { root = process.cwd(), run = spawnS
     if(!paths.has('package.json')||!lockIncluded)throw new Error('Snapshot install scope must include manifest and selected lockfile');
     if(installCommand.startsWith('pnpm ')&&fs.existsSync(path.join(repoRoot,'pnpm-workspace.yaml'))&&!paths.has('pnpm-workspace.yaml'))throw new Error('Snapshot install scope must include pnpm-workspace.yaml');
   }
-  const result = { name, files: entries.length, bytes:entries.reduce((sum,e)=>sum+fs.statSync(e.src).size,0), warnings, sourceOnly, excludedLiveState, excludedEnv, includePaths, excludePaths, excludedScope, ...(installCommand?{installCommand}:{}) };
+  const result = { name, files: commit?.files.length??entries.length, bytes:commit?.bytes??entries.reduce((sum,e)=>sum+fs.statSync(e.src).size,0), warnings, sourceOnly, excludedLiveState, excludedEnv, includePaths, excludePaths, excludedScope, ...(installCommand?{installCommand}:{}), ...(commit?{committed:true,revision:commit.revision,tree:commit.tree,configDigest:commit.configDigest,objectCount:commit.objects.length}:{}) };
   if (args.includes('--dry-run')) return { ...result, dryRun: true };
 
   const target = resolveTarget(args, run);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'cq-snapshot-'));
   try {
-    for (const e of entries) {
+    if(commit){
+      const pack=packCommit(repoRoot,commit,{run});
+      const packPath=path.join(stage,'commit.pack');
+      fs.writeFileSync(packPath,pack,{mode:0o600});
+      const configPath=path.join(stage,configRel);
+      fs.mkdirSync(path.dirname(configPath),{recursive:true});
+      fs.writeFileSync(configPath,commit.configBytes,{mode:0o600});
+      entries.push({src:packPath,rel:'commit.pack'},{src:configPath,rel:configRel});
+    }
+    for (const e of commit?[]:entries) {
       const out = path.join(stage, e.rel);
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.copyFileSync(e.src, out);

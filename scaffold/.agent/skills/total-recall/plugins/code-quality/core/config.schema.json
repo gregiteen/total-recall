@@ -14,7 +14,19 @@
     "remoteNode": { "type": "string", "minLength": 1, "description": "Sanctioned host for full gates and Mesh destination for the pre-push hook" },
     "remoteRepo": { "type": "string", "minLength": 1, "description": "Absolute path of the source snapshot on that node (see `code-quality snapshot`)" },
     "remotePath": { "type": "string", "description": "PATH prefix to use on that node, e.g. /opt/homebrew/bin" },
-    "globalLock": { "type": "boolean", "default": true, "description": "Take the machine-wide lock so only one check runs per host" },
+    "globalLock": { "type": "boolean", "default": true, "description": "Take the machine-wide lock for direct shared-host execution" },
+    "cloudroom": {
+      "type": "object",
+      "description": "Explicit opt-in to isolated Cloudroom execution for the normal run command. Review source scope and image first.",
+      "additionalProperties": false,
+      "required": ["node", "image", "includePaths"],
+      "properties": {
+        "node": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$" },
+        "image": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "includePaths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "excludePaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "timeoutSeconds": { "type": "integer", "minimum": 1, "description": "Default per-check timeout" },
     "stallSeconds": { "type": "integer", "minimum": 1, "default": 300, "description": "Stop a gate that prints no output for this long and report it as stalled" },
     "monitor": {

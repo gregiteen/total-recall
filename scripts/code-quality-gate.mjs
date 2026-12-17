@@ -17,7 +17,11 @@ import fs from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { requireReleaseReceipt } from './release-receipt-gate.mjs';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const receipt = requireReleaseReceipt(root);
+if (receipt) console.log('Verified recorded Cloudroom release receipt: '+receipt.receiptId);
 
 const configFile = resolve(root, '.agent/skills/code-quality/config.json');
 const config = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};

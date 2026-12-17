@@ -18,6 +18,11 @@ export async function gateRunStore(directory) {
   return new PluginStateStore(path.join(directory, 'gate-runs.jsonl'), 'code-quality');
 }
 
+export async function cloudroomReleaseStore(directory) {
+  const { PluginStateStore } = await native('plugin-state-store.mjs');
+  return new PluginStateStore(path.join(directory, 'cloudroom-release-receipts.jsonl'), 'code-quality');
+}
+
 /** Run a fixed owning-plugin operation. Never carry stderr or raw peer data into status. */
 export async function trCommand(args, { cwd, timeout = 20_000, input, environment } = {}) {
   const binary = process.env.TOTAL_RECALL_BIN || 'total-recall';

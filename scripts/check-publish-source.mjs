@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { requireReleaseReceipt } from './release-receipt-gate.mjs';
 
 export function publishSourceProblem(root, { stat = fs.statSync } = {}) {
   let entry;
@@ -17,9 +18,12 @@ export function publishSourceProblem(root, { stat = fs.statSync } = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const problem = publishSourceProblem(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const problem = publishSourceProblem(root);
   if (problem) {
     console.error(`❌ ${problem}`);
     process.exit(1);
   }
+  const receipt = requireReleaseReceipt(root);
+  if (receipt) console.log('Verified recorded Cloudroom release receipt: '+receipt.receiptId);
 }

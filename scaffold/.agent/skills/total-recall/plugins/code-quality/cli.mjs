@@ -51,9 +51,11 @@ function skillConfigModule() {
   return null;
 }
 
-const RUN_USAGE = 'Usage: total-recall code-quality run [--tier fast|full] [--repo <path>] [--json]';
+const RUN_USAGE = 'Usage: total-recall code-quality run [--tier fast|full] [--repo <path>] [--backend cloudroom --node <mesh-node> --image sha256:<digest> --include-path <path>... [--exclude-path <path>...] [--committed]] [--json]';
 
 const EARLY_HELP = new Map([
+  ['cloudroom-check', 'cloudroom-check [--json]'],
+  ['cloudroom-prepare', 'cloudroom-prepare --node <mesh-node> --image sha256:<base-image> [--repo <path>] [--json]'],
   ['snapshot', 'snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--source-only] [--omit-env] [--include-path <path>]... [--exclude-path <path>]... [--dry-run] [--json]'],
   ['gate-status', 'gate-status [--json]'],
   ['config', 'config get|set|unset|validate|rebuild|import|check|schema [arguments] [--json]\n  get [path], set <path> <value>, unset <path>'],
@@ -134,6 +136,31 @@ export async function run(argv = []) {
     return;
   }
 
+  if (verb === 'cloudroom-prepare') {
+    try {
+      const { prepareCloudroom } = await import('./commands/cloudroom-prepare.mjs');
+      const result = await prepareCloudroom(rest);
+      console.log(JSON.stringify(result, null, rest.includes('--json') ? 0 : 2));
+      if (!result.ok) process.exitCode = 2;
+    } catch(error) {
+      if (rest.includes('--json')) console.log(JSON.stringify({ok:false,error:error.message}));
+      else console.error(error.message);
+      process.exitCode=2;
+    }
+    return;
+  }
+
+  if (verb === 'cloudroom-check') {
+    try {
+      if (rest.some(arg => arg !== '--json')) throw new Error('Use cloudroom-check [--json].');
+      const { checkCloudroom } = await import('./commands/cloudroom-check.mjs');
+      const result = await checkCloudroom();
+      console.log(JSON.stringify(result, null, rest.includes('--json') ? 0 : 2));
+      if (!result.ok) process.exitCode = 2;
+    } catch (error) { fail(error.message, 2); }
+    return;
+  }
+
   if (verb === 'snapshot') {
     try {
       const { default: snapshot } = await import('./commands/snapshot.mjs');
@@ -148,7 +175,22 @@ export async function run(argv = []) {
   if (verb === 'report') {
     try {
       if (rest.includes('--help') || rest.includes('-h')) {
-        console.log('Usage: total-recall code-quality report [worst|type|file|count|raw|json|--json|--review-diagnostics [--json]|--runs [--json]]');
+        console.log('Usage: total-recall code-quality report [worst|type|file|count|raw|json|--json|--review-diagnostics [--json]|--runs [--json]|--release-receipt ID --json]');
+        return;
+      }
+      if (rest.includes('--release-receipt')) {
+        if (rest.length !== 3 || rest[0] !== '--release-receipt' || rest[2] !== '--json') {
+          console.log(JSON.stringify({ok:false,error:'Use report --release-receipt ID --json'}));
+          process.exitCode = 2;
+          return;
+        }
+        try {
+          const { verifyRecordedReleaseReceipt } = await import('./core/release-evidence.mjs');
+          console.log(JSON.stringify(await verifyRecordedReleaseReceipt(rest[1])));
+        } catch (error) {
+          console.log(JSON.stringify({ok:false,releaseQualified:false,error:error.message}));
+          process.exitCode=1;
+        }
         return;
       }
       if (rest.includes('--runs')) {
@@ -280,6 +322,30 @@ export async function run(argv = []) {
   if (verb === 'run') {
     const usage = RUN_USAGE;
     if (rest.includes('--help') || rest.includes('-h')) { console.log(usage); return; }
+    try {
+      const { runCloudroom, savedCloudroomArgs } = await import('./commands/cloudroom-run.mjs');
+      const remoteArgs = rest.includes('--backend') ? rest : savedCloudroomArgs(rest);
+      if (remoteArgs) {
+        const result = await runCloudroom(remoteArgs);
+        if (result.releaseQualified === true) {
+          const { recordReleaseReceipt } = await import('./core/release-evidence.mjs');
+          try {
+            result.releaseEvidence = await recordReleaseReceipt(result.runId,{cwd:result.repoRoot});
+          } catch(error) {
+            result.ok=false; result.releaseQualified=false; result.exitCode=2;
+            result.releaseEvidence={ok:false,error:error.message};
+          }
+        }
+        console.log(JSON.stringify(result, null, rest.includes('--json') ? 0 : 2));
+        if (!result.ok) process.exitCode = result.exitCode || 2;
+        return;
+      }
+    } catch (error) {
+      if (rest.includes('--json')) console.log(JSON.stringify({ok:false,exitCode:2,error:error.message}));
+      else console.error(error.message);
+      process.exitCode=2;
+      return;
+    }
     const json = rest.includes('--json');
     const repoArg = valueOf(rest, '--repo');
     const options = rest.filter((arg, i) => arg !== '--json' && arg !== '--repo' && rest[i - 1] !== '--repo');
