@@ -53,6 +53,7 @@ export function parseArgs(args) {
     else if (a === '--port' && args[i + 1]) opts.port = Number(args[++i]);
     else if (a === '--no-build') opts.noBuild = true;
     else if (a === '--all-brains') opts.allBrains = true;
+    else if (a === '--only-repos') opts.onlyRepos = true;
     else if (a === '--install-missing') opts.installMissing = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--automatic') opts.automatic = true;
@@ -62,6 +63,9 @@ export function parseArgs(args) {
     else if (a === '--global-packages') opts.globalPackages = true;
     else if (a === '--dependency-storage') opts.dependencyStorage = true;
     else if (a === '--store-dir') { if (!args[i+1] || args[i+1].startsWith('-')) throw new Error('--store-dir requires a path'); opts.storeDir = args[++i]; }
+  }
+  if (opts.onlyRepos && (!opts.allBrains || !opts.repos.length || opts.automatic || opts.defaults || opts.globalPackages || opts.dependencyStorage || opts.installAutopull || opts.status)) {
+    throw new Error('--only-repos requires --all-brains and at least one --repo; other update modes are incompatible');
   }
   return opts;
 }
@@ -87,6 +91,8 @@ function printHelp() {
         links with independent local installs, and verify every resolved version.
         A checkout with no node_modules keeps none: only its pin is updated.
         --install-missing installs those trees too (never done automatically).
+        --only-repos --repo <path> restricts the update to explicit workspace roots;
+        skips global plugin provisioning and harness hook refresh.
         A plugin checkout linked into a brain but not registered as a project is
         only installed here: its dev dependencies are skipped (it runs under the
         shared install) and its runtime ones update with --omit=dev, without
@@ -182,9 +188,9 @@ export default async function update(args = []) {
 
   if (opts.allBrains) {
     const summary = await updateAllBrains({ brainDir, roots: opts.repos,
-      dryRun: !opts.apply || opts.dryRun, ensureDefaults: true, installMissing: opts.installMissing === true });
+      dryRun: !opts.apply || opts.dryRun, ensureDefaults: !opts.onlyRepos, onlyRepos: opts.onlyRepos, installMissing: opts.installMissing === true });
     if (summary.failed) process.exitCode = 1;
-    if (opts.apply && !opts.dryRun) {
+    if (opts.apply && !opts.dryRun && !opts.onlyRepos) {
       const hooks = await installHarnessHooks({ log: (line) => { if (!opts.json) console.log(line); } });
       summary.hooks = hooks;
       if (!hooks.ok) process.exitCode = 1;

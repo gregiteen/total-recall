@@ -49,6 +49,21 @@ describe('preparePluginDependencies', () => {
     }
   });
 
+  it('refuses to report success with an incompatible existing owner dependency', () => {
+    const dir = tempPlugin({ express: '^5.2.1' });
+    const owned = path.join(dir, 'node_modules', 'express');
+    try {
+      fs.mkdirSync(owned, { recursive: true });
+      const manifest = path.join(owned, 'package.json');
+      const original = JSON.stringify({ name: 'express', version: '1.0.0' });
+      fs.writeFileSync(manifest, original);
+      expect(() => preparePluginDependencies(dir)).toThrow(/existing plugin dependency/i);
+      expect(fs.readFileSync(manifest, 'utf8')).toBe(original);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a dependency the host cannot satisfy', () => {
     const dir = tempPlugin({ 'definitely-not-a-real-package-xyz': '^1.0.0' });
     // A dependency absent from the host surfaces as a module-resolution failure,

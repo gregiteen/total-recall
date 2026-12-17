@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 const markerName = '.tr-npm-stage-owner.json';
 const keyFor = root => crypto.createHash('sha256').update(root).digest('hex');
 export const npmStagePrefix = root => '.total-recall-npm-stage-' + keyFor(root).slice(0,24) + '-';
+export const pnpmStagePrefix = root => '.tr-pnpm-stage-' + keyFor(root).slice(0,24) + '-';
 const ownerAlive = pid => { try { process.kill(pid,0); return true; } catch(error) { return error.code !== 'ESRCH'; } };
 const owned = (stat, directory) => (directory ? stat.isDirectory() : stat.isFile()) && !stat.isSymbolicLink() &&
   (process.platform === 'win32' || (stat.uid === process.getuid() && !(stat.mode & 0o077)));
@@ -19,7 +20,7 @@ function readRecord(stage, root) {
   if (record.version !== 1 || record.owner !== keyFor(root) ||
       record.dev !== String(dir.dev) || record.ino !== String(dir.ino) ||
       !Number.isSafeInteger(record.pid) || record.pid < 1 ||
-      !['installing','installer-complete'].includes(record.phase)) throw new Error('Unverified npm staging ownership');
+      !['installing','installer-complete','verified-paused'].includes(record.phase)) throw new Error('Unverified npm staging ownership');
   return record;
 }
 
@@ -43,17 +44,49 @@ export function markNpmInstallerComplete(stage, root) {
   writeRecord(stage,{...record,phase:'installer-complete'});
 }
 
+/** Preflight-only pause. Caller holds the canonical workspace lock and has
+ * verified the entire frozen graph and relative links after installer exit. */
+export function pauseVerifiedPnpmStage(stage,root) {
+  if (!path.basename(stage).startsWith(pnpmStagePrefix(root))) throw new Error('Not an owned pnpm stage');
+  const record=readRecord(stage,root);
+  if (record.pid!==process.pid || record.phase!=='installer-complete') throw new Error('Cannot pause uncompleted pnpm stage');
+  writeRecord(stage,{...record,phase:'verified-paused'});
+}
+
+/** Claim a paused candidate only under the canonical owner lock. The caller
+ * must independently revalidate its frozen inputs and installed graph. */
+export function claimVerifiedPnpmStage(stage,root,parent) {
+  if (path.dirname(stage)!==parent || !path.basename(stage).startsWith(pnpmStagePrefix(root)) ||
+      fs.realpathSync(stage)!==stage) throw new Error('Unsafe paused pnpm stage');
+  const record=readRecord(stage,root);
+  if (record.phase!=='verified-paused' || (record.pid!==process.pid && ownerAlive(record.pid))) throw new Error('Paused pnpm stage unavailable');
+  writeRecord(stage,{...record,pid:process.pid,phase:'installer-complete'});
+}
+
 /** Caller must hold the same canonical dependency owner lock. A live owner,
  * incomplete install, unknown record or changed directory is never deleted.
  */
 export function recoverAbandonedNpmStages(root) {
-  const parent = path.dirname(root), prefix = npmStagePrefix(root);
+  return recoverStages(root,npmStagePrefix(root));
+}
+
+export function recoverAbandonedPnpmStages(root,{stageParent=path.dirname(root)}={}) {
+  if (fs.lstatSync(path.join(root,'.total-recall-pnpm-promotion.json'),{throwIfNoEntry:false})) return {removed:[],retained:[],pendingPromotion:true};
+  if (!path.isAbsolute(stageParent) || fs.realpathSync(stageParent)!==stageParent || !fs.lstatSync(stageParent).isDirectory()) throw new Error('Unsafe pnpm recovery parent');
+  return recoverStages(root,pnpmStagePrefix(root),stageParent);
+}
+
+function recoverStages(root,prefix,parent=path.dirname(root)) {
   const report = {removed:[],retained:[]};
   for (const entry of fs.readdirSync(parent,{withFileTypes:true})) {
     if (!entry.name.startsWith(prefix)) continue;
     const stage = path.join(parent,entry.name);
     try {
       const record = readRecord(stage,root);
+      if (record.phase==='verified-paused' && prefix===pnpmStagePrefix(root)) {
+        if (record.pid===process.pid || !ownerAlive(record.pid)) report.retained.push({stage,reason:'verified-paused'});
+        continue;
+      }
       if (ownerAlive(record.pid)) continue;
       if (record.phase !== 'installer-complete') {
         report.retained.push({stage,reason:'installer-completion-unverified'});

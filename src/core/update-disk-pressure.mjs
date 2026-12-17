@@ -30,19 +30,54 @@ function pressure(directory, minimumFreeBytes, read, operation) {
     directory, freeBytes, minimumFreeBytes, operation};
 }
 
-/** Bulk fleet maintenance retains its 40 GiB reserve. A single staged npm
- * tree may use a measured budget only with a verified external cache, so
- * the reserve protects the checkout volume independently of the cache. */
+/** Bulk fleet maintenance retains its 40 GiB reserve. Staged installs may
+ * use measured budgets only with a verified external cache. Native pnpm
+ * workspaces require a complete graph and count every importer tree. */
 export function updateDiskPressure(directory, {
   operation = 'bulk', storage = dependencyStorageStatus, free = readFree, measure = stageBytes,
+  workspaceRoots, completeGraph = false, candidateBytes,
 } = {}) {
-  if (!['npm-stage','source-stage'].includes(operation)) return pressure(directory, bulkMinimum, free, operation);
+  if (!['npm-stage','source-stage','pnpm-stage','pnpm-external-stage','pnpm-copy-stage'].includes(operation)) return pressure(directory, bulkMinimum, free, operation);
   let configured;
   try { configured = storage(); }
   catch { return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation}; }
+  if (operation==='pnpm-external-stage' || operation==='pnpm-copy-stage') {
+    // The external path is allowed only by verified host storage policy.
+    // An unknown graph is never installed into the checkout on a reduced budget.
+    if (!configured.configured || !path.isAbsolute(configured.root || '') || !path.isAbsolute(configured.pnpm || '')) {
+      return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
+    }
+    const policy=configured.diskBudget || {};
+    const reserve=(policy.reserveGiB ?? 10)*GiB;
+    const cacheReserve=(policy.cacheReserveGiB ?? 8)*GiB;
+    if (operation==='pnpm-external-stage') {
+      return pressure(configured.root,Math.max(bulkMinimum,cacheReserve+(policy.minimumStageGiB ?? 4)*GiB),free,operation) ||
+        pressure(directory,reserve,free,operation);
+    }
+    if (!completeGraph || !Number.isSafeInteger(candidateBytes) || candidateBytes<=0) {
+      return {reason:'candidate-size-unverified',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
+    }
+    const required=reserve+Math.max((policy.minimumStageGiB ?? 4)*GiB,candidateBytes*2);
+    if (!Number.isSafeInteger(required)) return {reason:'candidate-size-unverified',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
+    return pressure(configured.pnpm,cacheReserve,free,operation) || pressure(directory,required,free,operation);
+  }
   if (!configured.configured) return pressure(directory, bulkMinimum, free, operation);
-  const size = measure(directory);
-  if (!Number.isSafeInteger(size) || size < 0) return pressure(directory, bulkMinimum, free, operation);
+  const pnpm = operation === 'pnpm-stage';
+  const cache = pnpm ? configured.pnpm : configured.npm;
+  if (typeof cache !== 'string' || !path.isAbsolute(cache)) return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
+  const fallback = () => pressure(cache, (configured.diskBudget?.cacheReserveGiB ?? 8)*GiB, free, operation) || pressure(directory, bulkMinimum, free, operation);
+  let size;
+  if (pnpm) {
+    // A partial or missing graph cannot estimate the replacement footprint.
+    if (!completeGraph || !Array.isArray(workspaceRoots) || !workspaceRoots.includes(directory) || new Set(workspaceRoots).size !== workspaceRoots.length || workspaceRoots.some(root=>typeof root!=='string'||(root!==directory&&!root.startsWith(directory+path.sep))||path.resolve(root)!==root)) return fallback();
+    size=0;
+    for (const root of workspaceRoots) {
+      const bytes=measure(root);
+      if (!Number.isSafeInteger(bytes)||bytes<0||!Number.isSafeInteger(size+bytes)) return fallback();
+      size+=bytes;
+    }
+  } else size = measure(directory);
+  if (!Number.isSafeInteger(size) || size < 0) return fallback();
   // Keep at least 10 GiB untouched, allow at least 4 GiB for the new tree,
   // and budget twice the old allocated tree for growth and extraction.
   // Source staging additionally materializes a candidate checkout.
@@ -52,6 +87,6 @@ export function updateDiskPressure(directory, {
   const extra = operation === 'source-stage' ? 2 * GiB : 0;
   const cacheMinimum = (policy.cacheReserveGiB ?? 8) * GiB;
   if (!Number.isSafeInteger(reserve + stage + extra)) return pressure(directory, bulkMinimum, free, operation);
-  return pressure(configured.npm, cacheMinimum, free, operation) ||
+  return pressure(cache, cacheMinimum, free, operation) ||
     pressure(directory, reserve + stage + extra, free, operation);
 }

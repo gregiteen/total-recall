@@ -25,6 +25,12 @@ export function preparePluginDependencies(pluginDir) {
       const installed = JSON.parse(fs.readFileSync(installedManifest, 'utf8'));
       if (installed.name === name && matchesVersion(name, range, installed.version)) continue;
     }
+    // Never report a successful wiring operation while an incompatible owner
+    // directory, file or stale link still shadows the compatible host package.
+    // Preserve owner-managed bytes; repair belongs to the package manager.
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+      throw new Error(`Existing plugin dependency ${name} does not satisfy ${range}; reconcile it with the owner package manager`);
+    }
     let source;
     if (name === host.name) source = PACKAGE_ROOT;
     else {
@@ -45,7 +51,7 @@ export function preparePluginDependencies(pluginDir) {
     }
     const version = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version;
     if (!matchesVersion(name, range, version)) throw new Error(`Installed plugin dependency ${name} does not satisfy its declared version`);
-    if (fs.existsSync(target)) continue;
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) throw new Error(`Existing plugin dependency ${name} changed during wiring`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(source, target, 'junction');
   }

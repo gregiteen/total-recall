@@ -52,6 +52,7 @@ export function sourceRuntimeLeasesActive(directory){
 const registered=new Map();
 export function acquireSourceRuntimeLease(directory){
   const root=fs.realpathSync(directory);
+  if(fs.lstatSync(path.join(root,'.total-recall-pnpm-promotion.json'),{throwIfNoEntry:false}))throw new Error('Workspace dependency promotion is incomplete; recover it before starting services');
   // Packaged installations have no source checkout to fast-forward.
   if(!isCheckout(root))return ()=>{};
   if(registered.has(root))return registered.get(root);
@@ -59,6 +60,7 @@ export function acquireSourceRuntimeLease(directory){
   const fd=acquireBrainUpdateLock(lock,{waitMs:0});
   let file;
   try{
+    if(fs.lstatSync(path.join(root,'.total-recall-pnpm-promotion.json'),{throwIfNoEntry:false}))throw new Error('Workspace dependency promotion is incomplete; recover it before starting services');
     if(fs.lstatSync(gitPath(root,pendingName),{throwIfNoEntry:false}))throw new Error('Source dependency publication is incomplete; repair it before starting services');
     const dir=leaseDirectory(root,{create:true});
     file=path.join(dir,process.pid+'.lease');

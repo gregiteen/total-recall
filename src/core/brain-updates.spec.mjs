@@ -37,6 +37,96 @@ describe('uniform brain updates', () => {
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
+  it('restricts scoped updates to explicit workspace roots and preserves unrelated pins', async () => {
+    const selected = manifest(path.join(tmp, 'selected'), { dependencies: { 'total-recall-brain': '3.39.0' } });
+    const unrelated = manifest(path.join(tmp, 'unrelated'), { dependencies: { 'total-recall-brain': '3.39.0' } });
+    vi.stubEnv('TR_SYNC_REPOS', unrelated);
+    const before = fs.readFileSync(path.join(unrelated, 'package.json'), 'utf8');
+    const exec = execWithInstall((cmd, args, { cwd }) => {
+      expect(cwd).toBe(selected);
+      expect(args).toContain('--package-lock-only');
+      return { status: 0 };
+    });
+    const plan = await run([selected], exec, { onlyRepos: true });
+    expect(plan.results).toMatchObject([{ root: selected, status: 'not_installed', pin_update_required: true }]);
+    const applied = await run([selected], exec, { onlyRepos: true, dryRun: false });
+    expect(applied).toMatchObject({ updated: 1, failed: 0, results: [{
+      status: 'updated', pin_update_required: false, install_mode: 'pins_only',
+      packages: [{ previous_declared: '3.39.0', declared: '3.39.1', installed: null }],
+    }] });
+    expect(fs.readFileSync(path.join(unrelated, 'package.json'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(selected, 'node_modules'))).toBe(false);
+  });
+
+  it('rejects a nested scope whose package manager owns a parent workspace', async () => {
+    const root = manifest(path.join(tmp, 'workspace'), { packageManager: 'pnpm@10.0.0', workspaces: ['apps/*'] });
+    const nested = manifest(path.join(root, 'apps/a'), { dependencies: { 'total-recall-brain': '3.39.0' } });
+    const exec = execWithInstall();
+    expect(await run([nested], exec, { onlyRepos: true, dryRun: false })).toMatchObject({
+      failed: 1, updated: 0, results: [{ error: expect.stringContaining('outside the explicit repository scope') }],
+    });
+    expect(exec.mock.calls.every(([, args]) => args[0] === 'view')).toBe(true);
+  });
+
+  it('preserves a native pnpm workspace tree before an unsafe fleet install can run', async () => {
+    const root = manifest(path.join(tmp, 'workspace'), { packageManager: 'pnpm@12.29.0', dependencies: { 'total-recall-brain': '3.39.0' } });
+    const workspace = path.join(root, 'pnpm-workspace.yaml');
+    fs.writeFileSync(workspace, 'packages:\n  - apps/*\n');
+    const lock = path.join(root, 'pnpm-lock.yaml');
+    fs.writeFileSync(lock, 'lockfileVersion: "9.0"\n');
+    installed(root, 'total-recall-brain', '3.39.0');
+    const tree = path.join(root, 'node_modules', '.pnpm');
+    fs.mkdirSync(tree);
+    const marker = path.join(tree, 'existing-package');
+    fs.writeFileSync(marker, 'preserve');
+    const before = fs.readFileSync(path.join(root, 'package.json'), 'utf8');
+    const exec = execWithInstall(() => { fs.rmSync(tree, { recursive: true, force: true }); return { status: 1 }; });
+    const result = await run([root], exec, { dryRun: false });
+    expect(result).toMatchObject({ failed: 1, updated: 0, results: [{ error: expect.stringContaining('verified staged dependency replacement') }] });
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'install')).toBe(false);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('preserve');
+    expect(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).toBe(before);
+    expect(fs.readFileSync(lock, 'utf8')).toBe('lockfileVersion: "9.0"\n');
+    expect(fs.existsSync(brainUpdateLockPath(root))).toBe(false);
+  });
+
+  it.each([true,false])('stages native workspace fleet install and preserves live bytes until verified: %s', async success => {
+    const key='total-recall-brain';
+    const root=manifest(path.join(tmp,'native'),{name:'fixture',packageManager:'pnpm@12.29.0',dependencies:{[key]:'3.39.0'}});
+    manifest(path.join(root,'apps/a'),{name:'a'});
+    fs.writeFileSync(path.join(root,'pnpm-workspace.yaml'),'virtualStoreType: project\npackages: [apps/*]\n');
+    const store=path.join(tmp,'store/v11');fs.mkdirSync(store,{recursive:true});
+    const makeTree=(dir,version)=>{
+      const slot=path.join(dir,'node_modules/.pnpm',key+'@'+version,'node_modules',key);
+      fs.mkdirSync(slot,{recursive:true});fs.writeFileSync(path.join(slot,'package.json'),JSON.stringify({name:key,version}));
+      fs.symlinkSync(path.relative(path.join(dir,'node_modules'),slot),path.join(dir,'node_modules',key));
+      const lock=`lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ${key}:\n        specifier: ${version}\n        version: ${version}\n  apps/a: {}\n`;
+      fs.writeFileSync(path.join(dir,'pnpm-lock.yaml'),lock);
+      fs.writeFileSync(path.join(dir,'node_modules/.pnpm/lock.yaml'),lock);
+      fs.writeFileSync(path.join(dir,'node_modules/.modules.yaml'),JSON.stringify({packageManager:'pnpm@12.29.0',nodeLinker:'isolated',storeDir:store,virtualStoreDir:'.pnpm',included:{dependencies:true,devDependencies:true,optionalDependencies:true},pendingBuilds:[]}));
+    };
+    makeTree(root,'3.39.0');
+    const before=fs.readFileSync(path.join(root,'package.json'),'utf8');
+    const exec=execWithInstall((cmd,args,{cwd})=>{
+      if(args[0]==='config')return {status:0,stdout:'"project"'};
+      expect(args[0]).toBe('install');expect(cwd).not.toBe(root);
+      expect(fs.readFileSync(path.join(root,'package.json'),'utf8')).toBe(before);
+      makeTree(cwd,'3.39.1');
+      return {status:success?0:1,stderr:success?'':'fixture failure'};
+    });
+    const result=await run([root],exec,{dryRun:false,diskPressure:()=>null});
+    expect(result).toMatchObject(success?{updated:1,failed:0,results:[{install_mode:'staged_install',packages:[{installed:'3.39.1'}]}]}:{updated:0,failed:1});
+    expect(JSON.parse(fs.readFileSync(path.join(root,'package.json'))).dependencies[key]).toBe(success?'3.39.1':'3.39.0');
+    expect(JSON.parse(fs.readFileSync(path.join(root,'node_modules',key,'package.json'))).version).toBe(success?'3.39.1':'3.39.0');
+    expect(exec.mock.calls.some(([,args])=>args[0]==='install')).toBe(true);
+  });
+
+  it('requires explicit roots for the scoped CLI mode', () => {
+    expect(() => parseArgs(['--all-brains', '--only-repos'])).toThrow('--only-repos requires');
+    expect(() => parseArgs(['--all-brains', '--only-repos', '--repo', '/fixture', '--automatic'])).toThrow('--only-repos requires');
+    expect(parseArgs(['--all-brains', '--only-repos', '--repo', '/fixture'])).toMatchObject({ onlyRepos: true, repos: ['/fixture'] });
+  });
+
   it('plans aliases and nested consumers without writing or installing', async () => {
     const root = manifest(path.join(tmp, 'app'), { dependencies: { '@ssss/cli': 'github:example/engine#old' } });
     const nested = manifest(path.join(root, 'runtime'), { devDependencies: { 'total-recall-brain': '^3.35.0' } });
@@ -141,7 +231,8 @@ describe('uniform brain updates', () => {
     const result = await run([root], exec, { dryRun: false });
     expect(result.updated).toBe(1);
     expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json')))).toEqual({ devDependencies: { '@ssss/cli': 'npm:@gregiteen/ssss-cli@0.11.0' } });
-    expect(result.results[0].packages[0].installed).toBe('0.11.0');
+    expect(result.results[0]).toMatchObject({ install_mode: 'install', pin_update_required: false,
+      packages: [{ installed: '0.11.0', declared: 'npm:@gregiteen/ssss-cli@0.11.0', previous_declared: '^0.10.1' }] });
   });
 
   it('moves an @ssss/cli override together with the dependency it shadows', async () => {
@@ -344,14 +435,60 @@ describe('uniform brain updates', () => {
     const root = manifest(path.join(tmp, 'workspace'), { packageManager: 'pnpm@10.0.0', workspaces: ['apps/*'] });
     const a = manifest(path.join(root, 'apps/a'), { dependencies: { '@ssss/cli': '0.10.1' } });
     const b = manifest(path.join(root, 'apps/b'), { dependencies: { '@gregiteen/ssss-cli': '0.10.1' } });
-    const exec = execWithInstall((cmd, args, { cwd }) => {
+    const exec = execWithInstall((cmd, args, { cwd, env }) => {
       expect(cmd).toBe('pnpm'); expect(cwd).toBe(root);
+      expect(env.CI).toBe('true');
       installed(root, '@ssss/cli', '0.11.0'); installed(root, '@gregiteen/ssss-cli', '0.11.0'); return { status: 0 };
     });
     expect(brainInstallOwner(a)).toEqual({ owner: root, manager: 'pnpm' });
     expect((await run([root], exec, { dryRun: false })).updated).toBe(2);
     expect(exec.mock.calls.filter(([, args]) => args[0] === 'install')).toHaveLength(1);
     expect(fs.existsSync(path.join(b, '.total-recall-update.lock'))).toBe(false);
+  });
+
+  it.each([false, true])('updates workspace overrides transactionally (failed=%s)', async failed => {
+    const root = manifest(path.join(tmp, 'workspace'), { packageManager: 'pnpm@12.0.0', devDependencies: { '@gregiteen/ssss-cli': '0.11.0' } });
+    const file = path.join(root, 'pnpm-workspace.yaml');
+    const original = '# keep owner policy\noverrides:\n  "@ssss/cli": "npm:@gregiteen/ssss-cli@0.10.1"\n  unrelated: 1.2.3\nminimumReleaseAge: 1440\n';
+    fs.writeFileSync(file, original);
+    const exec = execWithInstall((cmd, args, { cwd }) => {
+      expect(cmd).toBe('pnpm'); expect(cwd).toBe(root);
+      const changed = fs.readFileSync(file, 'utf8');
+      expect(changed).toContain('npm:@gregiteen/ssss-cli@0.11.0');
+      expect(changed).toContain('# keep owner policy');
+      expect(changed).toContain('unrelated: 1.2.3');
+      expect(changed).toContain('minimumReleaseAge: 1440');
+      return failed ? { status: 1, stderr: 'fixture failure' } : { status: 0 };
+    });
+    await run([root], exec);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    const result = await run([root], exec, { dryRun: false });
+    expect(result.failed).toBe(failed ? 1 : 0);
+    expect(result.updated).toBe(failed ? 0 : 1);
+    if (failed) expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    else expect(fs.readFileSync(file, 'utf8')).toContain('npm:@gregiteen/ssss-cli@0.11.0');
+  });
+
+  it('does not restore absent pnpm dev dependencies into a partial workspace', async () => {
+    const root = manifest(path.join(tmp, 'partial'), { packageManager: 'pnpm@12.0.0', devDependencies: { 'total-recall-brain': '3.39.0' } });
+    installed(root, 'unrelated', '1.0.0');
+    const exec = execWithInstall((cmd, args) => {
+      expect(args).toEqual(['install', '--no-frozen-lockfile', '--lockfile-only', '--ignore-scripts']);
+      return { status: 0 };
+    });
+    expect(await run([root], exec, { dryRun: false })).toMatchObject({ updated: 1, failed: 0 });
+    expect(fs.existsSync(path.join(root, 'node_modules/total-recall-brain'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'node_modules/unrelated/package.json'))).toBe(true);
+  });
+
+  it('treats an empty pnpm node_modules directory as an absent tree', async () => {
+    const root = manifest(path.join(tmp, 'empty'), { packageManager: 'pnpm@12.0.0', dependencies: { '@gregiteen/ssss-cli': '0.10.1' } });
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    const exec = execWithInstall((cmd, args) => {
+      expect(args).toContain('--lockfile-only'); return { status: 0 };
+    });
+    expect(await run([root], exec, { dryRun: false })).toMatchObject({ updated: 1, failed: 0 });
+    expect(fs.readdirSync(path.join(root, 'node_modules'))).toEqual([]);
   });
 
   describe('pnpm global virtual store', () => {
@@ -529,8 +666,9 @@ describe('uniform brain updates', () => {
     it('treats an ancestor-only package as absent and changes just the pin and lock', async () => {
       installed(tmp, name, current);
       const root = manifest(path.join(tmp, 'app'), { packageManager: 'pnpm@11.28.5', devDependencies: { [name]: old } });
-      const exec = pnpm((cwd, args) => {
+      const exec = pnpm((cwd, args, env) => {
         expect(cwd).toBe(root);
+        expect(env.CI).toBe('true');
         expect(args).toEqual(['install', '--no-frozen-lockfile', '--lockfile-only', '--ignore-scripts']);
         return { status: 0 };
       });
@@ -650,6 +788,35 @@ describe('uniform brain updates', () => {
     expect(fs.readFileSync(brainUpdateLockPath(root), 'utf8')).toBe('another owner');
     fs.unlinkSync(brainUpdateLockPath(root));
     expect(exec.mock.calls.every(([, args]) => args[0] === 'view')).toBe(true);
+  });
+
+  it.each(['manifest', 'installed', 'workspace'])('rejects concurrent %s changes after planning without rolling them back', async change => {
+    const root = manifest(path.join(tmp, 'app'), { dependencies: { 'total-recall-brain': '3.35.0' } });
+    installed(root, 'total-recall-brain', '3.35.0');
+    const file = path.join(root, 'package.json');
+    const workspace = path.join(root, 'pnpm-workspace.yaml');
+    const originalOpen = fs.openSync.bind(fs);
+    const lock = brainUpdateLockPath(root);
+    let changed = false;
+    vi.spyOn(fs, 'openSync').mockImplementation((name, ...args) => {
+      const fd = originalOpen(name, ...args);
+      if (!changed && name === lock && args[0] === 'wx') {
+        changed = true;
+        if (change === 'manifest') fs.writeFileSync(file, JSON.stringify({ dependencies: { 'total-recall-brain': '3.40.0' } }));
+        if (change === 'installed') installed(root, 'total-recall-brain', '3.40.0');
+        if (change === 'workspace') fs.writeFileSync(workspace, 'packages: []\n');
+      }
+      return fd;
+    });
+    const exec = execWithInstall();
+    const result = await run([root], exec, { onlyRepos: true, dryRun: false });
+    expect(changed).toBe(true);
+    expect(result).toMatchObject({ failed: 1, updated: 0, results: [{ error: expect.stringContaining('replan update') }] });
+    expect(exec.mock.calls.every(([, args]) => args[0] === 'view')).toBe(true);
+    if (change === 'manifest') expect(JSON.parse(fs.readFileSync(file, 'utf8')).dependencies['total-recall-brain']).toBe('3.40.0');
+    if (change === 'installed') expect(JSON.parse(fs.readFileSync(path.join(root, 'node_modules/total-recall-brain/package.json'), 'utf8')).version).toBe('3.40.0');
+    if (change === 'workspace') expect(fs.readFileSync(workspace, 'utf8')).toBe('packages: []\n');
+    expect(fs.existsSync(lock)).toBe(false);
   });
 
   it('rejects invalid manifests, unsupported managers and unavailable release metadata', async () => {

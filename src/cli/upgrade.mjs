@@ -95,11 +95,7 @@ MCowBQYDK2VwAyEApT1OQ5B0qF2pPjD2uK9f7K8b/sW+v3X1tN0c5A9vGqg=
       }
 
       console.error(`  ✅ Signature verified. (Signed by: ${releaseData.signed_by || 'Unknown'})`);
-      console.error(`  🚀 Upgrading SSSS Protocol to version ${releaseData.version} (Schema v${releaseData.schema_version})`);
-      
-      // Execute any bundled migration logic here...
-      console.error(`  ✅ Vault protocol upgraded successfully.\n`);
-      return;
+      throw new Error('No protocol migration executor is registered for this signed release; vault unchanged. Use an explicitly reviewed migration with total-recall migrate.');
     } catch (err) {
       console.error(`  ❌ Failed to upgrade protocol: ${err.message}`);
       process.exit(1);

@@ -23,8 +23,42 @@ describe('operation-specific dependency storage admission',()=>{
     expect(updateDiskPressure('/repo',{...setup(),operation:'npm-stage',storage:()=>{throw Error('missing')}})).toMatchObject({reason:'dependency-storage-unavailable'});
     expect(updateDiskPressure('/repo',{...setup(),operation:'npm-stage',measure:()=>null})).toMatchObject({minimumFreeBytes:40*G});
   });
+  it('budgets all native workspace importers and the pnpm cache',()=>{
+    const options={...setup(20,100),operation:'pnpm-stage',completeGraph:true,workspaceRoots:['/repo','/repo/apps/web','/repo/packages/lib'],storage:()=>({configured:true,pnpm:'/external/pnpm'}),free:p=>(p==='/external/pnpm'?100:20)*G,measure:p=>({'/repo':2,'/repo/apps/web':2,'/repo/packages/lib':1}[p])*G};
+    expect(updateDiskPressure('/repo',options)).toBe(null);
+    expect(updateDiskPressure('/repo',{...options,free:p=>(p==='/external/pnpm'?100:19)*G})).toMatchObject({directory:'/repo',minimumFreeBytes:20*G});
+    expect(updateDiskPressure('/repo',{...options,free:p=>(p==='/external/pnpm'?7:100)*G})).toMatchObject({directory:'/external/pnpm',minimumFreeBytes:8*G});
+  });
+  it('retains the bulk floor for incomplete graphs, unknown measurements or invalid importer lists',()=>{
+    const options={...setup(28,100),operation:'pnpm-stage',completeGraph:true,workspaceRoots:['/repo','/repo/apps/web'],storage:()=>({configured:true,pnpm:'/external/pnpm'}),free:p=>(p==='/external/pnpm'?100:28)*G};
+    for (const invalid of [{completeGraph:false},{measure:()=>null},{workspaceRoots:['/repo/apps/web']},{workspaceRoots:['/repo','/repo','/repo/apps/web']},{workspaceRoots:['/repo','/other']},{workspaceRoots:['/repo','/repo/../outside']}]) {
+      expect(updateDiskPressure('/repo',{...options,...invalid})).toMatchObject({minimumFreeBytes:40*G});
+    }
+  });
   it('honors a more conservative local budget',()=>{
     const options=setup(18);options.storage=()=>({configured:true,npm:'/external/npm',diskBudget:{reserveGiB:16}});
     expect(updateDiskPressure('/repo',{...options,operation:'npm-stage'})).toMatchObject({minimumFreeBytes:20*G});
+  });
+});
+
+describe('external verified pnpm candidate admission',()=>{
+  const options=(local=28,external=100)=>({
+    storage:()=>({configured:true,root:'/external',pnpm:'/external/pnpm'}),
+    free:p=>(p.startsWith('/external')?external:local)*G,
+  });
+  it('keeps the emergency reserve locally and the bulk floor on the external build volume',()=>{
+    expect(updateDiskPressure('/repo',{...options(),operation:'pnpm-external-stage'})).toBe(null);
+    expect(updateDiskPressure('/repo',{...options(9),operation:'pnpm-external-stage'})).toMatchObject({directory:'/repo',minimumFreeBytes:10*G});
+    expect(updateDiskPressure('/repo',{...options(28,39),operation:'pnpm-external-stage'})).toMatchObject({directory:'/external',minimumFreeBytes:40*G});
+  });
+  it('admits a measured candidate only when the destination can retain the reserve',()=>{
+    const mode={operation:'pnpm-copy-stage',completeGraph:true,candidateBytes:8*G};
+    expect(updateDiskPressure('/repo',{...options(),...mode})).toBe(null);
+    expect(updateDiskPressure('/repo',{...options(25),...mode})).toMatchObject({directory:'/repo',minimumFreeBytes:26*G});
+    expect(updateDiskPressure('/repo',{...options(100,7),...mode})).toMatchObject({directory:'/external/pnpm',minimumFreeBytes:8*G});
+    for(const invalid of [{completeGraph:false},{candidateBytes:undefined},{candidateBytes:0},{candidateBytes:Number.MAX_SAFE_INTEGER}]){
+      expect(updateDiskPressure('/repo',{...options(),...mode,...invalid})).toMatchObject({reason:'candidate-size-unverified'});
+    }
+    expect(updateDiskPressure('/repo',{...options(),...mode,storage:()=>({configured:false})})).toMatchObject({reason:'dependency-storage-unavailable'});
   });
 });

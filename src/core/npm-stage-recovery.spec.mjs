@@ -5,13 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {npmStagePrefix,registerNpmStage,markNpmInstallerComplete,recoverAbandonedNpmStages} from './npm-stage-recovery.mjs';
+import {npmStagePrefix,pnpmStagePrefix,registerNpmStage,markNpmInstallerComplete,recoverAbandonedNpmStages,recoverAbandonedPnpmStages} from './npm-stage-recovery.mjs';
 
 const moduleUrl = new URL('./npm-stage-recovery.mjs',import.meta.url).href;
 const script = `import fs from 'node:fs'; import path from 'node:path';
-import {npmStagePrefix,registerNpmStage,markNpmInstallerComplete} from ${JSON.stringify(moduleUrl)};
-const [root,phase] = process.argv.slice(1);
-const stage = fs.mkdtempSync(path.join(path.dirname(root),npmStagePrefix(root)));
+import {npmStagePrefix,pnpmStagePrefix,registerNpmStage,markNpmInstallerComplete} from ${JSON.stringify(moduleUrl)};
+const [root,phase,manager] = process.argv.slice(1);
+const stage = fs.mkdtempSync(path.join(path.dirname(root),(manager==='pnpm'?pnpmStagePrefix:npmStagePrefix)(root)));
 registerNpmStage(stage,root);
 fs.writeFileSync(path.join(stage,'fixture'),'data');
 if(phase==='complete')markNpmInstallerComplete(stage,root);
@@ -25,8 +25,8 @@ describe('conservative abandoned npm stage recovery',()=>{
     root=path.join(tmp,'repo');fs.mkdirSync(root);
   });
   afterEach(()=>fs.rmSync(tmp,{recursive:true,force:true}));
-  const create=phase=>{
-    const r=spawnSync(process.execPath,['--input-type=module','-e',script,root,phase],{encoding:'utf8'});
+  const create=(phase,manager='npm')=>{
+    const r=spawnSync(process.execPath,['--input-type=module','-e',script,root,phase,manager],{encoding:'utf8'});
     expect(r.status,r.stderr).toBe(0);
     return r.stdout.trim();
   };
@@ -41,6 +41,17 @@ describe('conservative abandoned npm stage recovery',()=>{
     expect(fs.existsSync(complete)).toBe(false);
     expect(fs.readFileSync(path.join(incomplete,'fixture'),'utf8')).toBe('data');
     expect(fs.existsSync(other)).toBe(true);
+  });
+  it('recovers completed pnpm stages only after journal removal, never incomplete stages',()=>{
+    const complete=create('complete','pnpm'),incomplete=create('incomplete','pnpm'),npm=create('complete');
+    const journal=path.join(root,'.total-recall-pnpm-promotion.json');
+    fs.writeFileSync(journal,'{}');
+    expect(recoverAbandonedPnpmStages(root)).toMatchObject({pendingPromotion:true,removed:[]});
+    expect(fs.existsSync(complete)).toBe(true);
+    fs.unlinkSync(journal);
+    expect(recoverAbandonedPnpmStages(root)).toEqual({removed:[complete],retained:[{stage:incomplete,reason:'installer-completion-unverified'}]});
+    expect(fs.existsSync(npm)).toBe(true);
+    expect(fs.existsSync(incomplete)).toBe(true);
   });
   it('never deletes a live stage and retains a killed installer with unverified completion',async()=>{
     const child=spawn(process.execPath,['--input-type=module','-e',script,root,'hold'],{stdio:['ignore','pipe','pipe']});

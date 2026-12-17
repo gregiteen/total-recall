@@ -15,6 +15,11 @@ import { dependencyStorageEnv, dependencyStoragePnpmArgs, dependencyStorageMutat
 import { brainUpdateLockPath, acquireBrainUpdateLock } from './brain-update-lock.mjs';
 export { brainUpdateLockPath, acquireBrainUpdateLock } from './brain-update-lock.mjs';
 import YAML from 'yaml';
+import { preparePnpmWorkspaceStage } from './staged-pnpm-dependencies.mjs';
+import { hasPnpmPromotion, recoverPnpmPromotion, promotePnpmWorkspaceStage } from './pnpm-promotion.mjs';
+import { pnpmProjectTreeMatchesLock } from './ensure-dependencies.mjs';
+import { sourceRuntimeLeasesActive } from './source-runtime-guard.mjs';
+import { recoverAbandonedPnpmStages } from './npm-stage-recovery.mjs';
 
 export const BRAIN_PACKAGES = ['total-recall-brain', '@gregiteen/ssss-cli'];
 const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
@@ -31,6 +36,26 @@ const overrideKeys = pkg => Object.entries(pkg.overrides || {})
 const overridesLag = (pkg, versions) => overrideKeys(pkg)
   .some(key => versions[canonical(key)] && pkg.overrides[key] !== targetSpec(key, versions[canonical(key)]));
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+// pnpm uses workspace YAML overrides, not only package.json overrides.
+// Modify only existing exact first-party keys; never alter release-age/build policy.
+function pnpmWorkspacePinUpdate(owner, versions) {
+  const file = path.join(owner, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(file)) return null;
+  const original = fs.readFileSync(file, 'utf8');
+  const document = YAML.parseDocument(original);
+  if (document.errors.length) throw new Error('Invalid pnpm workspace configuration');
+  const overrides = document.get('overrides', true);
+  if (!YAML.isMap(overrides)) return null;
+  let changed = false;
+  for (const key of [...BRAIN_PACKAGES, '@ssss/cli']) {
+    const value = overrides.get(key);
+    if (typeof value !== 'string' || !versions[canonical(key)]) continue;
+    const desired = targetSpec(key, versions[canonical(key)]);
+    if (value !== desired) { overrides.set(key, desired); changed = true; }
+  }
+  return changed ? { file, original, updated: document.toString() } : null;
+}
+
 const isLink = file => { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } };
 function brainPackageFile(root, key) {
   const paths = createRequire(path.join(root, 'package.json')).resolve.paths(key) || [];
@@ -178,7 +203,11 @@ function targetSpec(key, version) {
  * 2026-11-09 until the disk filled). `installMissing: true` (CLI --install-missing) opts in.
  */
 const absentDevDep = (dep) => dep.section === 'devDependencies' && !dep.file;
-const noInstallTree = (...roots) => roots.every(root => !fs.existsSync(path.join(root, 'node_modules')));
+const noInstallTree = (...roots) => roots.every(root => {
+  const dir = path.join(root, 'node_modules');
+  const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return !stat || (stat.isDirectory() && fs.readdirSync(dir).length === 0);
+});
 const keepAsFound = (dep, installMissing, ...roots) =>
   !installMissing && !dep.file && (absentDevDep(dep) || noInstallTree(...roots));
 
@@ -360,10 +389,15 @@ export async function updateAllBrains(opts = {}) {
   const dryRun = opts.dryRun !== false;
   const installMissing = opts.installMissing === true;
   const exec = opts.exec || packageManagerSpawnSync;
-  const roots = listUpdateRoots(opts).map(row => row.root);
+  const scoped = opts.onlyRepos === true;
+  if (scoped && !opts.roots?.length) throw new Error('Scoped updates require at least one explicit repository');
+  const requestedRoots = scoped ? opts.roots.map(root => path.resolve(root)) : null;
+  const roots = scoped
+    ? [...new Set(requestedRoots.filter(root => !updateRootExcluded(root) && fs.existsSync(root) && fs.statSync(root).isDirectory()).map(root => fs.realpathSync(root)))]
+    : listUpdateRoots(opts).map(row => row.root);
   const errors = [];
-  const brains = maintainedBrains(roots, opts.brainDir);
-  if (opts.brainDir) roots.push(opts.brainDir);
+  const brains = scoped ? [] : maintainedBrains(roots, opts.brainDir);
+  if (!scoped && opts.brainDir) roots.push(opts.brainDir);
   for (const { root, brain } of brains) {
     if (!dryRun && opts.ensureDefaults === true) {
       try { ensureRequiredPlugins(brain); }
@@ -374,7 +408,7 @@ export async function updateAllBrains(opts = {}) {
   }
   // ensureRequiredPlugins writes default plugin files without the plugin store,
   // so their records are made true here (a tree that differs from the bundle is left alone).
-  if (!dryRun && opts.ensureDefaults === true) {
+  if (!scoped && !dryRun && opts.ensureDefaults === true) {
     try {
       const reconcile = opts.reconcileRecords || (await import('./plugin-store.mjs')).reconcileBundledDefaultRecords;
       await reconcile();
@@ -382,13 +416,15 @@ export async function updateAllBrains(opts = {}) {
       errors.push({ root: 'default plugin records', status: 'failed', error: error.message });
     }
   }
-  const requested = [...(opts.roots || []), ...rootsFromEnv(),
+  const requested = scoped ? requestedRoots : [...(opts.roots || []), ...rootsFromEnv(),
     ...resolveRegistryFiles(opts).flatMap(file => readRegistryEntries(file).map(row => row.path)).filter(Boolean)];
   for (const root of new Set(requested.map(root => path.resolve(root)))) {
-    if (!updateRootExcluded(root) && !fs.existsSync(root)) errors.push({ root, status: 'failed', error: 'Registered/requested root is missing' });
+    if (scoped && (updateRootExcluded(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory())) {
+      errors.push({ root, status: 'failed', error: 'Explicit repository root is unavailable or excluded' });
+    } else if (!updateRootExcluded(root) && !fs.existsSync(root)) errors.push({ root, status: 'failed', error: 'Registered/requested root is missing' });
   }
   const registered = new Set(roots.map(root => fs.existsSync(root) ? fs.realpathSync(root) : root));
-  const installedPlugins = new Set(linkedPluginOwners(roots, opts).filter(owner => !registered.has(owner) && !updateRootExcluded(owner)));
+  const installedPlugins = new Set(scoped ? [] : linkedPluginOwners(roots, opts).filter(owner => !registered.has(owner) && !updateRootExcluded(owner)));
   roots.push(...installedPlugins);
   let versions;
   try { versions = publishedBrainPackageVersions(exec); }
@@ -409,6 +445,10 @@ export async function updateAllBrains(opts = {}) {
     let owner;
     try { owner = brainInstallOwner(consumer.root); }
     catch (error) { results.push({ root: consumer.root, status: 'failed', error: error.message }); continue; }
+    if (scoped && !roots.some(root => owner.owner === root || owner.owner.startsWith(root + path.sep))) {
+      results.push({ root: consumer.root, status: 'failed', error: 'Package manager owner is outside the explicit repository scope; select the workspace root' });
+      continue;
+    }
     const row = { root: consumer.root, owner: owner.owner, manager: owner.manager,
       packages: consumer.deps.map(dep => ({ key: dep.key, package: dep.package, declared: dep.declared,
         installed: dep.version, latest: versions[dep.package] })), status: 'up_to_date' };
@@ -458,16 +498,28 @@ export async function updateAllBrains(opts = {}) {
     } catch (error) {
       row.status = 'failed'; row.error = error.message; continue;
     }
-    const needsPin = !consumer.runtimeOnly && (overridesLag(consumer.pkg, versions)
-      || consumer.deps.some(dep => dep.declared !== targetSpec(dep.key, versions[dep.package])));
+    let workspacePin;
+    try { if (owner.manager === 'pnpm') workspacePin = pnpmWorkspacePinUpdate(owner.owner, versions); }
+    catch (error) { row.status = 'failed'; row.error = error.message; continue; }
+    const needsPin = Boolean(workspacePin) || (!consumer.runtimeOnly && (overridesLag(consumer.pkg, versions)
+      || consumer.deps.some(dep => dep.declared !== targetSpec(dep.key, versions[dep.package]))));
     const needsChange = needsInstall || needsPin;
+    row.pin_update_required = needsPin;
     if (!needsChange) {
       // Kept as found: report the missing tree, install nothing.
       if (consumer.deps.some(dep => !dep.version)) row.status = 'not_installed';
       continue;
     }
     row.status = dryRun ? (consumer.deps.some(dep => !dep.version) ? 'not_installed' : 'would_update') : 'pending';
-    if (!groups.has(owner.owner)) groups.set(owner.owner, { ...owner, consumers: [] });
+    if (!groups.has(owner.owner)) {
+      const snapshot = name => {
+        const file = path.join(owner.owner, name);
+        return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      };
+      groups.set(owner.owner, { ...owner, consumers: [],
+        ownerManifest: snapshot('package.json'),
+        workspaceManifest: snapshot('pnpm-workspace.yaml') });
+    }
     groups.get(owner.owner).consumers.push({ consumer, row, needsInstall, migrateStore, verifySelected });
   }
   if (!dryRun) for (const group of groups.values()) {
@@ -489,16 +541,132 @@ export async function updateAllBrains(opts = {}) {
         assertDependencyStoreIdle(mutationOwner);
       }
       lockFd = acquireBrainUpdateLock(lock, opts.lockWaitMs === undefined ? {} : { waitMs: opts.lockWaitMs });
-      if (opts.automatic) {
-        const pressure = (opts.diskPressure || updateDiskPressure)(group.owner);
-        if (pressure) {
-          for (const { row } of group.consumers) Object.assign(row, { status: 'deferred', reason: pressure.reason, pressure });
+      if (hasPnpmPromotion(group.owner)) {
+        if (sourceRuntimeLeasesActive(group.owner)) throw new Error('Active runtime prevents workspace recovery');
+        recoverPnpmPromotion(group.owner,{lockFd});
+        throw new Error('Recovered interrupted workspace promotion; replan update');
+      }
+      if (group.manager === 'pnpm') recoverAbandonedPnpmStages(group.owner);
+      // Plans may wait behind a different updater. Never apply an old plan to
+      // manifests or installed releases that changed while acquiring the lock.
+      const snapshot = name => {
+        const file = path.join(group.owner, name);
+        return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      };
+      if (snapshot('package.json') !== group.ownerManifest ||
+          snapshot('pnpm-workspace.yaml') !== group.workspaceManifest) {
+        throw new Error('Concurrent workspace manifest change; replan update');
+      }
+      for (const { consumer } of group.consumers) {
+        if (JSON.stringify(read(consumer.file)) !== JSON.stringify(consumer.pkg)) {
+          throw new Error('Concurrent package manifest change; replan update: ' + consumer.root);
+        }
+        const currentOwner = brainInstallOwner(consumer.root);
+        if (currentOwner.owner !== group.owner || currentOwner.manager !== group.manager) {
+          throw new Error('Concurrent package manager ownership change; replan update');
+        }
+        for (const dep of consumer.deps) {
+          const ownsPackage = group.manager !== 'pnpm' || pnpmPackageSource(group.owner, consumer.root, dep.key);
+          const actual = ownsPackage ? installedBrainPackage(consumer.root, dep.key) : { version: null, file: null };
+          if (actual.version !== dep.version || actual.file !== dep.file) {
+            throw new Error('Concurrent installed package change; replan update: ' + dep.key);
+          }
+        }
+      }
+      // A native pnpm workspace install can remove the entire project virtual
+      // store before an error. Restoring manifests alone cannot recover it.
+      // Route supported project workspaces to isolated staging and journaled promotion.
+      // Unsupported native layouts must never fall through to a live rebuild.
+      const pinsOnly = !unpinned && !needsInstall && (noInstallTree(group.owner) ||
+        (group.manager === 'pnpm' && group.consumers.every(({ consumer }) => consumer.deps.every(dep => !dep.file))));
+      if (group.manager === 'pnpm' && !pinsOnly && group.workspaceManifest !== null) {
+        const workspace = YAML.parse(group.workspaceManifest);
+        const modules = path.join(group.owner, 'node_modules');
+        const recorded = installedPnpmStore(group.owner);
+        const projectStore = recorded && inNodeModules(group.owner, recorded.dir);
+        if ((workspace?.packages || read(path.join(group.owner, 'package.json')).workspaces) &&
+            (workspace?.virtualStoreType === 'project' || projectStore || fs.existsSync(path.join(modules, '.pnpm')))) {
+          if (workspace?.virtualStoreType !== 'project' || !/^pnpm@12\.\d+\.\d+$/.test(read(path.join(group.owner,'package.json')).packageManager || '') || runtimeOnly) {
+            throw new Error('Native pnpm workspace requires verified staged dependency replacement; live dependency tree preserved');
+          }
+          if (sourceRuntimeLeasesActive(group.owner)) throw new Error('Active runtime prevents staged workspace replacement');
+          const replacements = new Map();
+          const pin = pnpmWorkspacePinUpdate(group.owner,versions);
+          if (pin) replacements.set('pnpm-workspace.yaml',pin.updated);
+          for (const {consumer} of group.consumers) {
+            const original = fs.readFileSync(consumer.file,'utf8');
+            const pkg = JSON.parse(original);
+            for (const dep of consumer.deps) pkg[dep.section][dep.key] = targetSpec(dep.key,versions[dep.package]);
+            for (const key of overrideKeys(pkg)) if (versions[canonical(key)]) pkg.overrides[key] = targetSpec(key,versions[canonical(key)]);
+            replacements.set(path.relative(group.owner,consumer.file),JSON.stringify(pkg,null,/\n([ \t]+)"/.exec(original)?.[1] || 2)+'\n');
+          }
+          const prepared = preparePnpmWorkspaceStage(group.owner,{replacements});
+          let receipts, installerComplete = false, installerStarted = false;
+          try {
+            const completeGraph = await pnpmProjectTreeMatchesLock(group.owner,read(path.join(group.owner,'package.json')));
+            const pressure = (opts.diskPressure || updateDiskPressure)(group.owner,{
+              operation:'pnpm-stage',workspaceRoots:prepared.workspaces.map(rel=>path.resolve(group.owner,rel)),completeGraph,
+            });
+            if (pressure) {
+              if (opts.automatic) {
+                for (const {row} of group.consumers) Object.assign(row,{status:'deferred',reason:pressure.reason,pressure});
+                continue;
+              }
+              throw new Error('Insufficient verified disk space for staged workspace replacement: '+pressure.reason);
+            }
+            const env = {...installEnv(),CI:'true'};
+            installerStarted = true;
+            const installed = exec('pnpm',dependencyStoragePnpmArgs(['install','--no-frozen-lockfile']),{cwd:prepared.stage,env,encoding:'utf8',timeout:600000,maxBuffer:8*1024*1024});
+            if (installed.status !== 0) throw new Error((installed.error?.message || installed.stderr?.trim().slice(-1500) || 'Staged pnpm install failed')+'; candidate retained until installer completion is verified: '+prepared.stage);
+            prepared.markInstallerComplete();
+            installerComplete = true;
+            // Reject installer-side edits to policy or any input except the lock.
+            prepared.checkCandidateInputs();
+            const verify = async root => {
+              if (!await pnpmProjectTreeMatchesLock(root,read(path.join(root,'package.json')))) return false;
+              const verified = [];
+              for (const {consumer,row} of group.consumers) {
+                const dir = path.join(root,path.relative(group.owner,consumer.root));
+                const pkg = read(path.join(dir,'package.json'));
+                const packages = row.packages.map((reported,index)=>{
+                  const dep=consumer.deps[index];
+                  const actual=installedBrainPackage(dir,dep.key);
+                  const declared=pkg[dep.section]?.[dep.key];
+                  if (!actual.file || !inNodeModules(root,actual.file) || actual.version!==versions[dep.package] || declared!==targetSpec(dep.key,versions[dep.package])) throw new Error('Staged release verification failed: '+dep.key);
+                  return {...reported,previous_declared:dep.declared,declared,installed:actual.version};
+                });
+                if (overridesLag(pkg,versions)||pnpmWorkspacePinUpdate(root,versions)) return false;
+                verified.push({row,packages});
+              }
+              if (root===group.owner) receipts=verified;
+              return true;
+            };
+            if (sourceRuntimeLeasesActive(group.owner)) throw new Error('Active runtime prevents staged workspace promotion');
+            await promotePnpmWorkspaceStage(prepared,{lockFd,verify,verifyPublished:verify});
+          } finally {
+            if ((!installerStarted || installerComplete) && !hasPnpmPromotion(group.owner)) prepared.dispose();
+          }
+          for (const {row,packages} of receipts) Object.assign(row,{status:'updated',packages,pin_update_required:false,install_mode:'staged_install'});
           continue;
         }
       }
-      for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml']) {
+      if (opts.automatic) {
+        const pressure = (opts.diskPressure || updateDiskPressure)(group.owner);
+        if (pressure) {
+          for (const {row} of group.consumers) Object.assign(row,{status:'deferred',reason:pressure.reason,pressure});
+          continue;
+        }
+      }
+      for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', ...(group.manager === 'pnpm' ? ['pnpm-workspace.yaml'] : [])]) {
         const file = path.join(group.owner, name);
         saved.set(file, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+      }
+      if (group.manager === 'pnpm') {
+        const workspacePin = pnpmWorkspacePinUpdate(group.owner, versions);
+        if (workspacePin) {
+          saved.set(workspacePin.file, workspacePin.original);
+          fs.writeFileSync(workspacePin.file, workspacePin.updated);
+        }
       }
       for (const { consumer } of unpinned ? [] : group.consumers) {
         const text = fs.readFileSync(consumer.file, 'utf8');
@@ -531,13 +699,19 @@ export async function updateAllBrains(opts = {}) {
       // (node_modules/.package-lock.json) to versions it never installs, and npm then reports the
       // stale tree "up to date" forever (21 plugins on @ssss/cli 0.14.4 under 0.14.5, 2026-11-12).
       // A tree that exists gets a real install, so the tree and its record agree.
-      else if (!needsInstall && noInstallTree(group.owner)) args.push(group.manager === 'pnpm' ? '--lockfile-only' : '--package-lock-only', '--ignore-scripts');
+      // pnpm lockfile-only does not rewrite node_modules. Preserve deliberately
+      // absent dev packages even when unrelated workspace packages are installed.
+      else if (pinsOnly) {
+        args.push(group.manager === 'pnpm' ? '--lockfile-only' : '--package-lock-only', '--ignore-scripts');
+      }
       const env = installEnv();
-      // Older pnpm versions need a non-interactive confirmation for a verified layout change.
-      if (group.consumers.some(entry => entry.migrateStore)) env.CI = 'true';
+      // Fleet propagation has no interactive terminal. pnpm may request confirmation
+      // even for ordinary installs, not only an explicitly detected store migration.
+      if (group.manager === 'pnpm') env.CI = 'true';
       const install = exec(group.manager, group.manager === 'pnpm' ? dependencyStoragePnpmArgs(args) : args, { cwd: group.owner, env, encoding: 'utf8',
         timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
       if (install.status !== 0) throw new Error(install.error?.message || install.stderr?.trim().slice(-1500) || `Install exited ${install.status}`);
+      const installMode = args.includes('--lockfile-only') || args.includes('--package-lock-only') ? 'pins_only' : 'install';
       const installedPnpmStores = new Map();
       for (const { consumer, row, verifySelected } of group.consumers) {
         // A consumer may legitimately resolve the package from its own node_modules — nested plugin
@@ -568,8 +742,23 @@ export async function updateAllBrains(opts = {}) {
         const linkPath = path.join(consumer.root, 'node_modules');
         const linked = isLink(linkPath) && !placed(path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath)));
         if (linked) throw new Error(`${failure} (shared link)`);
-        row.status = 'updated';
       }
+      // Build readback receipts only after every consumer in the workspace has
+      // passed verification. A successful lockfile-only operation is not an install.
+      const receipts = group.consumers.map(({ consumer, row }) => {
+        const pkg = read(consumer.file);
+        const packages = row.packages.map((reported, index) => {
+          const dep = consumer.deps[index];
+          return { ...reported, previous_declared: dep.declared, declared: pkg[dep.section]?.[dep.key] ?? null };
+        });
+        const pinRequired = Boolean(group.manager === 'pnpm' && pnpmWorkspacePinUpdate(group.owner, versions)) ||
+          (!consumer.runtimeOnly && (overridesLag(pkg, versions) || packages.some(dep => dep.declared !== targetSpec(dep.key, dep.latest))));
+        if (pinRequired) throw new Error(`Declared release verification failed: ${consumer.root}`);
+        return { row, packages, pinRequired };
+      });
+      for (const { row, packages, pinRequired } of receipts) Object.assign(row, {
+        status: 'updated', packages, pin_update_required: pinRequired, install_mode: installMode,
+      });
     } catch (error) {
       for (const [file, text] of saved) {
         if (text === null) fs.rmSync(file, { force: true });
