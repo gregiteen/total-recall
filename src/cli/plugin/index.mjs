@@ -143,7 +143,7 @@ export async function run(argv = []) {
       console.log(`Usage: total-recall plugin ${command} <id>${command === 'on-use' ? ' [--json]' : command === 'on' ? ' [--all-repos|--clear] [--json]' : ' [--all-repos] [--json]'}`);
       return;
     }
-    const projectRoot = detectProjectBrain(process.cwd())?.projectRoot ?? process.cwd();
+    const projectRoot = detectProjectBrain(process.cwd())?.projectRoot ?? null;
     const id = rest.find(argument => !argument.startsWith('-'));
     if (!id) throw new Error(`Usage: total-recall plugin ${command} <id> [--all-repos|--clear]`);
     const flags = rest.filter(argument => argument.startsWith('-'));
@@ -151,6 +151,7 @@ export async function run(argv = []) {
     const unknown = flags.find(flag => !['--all-repos', '--clear', '--json'].includes(flag));
     if (unknown) throw new Error(`Unsupported plugin ${command} option: ${unknown}`);
     if (flags.includes('--all-repos') && flags.includes('--clear')) throw new Error('Choose --all-repos or --clear, not both');
+    if (!projectRoot && !flags.includes('--all-repos')) throw new Error('Repository brain required for repository activation. Use --all-repos for an explicit shared setting.');
     if (flags.includes('--clear')) {
       if (command === 'off') throw new Error('--clear removes a repository override; use it with on, not off');
       const cleared = await setPluginActive(id, true, { clear: true, projectRoot });

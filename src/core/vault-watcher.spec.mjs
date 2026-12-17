@@ -41,7 +41,7 @@ const INSTRUCTIONS_FILE = '/fake/instructions.md';
 
 /** Build a fresh mock fs.watch that captures the callback for inspection. */
 function setupFsWatch({ throws = false } = {}) {
-  const mockWatcher = { close: vi.fn() };
+  const mockWatcher = { close: vi.fn(), unref: vi.fn() };
 
   if (throws) {
     fs.watch.mockImplementation(() => {
@@ -146,6 +146,17 @@ describe('startVaultWatcher', () => {
     result.stop();
 
     expect(mockWatcher.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep an idle process alive and cancels an outstanding debounce on stop', async () => {
+    vi.useFakeTimers();
+    const mockWatcher = setupFsWatch();
+    currentWatcher = startVaultWatcher(VAULT_DIR, SKILLS_DIR, DERIVED_DIR, SESSIONS_DIR, INSTRUCTIONS_FILE);
+    expect(mockWatcher.unref).toHaveBeenCalledTimes(1);
+    setupFsWatch._lastCallback('change', 'notes.md');
+    currentWatcher.stop();
+    await vi.runAllTimersAsync();
+    expect(surface.compileSurface).not.toHaveBeenCalled();
   });
 
   it('returns the existing singleton on subsequent calls without re-watching', () => {

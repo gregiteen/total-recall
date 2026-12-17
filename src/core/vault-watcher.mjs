@@ -108,6 +108,7 @@ export function startVaultWatcher(vaultDir, skillsDir, derivedDir, sessionsDir, 
 
   try {
     watcher = fs.watch(vaultDir, { recursive: false }, callback);
+    watcher.unref?.();
     logger.info({
       subsystem: 'vault-watcher',
       message: `Watching ${vaultDir} for external Obsidian edits`,
@@ -121,11 +122,13 @@ export function startVaultWatcher(vaultDir, skillsDir, derivedDir, sessionsDir, 
 
   stopWrapper = {
     stop() {
+      if (stopWrapper !== this) return;
+      if (recompileTimer) { clearTimeout(recompileTimer); recompileTimer = null; }
       if (watcher) {
         try { watcher.close(); } catch {}
         watcher = null;
-        stopWrapper = null;
       }
+      stopWrapper = null;
     }
   };
   return stopWrapper;
