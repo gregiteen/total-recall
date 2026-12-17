@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { INTERNAL_JOB_MARKER, isInternalTranscript, setLessonsPaused, isLessonsPaused } from './internal-sessions.mjs';
+import { INTERNAL_JOB_MARKER, isInternalTranscript, setLessonsPaused, isLessonsPaused, holdLessons, lessonsHeldUntil, isLessonWorkBlocked, readLessonControl, lessonReviewHealth } from './internal-sessions.mjs';
 import { tickLessons, enqueueSessionReviews } from './lessons.mjs';
 import { addTask, getTask, listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { dispatchTask } from './task-executors.mjs';
@@ -133,5 +133,41 @@ describe('lessons pause --cancel-pending', () => {
     expect(JSON.parse(cli(['status']).stdout)).toMatchObject({ paused: true, queue: { pending: 0 } });
     expect(JSON.parse(cli(['resume']).stdout).paused).toBe(false);
     expect(cli(['pause', '--bogus']).status).toBe(1);
+  });
+});
+
+describe('passive lesson review diagnostics', () => {
+  const now = Date.parse('2026-12-17T11:00:00Z');
+  const review = { executor: 'lesson-review', status: 'pending', created_at: new Date(now - 30 * 60_000).toISOString() };
+  it('preserves an explicit pause and a long reasoning hold; status does not mutate them', () => {
+    const until = now + 8 * 60 * 60_000;
+    holdLessons(brain, until, { now });
+    const control = path.join(brain, 'config', 'lessons.json');
+    const before = fs.readFileSync(control, 'utf8');
+    expect(lessonReviewHealth(readLessonControl(brain), [review], now)).toMatchObject({ state: 'held', attention: true, hold: { heldAt: new Date(now).toISOString(), heldUntil: new Date(until).toISOString(), reason: 'reasoning-deferred' } });
+    expect(lessonsHeldUntil(brain, now)).toBe(new Date(until).toISOString());
+    expect(isLessonWorkBlocked(brain, now)).toBe(true);
+    expect(fs.readFileSync(control, 'utf8')).toBe(before);
+    setLessonsPaused(brain, true);
+    expect(lessonReviewHealth(readLessonControl(brain), [review], now)).toMatchObject({state:'paused', attention:false});
+    expect(isLessonWorkBlocked(brain, until + 1)).toBe(true);
+    setLessonsPaused(brain, false);
+    expect(readLessonControl(brain).hold).toBeUndefined();
+    expect(lessonsHeldUntil(brain, now)).toBeNull();
+  });
+  it('distinguishes genuinely idle, stalled, assigned, delayed and unknown age reviews', () => {
+    expect(lessonReviewHealth({}, [], now)).toMatchObject({state:'idle',attention:false});
+    expect(lessonReviewHealth({}, [review], now)).toMatchObject({state:'stalled',attention:true,eligible:1,oldestEligibleAgeMs:1800000});
+    expect(lessonReviewHealth({}, [{...review,execution_job:'fixture'}], now)).toMatchObject({state:'running',attention:false,eligible:0});
+    expect(lessonReviewHealth({}, [{...review,retry_at:new Date(now+60000).toISOString()}], now)).toMatchObject({state:'retry-wait',attention:false,waitingRetry:1});
+    expect(lessonReviewHealth({}, [{...review,created_at:'invalid'}], now)).toMatchObject({state:'unknown-age',attention:true,unknownAgeCount:1});
+    expect(lessonReviewHealth({}, [{...review,created_at:new Date(now-60000).toISOString()}], now)).toMatchObject({state:'pending',attention:false});
+    expect(lessonReviewHealth({enabled:false}, [review], now)).toMatchObject({state:'disabled',attention:false});
+  });
+  it('reports legacy holds without modifying or shortening them', () => {
+    const heldUntil=new Date(now+86400000).toISOString();
+    const config={heldUntil};
+    expect(lessonReviewHealth(config,[review],now)).toMatchObject({state:'held',hold:{heldUntil,heldAt:null,reason:'legacy-hold'}});
+    expect(config).toEqual({heldUntil});
   });
 });

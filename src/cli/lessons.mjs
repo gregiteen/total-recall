@@ -7,7 +7,7 @@ import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { isBrainEnabled } from '../core/brain-registry.mjs';
 import { tickLessons, enqueueSessionReviews, replayCancelledReviews, expireStaleLessonReviews, isExpiredLessonReview, resolveLessonQueueMaxAgeMs, LESSON_PAUSE_CANCELLATION } from '../core/lessons.mjs';
 import { expireStaleLessonQueues } from '../core/lesson-scheduling.mjs';
-import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
+import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUntil, lessonReviewHealth, readLessonControl, setLessonFixHolds, setLessonsPaused } from '../core/internal-sessions.mjs';
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit, settleLessonPlacement } from '../core/lesson-placement.mjs';
 import { loadRuntimeConfig } from '../core/runtime.mjs';
@@ -203,6 +203,7 @@ export default async function lessons(args) {
       placements: lessonPlacementCounts(brainDir),
       operatorQuestions: lessonOperatorQuestions(brainDir),
       cliCurator: getCliCuratorStatus({ brainDir }).counts,
+      reviewHealth: lessonReviewHealth(readLessonControl(brainDir), listTasks(resolveQueueDir(brainDir), { status: 'pending' })),
     } : {};
     const queueMaxAgeHours = resolveLessonQueueMaxAgeMs(brainDir) / 3_600_000;
     console.log(JSON.stringify({ brainDir, paused: isLessonsPaused(brainDir), heldUntil: lessonsHeldUntil(brainDir),
