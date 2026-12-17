@@ -19,6 +19,7 @@ import path from 'path';
 import { agentDir, brainDir } from './config.mjs';
 import { logger } from './logger.mjs';
 import { sendSystemNotification } from './notifications.mjs';
+import { readEmergencyAlerts as readAlertSnapshot } from './emergency-alert-reader.mjs';
 
 const BRAIN_DIR = brainDir;
 const ALERTS_DIR = path.join(BRAIN_DIR, 'alerts');
@@ -91,12 +92,7 @@ export function clearEmergencyAlerts() {
  * Used by task-context delivery; read failures remain distinguishable from clearance.
  */
 export function readEmergencyAlerts(root = BRAIN_DIR) {
-  try {
-    return fs.readFileSync(path.join(root, 'alerts', 'emergency.md'), 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  }
+  return readAlertSnapshot(root);
 }
 
 // ─── Startup Health Check ───────────────────────────────────────────────────────

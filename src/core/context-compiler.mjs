@@ -9,7 +9,7 @@ import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFinge
 import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 import { taskSkillLayers } from './task-skills.mjs';
-import { readEmergencyAlerts } from './emergency-alerts.mjs';
+import { readEmergencyAlerts } from './emergency-alert-reader.mjs';
 
 // ─── Token Budget Defaults ──────────────────────────────────────────────────
 
