@@ -11,7 +11,7 @@ import {packageManagerSpawnSync} from './pnpm-launcher.mjs';
 import {brainUpdateLockPath,acquireBrainUpdateLock} from './brain-update-lock.mjs';
 
 const GiB=1024**3;
-it.skipIf(process.platform!=='darwin'||!process.env.TR_PNPM_INTERNAL_PROBE_ROOT||!process.env.TR_PNPM_INTERNAL_PROBE_PACKAGE)('compares exact locked native fetch or frozen graph in a capacity-capped internal image',async()=>{
+it.skipIf(process.platform!=='darwin'||!process.env.TR_PNPM_INTERNAL_PROBE_ROOT||!process.env.TR_PNPM_INTERNAL_PROBE_PACKAGE)('checks one exact locked native package fetch in a capacity-capped internal image',async()=>{
   const root=fs.realpathSync(process.env.TR_PNPM_INTERNAL_PROBE_ROOT);
   const requested=process.env.TR_PNPM_INTERNAL_PROBE_PACKAGE;
   expect(requested).toMatch(/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+@\d+\.\d+\.\d+$/);
