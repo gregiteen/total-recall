@@ -109,6 +109,28 @@ describe('verified native instruction delivery', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('refreshes local owner attention without changing retained rule revisions or leaking to other contexts', async () => {
+    const attentionProvider = vi.fn(async () => [{ id: 'attention:plugin:fixture', attention: true, retain: true, text: 'Observed project revision A' }]);
+    const options = {nodes:[rule], projectRoot:'/project', includeKnowledge:false,
+      includeInstructionDelivery:true, includeLocalAttention:true, attentionProvider,
+      indexScopes:[{layer:'project'}]};
+    const original = await compileContext(options);
+    expect(original.context).toMatch(/^Observed project revision A/);
+    const {receipt} = planInstructionDelivery(original.instructionDelivery,host);
+    attentionProvider.mockResolvedValue([{ id:'attention:plugin:fixture', attention:true, retain:true, text:'Observed project revision B' }]);
+    const updated = await compileContext(options);
+    expect(updated.context).not.toContain('revision A');
+    expect(updated.stats.rules_hash).toBe(original.stats.rules_hash);
+    expect(updated.stats.attention_hash).not.toBe(original.stats.attention_hash);
+    expect((await compileContext(options)).stats.attention_hash).toBe(updated.stats.attention_hash);
+    expect(planInstructionDelivery(updated.instructionDelivery,{...host,retained:receipt})).toMatchObject({
+      mode:'reuse',text:'',supporting:expect.stringContaining('revision B')});
+    for (const overrides of [{includeLocalAttention:false},{globalScope:true},{indexScopes:[]}]) {
+      expect((await compileContext({...options,...overrides})).context).not.toContain('Observed project revision');
+    }
+    expect(attentionProvider).toHaveBeenCalledTimes(3);
+  });
+
   it('delivers fresh supporting text independently of unchanged instructions', async () => {
     const original = await compile([rule]);
     const { receipt } = planInstructionDelivery(original.instructionDelivery, host);

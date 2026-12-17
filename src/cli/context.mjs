@@ -42,11 +42,11 @@ export function loadContextNodes(layer, targetPath = process.cwd(), { strictRepo
  * knowledge in a note that lives for seconds: the caller claims that note when the command starts,
  * because building a capsule can outlive it.
  */
-function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope, targetRoot = findRoot()) {
+function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope, targetRoot = findRoot(), attentionHash) {
   try {
     if (!session) return;
     const root = targetRoot;
-    recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills, sourceRevision, fullScope });
+    recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills, sourceRevision, fullScope, attentionHash });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
   } catch { /* the only cost is one more printed capsule */ }
 }
@@ -197,7 +197,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
     derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,
-    includeInstructionDelivery });
+    includeInstructionDelivery, includeLocalAttention: true });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
@@ -212,7 +212,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   if (line) output = `${output}\n\n---\n\n${line}`;
   if (format === 'text' && receiptMetadata) {
     // Acknowledgement verifies these local source bindings and removes the private line before printing.
-    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills, sourceRevision,
+    const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills, sourceRevision, attentionHash: result.stats.attention_hash,
       ...(includeInstructionDelivery && { instructionDelivery: result.instructionDelivery }) })).toString('base64url');
     output = output.replace('\n', `\nTASK-SKILL-RECEIPT: ${encoded}\n`);
   }
@@ -224,5 +224,5 @@ Delivers each applicable rule as verified concise wording or its full original, 
   } });
   if (!response.ready) process.exitCode = 2;
   else if (!receiptMetadata) noteDelivery(caller, query, result.stats.rules_hash, taskSkills, heldSkills, sourceRevision,
-    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)), targetRoot);
+    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)), targetRoot, result.stats.attention_hash);
 }
