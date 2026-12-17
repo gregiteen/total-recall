@@ -42,6 +42,24 @@ describe('updateGlobalBrainPackages', () => {
     } finally { fs.rmSync(base,{recursive:true,force:true}); }
   });
 
+  it('preserves a canonical npm link into a nested Git package during automatic update', () => {
+    const {base, root, checkout}=fakeGlobalRoot();
+    try {
+      const nested=path.join(checkout,'packages','brain');
+      fs.mkdirSync(nested,{recursive:true});
+      fs.writeFileSync(path.join(nested,'package.json'),JSON.stringify({name:'total-recall-brain',version:'3.41.1'}));
+      fs.writeFileSync(path.join(nested,'local-work.txt'),'uncommitted');
+      const link=path.join(root,'total-recall-brain');
+      fs.symlinkSync(nested,link);
+      const calls=[];
+      const result=updateGlobalBrainPackages({versions:{'total-recall-brain':'3.41.2'},exec:execFor(root,calls),sourceUpdate:()=>{throw Error('must preserve operator link');}});
+      expect(result.results.find(row=>row.package==='total-recall-brain')).toMatchObject({status:'skipped',source:true,linked:true,reason:'linked-git-checkout'});
+      expect(calls.some(c=>c.includes('install')&&c.includes('total-recall-brain@'))).toBe(false);
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(nested,'local-work.txt'),'utf8')).toBe('uncommitted');
+    } finally {fs.rmSync(base,{recursive:true,force:true});}
+  });
+
   it('updates a source checkout linked under a legacy name instead of installing over it', () => {
     const { base, root, checkout } = fakeGlobalRoot();
     try {

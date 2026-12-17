@@ -9,6 +9,21 @@ import { verifyRestrictedRelease } from './restricted-release-admission.mjs';
 import { dependencyStorageEnv } from './dependency-storage.mjs';
 import {updateSourceBrainPackage,sourceNeedsDependencyRepair} from './source-brain-updates.mjs';
 
+/** A canonical npm link may target a package below the repository root. */
+export function linkedGitCheckoutTarget(directory) {
+  try {
+    if (!fs.lstatSync(directory).isSymbolicLink()) return null;
+    const target = fs.realpathSync(directory);
+    let current = target;
+    while (true) {
+      if (fs.existsSync(path.join(current, '.git'))) return target;
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  } catch { return null; }
+}
+
 /**
  * A global link that points at a source checkout of `name` under another
  * directory name (the package was once published as `total-recall`). Missing it
@@ -174,6 +189,11 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
     const file=path.join(directory,'package.json');
     let installed;try{installed=JSON.parse(fs.readFileSync(file,'utf8')).version;}catch{}
     const row={package:name,installed:installed || null,latest:versions[name],status:'up_to_date'};results.push(row);
+    const linkedTarget=linkedGitCheckoutTarget(path.join(root,name));
+    if(linkedTarget){
+      Object.assign(row,{status:'skipped',linked:true,source:true,target:linkedTarget,reason:'linked-git-checkout'});
+      continue;
+    }
     if(installed===versions[name] && !(fs.existsSync(path.join(directory,'.git')) && sourceNeedsDependencyRepair(directory)))continue;
     if(!versions[name]){row.status='failed';row.error='Published version is unavailable';continue;}
     if(installed && comparePackageVersions(installed,versions[name])===1){row.status='failed';row.error='Newer local/preview global package; refusing implicit downgrade';continue;}
