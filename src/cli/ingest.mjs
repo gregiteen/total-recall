@@ -39,7 +39,7 @@ function printHelp() {
   Subcommands:
     google-takeout <path>  Ingest Google Takeout export data
                            Use 'total-recall ingest google-takeout --help' for details
-    okf <path>             Ingest an Open Knowledge Format (OKF) bundle directory
+    chatgpt <path>         Preview or import a local ChatGPT export into explicit brain\n                           Use 'total-recall ingest chatgpt --help' for details\n    okf <path>             Ingest an Open Knowledge Format (OKF) bundle directory
                            Use 'total-recall ingest okf --help' for details
     openwiki <path>        Ingest a LangChain OpenWiki directory
                            Use 'total-recall ingest openwiki --help' for details
@@ -72,6 +72,12 @@ export default async function ingest(args) {
   if (args[0] === 'google-takeout') {
     const { runGoogleTakeout } = await import('./ingest/index.mjs');
     await runGoogleTakeout(args.slice(1));
+    return;
+  }
+
+  if (args[0] === 'chatgpt') {
+    const { runChatGptIngest } = await import('./ingest/parsers/chatgpt.mjs');
+    await runChatGptIngest(args.slice(1));
     return;
   }
 

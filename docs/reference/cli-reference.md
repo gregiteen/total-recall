@@ -268,10 +268,17 @@ Ingest external data sources or IDE conversation logs into Total Recall.
   ```bash
   npx total-recall ingest [options]
   npx total-recall ingest google-takeout <path> [options]
+  npx total-recall ingest chatgpt <export-path> --project [--apply]
   npx total-recall ingest okf <bundle-path> [options]
   ```
 - **Ingestion sources**:
   - IDE conversation histories are scanned from Claude Code, OpenAI Codex, Gemini CLI, Antigravity, and Cursor.
+- **Options for `chatgpt`**:
+  - Select exactly one destination: `--project`, `--global`, or `--repo <registered-name>`.
+  - Preview by default; use `--apply` for create-only native SSSS writes.
+  - `--max-age 90d`: include conversations updated within the specified days.
+  - Import the visible user/assistant branch as quoted historical lore. Identical snapshots are skipped; changed snapshots never overwrite older imports. Invalid branch references and conflicting paths are refused.
+  - No network access or automatic browser capture.
 - **Options for `okf`**:
   - `<bundle-path>`: Path to the OKF bundle directory.
   - `--dry-run`: Pre-flight check and validate concepts without writing.
