@@ -404,6 +404,22 @@ export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {})
   return newestRecord(capsulePath(root, session, home));
 }
 
+/** Advisory emission metadata, never a verified delivery or authority stamp. */
+const attentionPath = (root, session, home) => path.join(stateDir(home), scoped('attention', root, session));
+
+export function lastAttentionEmission(root, session, {home = os.homedir()} = {}) {
+  return newestRecord(attentionPath(root, session, home));
+}
+export function recordAttentionEmission(root, session, {digest, ackAt}, {home = os.homedir(), now = Date.now()} = {}) {
+  return writeBookkeeping(attentionPath(root, session, home), target => {
+    const temp = target + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp, JSON.stringify({at:now,digest,ackAt}), {mode:0o600,flag:'wx'});
+      fs.renameSync(temp,target);
+    } finally { fs.rmSync(temp,{force:true}); }
+  });
+}
+
 /**
  * The session no longer has any capsule it was handed, in any repository, because the harness
  * compacted or cleared it. It is told again about a repository's brain too.
@@ -414,7 +430,7 @@ export function forgetCapsuleDeliveries(session, { home = os.homedir() } = {}) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
-      if (!/^(capsule|arrival|skillrules|agy-delivery)-/.test(name) || !name.endsWith(suffix)) continue;
+      if (!/^(capsule|arrival|skillrules|agy-delivery|attention)-/.test(name) || !name.endsWith(suffix)) continue;
       try { fs.rmSync(path.join(dir, name)); } catch { /* the capsule's own time limit still applies */ }
     }
   }
@@ -592,7 +608,7 @@ export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS
 
 /** Session stamps are one small file per session, so old ones go when anyone acknowledges. */
 function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
-  const pattern = /^((session-ack|route|route-warned|prompt|codex-delivery|agy-delivery)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
+  const pattern = /^((session-ack|route|route-warned|prompt|codex-delivery|agy-delivery)-[0-9a-f]{16}|(session-ack|route|route-warned|capsule|arrival|skillrules|attention)-[0-9a-f]+-[0-9a-f]{16}|caller-(ack|context|check)-[0-9a-f]+)\.stamp$/;
   for (const dir of stateDirs(home)) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { continue; }

@@ -905,7 +905,10 @@ async function remind(args) {
     const agyMode = isAgy || call.hookEventName === 'PreInvocation';
     // In Antigravity, PreInvocation fires before every model step in a turn; only invocationNum === 1 is a new user prompt.
     if (agyMode && call.invocationNum !== undefined && Number(call.invocationNum) > 1) {
-      console.log('{}');
+      const { invocationAttention } = await import('../core/invocation-attention.mjs');
+      const attention = await invocationAttention({root:findRoot(call.cwd || process.cwd()),
+        session:sessionOf(call), subagent:isSubagentPayload(call), delegated:Boolean(process.env.TR_META_HARNESS_RUN)});
+      console.log(attention ? JSON.stringify({injectSteps:[{systemMessage:{systemMessage:attention}}]}) : '{}');
       process.exitCode = 0;
       return;
     }

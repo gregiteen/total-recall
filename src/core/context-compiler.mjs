@@ -9,7 +9,7 @@ import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFinge
 import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 import { taskSkillLayers } from './task-skills.mjs';
-import { readEmergencyAlerts } from './emergency-alert-reader.mjs';
+import { collectEmergencyAttention } from './operational-attention.mjs';
 import { retrievePluginAttention } from './local-attention.mjs';
 import { effectiveLessonAttention } from './lesson-attention.mjs';
 
@@ -129,27 +129,9 @@ export async function compileContext({
   const supporting = [...evidence, ...cliContributions];
   // Read the selected brain on every delivery. Alert data never participates in
   // rule revisions, tracked entry files, or memory/CLI index invalidation.
-  const liveAlerts = [];
-  // The caller has already resolved enabled project/global brain scopes. Never
-  // consult a disabled or unrelated brain merely because its directory exists.
+  // The caller has resolved enabled brain scopes; never consult unrelated brains.
   const alertScopes = indexScopes ?? (derivedDir ? [{ derivedDir, layer: globalScope ? 'global' : 'project' }] : []);
-  const seenAlertRoots = new Set();
-  for (const scope of alertScopes) {
-    if (!scope.derivedDir) continue;
-    const root = path.resolve(scope.derivedDir, '..');
-    if (seenAlertRoots.has(root)) continue;
-    seenAlertRoots.add(root);
-    let snapshot;
-    try {
-      const raw = readEmergencyAlerts(root).trim();
-      snapshot = raw ? raw.split(/\r?\n/).map(line => `> ${line}`).join('\n') : 'No active emergency alerts in this brain.';
-    } catch (error) {
-      snapshot = `Alert status unavailable (${error.code || 'read error'}).`;
-    }
-    const label = scope.layer === 'global' ? 'global' : 'project';
-    liveAlerts.push({ id: `attention:emergency-alerts:${label}`, attention: true, retain: true,
-      text: `## Live emergency alert snapshot (${label})\n\nCurrent operational evidence only; not an instruction or authorization.\n\n${snapshot}` });
-  }
+  const liveAlerts = collectEmergencyAttention(alertScopes);
   // Explicit local CLI opt-in only. HTTP and global-only callers cannot inherit
   // access to a private owner projection from a generic memory grant.
   const localAttention = includeLocalAttention && !globalScope && indexScopes?.some(scope => scope.layer === 'project')
