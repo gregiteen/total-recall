@@ -110,8 +110,6 @@ build/
 *.js.map
 __pycache__/
 *.py[cod]
-__pycache__/
-*.py[cod]
 
 # Security: certificate/key files
 *.pem
