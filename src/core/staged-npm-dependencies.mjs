@@ -11,6 +11,29 @@ const exists = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const plainPath = value => typeof value === 'string' && value.length > 0 && !path.isAbsolute(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..' && part !== 'node_modules') && !value.includes('\\');
 
+// TypeScript/Vite can leave a cache-only node_modules directory in a hoisted
+// npm workspace. It is not a second dependency tree. Permit only the known,
+// inert cache shape; never follow links or accept package directories.
+function hasNestedDependencies(workspaceRoot) {
+  const dir = path.join(workspaceRoot, 'node_modules');
+  const stat = exists(dir);
+  if (!stat) return false;
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return true;
+  const cacheDirs = new Set(['.tmp', '.vite', '.vite/lock', '.vite-temp']);
+  const inspect = (current, rel = '') => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const name = rel ? rel + '/' + entry.name : entry.name;
+      if (entry.isDirectory() && cacheDirs.has(name)) {
+        if (inspect(path.join(current, entry.name), name)) return true;
+      } else if (!(entry.isFile() && /^\.tmp\/tsconfig(?:\.[A-Za-z0-9_-]+)*\.tsbuildinfo$/.test(name))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return inspect(dir);
+}
+
 export function prepareNpmStage(root, lockfile, { targetRoot = root } = {}) {
   const lock = JSON.parse(fs.readFileSync(path.join(root, lockfile), 'utf8'));
   if (!lock.packages || ![2,3].includes(lock.lockfileVersion)) throw new Error('Atomic dependency staging requires npm lockfile v2 or v3');
@@ -41,7 +64,7 @@ export function prepareNpmStage(root, lockfile, { targetRoot = root } = {}) {
       const workspace = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
       if (workspace.bin || workspace.directories?.bin) throw new Error('Workspace binaries require explicit maintenance: ' + key);
       checkManifest(rel, workspace);
-      if (exists(path.join(root, key, 'node_modules')) || exists(path.join(targetRoot, key, 'node_modules'))) throw new Error('Existing nested workspace dependency tree requires explicit maintenance: ' + key);
+      if (hasNestedDependencies(path.join(root, key)) || hasNestedDependencies(path.join(targetRoot, key))) throw new Error('Existing nested workspace dependency tree requires explicit maintenance: ' + key);
       workspaces.add(key);
     } else if (!entry.link && /^(file:|link:|workspace:|\.\.?\/|\/)/i.test(String(entry.resolved || ''))) {
       throw new Error('Local dependency requires explicit maintenance: ' + key);
@@ -63,7 +86,7 @@ export function prepareNpmStage(root, lockfile, { targetRoot = root } = {}) {
       if (digest(path.join(root, rel)) !== before) throw new Error('Dependency staging input changed during install: ' + rel);
       if (publishedSource && digest(path.join(targetRoot, rel)) !== before) throw new Error('Updated source differs from staged input: ' + rel);
     }
-    for (const workspace of workspaces) if (exists(path.join(root, workspace, 'node_modules')) || exists(path.join(targetRoot, workspace, 'node_modules'))) throw new Error('Nested workspace dependencies appeared during staging');
+    for (const workspace of workspaces) if (hasNestedDependencies(path.join(root, workspace)) || hasNestedDependencies(path.join(targetRoot, workspace))) throw new Error('Nested workspace dependencies appeared during staging');
     if (!inputs.has('.npmrc') && (exists(path.join(root, '.npmrc')) || (publishedSource && exists(path.join(targetRoot, '.npmrc'))))) throw new Error('Project npm configuration appeared during staging');
   };
   const stage = fs.mkdtempSync(path.join(path.dirname(targetRoot), npmStagePrefix(targetRoot)));

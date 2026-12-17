@@ -102,8 +102,27 @@ describe('atomic npm dependency restoration', () => {
     vi.stubEnv('npm_config_offline', 'true');
     const generated = spawnSync('npm', ['install', '--package-lock-only', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: root, encoding: 'utf8', timeout: 20000 });
     expect(generated.status, generated.stderr).toBe(0);
+    // A frontend build can leave a cache-only nested node_modules directory.
+    const cache = file('frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo');
+    fs.mkdirSync(path.dirname(cache), { recursive: true });
+    fs.writeFileSync(cache, 'derived cache');
+    fs.mkdirSync(file('frontend/node_modules/.vite/lock'), { recursive: true });
+    fs.mkdirSync(file('frontend/node_modules/.vite-temp'));
+    const nested = file('frontend/node_modules/actual-package');
+    fs.mkdirSync(nested);
+    expect(() => prepareNpmStage(root, 'package-lock.json')).toThrow('Existing nested workspace dependency tree');
+    fs.rmdirSync(nested);
+    fs.symlinkSync(cache, file('frontend/node_modules/.tmp/tsconfig.link.tsbuildinfo'));
+    expect(() => prepareNpmStage(root, 'package-lock.json')).toThrow('Existing nested workspace dependency tree');
+    fs.unlinkSync(file('frontend/node_modules/.tmp/tsconfig.link.tsbuildinfo'));
+    const prepared = prepareNpmStage(root, 'package-lock.json');
+    fs.mkdirSync(nested);
+    expect(() => prepared.checkInputs()).toThrow('Nested workspace dependencies appeared');
+    fs.rmdirSync(nested);
+    fs.rmSync(prepared.stage, { recursive: true, force: true });
     // A stale tree with a missing workspace link must not be trusted.
     const result = await ensureDependencies(root, { diskPressure: () => null });
+    expect(fs.readFileSync(cache, 'utf8')).toBe('derived cache');
     expect(result).toMatchObject({ ok: true, status: 'installed', atomic: true });
     expect(fs.realpathSync(file('node_modules/fixture-frontend'))).toBe(file('frontend'));
     expect(fs.existsSync(file('node_modules/fixture-dep'))).toBe(false);
