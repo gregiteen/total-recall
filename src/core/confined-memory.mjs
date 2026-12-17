@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import matter from './frontmatter.mjs';
-import { processOperationAsync } from './operation-validator.mjs';
 import { buildLocalSearchIndex } from './fast-recall.mjs';
 import { VFS_INTENT_DIR } from '@ssss/cli/vfs';
 
@@ -90,6 +89,9 @@ export async function commitConfinedFact(brain, params, caller = 'local-operator
   try {
     prepareFactStorage(vault);
     result.committed = 'unknown';
+    // Load the privileged transaction implementation only in the trusted writer.
+    // The restricted projection imports this module without host configuration access.
+    const { processOperationAsync } = await import('./operation-validator.mjs');
     const written = await processOperationAsync({ type: 'operation', idempotency_key: crypto.randomUUID(),
       path: relative, workspace_id: 'confined-memory', content: matter.stringify(params.content, data),
       actor: { role: 'confined-memory' } }, vault, { agentRole: 'confined-memory', principal });
