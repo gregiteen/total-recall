@@ -165,6 +165,16 @@ describe('App', () => {
     }
   });
 
+  it('preserves direct plugin and brain selection during first-visit onboarding', async () => {
+    window.history.replaceState({}, '', '/memory?brain=global&plugin=wifi');
+    vi.mocked(api.checkSession).mockResolvedValue(true);
+    vi.mocked(onboarding.isOnboardingComplete).mockReturnValue(false);
+    render(<App />);
+    await waitFor(() => expect(window.location.pathname).toBe('/onboarding'));
+    expect(new URLSearchParams(window.location.search).get('plugin')).toBe('wifi');
+    expect(new URLSearchParams(window.location.search).get('brain')).toBe('global');
+  });
+
   it('redirects to onboarding if not complete', async () => {
     vi.mocked(api.checkSession).mockResolvedValue(true);
     vi.mocked(onboarding.isOnboardingComplete).mockReturnValue(false);

@@ -10,11 +10,22 @@ describe('OnboardingPage', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     localStorage.clear();
+    window.history.replaceState({}, "", "/onboarding");
   });
 
   const renderWithRouter = (ui: React.ReactElement) => {
     return render(<BrowserRouter>{ui}</BrowserRouter>);
   };
+
+  it('resumes the requested plugin after optional setup is dismissed', () => {
+    window.history.replaceState({}, '', '/onboarding?plugin=wifi&brain=global');
+    renderWithRouter(<OnboardingPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Set up later' }));
+    expect(window.location.pathname).toBe('/memory');
+    expect(new URLSearchParams(window.location.search).get('plugin')).toBe('wifi');
+    expect(new URLSearchParams(window.location.search).get('brain')).toBe('global');
+    expect(localStorage.getItem('tr-onboarding-complete')).toBe('1');
+  });
 
   it('renders welcome step first', () => {
     renderWithRouter(<OnboardingPage />);

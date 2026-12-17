@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { connectClient, createMemory, readMemory } from '../api'
 import BrandMark from '../components/brand/BrandMark'
 import './OnboardingPage.css'
@@ -18,6 +18,7 @@ function loadProgress(): Progress {
 }
 export default function OnboardingPage() {
   const navigate = useNavigate()
+  const [requested] = useSearchParams()
   const [initial] = useState(loadProgress)
   const [step, setStep] = useState(Math.min(3, Math.max(0, Number(initial.step) || 0)))
   const [fact, setFact] = useState(initial.fact || '')
@@ -34,7 +35,13 @@ export default function OnboardingPage() {
   }
   function move(next: number) { persist({ step: next }); setStep(next); setNotice(''); setError('') }
   function finish() {
-    persist({ step: 3 }); localStorage.setItem('tr-onboarding-complete', '1'); navigate('/memory')
+    persist({ step: 3 }); localStorage.setItem('tr-onboarding-complete', '1')
+    const selection = new URLSearchParams()
+    if (requested.get('plugin')) {
+      selection.set('plugin', requested.get('plugin')!)
+      if (requested.get('brain')) selection.set('brain', requested.get('brain')!)
+    }
+    navigate({ pathname: '/memory', search: selection.toString() ? '?' + selection.toString() : '' }, { replace: true })
   }
   async function save() {
     if (!fact.trim()) { setError('Write a fact or preference first.'); return }

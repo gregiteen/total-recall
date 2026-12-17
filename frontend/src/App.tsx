@@ -92,7 +92,15 @@ function OnboardingRedirect() {
   const location = useLocation()
   // First visit: force guided onboarding until complete (local flag or vault profile)
   if (!isOnboardingComplete() && !['/onboarding', '/plugins', '/help'].includes(location.pathname) && !location.pathname.startsWith('/plugins/store/')) {
-    return <Navigate to="/onboarding" replace />
+    // Preserve the explicitly requested plugin and brain through guided setup.
+    // Authentication and owner operation permissions remain independent.
+    const requested = new URLSearchParams(location.search)
+    const selection = new URLSearchParams()
+    if (location.pathname === '/memory' && requested.get('plugin')) {
+      selection.set('plugin', requested.get('plugin')!)
+      if (requested.get('brain')) selection.set('brain', requested.get('brain')!)
+    }
+    return <Navigate to={{ pathname: '/onboarding', search: selection.toString() ? '?' + selection.toString() : '' }} replace />
   }
 
   return null
