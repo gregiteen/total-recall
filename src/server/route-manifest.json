@@ -824,6 +824,10 @@
     "path": "/api/share"
   },
   {
+    "method": "POST",
+    "path": "/api/share/chatgpt"
+  },
+  {
     "method": "GET",
     "path": "/api/skills"
   },
