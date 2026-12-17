@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import expressLib from 'express';
 import { startPluginDaemonServices } from './plugin-runtime.mjs';
 import { validatePluginManifest } from './plugin-loader.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
@@ -242,6 +243,91 @@ describe('bounded plugin router and upgrade resolution', () => {
     expect(result.res.code).toBe(503);
     expect(result.res.body.error).toMatch(/source changed/);
     expect(state.ran).toBeUndefined();
+  });
+
+  it('returns 503 for stale router owned routes (including nested sub-routers) and calls next() for downstream plugin routers', async () => {
+    const staleDir = add('alpha-stale', { modules: {}, routers: ['http.mjs'] });
+    add('vibebrain-remote', { modules: {}, routers: ['http.mjs'] });
+
+    const staleRouter = expressLib.Router();
+    // Pathless middleware must not claim ownership of other plugins' routes.
+    staleRouter.use((req, res, next) => next());
+    staleRouter.get('/api/alpha/direct', (req, res) => res.status(200).json({ ok: true }));
+    // Pathless mounted nested sub-router (mirrors vibebrain-remote's router.use(createScopedRouter(...))).
+    const scopedSub = expressLib.Router();
+    scopedSub.post('/api/alpha/scoped', (req, res) => res.status(200).json({ ok: true }));
+    staleRouter.use(scopedSub);
+    // Prefix-mounted nested sub-router.
+    const prefixedSub = expressLib.Router();
+    prefixedSub.get('/', (req, res) => res.status(200).json({ ok: true }));
+    prefixedSub.get('/items', (req, res) => res.status(200).json({ ok: true }));
+    staleRouter.use('/api/alpha/v2', prefixedSub);
+    // Path-scoped non-router middleware (e.g. static assets or scoped auth).
+    staleRouter.use('/alpha-assets', (req, res) => res.status(200).json({ ok: true }));
+
+    const remoteRouter = expressLib.Router();
+    remoteRouter.get(['/remote', '/remote/'], (req, res) => res.status(200).json({ page: 'remote' }));
+    const remoteScoped = expressLib.Router();
+    remoteScoped.post('/api/vibebrain-remote/scope', (req, res) => res.status(200).json({ scoped: true }));
+    remoteRouter.use(remoteScoped);
+
+    const { loadPluginRouters } = await import('./plugin-runtime.mjs');
+    const loaded = await loadPluginRouters({
+      projectRoot: root,
+      activation: () => ({ enabled: true }),
+      importModule: async (href) => {
+        if (href.includes('/alpha-stale/')) return { default: staleRouter };
+        if (href.includes('/vibebrain-remote/')) return { default: remoteRouter };
+        return { default: express() };
+      },
+    });
+    const staleGuarded = loaded.find(item => item.pluginId === 'alpha-stale');
+    const remoteGuarded = loaded.find(item => item.pluginId === 'vibebrain-remote');
+    expect(staleGuarded).toBeDefined();
+    expect(remoteGuarded).toBeDefined();
+
+    const host = expressLib.Router();
+    host.use(staleGuarded);
+    host.use(remoteGuarded);
+
+    const dispatch = (method, url) => new Promise((resolve) => {
+      const res = response();
+      const req = { method, url, path: url.split('?')[0], originalUrl: url, headers: {} };
+      host(req, res, (error) => resolve({ next: true, error, res }));
+      if (res.code) resolve({ next: false, res });
+    });
+
+    // Mutate the upstream router source on disk so it becomes stale.
+    fs.writeFileSync(path.join(staleDir, 'http.mjs'), 'export default () => { throw new Error("replaced"); };');
+
+    // (1) Stale router returns 503 for routes it owns, including nested sub-routers and path-scoped middleware.
+    for (const [method, url] of [
+      ['GET', '/api/alpha/direct'],
+      ['POST', '/api/alpha/scoped'],
+      ['GET', '/api/alpha/v2'],
+      ['GET', '/api/alpha/v2/items'],
+      ['GET', '/alpha-assets/app.js'],
+    ]) {
+      const result = await dispatch(method, url);
+      expect(result.next).toBe(false);
+      expect(result.res.code).toBe(503);
+      expect(result.res.body.error).toBe('Plugin alpha-stale router source changed; restart to load it');
+    }
+
+    // Prefix boundary: /api/alpha/v20/items is not owned by /api/alpha/v2.
+    const boundary = await dispatch('GET', '/api/alpha/v20/items');
+    expect(boundary.next).toBe(true);
+
+    // (2) Stale router calls next() so downstream plugin routers (/remote/ and nested /api/vibebrain-remote/scope) still return 200.
+    const remotePage = await dispatch('GET', '/remote/');
+    expect(remotePage.next).toBe(false);
+    expect(remotePage.res.code).toBe(200);
+    expect(remotePage.res.body).toEqual({ page: 'remote' });
+
+    const remoteApi = await dispatch('POST', '/api/vibebrain-remote/scope');
+    expect(remoteApi.next).toBe(false);
+    expect(remoteApi.res.code).toBe(200);
+    expect(remoteApi.res.body).toEqual({ scoped: true });
   });
 
   it('keeps cheap-path discovery counts separate: none while unchanged, one per changed owner state', async () => {
