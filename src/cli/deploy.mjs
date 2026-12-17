@@ -48,6 +48,7 @@ import { writeFileSecure } from '../core/secure-file.mjs';
 import { authStoreDir } from '../core/connection-token.mjs';
 import { expandProcessPath } from '../core/path-expansion.mjs';
 import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
+import { localDaemonDisabled } from '../core/local-daemon-policy.mjs';
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1584,12 +1585,14 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
     }
   }
 
+  const daemonDisabled = localDaemonDisabled();
+  if (daemonDisabled) logSkip('Local daemon disabled by host policy');
   logStep('10/12', `Installing service units (${platform})`);
   if (opts.skipSystemd) {
     logSkip('Skipped (--skip-systemd)');
   } else if (hasSystemd()) {
     const user = os.userInfo().username;
-    const units = ['total-recall-server.service', 'total-recall-daemon.service'];
+    const units = ['total-recall-server.service', ...(daemonDisabled ? [] : ['total-recall-daemon.service'])];
 
     for (const unit of units) {
       const srcUnit = path.join(ROOT, 'templates', unit);
@@ -1615,7 +1618,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
       logOk('systemd daemon reloaded');
     }
   } else if (hasLaunchd()) {
-    const plists = ['com.totalrecall.server.plist', 'com.totalrecall.daemon.plist'];
+    const plists = ['com.totalrecall.server.plist', ...(daemonDisabled ? [] : ['com.totalrecall.daemon.plist'])];
     for (const plist of plists) {
       installPlist(plist, opts.dryRun);
     }
@@ -1628,10 +1631,10 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
   logStep('11/12', 'Starting services');
   if (hasSystemd() && !opts.skipSystemd) {
     if (opts.dryRun) {
-      log('  Would enable and start total-recall-server + total-recall-daemon');
+      log(daemonDisabled ? '  Would enable and start total-recall-server only' : '  Would enable and start total-recall-server + total-recall-daemon');
     } else {
       run('sudo systemctl enable --now total-recall-server', { ignoreErrors: true });
-      run('sudo systemctl enable --now total-recall-daemon', { ignoreErrors: true });
+      if (!daemonDisabled) run('sudo systemctl enable --now total-recall-daemon', { ignoreErrors: true });
       if (commandExists('caddy')) {
         run('sudo systemctl enable --now caddy', { ignoreErrors: true });
       }
@@ -1643,7 +1646,7 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
     } else {
       const agentsDir = launchAgentsDir();
       run(`launchctl load -w "${path.join(agentsDir, 'com.totalrecall.server.plist')}"`, { ignoreErrors: true });
-      run(`launchctl load -w "${path.join(agentsDir, 'com.totalrecall.daemon.plist')}"`, { ignoreErrors: true });
+      if (!daemonDisabled) run(`launchctl load -w "${path.join(agentsDir, 'com.totalrecall.daemon.plist')}"`, { ignoreErrors: true });
       logOk('LaunchAgent services loaded (auto-start on login)');
     }
   } else if (platform === 'linux') {
@@ -1667,13 +1670,15 @@ ${fmtLine('Target VFS:   ', '~/.agent/')}
         });
         serverProc.unref();
 
-        const daemonProc = spawn('node', [daemonScript], {
-          detached: true,
-          stdio: ['ignore', daemonOut, daemonOut]
-        });
-        daemonProc.unref();
+        if (!daemonDisabled) {
+          const daemonProc = spawn('node', [daemonScript], {
+            detached: true,
+            stdio: ['ignore', daemonOut, daemonOut]
+          });
+          daemonProc.unref();
+        }
 
-        logOk('Server and daemon-loop started in background (safe spawn fallback)');
+        logOk(daemonDisabled ? 'Server started in background; local daemon remains disabled' : 'Server and daemon-loop started in background (safe spawn fallback)');
       } catch (err) {
         logWarn(`Background startup fallback failed: ${err.message}`);
       }
