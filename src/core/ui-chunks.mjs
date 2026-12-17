@@ -12,6 +12,8 @@ const idPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const surfaces = new Set(['page', 'left', 'right', 'bottom']);
 const maxFileBytes = 64 * 1024;
+// Manifests describe the entire plugin, not an individual UI chunk.
+const maxManifestBytes = 1024 * 1024;
 const maxQueryLength = 1024;
 const POOL = 'workspace-chunk-pool';
 const DESIGN = 'workspace-design';
@@ -52,7 +54,7 @@ function ownerFile(root, relative) {
   return filename;
 }
 
-function readOwnerFile(root, relative) {
+function readOwnerFile(root, relative, { maxBytes = maxFileBytes, tooLarge = 'Chunk file exceeds 64 KiB.' } = {}) {
   const filename = ownerFile(root, relative);
   const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
@@ -60,8 +62,8 @@ function readOwnerFile(root, relative) {
     if (!stat.isFile() || fs.realpathSync(filename) !== filename) {
       throw new UiChunkFileError('Chunk files must be regular files inside the plugin.');
     }
-    if (stat.size > maxFileBytes) throw new UiChunkFileError('Chunk file exceeds 64 KiB.');
-    const buffer = Buffer.alloc(Math.min(stat.size + 1, maxFileBytes + 1));
+    if (stat.size > maxBytes) throw new UiChunkFileError(tooLarge);
+    const buffer = Buffer.alloc(Math.min(stat.size + 1, maxBytes + 1));
     let used = 0;
     while (used < buffer.length) {
       const count = fs.readSync(fd, buffer, used, buffer.length - used, null);
@@ -360,7 +362,7 @@ export function validateUiChunkFile(filename, { pluginDir } = {}) {
       path.basename(file) !== id + '.md') {
     throw new UiChunkInputError('Place the file at ui/chunks/<id>.md inside its plugin.');
   }
-  const manifest = JSON.parse(readOwnerFile(root, 'plugin.json').toString('utf8'));
+  const manifest = JSON.parse(readOwnerFile(root, 'plugin.json', { maxBytes: maxManifestBytes, tooLarge: 'Plugin manifest exceeds 1 MiB.' }).toString('utf8'));
   if (!validatePluginManifest(manifest).valid) throw new UiChunkInputError('The owner plugin manifest is invalid.');
   ownerFile(root, 'DESIGN.md');
   return metadata(readChunk(root, manifest, id));

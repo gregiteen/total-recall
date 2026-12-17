@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -242,7 +242,10 @@ describe('capacity-gated audit deferral', () => {
 describe('HEAD-code verification via resolveLessonRuntime', () => {
   it('archives already-fixed and superseded items with commit evidence and keeps still-valid items live', async () => {
     const globalBrain = path.join(tmpRoot, 'audit-brain');
-    const repoDir = path.join(tmpRoot, 'audit-repo');
+    // HEAD verification intentionally excludes temporary worktrees. Use a private
+    // fixture under the checkout, not the OS temporary directory.
+    const repoDir = fs.mkdtempSync(path.join(process.cwd(), '.tr-lesson-audit-test-'));
+    onTestFinished(() => fs.rmSync(repoDir, { recursive: true, force: true }));
     const headCommit = makeGitRepo(repoDir, {
       'src/core/feature.mjs': 'export function fixed() { return "patched"; }\n',
     }, 'fix: patch feature regression');

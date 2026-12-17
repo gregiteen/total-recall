@@ -11,7 +11,7 @@ import { isInternalJobEnv, isAutomaticLessonTask, isLessonsPaused, lessonsHeldUn
 import { listTasks, cancelTask, resolveQueueDir } from '../core/task-envelope.mjs';
 import { lessonOperatorQuestions, lessonPlacementCounts, readLessonPlacement, runCapacityGatedLessonAudit, settleLessonPlacement } from '../core/lesson-placement.mjs';
 import { loadRuntimeConfig } from '../core/runtime.mjs';
-import { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } from '../core/cli-curator.mjs';
+import { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled, resolveCliCuratorToggleTarget } from '../core/cli-curator.mjs';
 import { consolidateLessonReviews } from '../core/lesson-consolidation.mjs';
 import { sweepStaleLessonReviews, LESSON_STALE_AFTER_MS, isStaleArchiveReason } from '../core/lesson-staleness.mjs';
 
@@ -84,7 +84,7 @@ export default async function lessons(args) {
     const brainDir = resolveBrainDir(layer);
     const result = (toggleOn || toggleOff)
       ? setCliCuratorEnabled(brainDir, toggleOn, {
-        targetCwd: targetFilter && path.isAbsolute(targetFilter) ? targetFilter : null,
+        targetCwd: resolveCliCuratorToggleTarget({brainDir,targetFilter,kindFilter,allRepos}),
         allRepos,
       })
       : (apply

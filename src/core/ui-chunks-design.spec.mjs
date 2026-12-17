@@ -7,7 +7,7 @@ import { getPluginById, globalPluginsDir } from './plugin-loader.mjs';
 import { patchPluginRecord } from './plugin-store.mjs';
 import { executePluginState, PluginStateStore } from './plugin-state-store.mjs';
 import { isBrainState } from './brain-state.mjs';
-import { readPluginDesign, readPluginDesignChoice, writePluginDesignChoice, MAX_USER_DESIGN_BYTES } from './ui-chunks.mjs';
+import { readPluginDesign, readPluginDesignChoice, writePluginDesignChoice, validateUiChunkFile, MAX_USER_DESIGN_BYTES } from './ui-chunks.mjs';
 
 let fixture, brain, other, owner;
 const markdown = color => `---\ncolors:\n  primary: '${color}'\ncomponents:\n  button:\n    color: '{colors.primary}'\n---\n# User DESIGN.md\n<script>throw new Error('never executed')</script>\n`;
@@ -86,4 +86,27 @@ it('does not hide or replace corrupt saved selections and preserves the owner fi
   fs.writeFileSync(store.documentPath, 'corrupt-private-marker');
   expect(() => read()).toThrow();
   expect(fs.readFileSync(owner, 'utf8')).toBe(before);
+});
+
+it('validates chunks of a large manifest without raising the chunk or design limit', () => {
+  const root = path.dirname(owner);
+  const manifest = path.join(root, 'plugin.json');
+  const original = fs.readFileSync(manifest, 'utf8');
+  const directory = path.join(root, 'ui/chunks');
+  fs.mkdirSync(directory, { recursive: true });
+  const chunk = path.join(directory, 'small.md');
+  const content = [
+    '---', 'type: ui-chunk:chunk', 'plugin: design-test', 'id: small',
+    'title: Small chunk', 'description: Valid owner content',
+    'timestamp: "2026-01-01T00:00:00Z"', 'intents: [read]', 'surfaces: [page]',
+    '---', '<section>Small chunk</section>', '',
+  ].join('\n');
+  fs.writeFileSync(chunk, content);
+  fs.writeFileSync(manifest, original + ' '.repeat(70 * 1024));
+  expect(validateUiChunkFile(chunk, { pluginDir: root })).toMatchObject({ id: 'small', plugin: 'design-test' });
+  fs.writeFileSync(chunk, content + ' '.repeat(64 * 1024));
+  expect(() => validateUiChunkFile(chunk, { pluginDir: root })).toThrow('Chunk file exceeds 64 KiB');
+  fs.writeFileSync(chunk, content);
+  fs.writeFileSync(manifest, original + ' '.repeat(1024 * 1024));
+  expect(() => validateUiChunkFile(chunk, { pluginDir: root })).toThrow('Plugin manifest exceeds 1 MiB');
 });
