@@ -139,6 +139,10 @@ export async function run(argv = []) {
     return;
   }
   if (['on', 'off', 'on-use'].includes(command)) {
+    if (rest.includes('--help') || rest.includes('-h')) {
+      console.log(`Usage: total-recall plugin ${command} <id>${command === 'on-use' ? ' [--json]' : command === 'on' ? ' [--all-repos|--clear] [--json]' : ' [--all-repos] [--json]'}`);
+      return;
+    }
     const projectRoot = detectProjectBrain(process.cwd())?.projectRoot ?? process.cwd();
     const id = rest.find(argument => !argument.startsWith('-'));
     if (!id) throw new Error(`Usage: total-recall plugin ${command} <id> [--all-repos|--clear]`);

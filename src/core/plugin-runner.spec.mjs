@@ -60,6 +60,25 @@ describe('plugin-runner', () => {
     await expect(runPluginCommand(plugin, { args: ['create'], cwd: projectRoot, projectRoot })).rejects.toThrow(/inactive/);
   });
 
+  it('routes declared on/off to the owner and keeps activation help passive', async () => {
+    const fixture = makePlugin(path.dirname(globalPluginsDir()), 'declared-activation', 'export function run(argv) { console.log(JSON.stringify(argv.slice(3))); }');
+    const manifest = writeFixturePlugin(fixture.dir, { ...fixture.manifest, name: 'Declared Activation',
+      description: 'Owns activation commands for other plugins.', version: '1.0.0',
+      cli: { ...fixture.manifest.cli, answers_help: true, subcommands: [{name:'on', description:'Enable target.'}, {name:'off', description:'Disable target.'}] } });
+    const plugin = { ...fixture, manifest, scope: 'global' };
+    for (const operation of ['on', 'off']) {
+      const help = await runPluginCommand(plugin, { args: [operation, '--help'], cwd: root, projectRoot:null });
+      expect(help.ok).toBe(true);
+      expect(JSON.parse(help.output)).toEqual([operation, '--help']);
+      const actual = await runPluginCommand(plugin, { args: [operation, 'target'], cwd:root, projectRoot:null });
+      expect(actual.ok).toBe(true);
+      expect(JSON.parse(actual.output)).toEqual([operation, 'target']);
+    }
+    const generic = {...plugin, manifest: {...manifest, cli:{...manifest.cli, subcommands:[]}}};
+    expect((await runPluginCommand(generic,{subcommand:'off',args:['--help'],cwd:root,projectRoot:null})).output).toContain('Usage: total-recall plugin off');
+    expect((await runPluginCommand(plugin,{args:['on','target'],cwd:root,projectRoot:null})).ok).toBe(true);
+  });
+
   it('tells the handler the timer that will stop it', async () => {
     const p = makePlugin(root, 'deadline', 'export async function run() { console.log(process.env.TR_PLUGIN_TIMEOUT_MS); }');
     const res = await runPluginCommand(p, { subcommand: 'status', cwd: root, timeoutMs: 45000 });

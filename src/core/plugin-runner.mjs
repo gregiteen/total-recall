@@ -5,7 +5,7 @@
  * swap console.log process-wide to capture output: a plugin calling
  * process.exit() stopped the server, and concurrent runs interleaved output.
  */
-import { manifestHelp } from './plugin-help.mjs';
+import { asksForHelp, manifestHelp } from './plugin-help.mjs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +85,15 @@ export function runPluginCommand(plugin, options = {}) {
     return tokens[0];
   };
   const operation = resolveOperation();
-  if (operation === 'on' || operation === 'off') {
+  const declaration = subcommands.find(item => item.name === operation);
+  const helpRequested = asksForHelp(args, subcommand);
+  // Reserved activation aliases apply only when the owner has not declared
+  // an operation with that name. Help must never reach a state mutation.
+  if (!declaration && (operation === 'on' || operation === 'off')) {
+    if (helpRequested) {
+      const text = `Usage: total-recall plugin ${operation} ${plugin.id}\nEnable or disable the plugin without invoking its handler.\n`;
+      return Promise.resolve({ ok: true, exitCode: 0, stdout: text, stderr: '', output: text, durationMs: 0, timedOut: false });
+    }
     return setPluginActive(plugin.id, operation === 'on', { projectRoot: projectRoot ?? cwd }).then(result => ({
       ok: result.compilation.ok && result.cleanup?.ok !== false, exitCode: result.compilation.ok && result.cleanup?.ok !== false ? 0 : 1,
       output: JSON.stringify(result), durationMs: 0, timedOut: false,
@@ -93,14 +101,13 @@ export function runPluginCommand(plugin, options = {}) {
   }
   // A plugin that answers its own help skips manifest help above; its help call reads nothing and
   // runs no work, so it must not be refused as an inactive operation.
-  const ownHelp = plugin?.manifest?.cli?.answers_help === true && (args.includes('--help') || args.includes('-h'));
+  const ownHelp = plugin?.manifest?.cli?.answers_help === true && helpRequested;
   const passive = ['status', 'health', 'jobs', '--help', '-h', 'help'].includes(operation) || ownHelp;
   // Manifests declare this as `timeoutMs`; the runner only read `timeout_ms`, so every declared
   // timeout was ignored and each command fell back to DEFAULT_TIMEOUT_MS (30s). That killed work
   // that legitimately takes longer — `mesh nodes` and `tr-transcribe transcribe` (model load) both
   // died at 30s while their manifests asked for far more. Accept both spellings.
-  const declaration = subcommands.find(item => item.name === operation);
-  if (!pluginExecutionEnabled(plugin, { projectRoot }) && !passive) {
+  if (!passive && !pluginExecutionEnabled(plugin, { projectRoot })) {
     if (options.activateOnUse && declaration && !args.includes('--help') && !args.includes('-h')) {
       return activatePluginOnUse(plugin.id, { projectRoot }).then(result => {
         if (result && !result.compilation.ok) throw new Error('Plugin was activated, but the repository instructions could not be refreshed.');
