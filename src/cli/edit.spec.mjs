@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import matter from 'gray-matter';
-import edit, { applyEdit, findNodeFile, parseEditArgs } from './edit.mjs';
+import edit, { applyEdit, findNodeFile, parseEditArgs, directReviewRequest, directReviewVerdict } from './edit.mjs';
 
 vi.mock('../core/runtime.mjs', () => ({ callIncludedPlanRuntime: async () => '{"contradicts":[]}' }));
 
@@ -47,6 +47,22 @@ describe('parseEditArgs', () => {
     expect(() => parseEditArgs(['s', '--bogus'])).toThrow(/Unknown option/);
     expect(() => parseEditArgs(['s', '--title'])).toThrow(/requires a value/);
     expect(() => parseEditArgs(['s', 'one', 'two'])).toThrow(/single argument/);
+  });
+});
+
+describe('direct rule review', () => {
+  const prompt = JSON.stringify({ candidate: { slug: 'new', text: 'Keep logs.' }, neighbours: [{ slug: 'old', text: 'Delete logs.' }], skillText: [] });
+  const request = directReviewRequest(prompt, 'review');
+  const receipt = { request_sha256: request.request_sha256, reviewer: 'direct reviewer', operator_approval: 'explicit instruction', assessments: [{ slug: 'old', disposition: 'conflict', rationale: 'Opposite requirements.', quote_new: 'Keep logs.', quote_old: 'Delete logs.' }] };
+  it('returns grounded conflicts rather than overriding the existing gate', () => {
+    expect(directReviewVerdict(request, receipt)).toEqual({ contradicts: [{ slug: 'old', quote_new: 'Keep logs.', quote_old: 'Delete logs.' }] });
+  });
+  it('rejects stale, incomplete, fabricated and duplicate reviews', () => {
+    expect(() => directReviewVerdict(request, { ...receipt, request_sha256: 'stale' })).toThrow(/stale/);
+    expect(() => directReviewVerdict(request, { ...receipt, assessments: [] })).toThrow(/every supplied source/);
+    expect(() => directReviewVerdict(request, { ...receipt, assessments: [{ ...receipt.assessments[0], quote_old: 'invented' }] })).toThrow(/exact excerpts/);
+    expect(() => directReviewVerdict(request, { ...receipt, assessments: [...receipt.assessments, ...receipt.assessments] })).toThrow(/Invalid/);
+    expect(() => parseEditArgs(['rule', '--review-request', '--review-file', 'r.json'])).toThrow(/not both/);
   });
 });
 
@@ -125,6 +141,39 @@ describe('edit command', () => {
     expect(data.priority).toBe('absolute');
     expect(data.immutable).toBe(true);
     expect(data.created).toBe(baseNode.created);
+  });
+
+  it('never activates a revision from a self-asserted direct review file', async () => {
+    const file = path.join(vaultDir, 'anti-patterns', `${baseNode.slug}.md`);
+    const before = fs.readFileSync(file, 'utf8');
+    const receiptFile = path.join(vaultDir, 'review-fixture.json');
+    fs.writeFileSync(receiptFile, JSON.stringify({ reviewer: 'agent', operator_approval: 'approved', assessments: [] }));
+    await edit([baseNode.slug, 'Unapproved revision.', '--review-file', receiptFile, '--global', '--no-compile']);
+    expect(process.exitCode).toBe(1);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([`${baseNode.slug}.md`]);
+  });
+
+  it('denies activation even with a matching, complete, compatible review receipt', async () => {
+    const file = path.join(vaultDir, 'anti-patterns', `${baseNode.slug}.md`);
+    const before = fs.readFileSync(file, 'utf8');
+    writeRule('anti-patterns-def67890', 'Old title. Keep the old body.');
+    const args = [baseNode.slug, 'Old title. Proposed body.', '--global', '--no-compile'];
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await edit([...args, '--review-request']);
+      const request = JSON.parse(output.mock.calls.at(-1)[0]);
+      expect(request.request_sha256).toMatch(/^[a-f0-9]{64}$/);
+      const sources = [...request.neighbours, ...request.skillText];
+      expect(sources.length).toBeGreaterThan(0);
+      const receiptFile = path.join(home, 'matching-review.json');
+      fs.writeFileSync(receiptFile, JSON.stringify({request_sha256: request.request_sha256, reviewer: 'agent', operator_approval: 'approved', assessments: sources.map(({slug}) => ({slug, disposition: 'compatible', rationale: 'claimed compatible'}))}));
+      await edit([...args, '--review-file', receiptFile]);
+      expect(JSON.parse(output.mock.calls.at(-1)[0])).toMatchObject({review_validated:true, activation_authorized:false});
+      expect(process.exitCode).toBe(1);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(fs.readdirSync(path.dirname(file)).sort()).toEqual([`${baseNode.slug}.md`, 'anti-patterns-def67890.md'].sort());
+    } finally { output.mockRestore(); }
   });
 
   it('fails for an unknown slug', async () => {

@@ -37,6 +37,8 @@ function printHelp() {
     --brain <name|path>       Edit the node in this brain: a name from 'total-recall brain list',
                               a repository path, a brain path or 'global'. Repeatable.
                               Not combined with --global or --project.
+    --review-request          Print the exact rule-review inputs and digest; write nothing
+    --review-file <path>      Validate a direct review of those exact inputs; never activate a rule
     --no-compile              Skip auto-recompilation after the edit
     --help, -h                Show this help
 
@@ -80,6 +82,8 @@ export function parseEditArgs(args) {
       return value;
     };
     if (arg === '--no-compile') result.noCompile = true;
+    else if (arg === '--review-request') result.reviewRequest = true;
+    else if (arg === '--review-file') result.reviewFile = next();
     else if (arg === '--title') result.changes.title = next();
     else if (arg === '--importance' || arg === '-i') {
       const value = Number(next());
@@ -115,6 +119,7 @@ export function parseEditArgs(args) {
       throw new Error(`Unknown option: ${arg}`);
     } else positional.push(arg);
   }
+  if (result.reviewRequest && result.reviewFile) throw new Error('Choose --review-request or --review-file, not both.');
   if (positional.length > 2) throw new Error('Quote the new content as a single argument.');
   [result.slug, result.body] = positional;
   const successor = result.changes.superseded_by;
@@ -165,6 +170,38 @@ function locate(slug, explicitLayer) {
     if (filePath) return { layer, vaultDir, filePath };
   }
   return null;
+}
+
+/** Bind a direct review to the same evidence and instructions as the normal reviewer. */
+export function directReviewRequest(prompt, instructions) {
+  return { request_sha256: createHash('sha256').update(JSON.stringify([prompt, instructions])).digest('hex'), instructions, ...JSON.parse(prompt) };
+}
+
+export function directReviewVerdict(request, receipt) {
+  if (!receipt || receipt.request_sha256 !== request.request_sha256 ||
+      typeof receipt.reviewer !== 'string' || !receipt.reviewer.trim() ||
+      typeof receipt.operator_approval !== 'string' || !receipt.operator_approval.trim() ||
+      !Array.isArray(receipt.assessments)) throw new Error('Missing or stale direct rule review receipt');
+  const sources = [...request.neighbours, ...request.skillText];
+  const expected = new Set(sources.map(source => source.slug));
+  const seen = new Set();
+  const contradicts = [];
+  for (const row of receipt.assessments) {
+    if (!expected.has(row?.slug) || seen.has(row.slug) ||
+        typeof row.rationale !== 'string' || !row.rationale.trim() ||
+        !['compatible', 'conflict'].includes(row.disposition)) throw new Error('Invalid direct review source assessment');
+    seen.add(row.slug);
+    if (row.disposition === 'conflict') {
+      const source = sources.find(item => item.slug === row.slug);
+      if (typeof row.quote_new !== 'string' || !row.quote_new.trim() || !request.candidate.text.includes(row.quote_new) ||
+          typeof row.quote_old !== 'string' || !row.quote_old.trim() || !source.text.includes(row.quote_old)) {
+        throw new Error('Direct review conflict must cite exact excerpts');
+      }
+      contradicts.push({ slug: row.slug, quote_new: row.quote_new, quote_old: row.quote_old });
+    }
+  }
+  if (seen.size !== expected.size) throw new Error('Direct review must assess every supplied source');
+  return { contradicts };
 }
 
 async function readStdin() {
@@ -227,10 +264,38 @@ async function editInBrain(args) {
   const globalVaultDir = path.join(getBothBrains().global.brainDir, 'memory-vault');
   const projectRoot = getBothBrains().project?.projectRoot || process.cwd();
   const rule = RULE_CATEGORIES.has(node.category);
+  const needsReview = rule && node.status === 'active' && !node.superseded_by &&
+    changed.some(field => ['body', 'routes_to_skills', 'status', 'modality', 'tags', 'superseded_by'].includes(field));
+  if ((parsed.reviewRequest || parsed.reviewFile) && !needsReview) {
+    console.error('Direct review is only for an active rule revision requiring contradiction review.');
+    process.exitCode = 1;
+    return;
+  }
+  let receipt, request;
+  if (parsed.reviewFile) {
+    try { receipt = JSON.parse(fs.readFileSync(parsed.reviewFile, 'utf8')); }
+    catch (error) { console.error('Cannot read direct review receipt: ' + error.message); process.exitCode = 1; return; }
+  }
+  const reason = parsed.reviewRequest || receipt ? async (prompt, instructions) => {
+    request = directReviewRequest(prompt, instructions);
+    if (parsed.reviewRequest) throw new Error('Direct review requested; no mutation');
+    return JSON.stringify(directReviewVerdict(request, receipt));
+  } : undefined;
   const write = async () => {
-    if (rule && node.status === 'active' && !node.superseded_by &&
-        changed.some(field => ['body', 'routes_to_skills', 'status', 'modality', 'tags', 'superseded_by'].includes(field))) {
-      const decision = await resolveContradiction(node, { vaultDir: found.vaultDir, globalVaultDir, projectRoot });
+    if (needsReview) {
+      const decision = await resolveContradiction(node, { vaultDir: found.vaultDir, globalVaultDir, projectRoot, reason });
+      if (parsed.reviewRequest) {
+        console.log(JSON.stringify(request || { review_required: false, detail: decision.detail || null }, null, 2));
+        return { preview: true };
+      }
+      if (parsed.reviewFile) {
+        // A caller-supplied review is evidence, not authority. Never enter the
+        // canonical write path until an authenticated owner approval exists.
+        if (request && decision.action === 'active') {
+          console.log(JSON.stringify({ request_sha256: request.request_sha256, review_validated: true, activation_authorized: false }));
+        }
+        return { refusal: 'Direct review cannot activate a rule without authenticated owner approval.' };
+      }
       if (decision.action === 'block') return { refusal: contradictionMessage(node, decision) };
       if (decision.action === 'draft') {
         const draft = ruleRevisionDraft(node, decision);
@@ -250,6 +315,7 @@ async function editInBrain(args) {
     });
   };
   const result = rule ? await withRuleSaveLock([found.vaultDir, globalVaultDir], write) : await write();
+  if (result.preview) return;
   if (result.refusal) {
     console.error(result.refusal);
     process.exitCode = 1;
