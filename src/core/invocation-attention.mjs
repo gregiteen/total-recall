@@ -24,11 +24,18 @@ export async function invocationAttention({root, session, subagent = false, dele
     const selectedIdentity = JSON.stringify([selected.own, selected.global, selected.projectRoot, selected.globalScope]);
     const scopes = [selected.own && {layer:'project',derivedDir:path.join(selected.own,'memory-derived')},
       selected.global && {layer:'global',derivedDir:path.join(selected.global,'memory-derived')}].filter(Boolean);
-    let entries;
+    // Independent failure boundaries: a failing owner must never erase a
+    // successfully collected emergency alert, or vice versa.
+    const entries = [];
     try {
-      entries = [...alerts(scopes), ...await providers({projectRoot:root,actions:[],timeoutMs:1200})];
+      entries.push(...alerts(scopes));
     } catch {
-      entries = [{id:'attention:unavailable',text:'Operational attention is unavailable; current state is unknown.'}];
+      entries.push({id:'attention:alerts-unavailable',text:'Emergency alert status is unavailable; current state is unknown.'});
+    }
+    try {
+      entries.push(...await providers({projectRoot:root,actions:[],timeoutMs:1200}));
+    } catch {
+      entries.push({id:'attention:providers-unavailable',text:'Owner operational attention is unavailable; current state is unknown.'});
     }
     const digest = createHash('sha256').update(JSON.stringify(entries.map(({id,text})=>[id,text]))).digest('hex');
     const prior = last(root,session);

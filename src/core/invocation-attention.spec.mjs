@@ -74,12 +74,21 @@ describe('invocation attention refresh',()=>{
     expect(await invocationAttention(args,deps)).toBeNull();
     expect(deps.providers).not.toHaveBeenCalled();
   });
-  it('reports owner rejection as unknown rather than clearance',async()=>{
+  it('reports owner rejection as unknown without dropping emergency alerts',async()=>{
     const {args,deps}=fixture();
     deps.providers.mockRejectedValue(Error('provider timeout'));
     const message=await invocationAttention(args,deps);
     expect(message).toContain('current state is unknown');
+    expect(message).toContain('Fixture alert');
     expect(message).not.toContain('No current operational attention contributions.');
+  });
+  it('preserves owner evidence when emergency alert collection throws',async()=>{
+    const {args,deps}=fixture();
+    deps.alerts.mockImplementation(()=>{throw Error('alert read failure');});
+    const message=await invocationAttention(args,deps);
+    expect(message).toContain('Emergency alert status is unavailable');
+    expect(message).toContain('Fixture observation');
+    expect(deps.record).toHaveBeenCalledOnce();
   });
   it('discards evidence on superseding acknowledgment or rule validation failure',async()=>{
     const {args,deps}=fixture();
