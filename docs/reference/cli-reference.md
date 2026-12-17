@@ -245,6 +245,7 @@ Repair this package's macOS LaunchAgent.
 Read offline documentation shipped with the CLI.
 - **Usage**: `total-recall help [daemon|server|startup|architecture|ssss|settings] --json`
 - `startup-check` selects `startup`.
+- Experimental natural-language discovery: `total-recall help --language "show disk capacity on my computer" --json`. Add `--semantic` for the opt-in loopback embedding hybrid and `--adaptive` for a five-to-fifteen candidate shortlist. Results are previews only, never authorization or dispatch. Weak/ambiguous/negative requests report clarification required. A fresh process reuses the selected canonical CLI index when its provider, model revision and command text match. Prepare that disposable index with `total-recall compile --cli-index-local [--project|--global] [--force]` (no vault or surface rebuild, no `--all` or `--check`). Missing or legacy unstamped vectors require initial embedding; long-lived processes reuse a bounded content cache. If local embeddings are unavailable, the result explicitly labels lexical fallback.
 - Missing reference files are a package installation failure. Repair from the matching canonical package, then verify installed help; do not invent commands.
 
 ### `lint`

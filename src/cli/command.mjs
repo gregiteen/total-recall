@@ -600,11 +600,11 @@ export default async function commandCmd(rawArgs = []) {
       process.exitCode = 1;
       return;
     }
-    const { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled } = await import('../core/cli-curator.mjs');
+    const { enqueueCliCuratorRuns, getCliCuratorStatus, setCliCuratorEnabled, resolveCliCuratorToggleTarget } = await import('../core/cli-curator.mjs');
     const brainDir = globalBrainDirFor();
     let result;
     if (toggleOn || toggleOff) {
-      const targetCwd = targetFilter && path.isAbsolute(targetFilter) ? targetFilter : null;
+      const targetCwd = resolveCliCuratorToggleTarget({brainDir,targetFilter,kindFilter,allRepos});
       result = setCliCuratorEnabled(brainDir, toggleOn, { targetCwd, allRepos });
     } else if (apply) {
       result = enqueueCliCuratorRuns({ brainDir, targetFilter, kindFilter, intervalMs, force });

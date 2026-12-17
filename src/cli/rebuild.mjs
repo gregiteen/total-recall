@@ -161,6 +161,14 @@ export async function compileRegisteredProjects({ brains = listLocalBrains(), co
   return failed;
 }
 
+/** Prepare only the selected brain's disposable CLI projection, not its vault or surfaces. */
+export async function prepareLocalCliIndex({layer='auto',force=false,build}={}) {
+  const derivedDir=path.join(resolveBrainDir(layer),'memory-derived');
+  if(!fs.existsSync(derivedDir)||!fs.statSync(derivedDir).isDirectory())throw Error('Selected brain has no derived directory; initialize it first');
+  const buildIndex=build??(await import('../core/cli-semantic-index.mjs')).buildCliSemanticIndex;
+  return buildIndex({derivedDir,projectRoot:resolveSurfaceDir(layer),localOnly:true,semantic:true,force});
+}
+
 export default async function cli(args) {
   // `--help` must never execute the command. This parsed flags and went straight to a rebuild, so
   // `total-recall compile --help` (and rebuild) threw away the derived indexes and recompiled every
@@ -179,12 +187,27 @@ export default async function cli(args) {
     --all       Recompile every registered project brain as well.
     --global    Target the global brain (~/.agent).
     --project   Target this repository's brain (<cwd>/.agent).
+    --cli-index-local  Prepare only the selected brain's CLI vector index with the local model. No vault or surface rebuild; does not accept --all or --check.
 
   A global compile is what \`remember --global\` runs, because global rules land in every project.
 `);
     process.exit(0);
   }
   const { layer, remainingArgs } = parseLayerFlag(args);
+  if(remainingArgs.includes('--cli-index-local')){
+    if(remainingArgs.some(flag=>!['--cli-index-local','--force'].includes(flag))||args.includes('--global')&&args.includes('--project')){
+      console.error('CLI index preparation accepts only --force and one brain layer');
+      process.exitCode=1;return;
+    }
+    try{
+      const result=await prepareLocalCliIndex({layer,force:remainingArgs.includes('--force')});
+      console.log(JSON.stringify(result));
+    }catch(error){
+      console.error('Local CLI index preparation failed: '+error.message);
+      process.exitCode=1;
+    }
+    return;
+  }
   const options = {
     check: remainingArgs.includes('--check'),
     force: remainingArgs.includes('--force'),

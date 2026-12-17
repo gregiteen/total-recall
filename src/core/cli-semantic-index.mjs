@@ -473,7 +473,9 @@ export async function buildCliSemanticIndex({
   catalog,
   force = false,
   semantic = true,
-  harvest = harvestAllCliVerbsWithProviders
+  harvest = harvestAllCliVerbsWithProviders,
+  localOnly = false,
+  localProvider,
 } = {}) {
   if (!derivedDir) {
     throw new Error('derivedDir is required to build CLI semantic index');
@@ -481,7 +483,11 @@ export async function buildCliSemanticIndex({
 
   const harvested = await harvest({ projectRoot, skillsDir, catalog });
   const allowSemantic = Boolean(semantic);
+  if (localOnly && !allowSemantic) throw Error('Local CLI index preparation requires semantic mode');
   const existing = loadCliSemanticIndex(derivedDir);
+  if (localOnly) {
+    return buildLocalCliIndex({ derivedDir, harvested, existing, force, provider: localProvider });
+  }
   const existingMap = new Map();
 
   if (existing?.verbs && Array.isArray(existing.verbs)) {
@@ -506,7 +512,8 @@ export async function buildCliSemanticIndex({
       if (prior && prior.hash === verb.hash && (!force || !allowSemantic)) {
         processedVerbs.push({
           ...verb,
-          embedding: prior.embedding
+          embedding: prior.embedding,
+          ...(prior.embeddingIdentity ? { embeddingIdentity: prior.embeddingIdentity } : {})
         });
         skippedCount++;
         return;
@@ -571,6 +578,37 @@ export async function buildCliSemanticIndex({
   };
 }
 
+/** Build the same disposable canonical index with a checked local model revision.
+ * Explicit preparation only: ordinary discovery never mutates the index.
+ * A failed build leaves the previously published index intact.
+ */
+async function buildLocalCliIndex({derivedDir,harvested,existing,force,provider}) {
+  const { resolveLocalCliModel,embedLocalCliBatch,cliEmbeddingText,cliVectorIdentity,matchesCliVector,sameCliModel,validCliVector } = await import('./cli-language-embeddings.mjs');
+  const resolve=provider?.resolve??resolveLocalCliModel, embedBatch=provider?.embedBatch??embedLocalCliBatch;
+  const model=await resolve();
+  if(!model?.name||!model?.revision)throw Error('Local CLI model revision unavailable');
+  const prior=new Map((Array.isArray(existing?.verbs)?existing.verbs:[]).map(v=>[v.id,v]));
+  const rows=new Array(harvested.length), missing=[];
+  let skipped=0;
+  for(let i=0;i<harvested.length;i++){
+    const verb=harvested[i], cached=prior.get(verb.id);
+    if(!force&&matchesCliVector(cached,verb,model)){
+      rows[i]={...verb,embedding:cached.embedding,embeddingIdentity:cliVectorIdentity(model,verb)};skipped++;
+    }else missing.push(i);
+  }
+  for(let i=0;i<missing.length;i+=32){
+    const positions=missing.slice(i,i+32), batch=positions.map(j=>harvested[j]);
+    const vectors=await embedBatch(batch.map(cliEmbeddingText),model.name);
+    if(!Array.isArray(vectors)||vectors.length!==batch.length||vectors.some(v=>!validCliVector(v)))throw Error('Invalid local CLI index vectors');
+    if(!sameCliModel(model,await resolve()))throw Error('Embedding model changed during index build');
+    for(let j=0;j<batch.length;j++)rows[positions[j]]={...batch[j],embedding:vectors[j],embeddingIdentity:cliVectorIdentity(model,batch[j])};
+  }
+  if(!sameCliModel(model,await resolve()))throw Error('Embedding model changed before index publication');
+  const stats={built:missing.length,skipped,failed:0};
+  atomicWrite(path.join(derivedDir,'cli-semantic-index.json'),JSON.stringify({version:1,generated_at:new Date().toISOString(),total_verbs:rows.length,stats,verbs:rows},null,2));
+  return {total:rows.length,...stats};
+}
+
 /**
  * Query the CLI semantic index using hybrid vector similarity and token overlap.
  */
@@ -581,6 +619,8 @@ export async function queryCliSemanticIndex(query, {
   minScore = 0.2,
   category = null,
   queryEmbedding,
+  queryEmbeddingIdentity,
+  localQueryProvider,
   actionableOnly = false,
   embed = getEmbedding,
   harvest = harvestAllCliVerbsWithProviders,
@@ -590,7 +630,7 @@ export async function queryCliSemanticIndex(query, {
   const cached = new Map((Array.isArray(indexData?.verbs) ? indexData.verbs : []).map(verb => [verb.id, verb]));
   let verbs = (await harvest({ projectRoot })).map(verb => {
     const indexed = cached.get(verb.id);
-    return indexed?.hash === verb.hash ? { ...verb, embedding: indexed.embedding } : verb;
+    return indexed?.hash === verb.hash ? { ...verb, embedding: indexed.embedding, embeddingIdentity: indexed.embeddingIdentity } : verb;
   });
 
   if (actionableOnly) verbs = verbs.filter(v => v.callable !== false);
@@ -629,10 +669,27 @@ export async function queryCliSemanticIndex(query, {
   // fails the reason is logged and retrieval falls back to the labelled lexical
   // score below rather than silently returning nothing.
   let queryVec = null;
+  let queryModel = null;
+  // A revision-stamped catalog must never compare against unknown or hosted
+  // query vectors. In a mixed catalog, unverified rows remain lexical-only.
+  const stampedMode=verbs.some(verb=>verb.embeddingIdentity?.provider==='ollama');
+  const local=stampedMode?await import('./cli-language-embeddings.mjs'):null;
   const vectorAvailable = verbs.some(verb => Array.isArray(verb.embedding) && verb.embedding.length === 768);
   if (vectorAvailable) {
     try {
-      queryVec = queryEmbedding === undefined ? await embed(cleanQuery) : queryEmbedding;
+      if(stampedMode){
+        if(queryEmbedding!==undefined){
+          queryVec=queryEmbedding;queryModel=queryEmbeddingIdentity;
+        }else{
+          const resolve=localQueryProvider?.resolve??local.resolveLocalCliModel;
+          const batch=localQueryProvider?.embedBatch??local.embedLocalCliBatch;
+          queryModel=await resolve();
+          if(!queryModel?.name||!queryModel?.revision)throw Error('Local CLI query model revision unavailable');
+          [queryVec]=await batch([cleanQuery],queryModel.name);
+          if(!local.sameCliModel(queryModel,await resolve()))throw Error('Local CLI query model changed');
+        }
+        if(!queryModel?.revision||!local.validCliVector(queryVec))queryVec=null;
+      }else queryVec = queryEmbedding === undefined ? await embed(cleanQuery) : queryEmbedding;
       if (!Array.isArray(queryVec) || queryVec.length !== 768) {
         queryVec = null;
         logger.debug('cli-index', 'Query embedding unavailable; using lexical fallback');
@@ -692,7 +749,8 @@ export async function queryCliSemanticIndex(query, {
 
     // Vector cosine similarity
     let vecSim = 0;
-    const usesVector = queryVec && Array.isArray(verb.embedding) && verb.embedding.length === 768;
+    const usesVector = queryVec && Array.isArray(verb.embedding) && verb.embedding.length === 768
+      && (!stampedMode || local.matchesCliVector(verb,verb,queryModel));
     if (usesVector) {
       vecSim = Math.max(0, cosineSimilarity(queryVec, verb.embedding));
     }

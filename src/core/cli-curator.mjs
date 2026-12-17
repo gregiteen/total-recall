@@ -97,6 +97,18 @@ export function isCliCuratorEnabled(brainDir = globalBrainDirFor(), targetCwd = 
   return config.enabled === true;
 }
 
+/** Resolve an explicit toggle without allowing an invalid ID to become a global toggle. */
+export function resolveCliCuratorToggleTarget({brainDir=globalBrainDirFor(),targetFilter=null,kindFilter=null,allRepos=false,discoverTargets=discoverCliCuratorTargets}={}) {
+  if(allRepos && (targetFilter || kindFilter)) throw new Error('Specify either --all-repos or one exact --target');
+  if(!targetFilter){
+    if(kindFilter) throw new Error('A kind-scoped toggle requires an exact --target');
+    return null;
+  }
+  const targets=discoverTargets({brainDir}).filter(t=>matchesFilter(t,{targetFilter,kindFilter}));
+  if(targets.length!==1) throw new Error('CLI Curator target must resolve to exactly one repository or plugin');
+  return targetKey(targets[0]);
+}
+
 /** True only when global curation or at least one explicit per-repo target override is enabled. */
 export function hasAnyCliCuratorEnabled(brainDir = globalBrainDirFor()) {
   const config = readCliCuratorConfig(brainDir);
@@ -357,6 +369,8 @@ export function cliCuratorPrompt(target, { evidence = [], stages = CLI_CURATOR_S
     '5. Promote mature or plugin-owned commands into the owning plugin (`total-recall composable-cli promote` or the plugin CLI handler when working in a `tr-plugin-*` repo).',
     '6. Test every created, updated, or promoted command (`total-recall composable-cli test` and focused plugin/repo specs).',
     '7. Sync and refresh CLI surfaces and preflight indexes across reachable mesh nodes (`total-recall plugin refresh` / `total-recall composable-cli sync`).',
+    'For every user-facing operation, optimize natural-language discoverability: use clear owner-specific intent descriptions, typed arguments, aliases and representative conversational paraphrases in supported declaration fields. Distinguish observational requests from mutation, read-only preview from apply, and missing or inactive capabilities from valid actions. Do not synthesize shell commands or permissions from language.',
+    'Evaluate exact command compatibility, held-out conversational and typo queries, ambiguous/unsupported intents, Recall@1/5, MRR, false acceptance and latency using a frozen actual capability catalog. Never train on or retune against the confirmation split. Report embedding availability separately; retrieval is never authorization.',
     'Record an auditable change summary (command, change, reason, source evidence, validation, outcome) and reproducible before/after efficiency benchmark metadata (command version, node, method, sample size, metrics, results) when commands change.',
     'If the CLI surface is already clean and no changes are warranted, make no edits and report the audit summary.',
   ].join('\n');
@@ -369,12 +383,14 @@ function resolveCuratorIntervalMs(brainDir, overrideMs) {
 
 function matchesFilter(target, { targetFilter, kindFilter }) {
   if (kindFilter && target.kind !== kindFilter) return false;
-  if (!targetFilter) return true;
-  const needle = String(targetFilter).trim().toLowerCase();
-  if (!needle) return true;
-  return [target.id, target.name, target.pluginId, target.cwd]
-    .filter(Boolean)
-    .some(value => String(value).toLowerCase() === needle || String(value).toLowerCase().includes(needle));
+  if (targetFilter === null || targetFilter === undefined) return true;
+  const input = String(targetFilter).trim();
+  if (!input) return false;
+  // Explicit targets authorize one identity, never a substring or sibling path.
+  if (path.isAbsolute(input)) return path.resolve(target.cwd) === path.resolve(input);
+  const needle = input.toLowerCase();
+  return [target.id, target.name, target.pluginId].filter(Boolean)
+    .some(value => String(value).toLowerCase() === needle);
 }
 
 function activeCuratorTasksByCwd(queueDir) {
@@ -471,6 +487,9 @@ export function enqueueCliCuratorRuns({
 
   const targets = discoverTargets({ brainDir });
   const filtered = targets.filter(target => matchesFilter(target, { targetFilter, kindFilter }));
+  if (targetFilter !== null && targetFilter !== undefined && filtered.length !== 1) {
+    throw new Error(`CLI Curator target must resolve to exactly one repository or plugin (matched ${filtered.length}); use its exact ID or absolute path`);
+  }
   const activeByCwd = activeCuratorTasksByCwd(queueDir);
   const state = readCliCuratorState(brainDir);
 

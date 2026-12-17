@@ -18,6 +18,7 @@ import {
   readCliCuratorState,
   recordCliCuratorOutcome,
   setCliCuratorEnabled,
+  resolveCliCuratorToggleTarget,
 } from './cli-curator.mjs';
 import { listTasks, resolveQueueDir } from './task-envelope.mjs';
 import { isAutomaticLessonTask, lessonFixHeld, setLessonFixHolds, setLessonsPaused } from './internal-sessions.mjs';
@@ -77,6 +78,13 @@ describe('CLI Curator target discovery (CLI-CURATOR-01)', () => {
 });
 
 describe('CLI Curator queueing, cadence, holds, and prompts', () => {
+  it('never widens an exact toggle into a global toggle',()=>{
+    const discoverTargets=()=>[{id:'repo:total-recall',cwd:'/tmp/total-recall',kind:'repo'},{id:'repo:total-recall-brain',cwd:'/tmp/total-recall-brain',kind:'repo'}];
+    expect(resolveCliCuratorToggleTarget({targetFilter:'repo:total-recall',discoverTargets})).toBe('/tmp/total-recall');
+    expect(()=>resolveCliCuratorToggleTarget({targetFilter:'total',discoverTargets})).toThrow();
+    expect(()=>resolveCliCuratorToggleTarget({targetFilter:'repo:total-recall',allRepos:true,discoverTargets})).toThrow();
+    expect(()=>resolveCliCuratorToggleTarget({kindFilter:'repo',discoverTargets})).toThrow();
+  });
   it('is owned by composable-cli and toggled OFF by default across all repos until enabled', () => {
     const root = tmp();
     const brainDir = path.join(root, 'brain');
@@ -180,6 +188,18 @@ describe('CLI Curator queueing, cadence, holds, and prompts', () => {
     expect(status.enabled).toBe(true);
     expect(status.intervalMs).toBe(DEFAULT_CLI_CURATOR_INTERVAL_MS);
     expect(status.counts).toMatchObject({ totalTargets: 2, enabled: 2, plugins: 1, repos: 1, pending: 2, due: 0 });
+  });
+
+  it('restricts an explicit target to its exact repo identity or absolute path', () => {
+    const brainDir = tmp();
+    const dirs = ['total-recall', 'total-recall-brain', 'total-recall-store'].map(name => ({
+      id: 'repo:' + name, name, kind: 'repo', cwd: path.join(brainDir, name),
+    }));
+    const args = { brainDir, discoverTargets: () => dirs, revisionForTarget: () => 'r1', force: true };
+    expect(getCliCuratorStatus({ ...args, targetFilter: dirs[0].cwd }).targets.map(t => t.id)).toEqual(['repo:total-recall']);
+    expect(getCliCuratorStatus({ ...args, targetFilter: 'repo:total-recall' }).targets.map(t => t.id)).toEqual(['repo:total-recall']);
+    expect(enqueueCliCuratorRuns({ ...args, targetFilter: dirs[0].cwd }).queued.map(t => t.id)).toEqual(['repo:total-recall']);
+    expect(() => enqueueCliCuratorRuns({ ...args, targetFilter: 'total-re' })).toThrow(/exactly one/);
   });
 
   it('baselines existing targets without dispatching and schedules only on new evidence or revision', () => {

@@ -18,6 +18,17 @@ const ROOT = path.join(__dirname, '..', '..');
 
 export default async function run(argv) {
   const args = argv || [];
+  if (args.includes('--language')) {
+    const { queryCliLanguage } = await import('../core/cli-language.mjs');
+    const query = args.filter(arg => !['--language', '--semantic', '--adaptive', '--json', '-j'].includes(arg)).join(' ');
+    const result = await queryCliLanguage(query, { semantic: args.includes('--semantic'), adaptive: args.includes('--adaptive') });
+    if (args.includes('--json') || args.includes('-j')) console.log(JSON.stringify(result, null, 2));
+    else {
+      console.log('Language discovery (preview only): ' + result.status + ' — ' + result.reason);
+      for (const m of result.matches) console.log('  ' + m.verb + ' [' + m.effect + '] — ' + m.description);
+    }
+    return;
+  }
   const requestedTopic = args.find(arg => !arg.startsWith('-'))?.toLowerCase() || null;
   const topic = ({ 'startup-check': 'startup' })[requestedTopic] || requestedTopic;
   const isJson = args.includes('--json') || args.includes('-j');

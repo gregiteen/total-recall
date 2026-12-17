@@ -94,6 +94,62 @@ describe('CLI Semantic Index', () => {
     expect(rebuilt.skipped).toBe(snapshot.length - 1);
   });
 
+  it('prepares the canonical local index and reuses only matching revisions and texts',async()=>{
+    const {createLocalCliDenseRanker}=await import('./cli-language-embeddings.mjs');
+    const vec=Array.from({length:768},(_,i)=>i===0?1:0);
+    const first={id:'core:a',verb:'total-recall a',description:'First',usage:'a'};
+    const second={id:'core:b',verb:'total-recall b',description:'Second',usage:'b'};
+    const sample=[first,second].map(v=>({...v,hash:hashVerb(v)}));
+    let revision='r1';
+    const provider={resolve:async()=>({name:'fixture',revision}),embedBatch:vi.fn(async texts=>texts.map(()=>vec))};
+    const args={derivedDir:tempDir,localOnly:true,localProvider:provider,harvest:()=>sample};
+    await buildCliSemanticIndex({derivedDir:tempDir,harvest:()=>sample}); // legacy vectors have no revision
+    expect(await buildCliSemanticIndex(args)).toMatchObject({built:2,skipped:0});
+    const index=loadCliSemanticIndex(tempDir);
+    expect(index.verbs[0].embeddingIdentity).toMatchObject({provider:'ollama',name:'fixture',revision:'r1'});
+    const newProcess=createLocalCliDenseRanker(provider);
+    const warm=await newProcess('query',sample,{index});
+    expect(warm).toMatchObject({cacheMisses:0,indexHits:2});
+    const changed=[sample[0],{...sample[1],description:'Changed text'}];
+    expect(await buildCliSemanticIndex({...args,harvest:()=>changed})).toMatchObject({built:1,skipped:1});
+    revision='r2';
+    expect(await buildCliSemanticIndex(args)).toMatchObject({built:2,skipped:0});
+    expect(loadCliSemanticIndex(tempDir).verbs.every(v=>v.embeddingIdentity.revision==='r2')).toBe(true);
+    await buildCliSemanticIndex({derivedDir:tempDir,harvest:()=>sample,semantic:false,force:true});
+    expect(loadCliSemanticIndex(tempDir).verbs.every(v=>v.embeddingIdentity.revision==='r2')).toBe(true);
+  });
+
+  it('never compares stamped CLI vectors against an unverified or different model',async()=>{
+    const row={id:'core:a',verb:'total-recall a',description:'First',usage:'a',hash:'one'};
+    const sample=[row],vec=Array.from({length:768},(_,i)=>i===0?1:0);
+    const provider={resolve:async()=>({name:'fixture',revision:'r1'}),embedBatch:async texts=>texts.map(()=>vec)};
+    await buildCliSemanticIndex({derivedDir:tempDir,localOnly:true,localProvider:provider,harvest:()=>sample});
+    const args={derivedDir:tempDir,harvest:()=>sample,minScore:0,queryEmbedding:vec};
+    expect((await queryCliSemanticIndex('first',args))[0].vectorScore).toBeNull();
+    expect((await queryCliSemanticIndex('first',{...args,queryEmbeddingIdentity:{name:'fixture',revision:'r2'}}))[0].vectorScore).toBeNull();
+    expect((await queryCliSemanticIndex('first',{...args,queryEmbeddingIdentity:{name:'fixture',revision:'r1'}}))[0].vectorScore).toBe(1);
+    const hosted=vi.fn(async()=>vec);
+    expect((await queryCliSemanticIndex('first',{...args,queryEmbedding:undefined,localQueryProvider:{resolve:async()=>{throw Error('offline')}},embed:hosted}))[0].vectorScore).toBeNull();
+    expect(hosted).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a partial index after a model revision changes',async()=>{
+    const row={id:'core:a',verb:'total-recall a',description:'First',usage:'a',hash:'one'};
+    const sample=[row];
+    const vec=Array.from({length:768},(_,i)=>i===0?1:0);
+    let revision='r1',switchOnEmbed=false;
+    const provider={resolve:async()=>({name:'fixture',revision}),embedBatch:async texts=>{
+      if(switchOnEmbed)revision='r2';
+      return texts.map(()=>vec);
+    }};
+    const args={derivedDir:tempDir,localOnly:true,localProvider:provider,harvest:()=>sample};
+    await buildCliSemanticIndex(args);
+    const target=path.join(tempDir,'cli-semantic-index.json'),before=fs.readFileSync(target,'utf8');
+    switchOnEmbed=true;
+    await expect(buildCliSemanticIndex({...args,force:true})).rejects.toThrow('model changed');
+    expect(fs.readFileSync(target,'utf8')).toBe(before);
+  });
+
   it('queries the semantic index with hybrid search', async () => {
     await buildCliSemanticIndex({
       derivedDir: tempDir,
