@@ -16,6 +16,11 @@ describe('isBrainState', () => {
   it('classifies the files that caused real incidents', () => {
     expect(isBrainState('skills-registry/index.yaml')).toBe(true); // 3.25.0: shipped 562 personal paths
     expect(isBrainState('research-queue.jsonl')).toBe(true); // 3.25.2: shipped queued topics
+    for (const file of ['research-queue.jsonl.bak', 'research-agenda.jsonl', 'research-agenda.jsonl.bak']) {
+      expect(isBrainState(file)).toBe(true);
+      expect(isBrainState(`nested/${file}`)).toBe(true);
+      expect(rsyncExcludes()).toContain(file);
+    }
     expect(isBrainState('config/secrets.enc')).toBe(true);
     expect(isBrainState('memory-vault/facts/x.md')).toBe(true);
     expect(isBrainState('memory-inbox/lesson-placements/review.json')).toBe(true);

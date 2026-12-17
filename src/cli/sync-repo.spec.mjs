@@ -98,6 +98,23 @@ describe('sync-repo', () => {
     expect(fs.readFileSync(path.join(brain, 'SKILL.md'), 'utf8')).toContain('fresh template body');
   });
 
+  it('preserves retired Research history byte-for-byte through repeated template upgrades', () => {
+    const brain = path.join(dir, 'agent/skills/total-recall');
+    const files = ['research-queue.jsonl', 'research-queue.jsonl.bak', 'research-agenda.jsonl', 'research-agenda.jsonl.bak'];
+    const history = Buffer.from('{"id":"old-pending","status":"pending"}\n{"id":"old-failed","status":"failed"}\n');
+    for (const file of files) fs.writeFileSync(path.join(brain, file), history);
+    const templates = path.join(dir, 'templates');
+    const source = path.join(templates, 'total-recall');
+    fs.mkdirSync(source, { recursive: true });
+    for (const version of ['2', '3']) {
+      fs.writeFileSync(path.join(source, 'SKILL.md'), `# upgraded ${version}\n`);
+      for (const file of files) fs.writeFileSync(path.join(source, file), 'untrusted template');
+      run(['--source', templates]);
+      for (const file of files) expect(fs.readFileSync(path.join(brain, file))).toEqual(history);
+      expect(fs.readFileSync(skillMd(), 'utf8')).toContain(`upgraded ${version}`);
+    }
+  });
+
   it('updates non-core skill support files from the template package', () => {
     const templates = path.join(dir, 'templates');
     const source = path.join(templates, 'shared-tool');

@@ -38,6 +38,9 @@
   ],
   "files": [
     "research-queue.jsonl",
+    "research-queue.jsonl.bak",
+    "research-agenda.jsonl",
+    "research-agenda.jsonl.bak",
     "embeddings.db",
     "daemon.pid",
     ".extension-connected",

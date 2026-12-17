@@ -139,14 +139,10 @@ function writePreservingInjectedBlock(srcFile, dstFile) {
 // here; the rest were not, and a sync across repos would have destroyed one
 // repo's 7 queued research topics and its 68-line skills catalog. If a file
 // records what THIS brain has done, it is state, not a template.
-const STATE_DIRS = new Set([
-  'memory-vault', 'memory-derived', 'memory-inbox', 'sessions', 'logs',
-  'scheduler', 'config', 'backups', 'browser-profile', 'skills-registry',
-  '.snapshots', '.git', 'node_modules',
-]);
-const STATE_FILES = new Set([
-  'research-queue.jsonl', 'daemon.pid', '.extension-connected', 'graph.canvas',
-]);
+const state = JSON.parse(fs.readFileSync(path.join(__dirname, 'brain-state.json'), 'utf8'));
+const STATE_DIRS = new Set(state.dirs);
+const STATE_FILES = new Set(state.files);
+const STATE_EXTENSIONS = state.extensions;
 
 function walk(dir) {
   const out = [];
@@ -156,7 +152,7 @@ function walk(dir) {
       if (STATE_DIRS.has(e.name)) continue;
       out.push(...walk(p));
     } else {
-      if (STATE_FILES.has(e.name) || e.name.endsWith('.enc')) continue;
+      if (!e.isFile() || STATE_FILES.has(e.name) || STATE_EXTENSIONS.some(ext => e.name.endsWith(ext))) continue;
       out.push(p);
     }
   }
