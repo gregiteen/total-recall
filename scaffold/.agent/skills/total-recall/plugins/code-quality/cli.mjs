@@ -54,7 +54,7 @@ function skillConfigModule() {
 const RUN_USAGE = 'Usage: total-recall code-quality run [--tier fast|full] [--repo <path>] [--json]';
 
 const EARLY_HELP = new Map([
-  ['snapshot', 'snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--dry-run] [--json]'],
+  ['snapshot', 'snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--source-only] [--omit-env] [--include-path <path>]... [--exclude-path <path>]... [--dry-run] [--json]'],
   ['gate-status', 'gate-status [--json]'],
   ['config', 'config get|set|unset|validate|rebuild|import|check|schema [arguments] [--json]\n  get [path], set <path> <value>, unset <path>'],
   ['gate', 'gate list|add|remove [arguments] [--json]'],

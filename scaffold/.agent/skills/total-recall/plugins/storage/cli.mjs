@@ -7,16 +7,19 @@ import { driveScan } from './drive-scan.mjs';
 import { collectPressure,parseTarget } from './pressure.mjs';
 import { collectPlacement } from './placement.mjs';
 import { sourceFilePlan } from './source-file.mjs';
+import { directoryPlan } from './directory-plan.mjs';
+import { observeSourceActivity } from './activity.mjs';
 import { copyDrill } from './copy-drill.mjs';
+import {crossPoolDrill} from './cross-pool-drill.mjs';
 export async function run(argv = []) {
   const args = Array.isArray(argv) ? argv.slice(3) : [];
   const sub = args[0] || 'status';
   if (args.includes('--help') || args.includes('-h') || sub === 'help') {
-    console.log('Usage: total-recall storage <status|inventory|mounts|backup-health|restore-drill|cleanup-plan|drive-browse|shared-drives|drive-scan|pressure|placement-plan|source-file-plan|copy-drill> [--json]');
+    console.log('Usage: total-recall storage <status|inventory|mounts|backup-health|restore-drill|cleanup-plan|drive-browse|shared-drives|drive-scan|pressure|placement-plan|source-file-plan|directory-plan|copy-drill|cross-pool-drill> [--json]');
     return;
   }
   if (sub === 'status') {
-    console.log(JSON.stringify({plugin:'storage',implemented:['inventory','mounts','backup-health','restore-drill','cleanup-plan','drive-browse','shared-drives','drive-scan','pressure','placement-plan','source-file-plan','copy-drill'],coverage:'partial',backup:false,cleanup:false,restore:false}));
+    console.log(JSON.stringify({plugin:'storage',implemented:['inventory','mounts','backup-health','restore-drill','cleanup-plan','drive-browse','shared-drives','drive-scan','pressure','placement-plan','source-file-plan','directory-plan','copy-drill','cross-pool-drill'],coverage:'partial',backup:false,cleanup:false,restore:false}));
     return;
   }
   if (sub === 'inventory') {
@@ -44,10 +47,32 @@ export async function run(argv = []) {
     }catch{console.error('Usage: total-recall storage pressure [--target 40GB|40GiB] [--json]');process.exitCode=2;}
     return;
   }
+  if(sub==='cross-pool-drill'){
+    const flags=args.slice(1).filter(a=>a!=='--json');
+    if(flags.length!==2||flags[0]!=='--destination'||flags[1].startsWith('--')){console.error('Usage: total-recall storage cross-pool-drill --destination /designated/fixture-parent [--json]');process.exitCode=2;return;}
+    try{console.log(JSON.stringify(await crossPoolDrill(flags[1]),null,2));}
+    catch(e){console.error('Cross-pool fixture drill failed: '+e.message);process.exitCode=1;}
+    return;
+  }
   if(sub==='copy-drill'){
     if(args.slice(1).some(a=>a!=='--json')){console.error('Usage: total-recall storage copy-drill [--json]');process.exitCode=2;return;}
     try{console.log(JSON.stringify(await copyDrill(),null,2));}
     catch{console.error('Isolated copy drill failed');process.exitCode=1;}
+    return;
+  }
+  if(sub==='directory-plan'){
+    try{
+      const options={},seen=new Set();
+      for(let i=1;i<args.length;i++){
+        if(args[i]==='--json')continue;
+        const key=({'--directory':'directory','--max-entries':'maxEntries','--reserve':'reserveBytes'})[args[i]];
+        if(!key||seen.has(key)||i+1>=args.length||args[i+1].startsWith('--'))throw Error('Invalid flags');
+        seen.add(key);const value=args[++i];
+        options[key]=key==='directory'?value:key==='maxEntries'?(/^\d+$/.test(value)?Number(value):NaN):['0GB','0GiB'].includes(value)?0:parseTarget(value);
+      }
+      if(!seen.has('directory'))throw Error('Directory required');
+      console.log(JSON.stringify(await directoryPlan(options,{activity:observeSourceActivity}),null,2));
+    }catch{console.error('Usage: total-recall storage directory-plan --directory /absolute/path [--max-entries 2000] [--reserve 5GiB] [--json]');process.exitCode=2;}
     return;
   }
   if(sub==='source-file-plan'){
@@ -60,7 +85,7 @@ export async function run(argv = []) {
         seen.add(key);const value=args[++i];options[key]=key==='file'?value:['0GB','0GiB'].includes(value)?0:parseTarget(value);
       }
       if(!seen.has('file'))throw Error('File required');
-      console.log(JSON.stringify(await sourceFilePlan(options),null,2));
+      console.log(JSON.stringify(await sourceFilePlan(options,{activity:observeSourceActivity}),null,2));
     }catch{console.error('Usage: total-recall storage source-file-plan --file /absolute/path [--reserve 5GiB] [--json]');process.exitCode=2;}
     return;
   }

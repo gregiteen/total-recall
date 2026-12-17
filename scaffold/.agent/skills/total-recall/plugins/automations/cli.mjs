@@ -2,7 +2,7 @@ import { meshAutomationInventory, filterInventory } from './inventory.mjs';
 import { cancelAutomation, pruneQueues, SOURCES } from './adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
-import { manageBinding } from './bindings.mjs';
+import { manageBinding, RUN_ID } from './bindings.mjs';
 import { runScheduledDream } from './dream-schedule.mjs';
 
 const bindingCommands = ['schedule', 'run', 'unschedule'];
@@ -19,7 +19,7 @@ Commands:
                         Preview by default; --apply cancels the planned tasks
   dream --all-brains   Run dream, including decay, for every brain on this node
                         Add --scheduled to advance the saved scheduled cycle
-  schedule <command> --cron "<five fields>" [-- <command arguments>]
+  schedule <command> --cron "<five fields>" [--timeout-ms <1000–585000>] [--reconcile <read-command>] [-- <command arguments>]
                                               Schedule a registered command in this workspace
   run <command|binding-id>                    Run a scheduled command now
   unschedule <command|binding-id>             Remove a schedule and keep its command
@@ -52,11 +52,25 @@ export function parseArgs(argv) {
     if (!name || !/^[a-z][a-z0-9-]{0,63}$/.test(name)) throw new Error('A valid command or binding id is required');
     const boundary = args.indexOf('--');
     const options = (boundary < 0 ? args : args.slice(0, boundary)).filter(arg => arg !== '--json');
-    if (command === 'schedule' && (options.length !== 2 || options[0] !== '--cron' || !options[1])) {
-      throw new Error('schedule requires --cron "<five fields>"');
+    if (command !== 'schedule') {
+      if (command === 'run' && boundary < 0 && options.length === 2 && ['--scheduled-run-id', '--reconcile-run-id'].includes(options[0]) &&
+          /^binding-[a-f0-9]{20}$/.test(name) && RUN_ID.test(options[1])) {
+        return { command, name, [options[0] === '--scheduled-run-id' ? 'scheduled_run_id' : 'reconcile_run_id']: options[1] };
+      }
+      if (options.length || boundary >= 0) throw new Error(command + ' accepts only a name or binding id and --json');
+      return { command, name, schedule: undefined };
     }
-    if (command !== 'schedule' && (options.length || boundary >= 0)) throw new Error(command + ' accepts only a name or binding id and --json');
-    return { command, name, schedule: options[1], ...(boundary >= 0 ? { args: args.slice(boundary + 1) } : {}) };
+    const result = { command, name };
+    for (let i = 0; i < options.length; i += 2) {
+      const flag = options[i], value = options[i + 1];
+      if (flag === '--cron' && value && result.schedule === undefined) result.schedule = value;
+      else if (flag === '--timeout-ms' && result.timeout_ms === undefined && /^[0-9]+$/.test(value ?? '') &&
+        Number(value) >= 1000 && Number(value) <= 585000) result.timeout_ms = Number(value);
+      else if (flag === '--reconcile' && result.reconcile === undefined && /^[a-z][a-z0-9-]{0,63}$/.test(value ?? '') && value !== name) result.reconcile = value;
+      else throw new Error('schedule requires --cron "<five fields>" and optional --timeout-ms 1000–585000');
+    }
+    if (!result.schedule) throw new Error('schedule requires --cron "<five fields>"');
+    return { ...result, ...(boundary >= 0 ? { args: args.slice(boundary + 1) } : {}) };
   }
   if (command === 'queue') {
     const subcommand = args.shift();

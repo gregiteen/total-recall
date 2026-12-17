@@ -1,7 +1,7 @@
 ---
 name: code-quality
 description: "Check fleet quality status, triage repository anomalies and run deterministic code-quality gates."
-version: 0.4.9
+version: 0.4.10
 repo_scoped: false
 ---
 
@@ -59,3 +59,9 @@ Set the expected always-on hosts with `fleet-watch --expect <host[,host]>` from 
 Run gates on the sanctioned node before opening a repair case. Add `--execute` to dispatch a verified failure to Codex through Metaharness in an isolated worktree. One case reserves each failing revision and set of gates. After Metaharness finishes, run `repair --verify <case-id> --json` on that node. The command reruns the original tier and requires passing results for each originally failed gate on a new clean revision. Verified worktrees remain available to the repository owner for integration.
 
 For automatic repair, use `repair-watch --allow <path[,path]>` on the sanctioned node and place the separate repair watcher task through Automations. The watcher uses one active case per collector and starts at most one case per hour. Only explicitly listed active registered checkouts are eligible. An empty allow list disables new repair dispatches. An uncertain launch requires operator reconciliation before the watcher advances.
+
+For a private versionless workspace, `snapshot` uses the Git source inventory, not an npm package inventory. `--install` selects a supported matching frozen lockfile installer; pnpm requires an exact package-manager pin. `--source-only` explicitly excludes repository-root live brain config, logs, memory and plugin-state (including linked repository roots); the gate configuration and curated scaffold seeds remain included. Other selected secret-looking files still refuse the snapshot. Inspect `--dry-run --json` for byte/file counts and excluded live-state count before an authorized remote transfer. A snapshot receipt is not a passing test receipt.
+
+`--omit-env` requires `--source-only` and omits every selected `.env`, `.env.*` and `tr.env` file, reporting their relative names in the receipt. It does not relax other secret-path denials. Tests needing environment values must provision safe fixtures or use the authorized Auth mechanism on the test node; never transfer live environment values.
+
+For source-only transfer, review a dry-run with explicit repeatable `--include-path <relative-path>` roots and optional `--exclude-path <relative-path>` exclusions. Actual source-only transfer requires at least one inclusion. Only exact paths and descendants match; absolute/traversal paths and unmatched inclusion roots are rejected. Scoped installs require manifest, selected lockfile and pnpm workspace config if present. A fresh destination is required for source-only transfers. Receiving checksum verification precedes optional installation; do not run lifecycle scripts on a production/shared host without isolation. The snapshot command has an explicit bounded transport/installation deadline. A Git inventory is not a content-level secret audit.

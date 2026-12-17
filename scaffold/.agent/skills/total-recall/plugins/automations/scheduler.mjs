@@ -21,6 +21,7 @@
  * declaration; Total Recall core holds no scheduler of its own.
  */
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseCron, cronMatches } from './cron.mjs';
@@ -143,11 +144,11 @@ function responseBody(result) {
 }
 
 /** An owner can explicitly request one safe replay. Unclassified writes wait for their next slot. */
-async function runTask(core, plugin, options) {
+async function runTask(core, plugin, options, allowRetry = true) {
   const run = () => core.runPluginCommand(plugin, options)
     .catch(error => ({ ok: false, exitCode: null, output: error.message, durationMs: 0, timedOut: false }));
   const first = await run();
-  if (first.ok || responseBody(first)?.error?.retryable !== true) return { result: first, attempts: 1 };
+  if (!allowRetry || first.ok || responseBody(first)?.error?.retryable !== true) return { result: first, attempts: 1 };
   return { result: await run(), attempts: 2, first };
 }
 
@@ -185,7 +186,7 @@ export async function runDuePluginTasks(options) {
   const maxLoadPerCore = typeof options.maxLoadPerCore === 'number' ? options.maxLoadPerCore : DEFAULT_SATURATED_LOAD_PER_CORE;
   const results = [];
 
-  for (const plugin of core.discoverPlugins(projectRoot)) {
+  pluginLoop: for (const plugin of core.discoverPlugins(projectRoot)) {
     if (!plugin.valid || !Array.isArray(plugin.manifest.tasks) || plugin.manifest.tasks.length === 0) continue;
 
     let record = core.readPluginRecord(plugin);
@@ -203,6 +204,50 @@ export async function runDuePluginTasks(options) {
     }
     for (const task of tasks) {
       if (!taskRunsOnNode(task, record, selfNode, core.meshNodeKey)) continue;
+      // Recovery is a separate approved read command, not a replay. Until
+      // reconciliation confirms the original execution, preserve its slot.
+      const unresolved = outcomes[task.command]?.handled;
+      if (task.binding_id && unresolved?.recovery_revision && ['review', 'failed'].includes(unresolved.state)) {
+        const nodeId = selfNode?.ip || hostname;
+        if (outcomes[task.command]?.node_id !== nodeId || unresolved.recovery_revision !== task.recovery_revision) continue;
+        const lastCheck = Date.parse(unresolved.recovery_checked_at ?? '');
+        if (Number.isFinite(lastCheck) && now.getTime() - lastCheck < 5 * 60_000) continue;
+        let evidence = { state: 'unavailable' };
+        try {
+          const result = await core.runPluginCommand(plugin, { subcommand: 'run', args: [task.binding_id, '--reconcile-run-id', unresolved.run_id], cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
+          const body = responseBody(result);
+          const value = body?.reconciliation;
+          if (result.ok && !result.timedOut && body.run_id === unresolved.run_id && body.run_month === unresolved.run_month) {
+            if (value?.state === 'recorded' && value.count === 1 && typeof value.activity_id === 'string' && /^[a-f0-9]{32}$/.test(value.activity_id) && Number.isInteger(value.http_status) && value.http_status >= 200 && value.http_status < 300) {
+              evidence = { state: 'recorded', count: 1, activity_id: value.activity_id, http_status: value.http_status };
+            } else if ((value?.state === 'not_observed' && value.count === 0) || (value?.state === 'multiple' && Number.isInteger(value.count) && value.count > 1) || (value?.state === 'failed_receipt' && value.count === 1)) {
+              evidence = { state: value.state, count: value.count };
+            }
+          }
+        } catch { /* Unavailable owner evidence is inconclusive. */ }
+        const recovered = evidence.state === 'recorded';
+        try {
+          await core.appendVfsEvent(`plugins/${plugin.id}/reconcile-${unresolved.run_id}-${now.getTime()}`, {
+            kind: 'plugin.task_reconciliation', plugin_id: plugin.id, command: task.command, binding_id: task.binding_id,
+            node_id: nodeId, slot: unresolved.slot, run_id: unresolved.run_id, run_month: unresolved.run_month,
+            recovery_revision: unresolved.recovery_revision, evidence,
+          }, { actorRole: 'system', intent: 'Record owner receipt reconciliation', vaultRoot: core.vaultForPluginsDir(plugin.pluginsDir) });
+          const handled = { ...unresolved, state: recovered ? 'success' : 'review', recovery_checked_at: now.toISOString(), reconciliation: evidence };
+          const updated = { ...outcomes[task.command], handled, latest: handled };
+          const nextIncidents = { ...incidents };
+          if (recovered) delete nextIncidents[task.command];
+          await core.patchPluginRecord(plugin, { task_outcomes: { ...outcomes, [task.command]: updated }, task_runs: runs, task_incidents: nextIncidents });
+          const saved = core.readPluginRecord(plugin)?.task_outcomes?.[task.command]?.handled;
+          if (saved?.run_id !== unresolved.run_id || saved?.recovery_checked_at !== handled.recovery_checked_at || saved?.state !== handled.state) throw new Error('Recovery checkpoint not confirmed');
+          outcomes[task.command] = updated;
+          if (recovered) delete incidents[task.command];
+          results.push({ plugin: plugin.id, command: task.command, slot: unresolved.slot, run_id: unresolved.run_id, run_month: unresolved.run_month, ok: recovered, needsReview: !recovered, reconciliation: evidence, outcome: recovered ? 'reconciled' : 'review' });
+        } catch (error) {
+          core.logger.warn('plugin-tasks', `Cannot record recovery for ${plugin.id}:${task.command}: ${error.message}`);
+          continue pluginLoop;
+        }
+        continue;
+      }
       let cron;
       try {
         cron = parseCron(task.schedule);
@@ -259,8 +304,51 @@ export async function runDuePluginTasks(options) {
         }
       }
 
+      // Consume a composed slot before dispatch. A crash can leave the
+      // provisional review state, but must not automatically replay that slot.
+      // This is a single-scheduler checkpoint, not a distributed CAS claim.
+      const runContext = task.binding_id ? { run_id: randomUUID(), run_month: now.toISOString().slice(0, 7), ...(task.recovery_revision ? { recovery_revision: task.recovery_revision } : {}) } : null;
+      if (task.binding_id) {
+        const nodeId = selfNode?.ip || hostname;
+        const prior = outcomes[task.command]?.node_id === nodeId ? outcomes[task.command] : null;
+        const provisional = {
+          node_id: nodeId,
+          handled: { at: now.toISOString(), slot, state: 'review', exit_code: null, ...runContext },
+          latest: prior?.latest || null,
+        };
+        try {
+          await core.patchPluginRecord(plugin, {
+            task_runs: { ...runs, [task.command]: slot },
+            task_outcomes: { ...outcomes, [task.command]: provisional },
+            task_incidents: incidents,
+          });
+          const saved = core.readPluginRecord(plugin);
+          const savedOutcome = saved?.task_outcomes?.[task.command];
+          if (saved?.task_runs?.[task.command] !== slot ||
+              savedOutcome?.node_id !== nodeId || savedOutcome?.handled?.slot !== slot ||
+              savedOutcome?.handled?.state !== 'review' ||
+              savedOutcome?.handled?.run_id !== runContext.run_id ||
+              savedOutcome?.handled?.run_month !== runContext.run_month || savedOutcome?.handled?.recovery_revision !== runContext.recovery_revision) {
+            throw new Error('Composed slot checkpoint was not confirmed');
+          }
+          runs[task.command] = slot;
+          outcomes[task.command] = provisional;
+          await core.appendVfsEvent(`plugins/${plugin.id}/claim-${runContext.run_id}`, {
+            kind: 'plugin.task_claim', plugin_id: plugin.id, command: task.command,
+            binding_id: task.binding_id, node_id: nodeId, slot, ...runContext,
+          }, { actorRole: 'system', intent: 'Record composed task pre-dispatch claim', vaultRoot: core.vaultForPluginsDir(plugin.pluginsDir) });
+        } catch (error) {
+          core.logger.warn('plugin-tasks', `Cannot checkpoint ${plugin.id}:${task.command}; dispatch refused: ${error.message}`);
+          results.push({ plugin: plugin.id, command: task.command, slot, ok: false,
+            exitCode: 1, timedOut: false, tail: 'Composed slot checkpoint unavailable; no dispatch' });
+          // A partial save must not be overwritten by our stale snapshot.
+          continue pluginLoop;
+        }
+      }
+
       const { subcommand, args } = splitTaskCommand(task.command);
-      const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) });
+      if (runContext) args.push('--scheduled-run-id', runContext.run_id);
+      const { result, attempts, first } = await runTask(core, plugin, { subcommand, args, cwd: projectRoot, timeoutMs: taskTimeoutMs(task, plugin.manifest) }, !runContext);
       if (options.finops) {
         const policy = options.finops.policy || readFinOpsPolicy(options.finops.policyPath);
         const ledger = options.finops.ledger || readFinOpsLedger(options.finops.ledgerPath);
@@ -296,6 +384,7 @@ export async function runDuePluginTasks(options) {
         ? [response.error, response.stderr_tail].filter(Boolean).join('\n')
         : result.output;
       const entry = { plugin: plugin.id, command: task.command, slot, ok, exitCode, timedOut: !!result.timedOut, tail: ok ? '' : outputTail(output) };
+      if (runContext) Object.assign(entry, runContext);
       if (review) entry.needsReview = true;
       if (reviewSummary) entry.reviewSummary = reviewSummary;
       if (inProgress) entry.outcome = declaredStatus;
@@ -303,7 +392,7 @@ export async function runDuePluginTasks(options) {
       results.push(entry);
 
       const state = result.timedOut ? 'failed' : inProgress ? declaredStatus : review ? 'review' : ok ? 'success' : 'failed';
-      const handled = { at: new Date().toISOString(), slot, state, exit_code: exitCode };
+      const handled = { at: new Date().toISOString(), slot, state, exit_code: exitCode, ...(runContext || {}), ...(task.recovery_revision && response?.receipt?.status === 'recorded' && /^[a-f0-9]{32}$/.test(response.receipt.activity_id || '') ? { receipt: { activity_id: response.receipt.activity_id, status: 'recorded' } } : {}) };
       const nodeId = selfNode?.ip || hostname;
       const previousOutcome = outcomes[task.command]?.node_id === nodeId ? outcomes[task.command] : null;
       outcomes[task.command] = {
@@ -320,6 +409,7 @@ export async function runDuePluginTasks(options) {
             command: task.command,
             intent: task.intent,
             slot,
+            ...(runContext || {}),
             ok,
             exit_code: exitCode,
             ...(result.timedOut ? { child_exit_code: result.exitCode ?? null } : {}),

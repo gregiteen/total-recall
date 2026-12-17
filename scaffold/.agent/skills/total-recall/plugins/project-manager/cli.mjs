@@ -5,12 +5,15 @@ import fs, { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { hostCore } from './host.mjs';
 import { discoverPortfolio, projectIdentity } from './portfolio.mjs';
-import { eligibleProjects, initialState, portfolioReport, runPortfolio, setAutoAdvance, stopPortfolio } from './coordinator.mjs';
+import { eligibleProjects, holdWorkspace, initialState, isBlockedWorkspace, portfolioReport, runPortfolio, setAutoAdvance, stopPortfolio } from './coordinator.mjs';
 import { metaharnessClient } from './metaharness.mjs';
 import { attachPortfolioTelemetry } from './telemetry.mjs';
 import { verifyProject } from './verify.mjs';
 import { planLegacyArchive } from './legacy-archive.mjs';
 import { mutateTracker } from './tracker-mutation.mjs';
+import { observePortfolio } from './observation.mjs';
+import { observeFleet } from './fleet-observation.mjs';
+import { readChangeFeed } from './change-feed.mjs';
 
 const [{ globalBrainDirFor, readBrainToggles, readRegisteredProjects }, { PluginStateStore }] =
   await Promise.all([hostCore('brain-registry'), hostCore('plugin-state-store')]);
@@ -19,6 +22,7 @@ const scope = { repo: { type: 'string' }, project: { type: 'string' }, json: { t
 const readScope = { ...scope, checkout: { type: 'string' } };
 const commands = {
   status: { ...readScope, 'no-telemetry': { type: 'boolean' } },
+  'workspace-hold': { name: { type: 'string' }, json: { type: 'boolean' } },
   plan: readScope,
   'archive-legacy': { ...scope, before: { type: 'string' }, apply: { type: 'boolean' } },
   'auto-advance': { ...readScope, on: { type: 'boolean' }, off: { type: 'boolean' } },
@@ -26,6 +30,11 @@ const commands = {
   verify: { ...scope, node: { type: 'string' } },
   run: { ...scope, execute: { type: 'boolean' }, once: { type: 'boolean' }, background: { type: 'boolean' },
     'retry-blocked': { type: 'boolean' }, objective: { type: 'string' } },
+  observe: { json: { type: 'boolean' }, snapshot: { type: 'boolean' } },
+  observation: { json: { type: 'boolean' } },
+  changes: { json: { type: 'boolean' }, epoch: { type: 'string' }, after: { type: 'string' } },
+  'fleet-observe': { json: { type: 'boolean' } },
+  'fleet-observation': { json: { type: 'boolean' } },
   reconcile: { json: { type: 'boolean' } },
   stop: { json: { type: 'boolean' } },
 };
@@ -84,7 +93,7 @@ export async function run(argv = []) {
   const json = args.includes('--json');
   try {
     if (args.includes('--help') || subcommand === 'help' || subcommand === '--help') {
-      console.log('Usage: total-recall project-manager <status|plan|archive-legacy|auto-advance|log|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
+      console.log('Usage: total-recall project-manager <status|plan|observe|observation|changes|fleet-observe|fleet-observation|archive-legacy|auto-advance|workspace-hold|log|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
       return;
     }
     if (!Object.hasOwn(commands, subcommand)) throw new Error(`Unknown Project Manager command ${subcommand}`);
@@ -93,6 +102,13 @@ export async function run(argv = []) {
       throw new Error('Pass --execute to change orchestration state');
     }
     const store = new PluginStateStore(path.join(globalBrainDirFor(), 'config', 'project-manager', 'portfolio'), 'project-manager');
+    if (subcommand === 'workspace-hold') {
+      if (!values.name) throw new Error('workspace-hold requires --name <workspace-basename>');
+      const result = holdWorkspace(store, values.name);
+      if (result.busy) throw new Error('Project Manager is reconciling now; no hold was changed.');
+      console.log(JSON.stringify({ ok: true, blockedWorkspaces: result.state.blockedWorkspaces }));
+      return;
+    }
     if (subcommand === 'stop') {
       await requireLocalTaskPlacement();
       if (stopPortfolio(store).busy) throw new Error('Project Manager is reconciling now. Retry after the current pass.');
@@ -107,6 +123,43 @@ export async function run(argv = []) {
     const registry = () => registrations ??= registered();
     const identify = id => (identity ??= projectIdentity(registry()))(id);
     const discover = scope => discoverPortfolio(checkout ? [{ path: checkout, enabled: true }] : registry(), scope);
+    const assertNotHeld = repo => {
+      if (isBlockedWorkspace(repo, store.read(initialState()))) throw new Error('Workspace is held by operator policy.');
+    };
+    if (['auto-advance', 'log', 'verify', 'run'].includes(subcommand) && selected.repo) assertNotHeld(selected.repo);
+    if (['observe', 'observation', 'changes', 'fleet-observe', 'fleet-observation'].includes(subcommand)) {
+      const observation = new PluginStateStore(path.join(globalBrainDirFor(), 'config', 'project-manager', 'observation'), 'project-manager');
+      const fleet = new PluginStateStore(path.join(globalBrainDirFor(), 'config', 'project-manager', 'fleet-observation'), 'project-manager');
+      if (subcommand === 'changes') {
+        const after = values.after;
+        if (after !== undefined && !/^\d+$/.test(after)) throw new Error('--after must be a nonnegative integer.');
+        const result = readChangeFeed(observation.read(null), { epoch: values.epoch, after: after === undefined ? undefined : Number(after) });
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 2;
+        return;
+      }
+      if (subcommand === 'observation' || subcommand === 'fleet-observation') {
+        const saved = (subcommand === 'observation' ? observation : fleet).read(null);
+        console.log(JSON.stringify({ ok: true, observation: saved }));
+        return;
+      }
+      const snapshot = store.read(initialState());
+      const observeLocal = node => observePortfolio({ store: observation, node, identify, discover: () => discover(),
+        projectReport: repositories => portfolioReport(repositories, snapshot, { identify, execution: { state: 'not-requested' } }) });
+      if (subcommand === 'fleet-observe') {
+        const result = await observeFleet({ store: fleet,
+          localObservation: async node => { await observeLocal(node.hostname); return observation.read(null); } });
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 2;
+        return;
+      }
+      const { loadPluginModule } = await hostCore('plugin-runtime');
+      const mesh = await loadPluginModule('mesh', 'mesh');
+      if (typeof mesh.ensureMeshStatus === 'function') await mesh.ensureMeshStatus();
+      const result = await observeLocal(mesh.getMeshSelf()?.hostname);
+      console.log(JSON.stringify(values.snapshot ? { ...result, snapshot: observation.read(null) } : result));
+      return;
+    }
     if (subcommand === 'archive-legacy') {
       const state = store.read(initialState());
       if (values.apply && (state.owner || state.campaign)) throw new Error('Stop or reconcile the existing portfolio owner/campaign before archival.');
@@ -131,6 +184,7 @@ export async function run(argv = []) {
       if (!candidates.length) throw new Error('No project matched the selected scope.');
       if (candidates.length > 1) throw new Error(`Multiple projects matched (${candidates.map(c => `${c.repo.name}/${c.project.name}`).join(', ')}); pass --repo and --project.`);
       const { repo, project } = candidates[0];
+      assertNotHeld(repo.path);
       const key = identify(project.id);
       const enabled = Boolean(values.on);
       const updated = setAutoAdvance(store, key, enabled);
@@ -151,6 +205,7 @@ export async function run(argv = []) {
       if (!candidates.length) throw new Error('No active in-progress project matched the selected scope.');
       if (candidates.length > 1) throw new Error(`Multiple projects matched (${candidates.map(c => `${c.repo.name}/${c.project.name}`).join(', ')}); pass --repo and --project.`);
       const { repo, project } = candidates[0];
+      assertNotHeld(repo.path);
       const trackerPath = project.suite?.PROJECT_TRACKER || path.join(repo.path, 'docs', 'projects', 'in-progress', project.name, `${project.name}_PROJECT_TRACKER.md`);
       const fallbackTracker = path.join(repo.path, 'docs', 'projects', 'in-progress', project.name, 'PROJECT_TRACKER.md');
       const target = fs.existsSync(trackerPath) ? trackerPath : fallbackTracker;
@@ -206,7 +261,11 @@ export async function run(argv = []) {
       return;
     }
     if (subcommand === 'verify') {
-      const verification = await verifyProject(discover, { ...selected, node: values.node });
+      const verification = await verifyProject(scope => {
+        const repositories = discover(scope);
+        for (const repository of repositories) assertNotHeld(repository.path);
+        return repositories;
+      }, { ...selected, node: values.node });
       console.log(json ? JSON.stringify(verification)
         : `${verification.project} on ${verification.node}: ${verification.ok ? 'passed' : 'failed'} (Code Quality ${verification.receipt?.runId ?? 'receipt unavailable'}).`);
       if (!verification.ok) process.exitCode = verification.exitCode || 1;

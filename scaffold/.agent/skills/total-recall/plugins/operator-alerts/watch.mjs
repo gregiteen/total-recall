@@ -24,6 +24,9 @@ export const WATCH_DOMAINS = Object.freeze([
   'git-drift',
 ]);
 
+// Explicit opt-in only: do not change the default scheduled watch.
+export const OPTIONAL_WATCH_DOMAINS = Object.freeze(['wifi']);
+
 export const DEFAULT_WATCH_CONFIG = Object.freeze({
   sustainedChecks: 2,
   stallMinutes: 20,
@@ -738,12 +741,37 @@ export function evaluateGitDrift(data, { config = DEFAULT_WATCH_CONFIG } = {}) {
 /* -------------------------------------------------------------------------- */
 /* Probe orchestration + SSSS deduplicating/auto-clearing state machine       */
 /* -------------------------------------------------------------------------- */
+export function evaluateWifiCoverage(data, { config = DEFAULT_WATCH_CONFIG } = {}) {
+  const { total, okCount, failedCount, coverage, nodes } = data || {};
+  if (data?.ok !== true || !Number.isSafeInteger(total) || total <= 0 ||
+      !Number.isSafeInteger(okCount) || okCount < 0 || okCount > total ||
+      failedCount !== total - okCount || !Array.isArray(nodes) || nodes.length !== total ||
+      nodes.filter(n => n?.ok === true).length !== okCount ||
+      nodes.some(n => typeof n?.ok !== 'boolean') ||
+      coverage !== (okCount === total ? 'complete' : 'degraded')) {
+    throw new Error('Wi-Fi fleet coverage is unobserved or inconsistent.');
+  }
+  if (coverage === 'complete') return [];
+  return [{
+    key: 'wifi:observation-coverage', domain: 'wifi', owner: 'wifi',
+    severity: 'info', respond: false, sustainedRequired: config.sustainedChecks,
+    title: 'Wi-Fi fleet observation coverage degraded',
+    message: `Wi-Fi status could be read for ${okCount} of ${total} mesh nodes. This does not establish a network outage.`,
+    operation: 'wifi fleet', evidenceSummary: `observed=${okCount}; total=${total}`,
+  }];
+}
+
 async function probeDomain(domain, { exec, state, now, config }) {
   const call = async args => {
     const res = await exec(args);
     if (!res?.json) throw new Error(res?.error || `No structured JSON from total-recall ${args.join(' ')}`);
     return res.json;
   };
+  if (domain === 'wifi') {
+    const res = await exec(['wifi', 'fleet', '--json']);
+    if (res?.exitCode !== 0) throw new Error('Wi-Fi fleet observation failed.');
+    return { conditions: evaluateWifiCoverage(res.json, { config }) };
+  }
   if (domain === 'lesson-review') {
     const data = await call(['lessons', 'status', '--global']);
     return { conditions: evaluateLessonReview(data, { now, config }) };
@@ -800,7 +828,7 @@ export async function runOperationalWatch({
 } = {}) {
   const selected = domains.filter(Boolean);
   for (const domain of selected) {
-    if (!WATCH_DOMAINS.includes(domain)) throw new Error(`Unknown watch domain: ${domain}`);
+    if (![...WATCH_DOMAINS, ...OPTIONAL_WATCH_DOMAINS].includes(domain)) throw new Error(`Unknown watch domain: ${domain}`);
   }
   const mergedConfig = { ...DEFAULT_WATCH_CONFIG, ...watchConfig };
   const alertConfig = notifyConfig || loadConfig();

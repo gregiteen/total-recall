@@ -5,6 +5,8 @@ export async function native(args) {
   const {stdout}=await exec(args[0],args.slice(1),{timeout:15000,maxBuffer:4*1024*1024,env:{...process.env,LC_ALL:'C'}});
   return stdout;
 }
+// Temporary test volumes can be real filesystems with independent pools.
+export const temporaryMount = p => typeof p==='string' && ['/tmp','/private/tmp','/var/tmp','/private/var/tmp','/var/folders','/private/var/folders'].some(r=>p===r||p.startsWith(r+'/'));
 export function parseMounts(raw) {
   const mounts=[]; let skipped=0;
   for(const line of raw.trimEnd().split('\n').slice(1)){
@@ -14,7 +16,7 @@ export function parseMounts(raw) {
     const numbers=[total,used,available].map(v=>Number(v)*1024);
     if(!numbers.every(Number.isSafeInteger)){skipped++;continue;}
     const kind=/^(tmpfs|devfs|devtmpfs|map |proc|sysfs)/.test(source)?'transient':source==='overlay'?'alias':'filesystem';
-    const protection=path==='/Volumes/Logic'?'music-only':path==='/Volumes/My Passport'?'backup-protected':path==='/Volumes/Backup Archives'?'backup-protected':path.startsWith('/System/')?'system-protected':'unclassified';
+    const protection=temporaryMount(path)?'temporary-protected':path==='/Volumes/Logic'?'music-only':path==='/Volumes/My Passport'?'backup-protected':path==='/Volumes/Backup Archives'?'backup-protected':path.startsWith('/System/')?'system-protected':'unclassified';
     mounts.push({source,path,totalBytes:numbers[0],usedBytes:numbers[1],availableBytes:numbers[2],kind,protection,capacityPoolId:null,additive:false});
   }
   return {mounts,skipped};

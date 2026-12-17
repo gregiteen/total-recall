@@ -4,22 +4,26 @@ import { archiveMatches } from './legacy-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { closureChecklist, closureLabels, closureStates, compactEvidence, LOST_GRACE_MS } from './closure.mjs';
 
-export const initialState = () => ({ version: 1, owner: null, campaign: null, autoAdvance: {}, jobs: [], blockers: [] });
+export const initialState = () => ({ version: 1, owner: null, campaign: null, autoAdvance: {}, jobs: [], blockers: [], blockedWorkspaces: [] });
 
 export const ORCHESTRATOR_RESTRICTIONS = Object.freeze({
-  blockedWorkspaces: Object.freeze(['moogie_crm']),
+  blockedWorkspaces: Object.freeze([]),
   maxReposPerJob: 1,
   recentCompleteDedupMs: 30 * 60 * 1000,
   maxManagedJobs: 2,
   maxLoadPerCore: 0.85,
   weeklyCapPercent: 60,
-  summary: '1 repo / 1 bounded objective per job · 30m completion dedup · moogie_crm blocked · max 2 managed jobs · 60% weekly cap',
+  summary: '1 repo / 1 bounded objective per job · 30m completion dedup · operator workspace holds · max 2 managed jobs · 60% weekly cap',
 });
 
-export function isBlockedWorkspace(repoPath) {
+export function isBlockedWorkspace(repoPath, state = initialState()) {
   if (!repoPath) return false;
+  const names = state.blockedWorkspaces ?? [];
+  if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(name))) {
+    throw new Error('Invalid workspace hold policy');
+  }
   const base = path.basename(path.resolve(String(repoPath))).toLowerCase();
-  return ORCHESTRATOR_RESTRICTIONS.blockedWorkspaces.includes(base);
+  return names.includes(base);
 }
 
 export function assertSingleRepoScope(brief) {
@@ -58,7 +62,7 @@ export function projectBrief(repository, project, { objective = null } = {}) {
     'Run these three phases in order. Do not skip, merge or reorder them. Phase 3 may start only after phases 1 and 2 are complete.',
     'Phase 1 — Analyze the code and docs. Read the owning source code the project touches (entry points, modules, tests and configuration) and every project document. Record in the AUDIT where docs and code disagree, missing or stale requirements, unverified claims and gaps. Change no source code in this phase.',
     'Phase 2 — Improve the docs. Update the AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER so they match the code and the scoped work, and record the change in the tracker Action Log. Record the deployment decision in the project documents on its own line: "Deploy: required", "Deploy: none", or "Deploy: authorized hold — <reason>". Land this documentation change before any source change.',
-    'Orchestrator restrictions: strictly 1 repository and 1 bounded objective per job; never target blocked workspaces (moogie_crm); duplicate active or recently completed (<30m) submissions are rejected.',
+    'Orchestrator restrictions: strictly 1 repository and 1 bounded objective per job; never target operator-held workspaces; duplicate active or recently completed (<30m) submissions are rejected.',
     'Phase 3 — Work. Implement only against the improved plan. Complete the documented work you can verify. Run the configured verification and record actual commands, results, source identity and outstanding blockers in the tracker Action Log via `total-recall project-manager log --checkout <repo> --action "..." --verification "..." --tick "<task>"`. Update checkboxes ([ ] -> [x]) and project docs on every step as work is verified.',
     'If phase 1 or phase 2 cannot finish, stop and report the blocker. Do not start phase 3.',
     'Move the project to completed only when the full suite, audit, work and final verification are complete. Use the repository-approved review and landing path. Keep explicit operator holds and release approvals in force.',
@@ -143,7 +147,7 @@ export function portfolioReport(repositories, state, options = {}) {
     if (repository.error) totals.blocked++;
     const projects = repository.projects.map(project => {
       const key = identify(project.id);
-      const blockedWorkspace = isBlockedWorkspace(repository.path);
+      const blockedWorkspace = isBlockedWorkspace(repository.path, state);
       const autoAdvance = Boolean(state.autoAdvance?.[key]);
       const jobs = state.jobs.filter(item => belongsTo(item, key, identify));
       const claims = jobs.filter(active);
@@ -187,7 +191,7 @@ export function portfolioReport(repositories, state, options = {}) {
     complete: totals.ready === 0 && totals.running === 0 && totals.blocked === 0 && totals.pendingClosure === 0,
     totals,
     statusCounts: Object.entries(statusLabels).map(([status, label]) => ({ status, label, count: counts[status] ?? 0 })),
-    jobCounts, execution: options.execution ?? null, restrictions: ORCHESTRATOR_RESTRICTIONS,
+    jobCounts, execution: options.execution ?? null, restrictions: { ...ORCHESTRATOR_RESTRICTIONS, blockedWorkspaces: [...(state.blockedWorkspaces ?? [])] },
     repositories: reports, campaign: state.campaign,
     coordinator: state.owner ? { ...state.owner, alive: (options.isAlive ?? alive)(state.owner.pid) } : null };
 }
@@ -228,7 +232,7 @@ export function eligibleProjects(report, state, identify = unchanged, { requireA
     && (now - Date.parse(job.settledAt)) < ORCHESTRATOR_RESTRICTIONS.recentCompleteDedupMs
   );
   const eligible = flatten(report).filter(({ repository, project }) => {
-    if (isBlockedWorkspace(repository.path)) return false;
+    if (isBlockedWorkspace(repository.path, state)) return false;
     if (project.state !== 'ready') return false;
     const key = identify(project.id);
     if (held.has(repositoryKey(key))) return false;
@@ -281,6 +285,16 @@ function changeIdleState(store, isAlive, change) {
       if (!error.message.includes('Plugin state version conflict')) throw error;
     }
   }
+}
+
+export function holdWorkspace(store, input, isAlive = alive) {
+  const name = String(input ?? '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) throw new Error('Supply a workspace basename, not a path or pattern');
+  return changeIdleState(store, isAlive, state => {
+    if (isBlockedWorkspace(name, state)) return false;
+    state.blockedWorkspaces = [...(state.blockedWorkspaces ?? []), name].sort();
+    return true;
+  });
 }
 
 export function stopPortfolio(store, isAlive = alive) {
@@ -432,7 +446,8 @@ export async function runPortfolio({ discover, store, metaharness, wait = delay,
           retryBlocked = false;
           save();
         }
-        const attempts = attemptsInScope(state.jobs, repositories, selected, identify);
+        const attempts = attemptsInScope(state.jobs, repositories, selected, identify)
+          .filter(attempt => !isBlockedWorkspace(attempt.repo ?? repositoryKey(identify(attempt.project)), state));
         await reconcileAttempts({ attempts, state, targets, identify, metaharness, signal, save, onEvent, now: now() });
       }
       if (!signal?.aborted && (!reconcileCampaign || state.campaign)) {

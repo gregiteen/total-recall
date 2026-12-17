@@ -150,7 +150,7 @@ export async function collectRepoTelemetry(repoPath) {
 
   const [statusRes, logRes, wtRes, headTagRes, latestTagRes] = await Promise.all([
     runGit(repoPath, ['status', '--porcelain=v2', '--branch']),
-    runGit(repoPath, ['log', '-n', '3', '--format=%h%x00%cI%x00%s']),
+    runGit(repoPath, ['log', '-n', '3', '--format=%H%x00%cI%x00%s']),
     runGit(repoPath, ['worktree', 'list', '--porcelain']),
     runGit(repoPath, ['tag', '--points-at', 'HEAD']),
     runGit(repoPath, ['describe', '--tags', '--abbrev=0']),

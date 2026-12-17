@@ -102,6 +102,7 @@
           }
         ]
       },
+      {"name":"provision-private","description":"Preview or bind an exact registered private GitHub repository using Auth; never push code","effect":"write","terminal_only":true,"timeout_ms":120000},
       {
         "name": "credential-helper",
         "description": "Git credential helper: give git the mapped auth-store credential (get); store and erase do nothing",

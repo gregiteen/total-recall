@@ -120,6 +120,28 @@
         ]
       },
       {
+        "name": "directory-plan",
+        "description": "Inspect explicitly selected directory metadata with bounded traversal and hardlink deduplication; no content reads or transfer authorization",
+        "effect": "read",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 60000,
+        "args": [
+          {"name":"directory","label":"Absolute source directory","flag":"--directory","type":"string","required":true},
+          {"name":"maxEntries","label":"Entry budget","flag":"--max-entries","type":"number"},
+          {"name":"reserve","label":"Capacity reserve (GB or GiB)","flag":"--reserve","type":"string"}
+        ]
+      },
+      {
+        "name": "cross-pool-drill",
+        "description": "Verify generated fixture copy and recovery across distinct observed capacity pools in an explicitly designated non-protected directory",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 180000,
+        "args": [{"name":"destination","label":"Designated fixture parent","flag":"--destination","type":"string","required":true}]
+      },
+      {
         "name": "copy-drill",
         "description": "Verify exclusive copy and restore of generated local fixture bytes; no external source or destination",
         "effect": "write",

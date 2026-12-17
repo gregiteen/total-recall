@@ -1,7 +1,7 @@
 ---
 name: project-manager
 description: "Coordinate Metaharness to complete documented projects across registered repositories."
-version: 0.2.6
+version: 0.2.7
 repo_scoped: false
 ---
 
@@ -13,7 +13,7 @@ repo_scoped: false
 
 Read registered checkouts and follow the five-document project-management workflow. Project Manager is the sanctioned front door for **both direct in-session work and (when explicitly enabled) Metaharness work**:
 - **Direct execution (default while Metaharness is paused, and for all focused/in-context tasks):** run `status` / `plan` to resolve the owning project, read its five docs (`AUDIT`, `PRD`, `ARCHITECTURE`, `DEVELOPMENT_PLAN`, `PROJECT_TRACKER`), execute the work directly in the repository, run `verify` (or `code-quality run`), and append every change, decision, failure, and verification receipt (plus `--tick "<task>"` to check off completed tracker boxes) using `total-recall project-manager log --repo <repo> --project <name> --action "..." --outcome "..." --verification "..." --tick "<task>"`.
-- **Metaharness orchestration (only when explicitly enabled by the operator, strictly 1 repo / 1 bounded objective per job, never `moogie_crm`, 30m recent-completion dedup):** use `run --execute`, or toggle per-project opt-in with `total-recall project-manager auto-advance --repo <repo> --project <name> --on|--off`. Project Manager never routes, dispatches, resumes or forks a worker itself. Keep completed, archived, and explicitly deferred work closed unless the operator reopens it.
+- **Metaharness orchestration (only when explicitly enabled by the operator, strictly 1 repo / 1 bounded objective per job, honor persisted operator workspace holds, 30m recent-completion dedup):** use `run --execute`, or toggle per-project opt-in with `total-recall project-manager auto-advance --repo <repo> --project <name> --on|--off`. Project Manager never routes, dispatches, resumes or forks a worker itself. Keep completed, archived, and explicitly deferred work closed unless the operator reopens it.
 
 ```bash
 total-recall project-manager status --json
@@ -27,10 +27,16 @@ A submission closes only when the orchestrator result is `ok` and `executed`, th
 
 Use `verify` for focused gates on work already assigned directly. Run it on the sanctioned node and join each invocation before starting the next. It returns the Code Quality receipt for the configured fast tier.
 
+Use `workspace-hold --name <workspace-basename> --json` to persist an operator exclusion in the existing portfolio ledger. Enroll the operator's holds on the designated coordination node before activating orchestration. Holds are add-only and survive restarts; no job retry clears them.
+
 Use `--repo` and `--project` to narrow scope. Use `--objective` to submit one operator objective for the one project it resolves — one brief, never a second dispatcher. Use `--once` to advance one pass and return. A later run reconciles existing job IDs before starting more work. Metaharness owns harness choice, review, recovery and landing. The coordinator requires checked tracker tasks, audit and verification evidence, and the completed folder before reporting verified completion, and it re-reads a submission whose closure is still open on every pass. Record the deployment decision in the project documents as `Deploy: required`, `Deploy: none`, or `Deploy: authorized hold — <reason>`; without one the submission stays `awaiting-deploy`.
 
 Place the Project Manager task on one Total Recall daemon node before executing work. Run execution commands there so they share the same SSSS ledger. Add `--background` to arm automatic dispatch. Without a campaign, the scheduler only refreshes existing receipts. Use `stop` to disarm future dispatch and Metaharness itself to cancel a particular job. Use `--retry-blocked` after a recorded failure has been addressed. Quota, review and unresolved launch receipts keep ownership of the project and reserve its repository. A disabled Metaharness leaves claims intact and pauses receipt reads until the next enabled pass. Follow the original parent through `total-recall meta-harness watch <job-id> --json`.
 
 Use `archive-legacy --before <UTC-ISO-timestamp> --json` to preview historical completed records, and `--apply` only on operator authorization. Require clean tracked evidence before the cutoff, preserve original documents and gaps, and exclude unresolved claims. Archive receipts are revision-specific and never verified completion. Changed documents return to ordinary review. Do not archive new verification failures automatically.
 
+On Core versions supporting native local attention, fresh project task capsules include this owner's exact-checkout observation facts automatically, excluding historical archives and unrelated workspaces. Treat stale or unavailable facts as unknown current state. Use `observe --json` and `observation --json` for independent node-local awareness. Use `changes --json` for a consistent baseline and `changes --epoch <epoch> --after <sequence> --json` to retrieve ordered changes since a consumer's last applied cursor. Advance a cursor only after applying its batch; a resync-required result replaces the cached baseline. These observations are evidence, not authority to execute or merge code. Use `fleet-observe --json` and `fleet-observation --json` for explicit Mesh coverage and shared-UUID divergence. A failed peer is not an empty successful inventory; retain prior data as stale. Never equate divergent copies to merge conflicts or overwrite either checkout automatically. The five-minute cloud-owned observation task does not dispatch Metaharness jobs; verify actual placement and runner receipt before claiming continuous coverage.
+
 Use `statusCounts` and project `status` for the visible status, or `job` for the last recorded execution state. A project can require verification or be complete independently of its last job. The `execution` field reports whether host policy permits Metaharness to run.
+
+Use `total-recall project-manager observe --json` for a manual node-local portfolio observation and `observation --json` to read its persisted SSSS snapshot. This is independent of Metaharness and never changes claims or source. The separate five-minute observation manifest task requires verified cloud placement; a local observation is not mesh-wide coverage. Unknown or absent sources are not deletion evidence. Git state and document digests are observed, not arbitrary uncommitted source contents.

@@ -14,3 +14,13 @@ export function creationArgs(args) {
   if (!local && !forwarded.includes('--github')) forwarded.push('--github');
   return forwarded;
 }
+
+/** Resume only an installed registered owner. Git owns provider credentials and writes. */
+export function resumePrivateArgs(report,pluginId,revision){
+ if(!/^[a-z0-9][a-z0-9-]*$/.test(pluginId||''))throw new Error('Select an exact installed plugin ID');
+ if(!report||report.pluginId!==pluginId||typeof report.checkout!=='string'||!report.checks?.brainAndSsss?.ok||!report.checks?.skills?.ok||!report.checks?.projectDocs?.ok)throw new Error('Registered owner lifecycle is not verified');
+ const name='tr-plugin-'+pluginId;
+ if(!report.checkout.endsWith('/'+name))throw new Error('Owner checkout name does not match plugin ID');
+ if(revision!==undefined&&!/^[a-f0-9]{64}$/.test(revision))throw new Error('Supply the reviewed Git provisioning revision');
+ return ['git','provision-private',name,...(revision===undefined?[]:['--apply',revision]),'--json'];
+}

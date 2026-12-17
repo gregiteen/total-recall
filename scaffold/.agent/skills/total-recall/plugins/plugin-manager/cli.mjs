@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { liveDependencyInventory } from "./dependency-inventory.mjs";
 import { finalizeDependency, migrateDependency } from "./dependency-migration.mjs";
-import { creationArgs, supportsManagedLifecycle } from "./repository-init.mjs";
+import { creationArgs, supportsManagedLifecycle, resumePrivateArgs } from "./repository-init.mjs";
 import { auditLifecycleCheckout, formatLifecycleReport } from "./lifecycle-audit.mjs";
 
 const DELEGATED = [
@@ -196,8 +196,28 @@ function auditLifecycle(args) {
   }
 }
 
+function resumePrivate(args) {
+  try {
+    const { values }=parseArgs({args,options:{...DEPENDENCY_OPTIONS,plugin:{type:'string'},apply:{type:'string'}}});
+    if(!values.plugin)throw new Error('Use resume-private --plugin ID [--apply REVISION]');
+    const report=auditLifecycleCheckout({pluginId:values.plugin});
+    const delegated=resumePrivateArgs(report,values.plugin,values.apply);
+    const help=execFileSync('total-recall',['git','provision-private','--help'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000});
+    if(!help.includes('provision-private <checkout-name>'))throw new Error('Git owner provisioning capability unavailable');
+    try{
+      const output=execFileSync('total-recall',delegated,{cwd:report.checkout,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:120000});
+      const result=JSON.parse(output);
+      if(!result.ok)throw new Error('Git owner provisioning failed');
+      return dependencyResult(values,result,[result.action+': '+result.remote, 'Revision: '+result.revision]);
+    }catch(err){
+      let failure;try{failure=JSON.parse(err.stdout);}catch{}
+      throw new Error(failure?.error||'Git owner provisioning failed');
+    }
+  }catch(error){return dependencyFailure(args,error);}
+}
 const IMPLEMENTED = {
   create: createManagedPlugin,
+  "resume-private": resumePrivate,
   "audit-skills": auditSkills,
   "audit-lifecycle": auditLifecycle,
   "dependency-audit": auditDependencies,
@@ -212,18 +232,17 @@ export async function run(argv = []) {
   const json = args.includes("--json");
   const wantsHelp = args.includes("--help") || args.includes("-h");
 
-  if (wantsHelp && sub === "help" || (wantsHelp && !IMPLEMENTED[sub])) {
-    const subs = ["status", ...Object.keys(IMPLEMENTED)];
-    console.log(`Plugin Manager v0.1.0
-
-Usage: total-recall plugin-manager <subcommand> [options]
-
-Subcommands:
-${subs.map((s) => `  ${s}`).join("\n")}
-
-Options:
-  --json      Machine-readable output
-  --help, -h  Show this help`);
+  if (wantsHelp || sub === "help") {
+    // Help is pure discovery. Never invoke a delegated operation, even if the
+    // installed Core does not implement that operation's --help contract.
+    const manifest = JSON.parse(fs.readFileSync(new URL("./plugin.json", import.meta.url), "utf8"));
+    const commands = new Map(manifest.cli.subcommands.map(command => [command.name, command]));
+    const selected = commands.get(sub);
+    if (selected || IMPLEMENTED[sub]) {
+      console.log(`Usage: total-recall plugin-manager ${sub} [options]\n\n${selected?.description || "Delegate to the corresponding Core plugin operation."}\n\nOptions:\n${(selected?.args || []).map(arg => `  ${arg.flag || arg.name}${arg.type === "boolean" ? "" : " <value>"}  ${arg.label || ""}`).join("\n")}\n  --help, -h  Show this help\n\nCore operation reference: total-recall plugin --help`);
+    } else {
+      console.log(`Plugin Manager v${manifest.version}\n\nUsage: total-recall plugin-manager <subcommand> [options]\n\nSubcommands:\n${["status", ...Object.keys(IMPLEMENTED)].map(name => `  ${name}  ${commands.get(name)?.description || ""}`).join("\n")}\n\nOptions:\n  --json      Machine-readable output\n  --help, -h  Show this help`);
+    }
     return;
   }
 

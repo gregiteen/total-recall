@@ -389,6 +389,7 @@ template.innerHTML = `
     <section class="body" id="inventory" aria-label="Inventory">
       <div class="tools">
         <span class="count-pill" id="summary" role="status">Loading…</span>
+        <button type="button" class="primary" id="credential-add" hidden>Add credential</button>
         <div class="filters">
           <label id="repo-filter-label" hidden>Repository<select id="repo-filter"></select></label>
           <label id="search-label">Search<input type="search" id="search" placeholder="Key, provider, repo…" autocomplete="off"></label>
@@ -439,12 +440,13 @@ template.innerHTML = `
       <h2 id="credential-heading">Edit credential</h2>
       <p class="muted" id="credential-key" style="margin-top:4px;font-family:monospace"></p>
       <div id="credential-fields">
+        <label id="credential-name-label" hidden>Credential name<input id="credential-name" maxlength="256" autocomplete="off" placeholder="e.g. PLAID_CLIENT_ID"></label>
         <label>Label<input id="credential-label" maxlength="120" autocomplete="off"></label>
         <label>Repository binding<input id="credential-repo" maxlength="256" list="registered-repositories" autocomplete="off"></label>
         <datalist id="registered-repositories"></datalist>
         <button type="button" id="credential-clear-repo">Clear binding</button>
         <p class="muted" id="binding-status" style="margin-top:6px;font-size:0.82rem"></p>
-        <label>Replacement value<input type="password" id="credential-value" maxlength="16384" autocomplete="new-password"></label>
+        <label><span id="credential-value-label">Replacement value</span><input type="password" id="credential-value" maxlength="16384" autocomplete="new-password"></label>
       </div>
       <div id="delete-fields" hidden>
         <p style="margin-top:10px">Remove this credential from this host’s encrypted store. Enter its name to confirm.</p>
@@ -593,6 +595,7 @@ class AuthHome extends HTMLElement {
     this.field('budget-check').addEventListener('click', () => void this.loadBudget());
     this.field('search').addEventListener('input', () => this.renderInventory());
     this.field('repo-filter').addEventListener('change', () => this.renderInventory());
+    this.field('credential-add').addEventListener('click', () => this.openCredential({ key: '', repos: [] }, 'create'));
     this.field('credential-close').addEventListener('click', () => this.field('credential-dialog').close());
     this.field('credential-save').addEventListener('click', () => void this.changeCredential(this.credentialAction));
     this.field('credential-replace').addEventListener('click', () => void this.changeCredential('replace'));
@@ -675,6 +678,7 @@ class AuthHome extends HTMLElement {
     const search = this.field('search');
     const repoFilter = this.field('repo-filter');
     const credentials = this.activeView === 'secrets';
+    this.field('credential-add').hidden = !credentials || typeof this.host?.changeCredential !== 'function';
     problem.hidden = !result?.error;
     problem.textContent = result?.error || '';
     tableRegion.hidden = true;
@@ -740,16 +744,21 @@ class AuthHome extends HTMLElement {
 
   openCredential(item, action) {
     const deleting = action === 'delete';
+    const creating = action === 'create';
     this.selectedCredential = item;
     this.credentialAction = action;
     this.bindingChanged = false;
-    this.field('credential-heading').textContent = deleting ? 'Delete stored credential' : 'Edit credential';
+    this.field('credential-heading').textContent = creating ? 'Add credential' : deleting ? 'Delete stored credential' : 'Edit credential';
+    this.field('credential-name-label').hidden = !creating;
+    this.field('credential-name').value = '';
+    this.field('credential-value').value = '';
+    this.field('credential-value-label').textContent = creating ? 'Credential value' : 'Replacement value';
     this.field('credential-key').textContent = item.key;
     this.field('credential-fields').hidden = deleting;
     this.field('delete-fields').hidden = !deleting;
-    this.field('credential-replace').hidden = deleting;
+    this.field('credential-replace').hidden = deleting || creating;
     const saveBtn = this.field('credential-save');
-    saveBtn.textContent = deleting ? 'Delete credential' : 'Save details';
+    saveBtn.textContent = creating ? 'Save credential' : deleting ? 'Delete credential' : 'Save details';
     saveBtn.className = deleting ? 'danger' : 'primary';
     this.field('credential-label').value = item.label || '';
     this.field('credential-repo').value = (item.repos || []).length <= 1 ? item.repos?.[0] || '' : '';
@@ -765,10 +774,20 @@ class AuthHome extends HTMLElement {
 
   async changeCredential(action) {
     if (this.credentialBusy || !this.selectedCredential) return;
-    const { key } = this.selectedCredential;
+    const key = action === 'create' ? this.field('credential-name').value.trim() : this.selectedCredential.key;
     const error = this.field('credential-error');
     const data = { action, key };
-    if (action === 'edit') {
+    if (action === 'create') {
+      data.label = this.field('credential-label').value;
+      data.repo = this.field('credential-repo').value;
+      data.value = this.field('credential-value').value;
+      if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) || !data.value.trim()) {
+        error.textContent = 'Enter a valid credential name and value.';
+        error.hidden = false;
+        return;
+      }
+      this.field('credential-value').value = '';
+    } else if (action === 'edit') {
       data.label = this.field('credential-label').value;
       if (this.bindingChanged) data.repo = this.field('credential-repo').value;
     } else if (action === 'replace') {
@@ -787,7 +806,7 @@ class AuthHome extends HTMLElement {
       this.field('credential-dialog').close();
       const receipt = this.field('receipt');
       receipt.textContent = action === 'delete' ? `Deleted ${key} from this host’s store.`
-        : action === 'replace' ? `Replaced the stored value for ${key}.` : `Saved details for ${key}.`;
+        : action === 'replace' ? `Replaced the stored value for ${key}.` : action === 'create' ? `Stored ${key} in Auth.` : `Saved details for ${key}.`;
       receipt.hidden = false;
       await this.load();
     } catch (failure) {

@@ -596,6 +596,7 @@ router.post('/api/secrets', requireAuth, requireScope('keys:write', 'config:writ
     const catalog = getProvider(provider);
     await setSecret(brainDir, key, value, {
       provider,
+      createOnly: body.create_only === true,
       scope: body.scope || 'global',
       repos: body.repos,
       subscription_tier: body.subscription_tier,
@@ -614,6 +615,7 @@ router.post('/api/secrets', requireAuth, requireScope('keys:write', 'config:writ
     const keys = await listSecretsMeta(brainDir);
     res.status(201).json(keys.find((k) => k.key === key));
   } catch (err) {
+    if (err.code === 'SECRET_EXISTS') return res.status(409).json({ error: 'Credential already exists.' });
     if (err.message?.includes('Invalid')) return badRequest(res, err.message);
     serverError(res, err);
   }

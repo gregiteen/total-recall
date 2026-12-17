@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "project-manager",
   "name": "Project Manager",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "The sanctioned front door for project work: resolve the owning project, track direct or orchestrated work in its five Project Manager documents and Action Log, and verify closure.",
   "license": "MIT",
   "auth": {
@@ -58,6 +58,16 @@
             "label": "Skip Git and version telemetry",
             "type": "boolean"
           }
+        ]
+      },
+      {
+        "name": "workspace-hold",
+        "description": "Persist an operator workspace hold; held repositories cannot enter new work",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "args": [
+          { "name": "name", "flag": "--name", "type": "string", "label": "Workspace basename", "required": true }
         ]
       },
       {
@@ -275,6 +285,46 @@
         ]
       },
       {
+        "name": "observe",
+        "description": "Persist a node-local portfolio observation and revision changes without invoking Metaharness",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 120000,
+        "args": [
+          { "name": "snapshot", "flag": "--snapshot", "type": "boolean", "label": "Include compact saved snapshot" }
+        ]
+      },
+      {
+        "name": "fleet-observe",
+        "description": "Observe registered project changes across enrolled Mesh nodes; retain explicit partial coverage without dispatch",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 300000,
+        "terminal_only": true
+      },
+      {
+        "name": "fleet-observation",
+        "description": "Read the last durable fleet observation and per-node coverage",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "observation",
+        "description": "Read the latest node-local portfolio observation without scanning or dispatching",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "changes",
+        "description": "Read ordered node-local awareness deltas after an epoch and cursor, or request a consistent resync",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "epoch", "flag": "--epoch", "type": "string", "label": "Saved node observation epoch" },
+          { "name": "after", "flag": "--after", "type": "string", "label": "Last applied sequence" }
+        ]
+      },
+      {
         "name": "reconcile",
         "description": "Refresh existing job receipts and advance any armed campaign on the selected node",
         "effect": "write",
@@ -295,6 +345,14 @@
     "refresh_seconds": 60
   },
   "tasks": [
+    {
+      "id": "portfolio-observation",
+      "intent": "Observe enrolled Mesh repositories and project changes without worker admission",
+      "schedule": "*/5 * * * *",
+      "command": "fleet-observe",
+      "placement": "selected-node",
+      "cost_tier": "frontier"
+    },
     {
       "id": "portfolio-reconciliation",
       "intent": "Refresh Project Manager job receipts and advance any armed campaign",
@@ -342,7 +400,8 @@
   ],
   "runtime": {
     "modules": {
-      "project-provision": "./provision.mjs"
+      "project-provision": "./provision.mjs",
+      "attention-provider": "./attention-provider.mjs"
     }
   }
 }

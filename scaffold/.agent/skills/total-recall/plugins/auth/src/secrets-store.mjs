@@ -538,34 +538,42 @@ export async function setSecret(brainDir, key, value, opts = {}) {
     throw new Error('Secret value must be non-empty');
   }
 
-  const secrets = ensureMeta(await loadSecrets(brainDir));
-  const prev = secrets[META_KEY].keys[key] || {};
-  const prevValue = secrets[key];
-  const now = new Date().toISOString();
-  secrets[key] = String(value);
-  secrets[META_KEY].keys[key] = mergeSecretMeta(prev, {
-    scope: opts.scope || prev.scope || 'global',
-    provider: opts.provider || prev.provider || null,
-    repos: opts.repos !== undefined ? opts.repos : prev.repos,
-    tags: opts.tags !== undefined ? opts.tags : prev.tags,
-    subscription_tier: opts.subscription_tier !== undefined ? opts.subscription_tier : prev.subscription_tier,
-    monthly_cost_usd: opts.monthly_cost_usd !== undefined ? opts.monthly_cost_usd : prev.monthly_cost_usd,
-    monthly_cap_usd: opts.monthly_cap_usd !== undefined ? opts.monthly_cap_usd : prev.monthly_cap_usd,
-    api_docs_url: opts.api_docs_url !== undefined ? opts.api_docs_url : prev.api_docs_url,
-    headscale_url: opts.headscale_url !== undefined ? opts.headscale_url : prev.headscale_url,
-    headscale_log_command:
-      opts.headscale_log_command !== undefined ? opts.headscale_log_command : prev.headscale_log_command,
-    rotate_every_days: opts.rotate_every_days !== undefined ? opts.rotate_every_days : prev.rotate_every_days,
-    auto_rotate: opts.auto_rotate !== undefined ? opts.auto_rotate : prev.auto_rotate,
-    notes: opts.notes !== undefined ? opts.notes : prev.notes,
-    project_path: opts.project_path !== undefined ? opts.project_path : prev.project_path,
-    // A changed value never inherits the previous endpoint binding.
-    bound_origin: opts.bound_origin !== undefined ? opts.bound_origin : (prevValue === String(value) && prev.bound_origin ? prev.bound_origin : null),
-    label: opts.label !== undefined ? opts.label : prev.label,
-    created_at: prev.created_at || now,
-    updated_at: now,
-  });
-  await saveSecrets(brainDir, secrets);
+  // Retry only the local set operation; no audit or external side effect has run yet.
+  let secrets;
+  for (let attempt = 0; ; attempt++) {
+    secrets = ensureMeta(await loadSecrets(brainDir));
+    if (opts.createOnly === true && Object.hasOwn(secrets, key)) {
+      throw Object.assign(new Error('Credential already exists. Use Edit to replace it.'), { code: 'SECRET_EXISTS' });
+    }
+    const prev = secrets[META_KEY].keys[key] || {};
+    const prevValue = secrets[key];
+    const now = new Date().toISOString();
+    secrets[key] = String(value);
+    secrets[META_KEY].keys[key] = mergeSecretMeta(prev, {
+      scope: opts.scope || prev.scope || 'global',
+      provider: opts.provider || prev.provider || null,
+      repos: opts.repos !== undefined ? opts.repos : prev.repos,
+      tags: opts.tags !== undefined ? opts.tags : prev.tags,
+      subscription_tier: opts.subscription_tier !== undefined ? opts.subscription_tier : prev.subscription_tier,
+      monthly_cost_usd: opts.monthly_cost_usd !== undefined ? opts.monthly_cost_usd : prev.monthly_cost_usd,
+      monthly_cap_usd: opts.monthly_cap_usd !== undefined ? opts.monthly_cap_usd : prev.monthly_cap_usd,
+      api_docs_url: opts.api_docs_url !== undefined ? opts.api_docs_url : prev.api_docs_url,
+      headscale_url: opts.headscale_url !== undefined ? opts.headscale_url : prev.headscale_url,
+      headscale_log_command:
+        opts.headscale_log_command !== undefined ? opts.headscale_log_command : prev.headscale_log_command,
+      rotate_every_days: opts.rotate_every_days !== undefined ? opts.rotate_every_days : prev.rotate_every_days,
+      auto_rotate: opts.auto_rotate !== undefined ? opts.auto_rotate : prev.auto_rotate,
+      notes: opts.notes !== undefined ? opts.notes : prev.notes,
+      project_path: opts.project_path !== undefined ? opts.project_path : prev.project_path,
+      // A changed value never inherits the previous endpoint binding.
+      bound_origin: opts.bound_origin !== undefined ? opts.bound_origin : (prevValue === String(value) && prev.bound_origin ? prev.bound_origin : null),
+      label: opts.label !== undefined ? opts.label : prev.label,
+      created_at: prev.created_at || now,
+      updated_at: now,
+    });
+    try { await saveSecrets(brainDir, secrets); break; }
+    catch (error) { if (error.code !== 'SECRET_STORE_CONFLICT' || attempt >= 4) throw error; }
+  }
   await appendAuditAsync(brainDir, {
     action: 'set',
     key,

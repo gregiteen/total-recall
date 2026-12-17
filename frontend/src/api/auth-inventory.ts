@@ -31,7 +31,19 @@ export async function changeAuthCredential(payload: unknown, signal: AbortSignal
   const path = getApiBase() + '/api/plugins/auth/secrets/' + encodeURIComponent(key)
   const action = change.action
   let response: Response
-  if (action === 'edit') {
+  if (action === 'create') {
+    const { label, repo, value } = change
+    if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) || typeof value !== 'string' || !value.trim() || value.length > 16384 ||
+        typeof label !== 'string' || label.length > 120 || typeof repo !== 'string' || repo.length > 256 || /[\x00-\x1f\x7f,]/.test(repo)) {
+      throw new Error('Enter a valid credential name, value and repository binding.')
+    }
+    const existing = await readAuthInventory('secrets', signal)
+    if (existing.some(row => row.key === key)) throw new Error('Credential already exists. Use Edit to replace it.')
+    response = await apiFetch(getApiBase() + '/api/plugins/auth/secrets', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, value, label: label.trim() || null, repos: repo.trim() ? [repo.trim()] : [], create_only: true }),
+    })
+  } else if (action === 'edit') {
     const { label, repo } = change
     if (typeof label !== 'string' || label.length > 120 ||
         (repo !== undefined && (typeof repo !== 'string' || repo.length > 256 || /[\x00-\x1f\x7f,]/.test(repo)))) {

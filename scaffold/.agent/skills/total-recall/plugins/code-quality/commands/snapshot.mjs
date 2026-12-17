@@ -1,5 +1,5 @@
 /**
- * total-recall code-quality snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--dry-run] [--json]
+ * total-recall code-quality snapshot (--node <name> | --host <user@host>) [--port N] [--identity <file>] [--name <dir>] [--install] [--source-only] [--omit-env] [--include-path <path>]... [--exclude-path <path>]... [--dry-run] [--json]
  *
  * Put the exact source under test on the sanctioned test node. The file list
  * comes from git (tracked plus untracked files git does not ignore) in this
@@ -29,6 +29,16 @@ export const DENY = [
   /^\.agent\/skills\/total-recall\/(config|logs|memory-[^/]+|plugin-state)\//,
 ];
 
+// Runtime brain data is not test source. Exclude these exact source-relative
+// roots only in explicit source-only mode; keep default refusal unchanged.
+const LIVE_BRAIN=/^\.agent\/skills\/total-recall\/(config|logs|memory-[^/]+|plugin-state)\//;
+export function isLiveBrainState(rel){
+  const parts=rel.split(path.sep);
+  const prefix=PLUGINS_REL.split(path.sep);
+  const sourceRel=prefix.every((p,i)=>parts[i]===p)?parts.slice(prefix.length+1).join('/'):parts.join('/');
+  return LIVE_BRAIN.test(sourceRel);
+}
+
 export function isDenied(rel) {
   const unix = rel.split(path.sep).join('/');
   return DENY.some((re) => re.test(unix));
@@ -53,7 +63,13 @@ export function listRepoFiles(repoDir, run = spawnSync) {
  * bundled scaffold) are git-ignored, so the git list alone misses them.
  */
 export function listPackageFiles(root, run = spawnSync) {
-  if (!fs.existsSync(path.join(root, 'package.json'))) return [];
+  const manifestPath=path.join(root,'package.json');
+  if (!fs.existsSync(manifestPath)) return [];
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+  // A versionless private workspace is source, not a distributable package.
+  // Do not invent metadata or suppress pack errors for publishable packages.
+  if(manifest.private===true && !manifest.version &&
+     (manifest.workspaces || fs.existsSync(path.join(root,'pnpm-workspace.yaml'))))return [];
   const r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`npm pack --dry-run failed in ${root}: ${(r.stderr || '').trim().split('\n').pop() || r.error?.message}`);
   const text = String(r.stdout || '').trim();
@@ -71,7 +87,21 @@ export function listPackageFiles(root, run = spawnSync) {
 }
 
 /** Every file to copy, as { src, rel }. Linked plugins contribute their own repository's files. */
-export function buildSnapshot(root, { run = spawnSync, includePackage = true } = {}) {
+function validateScope(paths){
+  if(!Array.isArray(paths)||new Set(paths).size!==paths.length)throw new Error('Duplicate or invalid snapshot scope');
+  for(const value of paths){
+    if(typeof value!=='string'||!value||value.startsWith('-')||value.includes('\\')||/[\x00-\x1f\x7f]/.test(value)||value.split('/').some(part=>!part||part==='.'||part==='..'))throw new Error('Invalid snapshot scope path: '+String(value));
+  }
+  return paths;
+}
+function withinScope(rel,scope){
+  const unix=rel.split(path.sep).join('/');
+  return scope.some(prefix=>unix===prefix||unix.startsWith(prefix+'/'));
+}
+
+export function buildSnapshot(root, { run = spawnSync, includePackage = true, sourceOnly = false, omitEnv = false, includePaths = [], excludePaths = [] } = {}) {
+  validateScope(includePaths);validateScope(excludePaths);
+  if((includePaths.length||excludePaths.length)&&!sourceOnly)throw new Error('Snapshot path scopes require --source-only');
   const own = new Set(listRepoFiles(root, run));
   if (includePackage) for (const rel of listPackageFiles(root, run)) own.add(rel);
   const entries = [...own].sort()
@@ -92,8 +122,28 @@ export function buildSnapshot(root, { run = spawnSync, includePackage = true } =
       for (const rel of listRepoFiles(real, run)) entries.push({ src: path.join(real, rel), rel: path.join(PLUGINS_REL, name, rel) });
     }
   }
-  const denied = entries.filter((e) => isDenied(e.rel)).map((e) => e.rel);
-  return { entries, denied, warnings };
+  const unique=new Map();
+  for(const e of entries){
+    if(unique.has(e.rel)&&unique.get(e.rel).src!==e.src)throw new Error('Conflicting snapshot destination: '+e.rel);
+    unique.set(e.rel,e);
+  }
+  if(omitEnv&&!sourceOnly)throw new Error('--omit-env requires --source-only');
+  const isEnv=e=>/(^|\/)\.env(?:\.[^/]+)?$|(^|\/)tr\.env$/.test(e.rel.split(path.sep).join('/'));
+  const excluded=sourceOnly?[...unique.values()].filter(e=>isLiveBrainState(e.rel)):[];
+  const excludedEnv=omitEnv?[...unique.values()].filter(e=>!isLiveBrainState(e.rel)&&isEnv(e)):[];
+  const candidates=[...unique.values()].filter(e=>(!sourceOnly||!isLiveBrainState(e.rel))&&(!omitEnv||!isEnv(e)));
+  for(const prefix of includePaths)if(!candidates.some(e=>withinScope(e.rel,[prefix])))throw new Error('Snapshot include path has no eligible files: '+prefix);
+  const selected=candidates.filter(e=>(!includePaths.length||withinScope(e.rel,includePaths))&&!withinScope(e.rel,excludePaths));
+  if(!selected.length)throw new Error('Snapshot source scope is empty');
+  const excludedScope=candidates.length-selected.length;
+  const denied=selected.filter(e=>{
+    if(isDenied(e.rel))return true;
+    const parts=e.rel.split(path.sep);
+    const prefix=PLUGINS_REL.split(path.sep);
+    if(prefix.every((p,i)=>parts[i]===p))return isDenied(parts.slice(prefix.length+1).join(path.sep));
+    return false;
+  }).map(e=>e.rel);
+  return { entries:selected, denied, warnings, excludedLiveState:excluded.length, excludedEnv:excludedEnv.map(e=>e.rel).sort(), excludedScope };
 }
 
 export function manifestOf(entries) {
@@ -103,9 +153,31 @@ export function manifestOf(entries) {
     .join('\n') + '\n';
 }
 
+/** Resolve the supported frozen installer before any remote write. */
+export function snapshotInstallCommand(root){
+  const manifest=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
+  const locks=[['npm','npm-shrinkwrap.json'],['npm','package-lock.json'],['pnpm','pnpm-lock.yaml'],['yarn','yarn.lock'],['bun','bun.lock'],['bun','bun.lockb']].filter(([,name])=>fs.existsSync(path.join(root,name)));
+  const managers=[...new Set(locks.map(([manager])=>manager))];
+  const declared=manifest.packageManager;
+  const manager=declared?.split('@')[0]??(managers.length===1?managers[0]:null);
+  if(!manager||!managers.includes(manager)||(!declared&&managers.length!==1))throw new Error('Snapshot install requires one matching locked package manager');
+  if(manager==='npm'&&(!declared||/^npm@\d+\.\d+\.\d+$/.test(declared)))return 'npm ci --include=dev --no-audit --no-fund';
+  if(manager==='pnpm'&&/^pnpm@\d+\.\d+\.\d+$/.test(declared??''))return 'pnpm install --frozen-lockfile';
+  throw new Error('Unsupported or unpinned snapshot package manager: '+manager);
+}
+
 function flag(args, name) {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
+}
+
+function repeatedFlags(args,name){
+  const values=[];
+  for(let i=0;i<args.length;i++)if(args[i]===name){
+    if(!args[i+1]||args[i+1].startsWith('--'))throw new Error(name+' requires a relative path');
+    values.push(args[++i]);
+  }
+  return values;
 }
 
 /** Resolve the node through Total Recall's recorded mesh access, never a guessed login. */
@@ -130,10 +202,21 @@ export function resolveTarget(args, run = spawnSync) {
 export default function snapshot(args = [], { root = process.cwd(), run = spawnSync } = {}) {
   const repoRoot = String(run('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout || '').trim() || root;
   const name = flag(args, '--name') || `${path.basename(repoRoot)}-${new Date().toISOString().slice(0, 10)}`;
-  if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('--name may contain letters, digits, dot, dash and underscore only');
-  const { entries, denied, warnings } = buildSnapshot(repoRoot, { run });
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error('--name must begin with a letter or digit and contain only letters, digits, dot, dash and underscore');
+  const sourceOnly=args.includes('--source-only');
+  const omitEnv=args.includes('--omit-env');
+  const includePaths=repeatedFlags(args,'--include-path'),excludePaths=repeatedFlags(args,'--exclude-path');
+  if(sourceOnly&&!args.includes('--dry-run')&&!includePaths.length)throw new Error('Source-only transfer requires explicit --include-path scope');
+  const { entries, denied, warnings, excludedLiveState, excludedEnv, excludedScope } = buildSnapshot(repoRoot, { run, sourceOnly, omitEnv, includePaths, excludePaths });
   if (denied.length) throw new Error(`Refusing to snapshot: secret-looking files are tracked or not ignored:\n  ${denied.join('\n  ')}`);
-  const result = { name, files: entries.length, warnings };
+  const installCommand=args.includes('--install')?snapshotInstallCommand(repoRoot):null;
+  if(installCommand){
+    const paths=new Set(entries.map(e=>e.rel.split(path.sep).join('/')));
+    const lockIncluded=installCommand.startsWith('pnpm ')?paths.has('pnpm-lock.yaml'):(paths.has('package-lock.json')||paths.has('npm-shrinkwrap.json'));
+    if(!paths.has('package.json')||!lockIncluded)throw new Error('Snapshot install scope must include manifest and selected lockfile');
+    if(installCommand.startsWith('pnpm ')&&fs.existsSync(path.join(repoRoot,'pnpm-workspace.yaml'))&&!paths.has('pnpm-workspace.yaml'))throw new Error('Snapshot install scope must include pnpm-workspace.yaml');
+  }
+  const result = { name, files: entries.length, bytes:entries.reduce((sum,e)=>sum+fs.statSync(e.src).size,0), warnings, sourceOnly, excludedLiveState, excludedEnv, includePaths, excludePaths, excludedScope, ...(installCommand?{installCommand}:{}) };
   if (args.includes('--dry-run')) return { ...result, dryRun: true };
 
   const target = resolveTarget(args, run);
@@ -149,19 +232,24 @@ export default function snapshot(args = [], { root = process.cwd(), run = spawnS
       // must not make a current bundle appear older than its sources.
       fs.utimesSync(out, sourceStat.atime, sourceStat.mtime);
     }
-    const manifest = manifestOf(entries);
+    const manifest = manifestOf(entries.map(e=>({...e,src:path.join(stage,e.rel)})));
+    if(manifest!==manifestOf(entries))throw new Error('Source changed during snapshot capture');
     fs.writeFileSync(path.join(stage, 'source.sha256'), manifest);
     const ssh = ['ssh', '-o', 'BatchMode=yes', '-p', String(target.port), ...(target.identity ? ['-i', target.identity] : [])].join(' ');
     const dest = `tr-checks/${name}/`;
-    const mk = run('ssh', ['-o', 'BatchMode=yes', '-p', String(target.port), ...(target.identity ? ['-i', target.identity] : []), `${target.user}@${target.host}`, `mkdir -p ${dest}`], { encoding: 'utf8' });
+    const remote=(cmd,timeout=30000)=>run('ssh',['-o','BatchMode=yes','-p',String(target.port),...(target.identity?['-i',target.identity]:[]),`${target.user}@${target.host}`,cmd],{encoding:'utf8',timeout});
+    const mk = remote(sourceOnly?`umask 077; mkdir -p tr-checks && mkdir -m 700 ${dest}`:`mkdir -p ${dest}`);
     if (mk.status !== 0) throw new Error(`Could not prepare ${dest} on ${target.host}: ${(mk.stderr || '').trim()}`);
     // --delete keeps the node copy identical to the source list; node_modules installed there are preserved.
-    const rs = run('rsync', ['-a', '--delete', '--exclude', 'node_modules', '-e', ssh, `${stage}/`, `${target.user}@${target.host}:${dest}`], { encoding: 'utf8' });
+    const rs = run('rsync', ['-a', '--no-owner', '--no-group', ...(sourceOnly?[]:['--delete']), '--exclude', 'node_modules', '-e', ssh, `${stage}/`, `${target.user}@${target.host}:${dest}`], { encoding: 'utf8',timeout:180000 });
     if (rs.status !== 0) throw new Error(`rsync to ${target.host} failed: ${(rs.stderr || '').trim()}`);
+    const checked=remote(`cd ${dest} && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c --quiet source.sha256; else shasum -a 256 -c --quiet source.sha256; fi`,120000);
+    if(checked.status!==0)throw new Error(`Remote source manifest verification failed on ${target.host}`);
+    result.verified=true;
     if (args.includes('--install')) {
       // The snapshot carries source only; the gates need the dependencies installed beside it.
-      const inst = run('ssh', ['-o', 'BatchMode=yes', '-p', String(target.port), ...(target.identity ? ['-i', target.identity] : []), `${target.user}@${target.host}`, `export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; cd ${dest} && npm ci --include=dev --no-audit --no-fund`], { encoding: 'utf8' });
-      if (inst.status !== 0) throw new Error(`npm ci on ${target.host} failed: ${(inst.stderr || inst.stdout || '').trim().slice(-400)}`);
+      const inst = remote(`export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; cd ${dest} && ${installCommand}`,840000);
+      if (inst.status !== 0) throw new Error(`Frozen dependency install on ${target.host} failed: ${(inst.stderr || inst.stdout || '').trim().slice(-400)}`);
       result.installed = true;
     }
     return { ...result, node: `${target.user}@${target.host}`, dest: `~/${dest}`, manifestSha256: crypto.createHash('sha256').update(manifest).digest('hex') };

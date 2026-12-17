@@ -1,4 +1,4 @@
-import {localMounts} from './mounts.mjs';
+import {localMounts,temporaryMount} from './mounts.mjs';
 const bytes=n=>Number.isSafeInteger(n)&&n>=0;
 const fresh=(t,now)=>Number.isFinite(Date.parse(t))&&now-Date.parse(t)<=120000&&Date.parse(t)-now<=10000;
 const unique=(items,key)=>{const m=new Map();for(const item of items){const k=item?.[key];if(typeof k!=='string'||!k)continue;if(m.has(k))m.set(k,null);else m.set(k,item);}return m;};
@@ -20,7 +20,7 @@ export function placementPlan({mounts,sourceMount='/',sizeBytes,reserveBytes=0,n
   const pool=byPool.get(m?.capacityPoolId);
   if(!m)reason='ambiguous-mount';
   else if(m.kind!=='filesystem')reason='not-filesystem';
-  else if(m.protection!=='unclassified')reason='protected-or-unknown-policy';
+  else if(temporaryMount(mountPath)||m.protection!=='unclassified')reason='protected-or-unknown-policy';
   else if(!sourcePool)reason='source-pool-unverified';
   else if(m.capacityPoolId===sourcePool)reason='same-capacity-pool';
   else if(!poolValid(pool)||!bytes(m.availableBytes))reason='destination-capacity-unverified';

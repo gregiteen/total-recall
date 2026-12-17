@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { clearDerivedKeyCache, decryptSecrets, encryptSecrets } from './crypto.mjs';
 import { isPlainJsonStore } from './secrets-store.mjs';
+import { withStoreCommitLocks } from './secrets-commit-lock.mjs';
 import {
   describeKeychainCarrier,
   readKeychainPassword,
@@ -163,7 +164,17 @@ function fsyncDirectory(targetPath) {
  * protected transaction. Backups encrypted with the old password are deleted
  * immediately after verification succeeds.
  */
-export async function rekeySecretsTransaction({
+export async function rekeySecretsTransaction(options) {
+  // Lock every existing store before reading it, and retain the locks through
+  // carrier updates, verification and rollback. Never acquire in caller order.
+  const files = [...new Set((options.storePaths || []).filter(Boolean))];
+  if (!files.length) throw new Error('No secrets stores were provided');
+  const existingParents = files.filter(file => fs.existsSync(path.dirname(path.resolve(file))));
+  if (!existingParents.length) throw new Error('None of the provided secrets stores exist');
+  return withStoreCommitLocks(existingParents, targets => rekeyLocked({ ...options, storePaths: targets }));
+}
+
+async function rekeyLocked({
   storePaths,
   carriers,
   keychainCarriers,

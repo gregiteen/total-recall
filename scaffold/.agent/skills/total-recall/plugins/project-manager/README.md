@@ -94,6 +94,18 @@ For contextual selection, use `total-recall decision compose --plugin <owner> --
 
 Use `total-recall project-manager archive-legacy --before <UTC-ISO-timestamp> --json` to preview. Add `--apply` to record the exact eligible revisions in the portfolio ledger. The operation does not move or delete source documents. It requires clean tracked Git evidence before the cutoff, completed-lane verification gaps, and no unresolved claim or closure. Archived status is historical, not verified completion. A changed document digest or new unresolved claim returns the project to ordinary status automatically. The Home defaults to Current projects and offers Historical archive and All projects views. New work remains subject to every verification requirement.
 
+## Independent fleet awareness
+
+Use `total-recall project-manager observe --json` to scan one node without invoking Metaharness. Read the durable projection with `observation --json`. A quiet scan preserves the last nonempty delta and its sequence. The `--snapshot` flag returns compact facts for an authorized fleet collector.
+
+Use `changes --json` for an initial consistent baseline (rows and node cursor). On subsequent reads, supply `changes --epoch <saved-epoch> --after <last-applied-sequence> --json`; apply the ordered batches and only then advance the cursor. An expired, changed or ahead cursor explicitly requests a resync and returns a replacement baseline. The local replay cache retains up to 128 batches or 512 KiB, whichever is reached first. It records observed facts, not instructions, and does not start a worker or automatically resolve source conflicts.
+
+The native `attention-provider` supplies bounded, data-only facts from the existing observation to fresh local project context on supported Core versions. It requires the exact enabled registered checkout and matching repository ID; excludes held workspaces, other repositories and completed/archived project records; and labels observations older than 15 minutes stale. It does not scan, write or dispatch work during context assembly.
+
+Use `fleet-observe --json` to scan enrolled Mesh peers and persist coverage; use `fleet-observation --json` for the last report. Failed and offline peers retain prior observations only as stale evidence. Cross-node document or revision divergence is reported only for shared registered UUIDs, never inferred from path names. Partial coverage returns a nonzero status; no worker is started and no conflicting source is changed.
+
+The five-minute selected-node task is declared separately from job reconciliation. Place it on the approved cloud daemon using Automations only after the owner capability is installed, the daemon policy supports it, and the execution and coverage receipts can be verified.
+
 ## One master project per repository
 
 Each repository is worked through one open master project. When a repository holds two or more open projects, `run` first sends a documentation-only consolidation job: it analyzes the code and every open project, writes `<REPO>_MASTER` with a ledger that maps every open task once, and moves the originals to `docs/projects/archived/` with an `ARCHIVED.md` pointer. Every job, consolidation or project, runs analysis and documentation before any source change. Every eligible repository is dispatched in the same pass; Metaharness decides admission and capacity.
