@@ -42,8 +42,14 @@ export const fallbackFile = (file) => {
 export function writeBookkeeping(file, write) {
   for (const target of [file, fallbackFile(file)]) {
     try {
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      const dir = path.dirname(target);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try {
+        const mode = fs.statSync(dir).mode & 0o777;
+        if ((mode & 0o077) !== 0) fs.chmodSync(dir, mode & 0o700);
+      } catch { /* ignore if unsupported */ }
       write(target);
+      try { fs.chmodSync(target, 0o600); } catch { /* ignore if unsupported */ }
       return target;
     } catch { /* try the next place */ }
   }

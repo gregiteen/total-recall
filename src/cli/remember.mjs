@@ -48,6 +48,7 @@ function printHelp() {
     --related <list>          Comma-separated list of related slugs
     --expires <duration>       TTL for temporary rules (e.g. "7d", "2w", "30d", "6h", "3m")
     --allow-long              Permit a rule above 800 characters (context:policy also permits it)
+    --operator-approved       Approve active global directive writes during managed/untrusted runs
     --brain <name|path>        Save into this brain: a name from 'total-recall brain list', a repository path,
                                a brain path or 'global'. Repeat for several. Not combined with --global/--project
     --confined-fact            Create a descriptive fact with generated identity; refresh local search without executable generators
@@ -171,6 +172,7 @@ async function rememberInBrain(args) {
   let related = [];
   let expiresAt = null;
   let allowLong = false;
+  let operatorApproved = false;
   let routes = [];
   const supersedes = new Set();
 
@@ -264,11 +266,26 @@ async function rememberInBrain(args) {
       i++;
     } else if (arg === '--allow-long') {
       allowLong = true;
+    } else if (arg === '--operator-approved') {
+      operatorApproved = true;
     } else if (arg === '--universal') {
       if (!tags.includes('context:universal')) {
         tags.push('context:universal');
       }
     }
+  }
+
+  const DIRECTIVE_INPUT_TYPES = new Set(['invariant', 'correction', 'anti-pattern', 'preference']);
+  const isUntrustedManagedRun = Boolean(process.env.TR_META_HARNESS_RUN || process.env.TR_MANAGED_AGENT_UNTRUSTED);
+  const allowGlobalActiveRemember = operatorApproved || process.env.TR_ALLOW_GLOBAL_ACTIVE_REMEMBER === '1';
+  const quarantinedGlobalDirective = layer === 'global'
+    && DIRECTIVE_INPUT_TYPES.has(type.toLowerCase())
+    && isUntrustedManagedRun
+    && !allowGlobalActiveRemember;
+
+  if (quarantinedGlobalDirective && status !== 'draft') {
+    status = 'draft';
+    console.error('  ⚠️  Global directive quarantined to draft (managed/untrusted run without --operator-approved or TR_ALLOW_GLOBAL_ACTIVE_REMEMBER=1). Skipping cross-repo surface compilation.');
   }
 
   const resolvedBrainDir = resolveBrainDir(layer);
@@ -396,6 +413,10 @@ async function rememberInBrain(args) {
   }
   for (const warning of vaultResult.validation?.warnings || []) console.error(`  ⚠️  ${warning}`);
   console.log(`  ✅ Permanent SSSS memory node created ${layerLabel} in vault: memory-vault/${category}/${finalSlug}.md`);
+
+  if (quarantinedGlobalDirective) {
+    return;
+  }
 
   queueConciseRuleWrite(node, vaultDir);
 

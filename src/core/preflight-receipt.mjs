@@ -163,13 +163,58 @@ export function checkAgentReceipt(root, session, { home = os.homedir(), ...optio
   return acknowledgedIn && acknowledgedIn !== root ? checkReceipt(acknowledgedIn, { home, ...options }) : here;
 }
 
+function normalizeScopePath(p) {
+  if (!p || typeof p !== 'string') return null;
+  const resolved = path.resolve(p);
+  try { return fs.realpathSync(resolved); } catch { /* walk up to nearest existing ancestor */ }
+  const tail = [];
+  let cur = resolved;
+  while (true) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return resolved;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+    try {
+      return path.join(fs.realpathSync(cur), ...tail);
+    } catch { /* keep walking */ }
+  }
+}
+
+/**
+ * Check whether a receipt satisfies optional workspace scoping (cwd, projectRoot, brainDir).
+ * Legacy metadata-free receipts (without cwd, projectRoot, or brainDir) remain compatible.
+ */
+function receiptMatchesWorkspaceScope(receipt, { root, cwd, projectRoot, brainDir } = {}) {
+  if (!receipt || typeof receipt !== 'object') return false;
+  const rCwd = normalizeScopePath(receipt.cwd);
+  const rProjectRoot = normalizeScopePath(receipt.projectRoot);
+  const rBrainDir = normalizeScopePath(receipt.brainDir);
+  // Legacy metadata-free receipts stay compatible with cross-repo delegated callers.
+  if (!rCwd && !rProjectRoot && !rBrainDir) return true;
+
+  if (rBrainDir && brainDir) {
+    if (rBrainDir !== normalizeScopePath(brainDir)) return false;
+  }
+  if (rProjectRoot) {
+    const targetProjectRoot = normalizeScopePath(projectRoot || root);
+    if (targetProjectRoot && rProjectRoot !== targetProjectRoot) return false;
+  }
+  if (rCwd) {
+    const targetCwd = normalizeScopePath(cwd || root);
+    if (targetCwd && targetCwd !== rCwd && !targetCwd.startsWith(`${rCwd}${path.sep}`)) return false;
+  }
+  return true;
+}
+
 /**
  * For a caller nobody can name that another agent is answerable for: a subagent, or a process
- * started on an agent's behalf. A fresh receipt anywhere on this machine counts.
+ * started on an agent's behalf. A fresh receipt anywhere on this machine counts unless
+ * workspace scoping metadata on the receipt restricts it to a different workspace.
  */
-export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) {
+export function checkAnyReceipt(root, { home = os.homedir(), cwd, projectRoot, brainDir, ...options } = {}) {
+  const scope = { root, cwd, projectRoot, brainDir };
   const here = checkReceipt(root, { home, ...options });
-  if (here.ok) return here;
+  if (here.ok && receiptMatchesWorkspaceScope(here.receipt, scope)) return here;
   const repos = new Set();
   for (const dir of stateDirs(home)) {
     let names = [];
@@ -182,7 +227,10 @@ export function checkAnyReceipt(root, { home = os.homedir(), ...options } = {}) 
   for (const repo of repos) {
     if (!repo || repo === root) continue;
     const there = checkReceipt(repo, { home, ...options });
-    if (there.ok) return there;
+    if (there.ok && receiptMatchesWorkspaceScope(there.receipt, scope)) return there;
+  }
+  if (here.ok) {
+    return { ok: false, problems: ['preflight receipt workspace scope does not match this directory'], receipt: here.receipt, ageMs: here.ageMs, limitMs: here.limitMs };
   }
   return here;
 }
@@ -214,7 +262,8 @@ const timedOutProblem = (command) => `total-recall ${command} timed out after ${
  * `run` is injectable so the specs need no child process.
  */
 export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf,
-  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false, deferReceipt = false }) {
+  now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false, deferReceipt = false,
+  cwd, projectRoot, brainDir }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
   const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root,
@@ -258,6 +307,9 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const unchanged = Boolean(last && (!sourceRevision || last.source_revision === sourceRevision) && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
     JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
+    ...(cwd && { cwd: normalizeScopePath(cwd) }),
+    ...(projectRoot && { projectRoot: normalizeScopePath(projectRoot) }),
+    ...(brainDir && { brainDir: normalizeScopePath(brainDir) }),
     ...(taskSkills.length && { task_skills: taskSkills }),
     ...(sourceRevision && { source_revision: sourceRevision }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };

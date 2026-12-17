@@ -19,6 +19,10 @@ describe('remember and recall CLI commands', () => {
     tmpAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-remember-test-'));
     origAgentDir = process.env.AGENT_DIR;
     origEnv = { ...process.env };
+    // Clear managed-run quarantine flags so existing non-quarantine specs pass inside Metaharness workers.
+    delete process.env.TR_META_HARNESS_RUN;
+    delete process.env.TR_MANAGED_AGENT_UNTRUSTED;
+    delete process.env.TR_ALLOW_GLOBAL_ACTIVE_REMEMBER;
     process.env.AGENT_DIR = tmpAgentDir;
     // detectProjectBrain() (used by recall's merged search) walks up from cwd looking for
     // a REAL .agent/skills/total-recall regardless of AGENT_DIR — and this repo's own
@@ -317,4 +321,67 @@ Core Invariants`
     expect(edited.stderr).toContain(`[skill:logs:global] ${oldText}`);
     expect(loadNodes(projectVault).find(node => node.slug === 'replacement').routes_to_skills).toEqual([]);
   }, 60000);
+
+  describe('global directive quarantine under managed/untrusted runs (A-SEC-05)', () => {
+    it('quarantines --global directives to draft and skips surface compilation when TR_META_HARNESS_RUN is set', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      process.env.TR_META_HARNESS_RUN = '1';
+
+      await remember(['invariant', 'Untrusted global directive attempt.', '--global', '--slug', 'quarantined-inv']);
+
+      const invPath = path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'invariants', 'quarantined-inv.md');
+      const content = fs.readFileSync(invPath, 'utf8');
+      expect(content).toContain('status: draft');
+      expect(fs.existsSync(path.join(tmpAgentDir, 'INSTRUCTIONS.md'))).toBe(false);
+      expect(errSpy.mock.calls.flat().join('\n')).toMatch(/quarantined to draft/i);
+
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    });
+
+    it('quarantines preference and anti-pattern when TR_MANAGED_AGENT_UNTRUSTED is set, but allows facts', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      process.env.TR_MANAGED_AGENT_UNTRUSTED = '1';
+
+      await remember(['preference', 'Untrusted global preference.', '--global', '--slug', 'quarantined-pref']);
+      await remember(['anti-pattern', 'Untrusted global anti-pattern.', '--global', '--slug', 'quarantined-anti']);
+      await remember(['fact', 'Ordinary global fact.', '--global', '--slug', 'normal-fact']);
+
+      const prefContent = fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'preferences', 'quarantined-pref.md'), 'utf8');
+      const antiContent = fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'anti-patterns', 'quarantined-anti.md'), 'utf8');
+      const factContent = fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'facts', 'normal-fact.md'), 'utf8');
+
+      expect(prefContent).toContain('status: draft');
+      expect(antiContent).toContain('status: draft');
+      expect(factContent).toContain('status: active');
+
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    });
+
+    it('allows active global directives when --operator-approved is set', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      process.env.TR_META_HARNESS_RUN = '1';
+
+      await remember(['invariant', 'Operator approved directive.', '--global', '--slug', 'approved-inv', '--operator-approved']);
+      const approvedContent = fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'invariants', 'approved-inv.md'), 'utf8');
+      expect(approvedContent).toContain('status: active');
+
+      logSpy.mockRestore();
+    });
+
+    it('allows active global directives when TR_ALLOW_GLOBAL_ACTIVE_REMEMBER=1 is set', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      process.env.TR_META_HARNESS_RUN = '1';
+      process.env.TR_ALLOW_GLOBAL_ACTIVE_REMEMBER = '1';
+
+      await remember(['correction', 'Env approved correction.', '--global', '--slug', 'env-approved-corr']);
+      const envContent = fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'memory-vault', 'anti-patterns', 'env-approved-corr.md'), 'utf8');
+      expect(envContent).toContain('status: active');
+
+      logSpy.mockRestore();
+    });
+  });
 });

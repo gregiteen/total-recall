@@ -31,25 +31,35 @@ export const sandboxRouter = express.Router();
 // Sandbox is rate-limited *before* requireAuth on purpose — limiter keys on
 // the authenticated principal when present, so it's IP-bucketed for
 // pre-auth misuse and key-bucketed once a PAT is attached.
+const MAX_SANDBOX_CODE_BYTES = 256 * 1024;
+
 sandboxRouter.post('/api/sandbox', sandboxRateLimiter(), requireAuth, requireScope('sandbox:run'), requireSandboxEnabled, async (req, res) => {
+  let runDir = null;
   try {
     const { code } = req.body || {};
-    if (!code) return badRequest(res, 'code is required');
+    if (typeof code !== 'string' || !code.trim()) return badRequest(res, 'code is required');
+    if (Buffer.byteLength(code, 'utf8') > MAX_SANDBOX_CODE_BYTES) {
+      return res.status(413).json({ error: `code exceeds maximum size of ${MAX_SANDBOX_CODE_BYTES} bytes (256 KiB)` });
+    }
 
-    const tmpDir  = path.join(os.tmpdir(), 'total-recall-sandbox');
-    fs.mkdirSync(tmpDir, { recursive: true });
-    const script  = path.join(tmpDir, `rest-${Date.now()}.mjs`);
-    fs.writeFileSync(script, code);
+    runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-sandbox-'));
+    fs.chmodSync(runDir, 0o700);
+    const script = path.join(runDir, 'script.mjs');
+    fs.writeFileSync(script, code, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
 
     const result = await runInSandbox(script, 15000);
-    try { fs.unlinkSync(script); } catch {}
 
     res.json({
       success: result.success,
       exit_code: result.code,
       output: result.output,
+      ...(result.reason ? { reason: result.reason } : {}),
     });
   } catch (err) {
     serverError(res, err);
+  } finally {
+    if (runDir) {
+      try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {}
+    }
   }
 });
