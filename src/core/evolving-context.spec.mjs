@@ -146,3 +146,31 @@ describe('compileEvolvingContext', () => {
     expect(res.content).not.toContain('Breakthrough 0');
   });
 });
+
+describe('SM1 correction freshness', () => {
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm1-cache-')); });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('invalidates a corrected description without relying on timestamp changes', async () => {
+    const node = { category:'user-projects', slug:'x', title:'Project', status:'active', description:'old mission' };
+    await compileEvolvingContext({derivedDir:dir, nodes:[node]});
+    const r = await compileEvolvingContext({derivedDir:dir,nodes:[{...node,description:'corrected mission'}]});
+    expect(r.content).toContain('corrected mission');
+    expect(r.content).not.toContain('old mission');
+  });
+
+  it('invalidates when the window or plugin rendering metadata changes', async () => {
+    const nodes = [
+      {category:'research',slug:'old',title:'Old evidence',timestamp:'2026-01-01',status:'active'},
+      {category:'research',slug:'new',title:'New evidence',timestamp:'2026-02-01',status:'active'},
+    ];
+    const plugins = [{id:'fixture',name:'Old plugin title',description:'old description',categories:[],manifest:{}}];
+    await compileEvolvingContext({derivedDir:dir,nodes,plugins,slidingWindowLimit:1});
+    const r = await compileEvolvingContext({derivedDir:dir,nodes,plugins:[{...plugins[0],name:'Updated plugin title',description:'new description'}],slidingWindowLimit:2});
+    expect(r.content).toContain('Old evidence');
+    expect(r.content).toContain('Updated plugin title');
+    expect(r.content).toContain('new description');
+    expect(r.content).not.toContain('Old plugin title');
+  });
+});

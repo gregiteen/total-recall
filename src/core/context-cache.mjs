@@ -37,22 +37,12 @@ export function saveSectionCache(derivedDir, cache) {
  * Compute a deterministic hash for a group of nodes or inputs.
  */
 export function computeSectionHash(nodes = [], extraInput = '') {
-  const hash = crypto.createHash('sha256');
-  for (const n of nodes) {
-    hash.update(n.slug || '');
-    hash.update(String(n.timestamp || ''));
-    hash.update(String(n.importance || ''));
-    hash.update(String(n.confidence || ''));
-    hash.update(JSON.stringify(n.source || {}));
-    hash.update(n.title || '');
-    hash.update(n.body || n.content || '');
-    if (Array.isArray(n.enables)) hash.update(n.enables.join(','));
-    if (Array.isArray(n.prerequisites)) hash.update(n.prerequisites.join(','));
-  }
-  if (extraInput) {
-    hash.update(String(extraInput));
-  }
-  return hash.digest('hex');
+  // Include all render inputs, including description and array boundaries.
+  // A different object insertion order can cause a harmless cache miss.
+  // Version the encoding so older incomplete keys cannot hit.
+  return crypto.createHash('sha256')
+    .update(JSON.stringify(['section-render-v2', nodes, extraInput]))
+    .digest('hex');
 }
 
 /**

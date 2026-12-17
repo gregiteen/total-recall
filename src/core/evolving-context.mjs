@@ -93,6 +93,7 @@ export async function compileEvolvingContext(options = {}) {
     derivedDir,
     sectionKey: 'breakthroughs',
     nodes: researchNodes,
+    extraInput: JSON.stringify({ slidingWindowLimit }),
     generatorFn: async () => {
       if (researchNodes.length === 0) return '';
       const lines = ['### 3. Verified Capability Breakthroughs (What Is Now Possible)\n'];
@@ -125,7 +126,7 @@ export async function compileEvolvingContext(options = {}) {
       derivedDir,
       sectionKey: `plugin_${plug.id}`,
       nodes: plugNodes,
-      extraInput: JSON.stringify(plug.manifest || {}),
+      extraInput: JSON.stringify({ id: plug.id, name: plug.name, description: plug.description, manifest: plug.manifest || {} }),
       generatorFn: async () => {
         const lines = [`### Plugin: ${plug.name || plug.id}\n`];
         if (plug.description) lines.push(`> ${plug.description}\n`);
