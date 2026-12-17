@@ -1,0 +1,428 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "wifi",
+  "name": "Wi-Fi",
+  "version": "0.1.2",
+  "description": "Inspect and manage OS-level Wi-Fi interfaces, scans, saved profiles, and connections locally and across mesh nodes.",
+  "author": "Greg",
+  "license": "MIT",
+  "use_cases": [
+    "networking",
+    "operations"
+  ],
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "reuse": {
+    "commands": [
+      "total-recall auth secret",
+      "total-recall mesh nodes",
+      "total-recall mesh exec"
+    ],
+    "owned": "Inspects and manages OS-level Wi-Fi interfaces, nearby scans, saved profiles, and connections on macOS and Linux hosts locally and across reachable mesh nodes."
+  },
+  "distribution": {
+    "tier": "official",
+    "license": "open"
+  },
+  "configuration": {
+    "fields": [
+      {
+        "name": "defaultInterface",
+        "label": "Default Wi-Fi interface",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "gate": {
+    "tasks": [
+      "Check Wi-Fi link status, IP, security mode, and radio power",
+      "Scan nearby Wi-Fi networks and inspect channels",
+      "List saved preferred Wi-Fi profiles",
+      "Toggle Wi-Fi radio power, join a network, or forget a saved profile",
+      "Inspect Wi-Fi state across reachable mesh nodes",
+      "Diagnose wireless connectivity from passive observations without changing radio state"
+    ],
+    "owned_commands": [
+      {
+        "pattern": "networksetup\\s+-getairport",
+        "use": "total-recall wifi status"
+      }
+    ]
+  },
+  "status": {
+    "command": "status",
+    "refresh_seconds": 30
+  },
+  "branding": {
+    "name": "Wi-Fi",
+    "color": "#0f766e",
+    "accent": "#14b8a6",
+    "font": "ibm-plex",
+    "density": "compact",
+    "radius": "sm",
+    "header": "ledger-rule",
+    "badge": "RF Link",
+    "logo": "ui/logo.svg"
+  },
+  "skills": [
+    {
+      "id": "wifi",
+      "path": "./skills/wifi/SKILL.md"
+    }
+  ],
+  "scaffold": true,
+  "capability": {
+    "entry": "capability/index.mjs",
+    "exports": [
+      "WifiError",
+      "validateInterfaceName",
+      "validateSsid",
+      "redactSecret",
+      "getStatus",
+      "scanNetworks",
+      "listPreferred",
+      "setPower",
+      "connectNetwork",
+      "forgetNetwork",
+      "parseMacHardwarePorts",
+      "parseMacIpconfigSummary",
+      "parseMacAirPortData",
+      "parseMacPreferredNetworks",
+      "parseNmcliDeviceStatus",
+      "parseNmcliWifiList",
+      "parseNmcliConnections",
+      "diagnoseStatus",
+      "assessRecovery",
+      "projectHealth",
+      "sanitizeHealth"
+    ]
+  },
+  "cli": {
+    "answers_help": true,
+    "command": "wifi",
+    "handler": "./cli.mjs",
+    "subcommands": [
+      {
+        "name": "status",
+        "description": "Inspect Wi-Fi radio power, link state, IPv4/gateway, security mode, channel, and privacy redaction status",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "diagnose",
+        "description": "Assess radio, association, address and gateway evidence without active probes; return typed findings",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "recovery",
+        "description": "Read-only assessment of native checkpoint prerequisites; never authorizes disruptive remote changes",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "interface", "flag": "--interface", "label": "Wi-Fi interface name", "type": "string" },
+          { "name": "node", "flag": "--node", "label": "Mesh node name", "type": "string" },
+          { "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }
+        ]
+      },
+      {
+        "name": "health",
+        "description": "Read privacy-minimized passive Wi-Fi health for authorized consumers; no presence inference or reachability claim",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "node", "flag": "--node", "label": "Mesh node", "type": "string" },
+          { "name": "interface", "flag": "--interface", "label": "Wi-Fi interface", "type": "string" },
+          { "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }
+        ]
+      },
+      {
+        "name": "evidence-status",
+        "description": "Inspect local signed observation policy and host compatibility without accessing keys or writing events",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }
+        ]
+      },
+      {
+        "name": "observe",
+        "description": "Explicitly persist a privacy-minimized local Wi-Fi observation via strict SSSS event signing",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          { "name": "interface", "flag": "--interface", "label": "Wi-Fi interface name", "type": "string" },
+          { "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }
+        ]
+      },
+      {
+        "name": "scan",
+        "description": "Scan nearby wireless networks with channel, band, PHY mode, and security mode",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 30000,
+        "args": [
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "preferred",
+        "description": "List saved preferred Wi-Fi profiles on the target interface",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "fleet",
+        "description": "Inspect Wi-Fi link status across all known mesh nodes",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 30000,
+        "args": [
+          {
+            "name": "timeout",
+            "flag": "--timeout",
+            "label": "Per-node timeout in milliseconds",
+            "type": "number"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "power",
+        "description": "Turn the Wi-Fi radio on or off",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "state",
+            "flag": "--state",
+            "label": "Radio power state",
+            "type": "choice",
+            "options": [
+              "on",
+              "off"
+            ],
+            "required": true
+          },
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "confirmRemote",
+            "flag": "--confirm-remote",
+            "label": "Operator confirmation (independent recovery still required)",
+            "type": "boolean"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "connect",
+        "description": "Connect to a Wi-Fi network using a secret from Auth or stdin",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 30000,
+        "args": [
+          {
+            "name": "ssid",
+            "flag": "--ssid",
+            "label": "Network SSID",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "secretKey",
+            "flag": "--secret-key",
+            "label": "Auth secret key for passphrase",
+            "type": "string"
+          },
+          {
+            "name": "passphrase",
+            "label": "Wi-Fi passphrase via stdin",
+            "type": "string",
+            "secret": true
+          },
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "confirmRemote",
+            "flag": "--confirm-remote",
+            "label": "Operator confirmation (independent recovery still required)",
+            "type": "boolean"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "forget",
+        "description": "Remove a saved preferred Wi-Fi profile from the interface",
+        "effect": "destructive",
+        "output": "json",
+        "args": [
+          {
+            "name": "ssid",
+            "flag": "--ssid",
+            "label": "Network SSID",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "interface",
+            "flag": "--interface",
+            "label": "Wi-Fi interface name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Mesh node name",
+            "type": "string"
+          },
+          {
+            "name": "confirmRemote",
+            "flag": "--confirm-remote",
+            "label": "Operator confirmation (independent recovery still required)",
+            "type": "boolean"
+          },
+          {
+            "name": "json",
+            "flag": "--json",
+            "label": "JSON output",
+            "type": "boolean"
+          }
+        ]
+      }
+    ]
+  },
+  "ui": {
+    "home": "wifi-home",
+    "design_tokens": "DESIGN.md",
+    "elements": [
+      {
+        "id": "wifi-home",
+        "kind": "panel",
+        "tag": "tr-wifi-home",
+        "module": "ui/home.js",
+        "description": "Live Wi-Fi link status, nearby network scan, saved profiles, and radio controls"
+      }
+    ]
+  }
+}

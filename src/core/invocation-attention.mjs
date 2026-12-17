@@ -32,6 +32,8 @@ export async function invocationAttention({root, session, subagent = false, dele
     }
     const digest = createHash('sha256').update(JSON.stringify(entries.map(({id,text})=>[id,text]))).digest('hex');
     const prior = last(root,session);
+    // A slower refresh must not replace a snapshot collected by a later invocation.
+    if (prior?.ackAt === receipt.at && prior.at > now) return null;
     if (prior?.digest === digest && prior.at <= now && now - prior.at < repeatMs && prior.ackAt === receipt.at) return null;
     // Recheck identity after awaiting an owner; another prompt/ack may supersede this hook.
     const current = ack(session);

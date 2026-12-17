@@ -320,6 +320,13 @@
           "type": "string",
           "description": "Minimum SSSS specification/kernel version required"
         },
+        "runtime_files": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Exact portable runtime source paths, installed under capabilities/<plugin-id>/; omit host-only code."
+        },
         "access_grants": {
           "type": "array",
           "items": {

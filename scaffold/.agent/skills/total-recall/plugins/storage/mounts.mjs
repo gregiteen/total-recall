@@ -7,6 +7,8 @@ export async function native(args) {
 }
 // Temporary test volumes can be real filesystems with independent pools.
 export const temporaryMount = p => typeof p==='string' && ['/tmp','/private/tmp','/var/tmp','/private/var/tmp','/var/folders','/private/var/folders'].some(r=>p===r||p.startsWith(r+'/'));
+// macOS user paths are firmlinked onto Data. Do not treat other protected mount paths as eligible sources.
+export const sourceMountAllowed = (mount,sourcePath) => mount?.kind==='filesystem' && (mount.protection==='unclassified' || (mount.path==='/System/Volumes/Data' && mount.protection==='system-protected' && sourcePath.startsWith('/Users/')));
 export function parseMounts(raw) {
   const mounts=[]; let skipped=0;
   for(const line of raw.trimEnd().split('\n').slice(1)){

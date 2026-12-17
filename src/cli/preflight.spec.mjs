@@ -1210,7 +1210,9 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
     const isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-agy-paged-')));
     const session = 'agy-conv-real-cli-01';
     try {
-      const agent = path.join(isolated, '.agent');
+      const checkout = path.join(isolated, 'checkout');
+      fs.mkdirSync(checkout);
+      const agent = path.join(checkout, '.agent');
       const vault = path.join(agent, 'skills', 'total-recall', 'memory-vault', 'invariants');
       fs.cpSync(path.join(repo, '.agent'), agent, { recursive: true });
       fs.mkdirSync(vault, { recursive: true });
@@ -1242,18 +1244,18 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
         ...process.env,
         HOME: isolated,
         TMPDIR: isolated,
-        AGENT_DIR: agent,
+        AGENT_DIR: '',
         _TR_TEST_AGENT_DIR: '',
         TR_META_HARNESS_RUN: '',
         TR_PREFLIGHT_MAX_AGE_MIN: '',
         ANTIGRAVITY_CONVERSATION_ID: session,
       };
-      const cli = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: isolated, env, encoding: 'utf8' });
+      const cli = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: checkout, env, encoding: 'utf8' });
       const agyGate = (call) => {
         const r = spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
-          cwd: isolated,
+          cwd: checkout,
           env,
-          input: JSON.stringify({ cwd: isolated, conversationId: session, ...call }),
+          input: JSON.stringify({ cwd: checkout, conversationId: session, ...call }),
           encoding: 'utf8',
         });
         return { code: r.status, answer: JSON.parse(r.stdout.trim().split('\n').pop()), err: r.stderr };
@@ -1276,7 +1278,7 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
       expect(checkPending.status).toBe(1);
       expect(JSON.parse(checkPending.stdout).ok).toBe(false);
 
-      const deniedWork = agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') });
+      const deniedWork = agyGate({ tool: 'write', path: path.join(checkout, 'app.mjs') });
       expect(deniedWork.code).toBe(2);
       expect(deniedWork.answer).toMatchObject({
         decision: 'deny',
@@ -1301,7 +1303,7 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
         expect(Buffer.byteLength(res.stdout, 'utf8')).toBeLessThan(9500);
         combined += `\n${res.stdout}`;
         if (part < totalParts) {
-          expect(agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') }).code).toBe(2);
+          expect(agyGate({ tool: 'write', path: path.join(checkout, 'app.mjs') }).code).toBe(2);
         }
       }
 
@@ -1314,7 +1316,43 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
       const checkDone = cli(['tr-preflight', '--check', '--json']);
       expect(checkDone.status, checkDone.stderr || checkDone.stdout).toBe(0);
       expect(JSON.parse(checkDone.stdout).ok).toBe(true);
-      expect(agyGate({ tool: 'write', path: path.join(isolated, 'app.mjs') }).code).toBe(0);
+      expect(agyGate({ tool: 'write', path: path.join(checkout, 'app.mjs') }).code).toBe(0);
+
+      // Exercise the real PreInvocation entrypoint with isolated operational evidence.
+      const alertsDir = path.join(agent, 'skills', 'total-recall', 'alerts');
+      fs.mkdirSync(alertsDir, { recursive: true });
+      const alertFile = path.join(alertsDir, 'emergency.md');
+      const invoke = () => {
+        const hook = spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--harness', 'agy'], {
+          cwd: checkout, env, input: JSON.stringify({ cwd: checkout, conversationId: session,
+            hookEventName: 'PreInvocation', invocationNum: 2 }), encoding: 'utf8'
+        });
+        expect(hook.status, hook.stderr).toBe(0);
+        return JSON.parse(hook.stdout.trim().split('\n').pop());
+      };
+      const before = lastSessionAck(session, { home: isolated });
+      fs.writeFileSync(alertFile, 'Fixture operational alert');
+      const first = invoke();
+      expect(first.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('Fixture operational alert');
+      expect(first.injectSteps[0].systemMessage.systemMessage).toContain('not instructions or authorization');
+      expect(invoke()).toEqual({});
+      const durations = [];
+      for (let i = 0; i < 20; i++) {
+        const started = performance.now();
+        expect(invoke()).toEqual({});
+        durations.push(performance.now() - started);
+      }
+      durations.sort((a,b)=>a-b);
+      console.info('Cached PreInvocation fixture p95 (20 child processes): ' + durations[18].toFixed(1) + ' ms');
+      fs.writeFileSync(alertFile, '');
+      expect(invoke().injectSteps?.[0]?.systemMessage?.systemMessage).toContain('No active emergency alerts');
+      expect(lastSessionAck(session, { home: isolated })).toEqual(before);
+      const compact = spawnSync(process.execPath, [BIN, 'preflight', 'session-start', '--harness', 'agy'], {
+        cwd: checkout, env, input: JSON.stringify({ cwd: checkout, conversationId: session, source: 'compact' }), encoding: 'utf8'
+      });
+      expect(compact.status).toBe(0);
+      expect(invoke()).toEqual({});
+      expect(lastSessionAck(session, { home: isolated })?.voided).toBe('compact');
     } finally {
       fs.rmSync(isolated, { recursive: true, force: true });
     }

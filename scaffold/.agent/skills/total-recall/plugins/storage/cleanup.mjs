@@ -4,7 +4,22 @@ const validBytes=v=>Number.isSafeInteger(v)&&v>=0;
 export async function cleanupPlan(owner,{home=homedir()}={}){
  const base={effect:'preview-only',scope:'local-rebuildable-host-caches',actualReclaimedBytes:0,applySupported:false,protected:['repositories','Logic','Photos','Time Machine','backup repositories','shared package storage','external volumes','cloud files']};
  let data;
- try{data=await owner(['system-monitor','cleanup','--dry-run','--host-caches-only','--json'],45000);}catch{return {...base,state:'unread',estimatedReclaimableBytes:null,candidates:[]};}
+ const unread={...base,state:'unread',estimatedReclaimableBytes:null,candidates:[]};
+ try{data=await owner(['system-monitor','cleanup','--dry-run','--host-caches-only','--json'],45000);}catch(error){
+  // A failed owner command is never a usable capacity estimate. Recognize only
+  // the exact, empty, fresh safety-refusal receipt; discard all other output.
+  if(error?.code!==1||typeof error.stdout!=='string')return unread;
+  try{
+   const r=JSON.parse(error.stdout),age=Date.now()-Date.parse(r?.at);
+   if(r?.dry_run!==true||r.host_caches_only!==true||r.reclaimed_bytes!==0||r.estimated_reclaimable_bytes!==0||
+      !validBytes(r.free_before)||r.free_after!==r.free_before||
+      ![r.steps,r.node_modules,r.temp_directories].every(v=>Array.isArray(v)&&v.length===0)||
+      r.skipped!=='process ownership inventory unavailable; cleanup skipped'||
+      !Array.isArray(r.errors)||r.errors.length!==1||r.errors[0]!=='process ownership inventory failed; no cleanup performed'||
+      !Number.isFinite(age)||age< -10000||age>120000)return unread;
+   return {...unread,state:'blocked',reason:'process-ownership-unavailable',observedAt:r.at};
+  }catch{return unread;}
+ }
  const allowed=new Set(['Library/Caches/pnpm','Library/Caches/Google','Library/Caches/Codex','Library/Caches/Homebrew','.cache/uv'].map(p=>join(home,p)));
  const reject=()=>({...base,state:'invalid-owner-preview',estimatedReclaimableBytes:null,candidates:[]});
  if(data?.dry_run!==true||data.host_caches_only!==true||data.reclaimed_bytes!==0||!Array.isArray(data.steps)||!Array.isArray(data.node_modules)||data.node_modules.length||!Array.isArray(data.temp_directories)||data.temp_directories.length||!validBytes(data.estimated_reclaimable_bytes)||!validBytes(data.free_before)||!validBytes(data.free_after))return reject();

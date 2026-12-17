@@ -18,6 +18,33 @@ const physicalDir=file=>stat(file)?.isDirectory()&&fs.realpathSync(file)===file;
 const privateDir=file=>physicalDir(file)&&stat(file).uid===process.getuid()&&!(stat(file).mode&0o077);
 const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const command=(cmd,args)=>spawnSync(cmd,args,{encoding:'utf8',timeout:20000,maxBuffer:65536});
+// A path substring is not proof that the exact image owns the exact mount.
+const attachmentState=(inventory,target,probe)=>{
+  if(!Array.isArray(inventory?.images))return 'unknown';
+  if(inventory.images.some(item=>typeof item?.['image-path']!=='string'||!Array.isArray(item['system-entities'])))return 'unknown';
+  const targetImages=inventory.images.filter(item=>item['image-path']===target);
+  const mountedImages=inventory.images.filter(item=>item['system-entities'].some(entity=>entity?.['mount-point']===probe));
+  if(!targetImages.length&&!mountedImages.length)return 'absent';
+  if(targetImages.length===1&&mountedImages.length===1&&targetImages[0]===mountedImages[0])return 'owned';
+  return 'unknown';
+};
+const restoreAttachmentState=(target,probe)=>{
+  const info=command('hdiutil',['info','-plist']);
+  if(info.status!==0||info.error)return 'unknown';
+  const converted=spawnSync('plutil',['-convert','json','-o','-','--','-'],{input:info.stdout,encoding:'utf8',timeout:20000,maxBuffer:65536});
+  if(converted.status!==0||converted.error)return 'unknown';
+  try{return attachmentState(JSON.parse(converted.stdout),target,probe);}catch{return 'unknown';}
+};
+it('requires exact image and mount ownership before any restore detach',()=>{
+  const target='/fixture/restore.sparseimage',probe='/fixture/probe';
+  const image=(imagePath,mountPoint)=>({'image-path':imagePath,'system-entities':[{'mount-point':mountPoint}]});
+  expect(attachmentState({images:[image(target,probe)]},target,probe)).toBe('owned');
+  expect(attachmentState({images:[image(target,'/other'),image('/other/image',probe)]},target,probe)).toBe('unknown');
+  expect(attachmentState({images:[image(target+'-other',probe+'-other')]},target,probe)).toBe('absent');
+  expect(attachmentState({images:[image(target,probe),image('/other/image',probe)]},target,probe)).toBe('unknown');
+  expect(attachmentState({images:[{'image-path':target}]},target,probe)).toBe('unknown');
+  expect(attachmentState(null,target,probe)).toBe('unknown');
+});
 const available=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;};
 const identity=file=>{const s=stat(file);if(!s?.isFile()||s.uid!==process.getuid()||fs.realpathSync(file)!==file)throw new Error('Unsafe checkpoint image');return {dev:s.dev,ino:s.ino};};
 
@@ -70,12 +97,16 @@ it.skipIf(process.platform!=='darwin'||!process.env.TR_PNPM_PRIVATE_CACHE_ROOT)(
         expect(receipt.sha256).toMatch(/^[a-f0-9]{64}$/);
         const opened=command('lsof',['-nP','-Fpn',target]);
         if(opened.error||opened.status!==1||opened.stdout?.trim()||opened.stderr?.trim())throw new Error('Offloaded image open-file ownership unverified');
-        const probe=fs.mkdtempSync(path.join(copyRoot,'restore-probe-'));
-        let mounted=false,verified=false;
+        const probe=fs.mkdtempSync(path.join(parent,'tr-pnpm-restore-probe-'));
+        let mounted=false,verified=false,attachCompleted=false;
         try{
-          const attach=command('hdiutil',['attach',target,'-readonly','-nobrowse','-noautoopen','-mountpoint',probe]);
-          mounted=fs.statSync(probe).dev!==fs.statSync(copyRoot).dev;
-          expect(attach.status,attach.stderr).toBe(0);
+          // A timed-out hdiutil client can leave the image helper attaching
+          // asynchronously. Never remove a mountpoint after uncertain attach.
+          const attach=spawnSync('hdiutil',['attach',target,'-readonly','-nobrowse','-noautoopen','-mountpoint',probe],{encoding:'utf8',timeout:120000,maxBuffer:65536});
+          mounted=fs.statSync(probe).dev!==fs.statSync(parent).dev;
+          attachCompleted=attach.status===0&&!attach.error;
+          console.log('PNPM_PRIVATE_RESTORE_ATTACH '+JSON.stringify({status:attach.status,error:attach.error?.code??null,signal:attach.signal,mounted,probe}));
+          expect(attachCompleted,attach.stderr).toBe(true);
           expect(mounted).toBe(true);
           const index=path.join(probe,'store','v11','index.db');
           expect(stat(index)?.isFile()).toBe(true);
@@ -87,11 +118,20 @@ it.skipIf(process.platform!=='darwin'||!process.env.TR_PNPM_PRIVATE_CACHE_ROOT)(
           console.log('PNPM_PRIVATE_RESTORE_READ '+JSON.stringify({indexIntegrity:integrity,indexRows:Number(count),mountedReadOnly:true}));
           verified=true;
         }finally{
-          if(mounted){
-            const detach=command('hdiutil',['detach',probe]);
-            if(detach.status!==0||fs.statSync(probe).dev!==fs.statSync(copyRoot).dev)throw new Error('Restore probe detach unverified: '+probe);
+          // A mount observed after an ambiguous attach is not an ownership receipt.
+          // Leave the attachment and its mountpoint for explicit operator review.
+          if(mounted&&attachCompleted){
+            const inventory=command('hdiutil',['info','-plist']);
+            if(inventory.status!==0||inventory.error||!inventory.stdout.includes(target)||!inventory.stdout.includes(probe))throw new Error('Restore probe attachment ownership unverified: '+probe);
+            const detach=spawnSync('hdiutil',['detach',probe],{encoding:'utf8',timeout:120000,maxBuffer:65536});
+            if(detach.status!==0||fs.statSync(probe).dev!==fs.statSync(parent).dev)throw new Error('Restore probe detach unverified: '+probe);
           }
-          if(fs.statSync(probe).dev===fs.statSync(copyRoot).dev)fs.rmdirSync(probe);
+          const remaining=command('hdiutil',['info','-plist']);
+          if(attachCompleted&&remaining.status===0&&!remaining.stdout.includes(target)&&fs.statSync(probe).dev===fs.statSync(parent).dev){
+            fs.rmdirSync(probe);
+          }else{
+            console.log('PNPM_PRIVATE_RESTORE_RETAINED '+JSON.stringify({probe,target,attachCompleted,attachmentInventoryVerified:remaining.status===0}));
+          }
         }
         expect(verified).toBe(true);
         expect(identity(target)).toEqual(receipt.destinationIdentity);

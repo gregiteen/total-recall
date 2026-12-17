@@ -72,6 +72,40 @@ export function assertSafeSourcePath(p) {
   }
 }
 
+/** Map explicitly exported runtime files into an app-owned namespace. */
+export function deploymentFiles(plugin) {
+  const declared = plugin.manifest.deploy?.runtime_files;
+  const files = plugin.files || [];
+  if (declared === undefined) return files.filter(f => f.path !== 'plugin.json');
+  if (!Array.isArray(declared) || !declared.length || new Set(declared).size !== declared.length) {
+    throw new Error(`Invalid runtime_files for '${plugin.id}': expected unique, nonempty exact paths`);
+  }
+  if (!/^[a-z][a-z0-9-]*$/.test(plugin.id)) throw new Error('Invalid capability namespace');
+  const byPath = new Map(files.map(f => [f.path, f]));
+  return declared.map(sourcePath => {
+    assertSafeSourcePath(sourcePath);
+    if (sourcePath === 'plugin.json' || isProhibitedSecretFile(sourcePath) || sourcePath.split('/').some(p => p.startsWith('.') || p === 'node_modules')) {
+      throw new Error(`Invalid runtime export '${sourcePath}'`);
+    }
+    const file = byPath.get(sourcePath);
+    if (!file) throw new Error(`Missing declared runtime export '${sourcePath}' for '${plugin.id}'`);
+    return {...file, source_path: sourcePath, path: `capabilities/${plugin.id}/${sourcePath}`};
+  });
+}
+
+/** Never resolve a namespaced export through an existing symlink. */
+export function assertContainedRuntimePath(root, relative) {
+  assertSafeSourcePath(relative);
+  let current = path.resolve(root);
+  for (const part of relative.split('/')) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (err) { if (err.code === 'ENOENT') return; throw err; }
+    if (stat.isSymbolicLink()) throw new Error(`Runtime export target contains a symbolic link: '${relative}'`);
+    if (current !== path.resolve(root, relative) && !stat.isDirectory()) throw new Error(`Runtime export target parent is not a directory: '${relative}'`);
+  }
+}
+
 /**
  * Canonical SHA-256 computation over entries sorted by path.
  * Format: path \0 length \0 data
@@ -100,9 +134,17 @@ export function scanAndVerifyDirectory(dirPath) {
   const root = fs.realpathSync(dirPath);
   const entries = [];
   const SKIP_DIRS = new Set(['.git', 'node_modules', '.agent']);
+  const ROOT_DEV_INSTRUCTIONS = new Set(['AGENTS.md', 'CLAUDE.md', 'INSTRUCTIONS.md', 'GEMINI.md']);
 
   function walk(current) {
     for (const item of fs.readdirSync(current, { withFileTypes: true })) {
+      // These root development instructions can link into a private agent brain.
+      // Omit them without dereferencing; never exempt runtime or nested links.
+      if (current === root && ROOT_DEV_INSTRUCTIONS.has(item.name) && (item.isFile() || item.isSymbolicLink())) continue;
+      // A regular local environment template is documentation, not a deployable
+      // input. Never read, hash or stage it, even if it contains sensitive data.
+      // Keep the prohibited-file predicate and archive extraction strict.
+      if (item.name === '.env.example' && item.isFile()) continue;
       if (item.name.startsWith('.') && item.name !== '.agent') {
         // Skip hidden dotfiles, but flag prohibited .env files
         if (isProhibitedSecretFile(item.name)) {

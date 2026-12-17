@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deploymentFiles } from './source.mjs';
 
 const SSSS_PACKAGES = ['@gregiteen/ssss-cli', '@ssss/cli'];
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -257,8 +258,7 @@ export async function resolveCapabilityGraph(rootDescriptor, options = {}) {
     const manifest = plugin.manifest;
 
     // Check files
-    for (const file of plugin.files || []) {
-      if (file.path === 'plugin.json') continue; // plugin.json is per-plugin
+    for (const file of deploymentFiles(plugin)) {
       if (fileOwners.has(file.path)) {
         const priorOwner = fileOwners.get(file.path);
         throw new OwnershipCollisionError(

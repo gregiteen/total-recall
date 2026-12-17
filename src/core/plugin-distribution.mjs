@@ -106,7 +106,12 @@ export async function setPluginShared(id, shared, options = {}) {
   const plugin = findInstalled(id, options);
   if (!plugin) throw new Error(`Plugin '${id}' is not installed`);
   if (shared && !plugin.valid) throw new Error(`Plugin '${id}' has an invalid manifest and cannot be shared`);
-  await patchPluginRecord(plugin, { shared: !!shared, public_shared: !!shared });
+  if (shared) packPlugin(plugin.dir, plugin.manifest);
+  await patchPluginRecord(plugin, {
+    shared: !!shared,
+    public_shared: !!shared,
+    ...(!shared ? { store_deployed: false } : {})
+  });
   await emit(vaultFor(plugin), id, shared ? 'shared' : 'unshared', { scope: plugin.scope });
   return describePlugin(plugin, options.projectRoot);
 }
@@ -143,6 +148,7 @@ export async function deployPluginToStore(id, options = {}) {
   if (!plugin.valid) throw new Error(`Plugin '${id}' has an invalid manifest and cannot be deployed: ${plugin.errors.join('; ')}`);
   
   const autoLock = options.autoLock !== false;
+  packPlugin(plugin.dir, plugin.manifest);
   await patchPluginRecord(plugin, {
     shared: true,
     public_shared: true,
@@ -166,7 +172,7 @@ export function listSharedPlugins(projectRoot = process.cwd()) {
     const record = readPluginRecord(plugin);
     if (record?.shared !== true) continue;
     try {
-      const h = hashPluginDir(plugin.dir);
+      const h = hashPluginDir(plugin.dir, { distribution: true });
       out.push({
         id: plugin.id,
         name: plugin.manifest.name,
@@ -186,9 +192,9 @@ export function listSharedPlugins(projectRoot = process.cwd()) {
 }
 
 export function packSharedPlugin(id, projectRoot = process.cwd()) {
-  const entry = listSharedPlugins(projectRoot).find((p) => p.id === id);
-  if (!entry) return null;
-  return packPlugin(entry._plugin.dir, entry._plugin.manifest);
+  const plugin = discoverPlugins(projectRoot).find((p) => p.id === id && p.valid);
+  if (!plugin || readPluginRecord(plugin)?.shared !== true) return null;
+  return packPlugin(plugin.dir, plugin.manifest);
 }
 
 /** Public sharing is a separate, explicit opt-in from legacy mesh sharing. */

@@ -1,0 +1,36 @@
+{
+  "name": "tr-plugin-wifi",
+  "version": "0.1.2",
+  "files": [
+    "capability/*.mjs",
+    "capability/*.py",
+    "capability/*.swift",
+    "cli.mjs",
+    "observation.mjs",
+    "plugin.json",
+    "skills/",
+    "ui/",
+    "README.md",
+    "DESIGN.md"
+  ],
+  "description": "Inspect and manage OS-level Wi-Fi interfaces, scans, saved profiles, and connections locally and across mesh nodes.",
+  "type": "module",
+  "main": "./capability/index.mjs",
+  "exports": {
+    ".": "./capability/index.mjs",
+    "./cli": "./cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.spec.mjs",
+    "build:mac-helper": "node capability/mac-helper.mjs build",
+    "verify:mac-helper": "node capability/mac-helper.mjs verify"
+  },
+  "peerDependencies": {
+    "@gregiteen/ssss-cli": "0.17.0",
+    "total-recall-brain": "3.52.27"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -22,6 +22,7 @@ import {
   installPlugin,
   uninstallPlugin,
   setPluginShared,
+  deployPluginToStore,
   listInstalledPlugins,
   listAvailableBundled,
   listSharedPlugins,
@@ -33,6 +34,8 @@ import { ensurePluginRecord, installPluginDependencies, pruneReplacementArchives
 import { projectPluginsDir, globalPluginsDir, listBundledPlugins, discoverPlugins } from './plugin-loader.mjs';
 import { writeFixturePlugin } from './testing/plugin-fixture.mjs';
 import * as pluginOperations from './ssss-operation-service.mjs';
+import { createHash } from 'node:crypto';
+import { hashPluginDir, packPlugin } from './plugin-bundle.mjs';
 
 const FORBIDDEN = /rating|review|install_?count|download|verified|stars?\b/i;
 
@@ -198,6 +201,19 @@ describe('plugin-store', () => {
     expect(packPublicPlugin('git', projA)).toBeNull();
   });
 
+  it('withdraws Store deployment and both sharing flags without unlocking or uninstalling', async () => {
+    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
+    const published = await deployPluginToStore('git', { projectRoot: projA });
+    expect(published).toMatchObject({ store_deployed: true, shared: true, locked: true });
+    const withdrawn = await setPluginShared('git', false, { projectRoot: projA });
+    expect(withdrawn).toMatchObject({ store_deployed: false, shared: false, mesh_shared: false, locked: true });
+    expect(packPublicPlugin('git', projA)).toBeNull();
+    expect(packSharedPlugin('git', projA)).toBeNull();
+    expect(listSharedPlugins(projA)).toEqual([]);
+    const reshared = await setPluginShared('git', true, { projectRoot: projA });
+    expect(reshared).toMatchObject({ shared: true, store_deployed: false, locked: true });
+  }, 30000);
+
   it('does not publish a legacy mesh-only share', async () => {
     await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
     const plugin = listInstalledPlugins(projA)[0];
@@ -262,6 +278,50 @@ describe('plugin-store', () => {
     await expect(installPlugin(source.replace(bundle.sha256, '0'.repeat(64)), { projectRoot: projB, publicDeps })).rejects.toThrow(/does not match the advertised/);
     expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(false);
   });
+
+  it('admits only the verified portable peer inventory before and after dependency installation', async () => {
+    const source = path.join(tmp, 'receiver-fixture');
+    fs.mkdirSync(source);
+    const manifest = writeFixturePlugin(source, { id: 'receiver-fixture', name: 'Receiver fixture', version: '1.0.0', description: 'Fixture' }, { fs, path });
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: manifest.id, version: manifest.version, files: ['plugin.json', 'ui/'] }));
+    const clean = packPlugin(source, manifest);
+    const dest = path.join(globalPluginsDir(), manifest.id);
+    const peerDeps = bundle => ({
+      peers: [{ hostname: 'node-a', ip: '100.64.0.5', online: true }],
+      authorization: 'Bearer fixture',
+      fetchImpl: async () => ({ ok: true, status: 200,
+        json: async () => ({ plugins: [{ id: manifest.id, name: manifest.name, version: manifest.version, sha256: bundle.sha256 }] }),
+        text: async () => JSON.stringify(bundle) })
+    });
+    const received = (file) => {
+      const files = [...clean.files, { path: file, mode: 0o644, data_b64: Buffer.from('fixture').toString('base64') }]
+        .sort((a,b) => a.path < b.path ? -1 : 1);
+      const hash = createHash('sha256');
+      for (const e of files) {
+        const bytes = Buffer.from(e.data_b64, 'base64');
+        hash.update(e.path).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+      }
+      return { ...clean, files, sha256: hash.digest('hex') };
+    };
+    const address = 'peer:node-a/' + manifest.id;
+    const deps = vi.fn(noOpInstallDependencies);
+    for (const file of ['docs/projects/internal.md','credentials.json','undeclared.txt']) {
+      const bundle = received(file);
+      await expect(installPlugin(address, { projectRoot: projA, peerDeps: peerDeps(bundle), installDependencies: deps, recompile: false }))
+        .rejects.toThrow(/private file|portable inventory/);
+      expect(fs.existsSync(dest)).toBe(false);
+    }
+    expect(deps).not.toHaveBeenCalled();
+    const options = { projectRoot: projA, peerDeps: peerDeps(clean), recompile: false };
+    await expect(installPlugin(address, { ...options, installDependencies: async candidate => {
+      fs.writeFileSync(path.join(candidate, 'ui/home.js'), 'changed');
+      return { installed: true };
+    }})).rejects.toThrow(/changed during dependency installation/);
+    expect(fs.existsSync(dest)).toBe(false);
+    const accepted = await installPlugin(address, { ...options, installDependencies: deps });
+    expect(accepted.sha256).toBe(clean.sha256);
+    expect(hashPluginDir(dest).sha256).toBe(clean.sha256);
+  }, 30000);
 
   it('rejects a tampered peer bundle and writes nothing', async () => {
     await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
@@ -404,6 +464,39 @@ describe('plugin-store', () => {
     expect(fs.readFileSync(path.join(checkout, 'node_modules', 'dep', 'index.js'), 'utf8')).toBe('module.exports = 1;');
     expect(fs.existsSync(path.join(checkout, 'plugin.json'))).toBe(true);
   });
+
+  it('upgrades an unchanged pre-allowlist install and refuses edits to historical extras', async () => {
+    const source = path.join(tmp, 'legacy-receipt');
+    fs.mkdirSync(source);
+    const manifest = { id: 'legacy-receipt', name: 'Legacy receipt', version: '1.0.0', description: 'Fixture' };
+    writeFixturePlugin(source, manifest, { fs, path });
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'legacy-receipt', version: '1.0.0', files: ['plugin.json', 'ui/'] }));
+    const options = { projectRoot: projA, recompile: false, installDependencies: noOpInstallDependencies };
+    const initial = await installPlugin(source, options);
+    const installed = initial.plugin.dir;
+    const oldExtra = path.join(installed, 'docs/projects/internal.md');
+    fs.mkdirSync(path.dirname(oldExtra), { recursive: true });
+    fs.writeFileSync(oldExtra, 'historical evidence');
+    const hash = createHash('sha256');
+    for (const rel of ['docs/projects/internal.md', 'package.json', 'plugin.json', 'ui/DESIGN.md', 'ui/home.js']) {
+      const bytes = fs.readFileSync(path.join(installed, rel));
+      hash.update(rel).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+    }
+    const previousSha = hash.digest('hex');
+    await patchPluginRecord(discoverPlugins(projA).find(p => p.id === manifest.id), { sha256: previousSha });
+    expect(hashPluginDir(installed).sha256).not.toBe(previousSha);
+    writeFixturePlugin(source, { ...manifest, version: '1.1.0' }, { fs, path });
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'legacy-receipt', version: '1.1.0', files: ['plugin.json', 'ui/'] }));
+    fs.writeFileSync(oldExtra, 'changed evidence');
+    await expect(installPlugin(source, { ...options, replace: true })).rejects.toThrow(/local changes/);
+    expect(fs.readFileSync(oldExtra, 'utf8')).toBe('changed evidence');
+    fs.writeFileSync(oldExtra, 'historical evidence');
+    const upgraded = await installPlugin(source, { ...options, replace: true });
+    expect(upgraded.plugin.version).toBe('1.1.0');
+    expect(fs.existsSync(oldExtra)).toBe(false);
+    expect(fs.readFileSync(path.join(upgraded.previousDirectory, 'docs/projects/internal.md'), 'utf8')).toBe('historical evidence');
+    expect(upgraded.sha256).toBe(hashPluginDir(installed).sha256);
+  }, 30000);
 
   it('restores the previous directory and record when staging cannot be promoted', async () => {
     const source = path.join(tmp, 'rollback');

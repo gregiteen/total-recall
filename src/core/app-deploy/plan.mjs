@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { resolveCapabilitySource } from './source.mjs';
+import { resolveCapabilitySource, deploymentFiles, assertContainedRuntimePath } from './source.mjs';
 import { resolveCapabilityGraph, detectSsssVersion } from './resolve.mjs';
 
 export const PROTECTED_APP_FILES = new Set([
@@ -107,9 +107,8 @@ export function computeFileDiffs(orderedPlugins, targetAppDir) {
   const fileOperations = [];
 
   for (const plugin of orderedPlugins) {
-    for (const file of plugin.files || []) {
-      if (file.path === 'plugin.json') continue; // Manifest stays with capability record
-
+    for (const file of deploymentFiles(plugin)) {
+      if (file.source_path) assertContainedRuntimePath(targetAppDir, file.path);
       const targetPath = path.join(targetAppDir, file.path);
       let action = 'create';
       let existingHash = null;
@@ -121,19 +120,20 @@ export function computeFileDiffs(orderedPlugins, targetAppDir) {
 
           if (existingHash === file.sha256) {
             action = 'identical';
-          } else if (PROTECTED_APP_FILES.has(file.path) || PROTECTED_APP_FILES.has(path.basename(file.path))) {
+          } else if (file.source_path || PROTECTED_APP_FILES.has(file.path) || PROTECTED_APP_FILES.has(path.basename(file.path))) {
             action = 'conflict';
           } else {
             action = 'modify';
           }
         } catch {
-          action = 'modify';
+          action = file.source_path ? 'conflict' : 'modify';
         }
       }
 
       fileOperations.push({
         action,
         path: file.path,
+        ...(file.source_path ? { source_path: file.source_path } : {}),
         plugin_id: plugin.id,
         size: file.size,
         source_sha256: file.sha256,

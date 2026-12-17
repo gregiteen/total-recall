@@ -6,9 +6,13 @@ export async function observeSourceActivity(path,call=owner,clock=Date.now){
   const r=await call(['system-monitor','path-activity','--path',path,'--json'],20000);
   const age=clock()-Date.parse(r?.observedAt);
   if(r?.schemaVersion!==1||r.path!==path||r.scope!=='local-positive-protection-evidence'||r.inactivityVerified!==false||r.mutationAuthorized!==false||r.ownershipCoverage!=='not-probed'||!['partial','unread'].includes(r.processCoverage)||!['partial','unread'].includes(r.checkoutCoverage)||!['partial','unread'].includes(r.directCoverage??'unread')||!['protected-reference-observed','unverified','unread'].includes(r.state)||!Number.isFinite(age)||age< -10000||age>120000||!Array.isArray(r.reasons)||!r.reasons.every(v=>knownReasons.has(v)))return unknownActivity();
-  const positive=r.reasons.includes('possible-process-reference')||r.reasons.includes('registered-checkout-overlap')||r.reasons.includes('recent-preflight-workspace');
-  if(r.reasons.includes('recent-preflight-workspace')&&r.directCoverage!=='partial')return unknownActivity();
-  if(r.state==='protected-reference-observed'&&!positive||r.state==='unverified'&&positive)return unknownActivity();
+  const evidence=[['possible-process-reference','process-evidence-unavailable',r.processCoverage],['registered-checkout-overlap','checkout-evidence-unavailable',r.checkoutCoverage],['recent-preflight-workspace','direct-evidence-unavailable',r.directCoverage??'unread']];
+  for(const [positive,unavailable,coverage] of evidence){
+   if(r.reasons.includes(positive)&&coverage!=='partial'||r.reasons.includes(unavailable)&&coverage!=='unread')return unknownActivity();
+  }
+  const positive=evidence.some(([reason])=>r.reasons.includes(reason));
+  const pathFailure=r.reasons.some(reason=>['alias-or-symlink','path-unavailable','path-changed'].includes(reason));
+  if((r.state==='protected-reference-observed')!==positive||(r.state==='unread')!==pathFailure||pathFailure&&r.reasons.length!==1)return unknownActivity();
   return {state:r.state,scope:r.scope,observedAt:r.observedAt,processCoverage:r.processCoverage,checkoutCoverage:r.checkoutCoverage,ownershipCoverage:r.ownershipCoverage,directCoverage:r.directCoverage??'unread',inactivityVerified:false,mutationAuthorized:false,reasons:[...new Set(r.reasons)]};
  }catch{return unknownActivity();}
 }

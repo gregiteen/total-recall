@@ -27,6 +27,7 @@ import {
 } from './plugin-loader.mjs';
 import {
   hashPluginDir,
+  matchesInstalledPluginHash,
   writeEntriesAtomic,
   copyPluginAtomic
 } from './plugin-bundle.mjs';
@@ -665,7 +666,7 @@ function assertReplaceablePlugin(id, dest, installed, { relink = false } = {}) {
   if (gitMetadata && execFileSync('git', ['-C', dest, 'status', '--porcelain', '--untracked-files=normal'], { timeout: 30_000 }).length) {
     throw new Error(`Plugin '${id}' is a dirty Git checkout and cannot be replaced`);
   }
-  if (installed?.sha256 && hashPluginDir(dest).sha256 !== installed.sha256) {
+  if (installed?.sha256 && !matchesInstalledPluginHash(dest, installed.sha256)) {
     throw new Error(`Plugin '${id}' has local changes and cannot be replaced`);
   }
 }
@@ -733,6 +734,12 @@ export async function installPlugin(source, options = {}) {
       if (!validation.valid) throw new Error(`Invalid plugin manifest: ${validation.errors.join('; ')}`);
       candidate = stage((dir, id) => writeEntriesAtomic(dir, id, resolved.entries));
       verifiedSha = resolved.sha256;
+      // Reject historical broad bundles rather than silently dropping bytes or
+      // treating an advertised digest as proof of the staged portable inventory.
+      if (typeof verifiedSha !== 'string' || !/^[a-f0-9]{64}$/.test(verifiedSha) ||
+          hashPluginDir(candidate, { distribution: true }).sha256 !== verifiedSha) {
+        throw new Error('Received plugin portable inventory does not match the verified bundle hash');
+      }
       sourceRecord = resolved.source;
     } else if (bundled) {
       if (!bundled.valid) throw new Error(`Bundled plugin '${source}' is invalid: ${bundled.errors.join('; ')}`);
@@ -802,7 +809,8 @@ export async function installPlugin(source, options = {}) {
         dependencies = await installDeps(candidate, id, { allowScripts: previous?.allow_install_scripts === true });
         if (dependencies.reason === 'npm unavailable') throw new Error(`Plugin '${id}' needs npm to install its dependencies`);
       }
-      sha256 = verifiedSha || hashPluginDir(candidate).sha256;
+      sha256 = hashPluginDir(candidate, { distribution: Boolean(verifiedSha) }).sha256;
+      if (verifiedSha && sha256 !== verifiedSha) throw new Error('Received plugin changed during dependency installation');
 
       // A checkout may have changed while dependencies were being installed.
       if (exists) {

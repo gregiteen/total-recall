@@ -47,6 +47,83 @@ describe('invocation attention refresh',()=>{
     expect(await invocationAttention(args,deps)).toBeNull();
     expect(deps.record).not.toHaveBeenCalled();
   });
+  it('emits changes and explicit clearance immediately, then repeats after expiry',async()=>{
+    const {args,deps}=fixture();
+    await invocationAttention(args,deps);
+    deps.last.mockReturnValue({...deps.record.mock.calls[0][2],at:now});
+    deps.alerts.mockReturnValue([]);
+    deps.providers.mockResolvedValue([]);
+    expect(await invocationAttention(args,deps)).toContain('No current operational attention contributions.');
+    deps.last.mockReturnValue({...deps.record.mock.calls[1][2],at:now});
+    expect(await invocationAttention({...args,now:now+299999},deps)).toBeNull();
+    expect(await invocationAttention({...args,now:now+300000},deps)).toContain('No current operational attention contributions.');
+  });
+  it('does not collect without a session or matching checkout',async()=>{
+    const {args,deps}=fixture();
+    expect(await invocationAttention({...args,session:''},deps)).toBeNull();
+    expect(await invocationAttention({...args,root:'/other'},deps)).toBeNull();
+    expect(deps.providers).not.toHaveBeenCalled();
+  });
+  it('does not collect for disabled project scope or invalid receipt',async()=>{
+    const {args,deps}=fixture();
+    const selected=deps.scope();
+    deps.scope.mockReturnValue({...selected,own:null});
+    expect(await invocationAttention(args,deps)).toBeNull();
+    deps.scope.mockReturnValue(selected);
+    deps.check.mockReturnValue({ok:false});
+    expect(await invocationAttention(args,deps)).toBeNull();
+    expect(deps.providers).not.toHaveBeenCalled();
+  });
+  it('reports owner rejection as unknown rather than clearance',async()=>{
+    const {args,deps}=fixture();
+    deps.providers.mockRejectedValue(Error('provider timeout'));
+    const message=await invocationAttention(args,deps);
+    expect(message).toContain('current state is unknown');
+    expect(message).not.toContain('No current operational attention contributions.');
+  });
+  it('discards evidence on superseding acknowledgment or rule validation failure',async()=>{
+    const {args,deps}=fixture();
+    const original=deps.ack();
+    deps.providers.mockImplementationOnce(async()=>{deps.ack.mockReturnValue({...original,at:now});return [];});
+    expect(await invocationAttention(args,deps)).toBeNull();
+    deps.ack.mockReturnValue(original);
+    deps.providers.mockImplementationOnce(async()=>{deps.check.mockReturnValue({ok:false});return [];});
+    expect(await invocationAttention(args,deps)).toBeNull();
+    expect(deps.record).not.toHaveBeenCalled();
+  });
+  it('discards a pending snapshot when the session compacts',async()=>{
+    const {args,deps}=fixture();
+    const receipt=deps.ack();
+    deps.providers.mockImplementation(async()=>{
+      deps.ack.mockReturnValue({...receipt,voided:'compact',at:now});
+      return [{id:'owner',text:'obsolete snapshot'}];
+    });
+    expect(await invocationAttention(args,deps)).toBeNull();
+    expect(deps.record).not.toHaveBeenCalled();
+  });
+  it('suppresses duplicate overlapping snapshots in the same process',async()=>{
+    const {args,deps}=fixture();
+    let previous=null;
+    deps.last.mockImplementation(()=>previous);
+    deps.record.mockImplementation((_root,_session,value,{now:at})=>{previous={...value,at};});
+    const results=await Promise.all([invocationAttention(args,deps),invocationAttention(args,deps)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(deps.record).toHaveBeenCalledOnce();
+  });
+  it('does not emit an older snapshot after a newer overlapping refresh completes',async()=>{
+    const {args,deps}=fixture();
+    let previous=null, finishOld;
+    deps.last.mockImplementation(()=>previous);
+    deps.record.mockImplementation((_root,_session,value,{now:at})=>{previous={...value,at};});
+    deps.providers.mockImplementationOnce(()=>new Promise(resolve=>{finishOld=resolve;}));
+    const older=invocationAttention(args,deps);
+    deps.providers.mockResolvedValueOnce([{id:'owner',text:'new snapshot'}]);
+    expect(await invocationAttention({...args,now:now+1},deps)).toContain('new snapshot');
+    finishOld([{id:'owner',text:'old snapshot'}]);
+    expect(await older).toBeNull();
+    expect(previous.at).toBe(now+1);
+    expect(deps.record).toHaveBeenCalledOnce();
+  });
   it('delivers evidence even if advisory bookkeeping fails',async()=>{
     const {args,deps}=fixture();
     deps.record.mockImplementation(()=>{throw Error('read-only filesystem');});

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   listPluginFiles,
   hashPluginDir,
+  matchesInstalledPluginHash,
   packPlugin,
   decodeBundle,
   writeEntriesAtomic,
@@ -93,6 +94,72 @@ describe('plugin-bundle', () => {
     const originalHash = hashPluginDir(src);
     fs.writeFileSync(path.join(src, 'config/settings.json'), 'changed-private-state');
     expect(hashPluginDir(src)).toEqual(originalHash);
+  });
+
+  it('uses one explicit release inventory for hash, pack, and installed copies', () => {
+    const write = (rel, body = 'fixture') => {
+      fs.mkdirSync(path.dirname(path.join(src, rel)), { recursive: true });
+      fs.writeFileSync(path.join(src, rel), body);
+    };
+    write('package.json', JSON.stringify({ name: 'demo-plugin', version: '1.0.0',
+      files: ['plugin.json', 'lib/*.mjs', 'docs/', 'ui/'],
+      scripts: { prepack: 'exit 42' } }));
+    for (const rel of ['lib/native.swift', 'lib/native', 'lib/example.spec.mjs',
+      'docs/projects/in-progress/private.md', 'docs/guide.md', 'ui/home.js',
+      'test/private.mjs', 'credentials.json', '.agent/private.md']) write(rel);
+    const expected = ['docs/guide.md', 'lib/a.mjs', 'package.json', 'plugin.json', 'ui/home.js'];
+    expect(listPluginFiles(src).map(f => f.path)).toEqual(expected);
+    const bundle = packPlugin(src, manifest);
+    expect(bundle.files.map(f => f.path)).toEqual(expected);
+    expect(hashPluginDir(src).sha256).toBe(bundle.sha256);
+    const dest = writeEntriesAtomic(path.join(root, 'received'), 'demo', decodeBundle(bundle).entries);
+    expect(hashPluginDir(dest).sha256).toBe(bundle.sha256);
+    const copied = copyPluginAtomic(src, path.join(root, 'copied'), 'demo');
+    expect(Object.keys(snapshot(copied)).sort()).toEqual(expected);
+    write('docs/projects/in-progress/private.md', 'changed private evidence');
+    expect(hashPluginDir(src).sha256).toBe(bundle.sha256);
+  }, 30000);
+
+  it('matches an unchanged historical receipt without widening the new release inventory', () => {
+    fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({
+      name: 'demo-plugin', version: '1.0.0', files: ['plugin.json', 'lib/a.mjs']
+    }));
+    fs.mkdirSync(path.join(src, 'docs/projects'), { recursive: true });
+    const privateFile = path.join(src, 'docs/projects/internal.md');
+    fs.writeFileSync(privateFile, 'old evidence');
+    const hash = crypto.createHash('sha256');
+    for (const rel of ['docs/projects/internal.md', 'lib/a.mjs', 'package.json', 'plugin.json']) {
+      const bytes = fs.readFileSync(path.join(src, rel));
+      hash.update(rel).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+    }
+    const oldSha = hash.digest('hex');
+    expect(hashPluginDir(src).sha256).not.toBe(oldSha);
+    expect(matchesInstalledPluginHash(src, oldSha)).toBe(true);
+    expect(packPlugin(src, manifest).files.map(f => f.path)).not.toContain('docs/projects/internal.md');
+    fs.writeFileSync(privateFile, 'edited evidence');
+    expect(matchesInstalledPluginHash(src, oldSha)).toBe(false);
+    expect(matchesInstalledPluginHash(src, 'invalid')).toBe(false);
+  });
+
+  it('rejects an explicitly included credential instead of publishing it', () => {
+    fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({
+      name: 'demo-plugin', version: '1.0.0', files: ['plugin.json', 'lib/']
+    }));
+    fs.writeFileSync(path.join(src, 'lib', 'credentials.json'), 'private-canary');
+    expect(() => packPlugin(src, manifest)).toThrow(/private brain state or unsafe path/);
+  }, 15000);
+
+  it('keeps legacy installed hashes readable but refuses private files in new legacy distributions', () => {
+    fs.mkdirSync(path.join(src, 'docs/projects'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'docs/projects/internal.md'), 'private-canary');
+    expect(hashPluginDir(src).file_count).toBe(3);
+    expect(() => hashPluginDir(src, { distribution: true })).toThrow(/private file/);
+    expect(() => packPlugin(src, manifest)).toThrow(/private file/);
+  });
+
+  it('rejects malformed explicit release contracts instead of falling back to legacy enumeration', () => {
+    fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({ files: 'lib/' }));
+    expect(() => packPlugin(src, manifest)).toThrow(/files must be an array/);
   });
 
   it('round-trips pack → decode → write with an identical hash', () => {

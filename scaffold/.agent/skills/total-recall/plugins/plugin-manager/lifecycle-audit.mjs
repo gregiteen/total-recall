@@ -509,9 +509,24 @@ function checkProjectDocs(checkoutReal) {
       const projectName = projectEntry.name;
       const missingDocs = [];
       let hasActionLog = false;
+      // Match Project Manager's suite resolution (portfolio.mjs/readSuite).
+      const normalizedName = projectName.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      const files = new Map(fs.readdirSync(projectReal, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .filter(entry => entry.isFile()).map(entry => [entry.name.toUpperCase(), entry.name]));
 
       for (const suffix of REQUIRED_PROJECT_DOC_SUFFIXES) {
-        const docName = `${projectName}_${suffix}`;
+        const kind = suffix.toUpperCase();
+        const preferred = `${projectName}_${suffix}`;
+        const docName = files.get(preferred.toUpperCase())
+          ?? files.get(`${normalizedName}_${kind}`)
+          ?? files.get(kind)
+          ?? (kind === "PROJECT_TRACKER.MD" ? (files.get("TRACKER.MD") ?? files.get(`${normalizedName}_TRACKER.MD`)) : undefined)
+          ?? (kind === "DEVELOPMENT_PLAN.MD" ? (files.get(`${normalizedName}_DEV_PLAN.MD`) ?? files.get("DEV_PLAN.MD")) : undefined);
+        if (!docName) {
+          missingDocs.push(preferred);
+          continue;
+        }
         const docPath = path.join(projectReal, docName);
         const { found } = resolveConfinedFile(checkoutReal, docPath);
         if (!found) {

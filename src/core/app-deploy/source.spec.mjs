@@ -108,12 +108,57 @@ describe('Capability Source Resolver (app-deploy/source.mjs)', () => {
       );
     });
 
+    it('omits regular environment examples from staged source without admitting actual secrets', async () => {
+      const srcDir = path.join(tmpRoot, 'template-plugin');
+      createValidPluginFixture(srcDir);
+      const baseline = scanAndVerifyDirectory(srcDir).sha256;
+      fs.writeFileSync(path.join(srcDir, '.env.example'), 'EXAMPLE_TOKEN=placeholder\n');
+      const resolved = await resolveCapabilitySource(srcDir);
+      try {
+        expect(resolved.sha256).toBe(baseline);
+        expect(fs.existsSync(path.join(resolved.stagedDir, '.env.example'))).toBe(false);
+      } finally {
+        resolved.cleanup();
+      }
+      expect(() => extractEntriesSafely([{ path: '.env.example', data: Buffer.from('placeholder') }], path.join(tmpRoot, 'reject-example'))).toThrow(/prohibited secret file/);
+      fs.writeFileSync(path.join(srcDir, '.env.production'), 'SECRET_TOKEN=fixture-only');
+      await expect(resolveCapabilitySource(srcDir)).rejects.toThrow(/Prohibited credential file/);
+    });
+
+    it('rejects an environment example that is a symbolic link', async () => {
+      const srcDir = path.join(tmpRoot, 'template-link-plugin');
+      createValidPluginFixture(srcDir);
+      fs.symlinkSync(path.join(srcDir, 'plugin.json'), path.join(srcDir, '.env.example'));
+      await expect(resolveCapabilitySource(srcDir)).rejects.toThrow(/Prohibited credential file/);
+    });
+
     it('rejects source directory containing prohibited secret files', async () => {
       const srcDir = path.join(tmpRoot, 'leaky-plugin');
       createValidPluginFixture(srcDir);
       fs.writeFileSync(path.join(srcDir, '.env'), 'SECRET_TOKEN=12345', 'utf8');
 
       await expect(resolveCapabilitySource(srcDir)).rejects.toThrow(/Prohibited credential file/);
+    });
+
+    it('excludes root development instruction shims without following their links', async () => {
+      const srcDir = path.join(tmpRoot, 'instruction-plugin');
+      createValidPluginFixture(srcDir);
+      const baseline = scanAndVerifyDirectory(srcDir).sha256;
+      const outside = path.join(tmpRoot, 'private-instructions.md');
+      fs.writeFileSync(outside, 'private fixture instructions');
+      fs.symlinkSync(outside, path.join(srcDir, 'AGENTS.md'));
+      fs.writeFileSync(path.join(srcDir, 'INSTRUCTIONS.md'), 'development-only fixture');
+      const resolved = await resolveCapabilitySource(srcDir);
+      try {
+        expect(resolved.sha256).toBe(baseline);
+        expect(fs.existsSync(path.join(resolved.stagedDir, 'AGENTS.md'))).toBe(false);
+        expect(fs.existsSync(path.join(resolved.stagedDir, 'INSTRUCTIONS.md'))).toBe(false);
+      } finally {
+        resolved.cleanup();
+      }
+      fs.mkdirSync(path.join(srcDir, 'src'));
+      fs.symlinkSync(outside, path.join(srcDir, 'src', 'AGENTS.md'));
+      await expect(resolveCapabilitySource(srcDir)).rejects.toThrow(/Symbolic link detected/);
     });
 
     it('rejects capability sources containing symbolic links', async () => {

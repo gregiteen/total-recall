@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isBrainState } from './brain-state.mjs';
+import { isPrivateReleasePath, releaseFiles } from './npm-pack-inventory.mjs';
 
 export const BUNDLE_FORMAT = 'tr-plugin-bundle/1';
 export const MAX_BUNDLE_FILES = 200;
@@ -30,6 +31,32 @@ const SKIP_DIRS = new Set(['.git', 'node_modules']);
  */
 export function listPluginFiles(pluginDir) {
   const root = fs.realpathSync(pluginDir);
+  const packagePath = path.join(root, 'package.json');
+  const packageStat = fs.lstatSync(packagePath, { throwIfNoEntry: false });
+  if (packageStat && !packageStat.isFile()) throw new Error('Plugin package.json must be a regular file');
+  const pkg = packageStat ? JSON.parse(fs.readFileSync(packagePath, 'utf8')) : null;
+  if (pkg && Object.hasOwn(pkg, 'files')) {
+    if (!Array.isArray(pkg.files) || pkg.files.some(f => typeof f !== 'string' || !f.trim())) {
+      throw new Error('Plugin package.json files must be an array of nonempty strings');
+    }
+    const files = releaseFiles(root);
+    if (!files.includes('plugin.json')) throw new Error('Plugin release inventory must include plugin.json');
+    return files.map(rel => {
+      assertSafeRelativePath(rel);
+      const abs = path.join(root, ...rel.split('/'));
+      const stat = fs.lstatSync(abs);
+      if (!stat.isFile() || fs.realpathSync(abs) !== abs) {
+        throw new Error(`Plugin release file is not a regular in-root file: ${rel}`);
+      }
+      return { path: rel, abs, size: stat.size, mode: stat.mode & 0o777 };
+    });
+  }
+  return listLegacyPluginFiles(root);
+}
+
+// Historical inventory, for checking old installation receipts only. Never use
+// this to bypass the portable inventory when distributing an explicit package.
+function listLegacyPluginFiles(root) {
   const out = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -62,7 +89,7 @@ const BRICK_ROOT_FILES = /^LICENSE[^/]*$/i;
 /**
  * Files a plugin distributes to one audience.
  *
- * `host` is every file, for a mesh peer or a Total Recall installation.
+ * `host` is the portable release inventory (or the legacy inventory when no files contract is declared).
  * `brick` is the host-free capability only: the directory holding
  * `capability.entry`, plus LICENSE. package.json is regenerated with only its
  * runtime fields, and the README is left behind because it documents the host. The UI, the CLI
@@ -145,9 +172,21 @@ function readEntries(root, files) {
   });
 }
 
+function assertDistributionInventory(files) {
+  for (const file of files) {
+    assertSafeRelativePath(file.path);
+    if (isPrivateReleasePath(file.path)) {
+      throw new Error(`Plugin distribution contains a private file: ${file.path}; declare a portable package files inventory before sharing`);
+    }
+  }
+}
+
 /** SHA-256 over a plugin directory's canonical file list. */
-export function hashPluginDir(pluginDir) {
-  const entries = readPluginEntries(pluginDir);
+export function hashPluginDir(pluginDir, { distribution = false } = {}) {
+  const root = fs.realpathSync(pluginDir);
+  const files = listPluginFiles(root);
+  if (distribution) assertDistributionInventory(files);
+  const entries = readEntries(root, files);
   return {
     sha256: hashEntries(entries),
     file_count: entries.length,
@@ -155,10 +194,20 @@ export function hashPluginDir(pluginDir) {
   };
 }
 
+/** Match an existing installation receipt, including the pre-allowlist digest.
+ * Legacy fallback checks all historically included bytes, not a subset. */
+export function matchesInstalledPluginHash(pluginDir, expectedSha256) {
+  if (typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)) return false;
+  if (hashPluginDir(pluginDir).sha256 === expectedSha256) return true;
+  const root = fs.realpathSync(pluginDir);
+  return hashEntries(readEntries(root, listLegacyPluginFiles(root))) === expectedSha256;
+}
+
 /** Pack a plugin directory into a transferable bundle. */
 export function packPlugin(pluginDir, manifest) {
   const root = fs.realpathSync(pluginDir);
   const files = listPluginFiles(root);
+  assertDistributionInventory(files);
   if (files.length > MAX_BUNDLE_FILES) {
     throw new Error(`Plugin has ${files.length} files; the limit is ${MAX_BUNDLE_FILES}`);
   }
@@ -204,6 +253,7 @@ export function decodeBundle(bundle, { expectedSha256 } = {}) {
   let total = 0;
   const entries = bundle.files.map((f) => {
     assertSafeRelativePath(f?.path);
+    if (isPrivateReleasePath(f.path)) throw new Error(`Bundle contains private file: ${f.path}`);
     if (seen.has(f.path)) throw new Error(`Bundle lists '${f.path}' twice`);
     seen.add(f.path);
     const data = Buffer.from(String(f.data_b64 || ''), 'base64');

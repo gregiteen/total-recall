@@ -9,6 +9,8 @@ import {
   computeDeterministicHash
 } from './plan.mjs';
 import { withFixtureHome } from '../testing/plugin-fixture.mjs';
+import { applyDeploymentPlan } from './apply.mjs';
+import { execFileSync } from 'node:child_process';
 
 describe('Capability Deployment Planner (app-deploy/plan.mjs)', () => {
   let tmpRoot;
@@ -103,6 +105,54 @@ describe('Capability Deployment Planner (app-deploy/plan.mjs)', () => {
       } finally {
         plan.cleanup();
       }
+    });
+
+    it('installs only declared runtime exports in a namespace, preserving host files and runnable without the composer', async () => {
+      const src = path.join(tmpRoot, 'export-src');
+      const manifest = createCapabilityPlugin(src);
+      manifest.deploy.runtime_files = ['src/feature.mjs'];
+      fs.writeFileSync(path.join(src, 'plugin.json'), JSON.stringify(manifest));
+      fs.mkdirSync(path.join(src, 'src'));
+      fs.writeFileSync(path.join(src, 'src/feature.mjs'), 'export const evaluate = n => n * 2;');
+      fs.writeFileSync(path.join(src, 'package.json'), '{"name":"plugin-only"}');
+      fs.writeFileSync(path.join(src, 'DESIGN.md'), 'plugin style');
+      const target = path.join(tmpRoot, 'host');
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'package.json'), '{"name":"host"}');
+      fs.writeFileSync(path.join(target, 'DESIGN.md'), 'host style');
+      const plan = await createDeploymentPlan(src, { target, adapter: 'nextjs' });
+      try {
+        expect(plan.valid).toBe(true);
+        expect(plan.file_operations).toHaveLength(1);
+        expect(plan.file_operations[0]).toMatchObject({path:'capabilities/chat-feature/src/feature.mjs', source_path:'src/feature.mjs', action:'create'});
+        const result = await applyDeploymentPlan(plan, { target });
+        expect(result.success).toBe(true);
+        expect(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).toBe('{"name":"host"}');
+        expect(fs.readFileSync(path.join(target, 'DESIGN.md'), 'utf8')).toBe('host style');
+        fs.writeFileSync(path.join(target, 'probe.mjs'), `import { evaluate } from './${plan.file_operations[0].path}'; console.log(evaluate(21));`);
+        expect(execFileSync(process.execPath, ['probe.mjs'], { cwd: target, env: { HOME: target, PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim()).toBe('42');
+        const replay = await createDeploymentPlan(src, { target, adapter: 'nextjs' });
+        try { expect(replay.file_operations[0].action).toBe('identical'); } finally { replay.cleanup(); }
+        fs.writeFileSync(path.join(target, plan.file_operations[0].path), 'local customization');
+        const conflict = await createDeploymentPlan(src, { target, adapter: 'nextjs' });
+        try { expect(conflict.valid).toBe(false); } finally { conflict.cleanup(); }
+      } finally { plan.cleanup(); }
+    });
+
+    it('rejects missing, traversing, and symlinked runtime export paths', async () => {
+      const src = path.join(tmpRoot, 'invalid-src');
+      const manifest = createCapabilityPlugin(src);
+      const target = path.join(tmpRoot, 'host');
+      fs.mkdirSync(target);
+      for (const [file, error] of [['not-found.mjs', /Missing declared runtime export/], ['../escape.mjs', /illegal traversal/]]) {
+        manifest.deploy.runtime_files = [file];
+        fs.writeFileSync(path.join(src, 'plugin.json'), JSON.stringify(manifest));
+        await expect(createDeploymentPlan(src, { target, adapter: 'nextjs' })).rejects.toThrow(error);
+      }
+      manifest.deploy.runtime_files = ['cli.mjs'];
+      fs.writeFileSync(path.join(src, 'plugin.json'), JSON.stringify(manifest));
+      fs.symlinkSync(src, path.join(target, 'capabilities'));
+      await expect(createDeploymentPlan(src, { target, adapter: 'nextjs' })).rejects.toThrow(/symbolic link/);
     });
 
     it('flags protected files as conflicts', async () => {

@@ -14,7 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { createDeploymentPlan } from './plan.mjs';
-import { resolveCapabilitySource } from './source.mjs';
+import { resolveCapabilitySource, assertSafeSourcePath, assertContainedRuntimePath } from './source.mjs';
 import {
   AppCapabilityInstallationSchema,
   AccessGrantSchema
@@ -164,14 +164,20 @@ export async function applyDeploymentPlan(planOrSource, options = {}) {
     for (const op of plan.file_operations || []) {
       if (op.action === 'identical') continue;
 
+      const sourcePath = op.source_path || op.path;
+      assertSafeSourcePath(sourcePath);
+      if (op.source_path) {
+        if (!/^[a-z][a-z0-9-]*$/.test(op.plugin_id) || op.path !== `capabilities/${op.plugin_id}/${sourcePath}`) throw new AppApplyPreflightError('Invalid runtime export mapping');
+        assertContainedRuntimePath(targetDir, op.path);
+      }
       let sourceFilePath = null;
       const pluginStagedDir = stagedSourceDirs[op.plugin_id];
-      if (pluginStagedDir && fs.existsSync(path.join(pluginStagedDir, op.path))) {
-        sourceFilePath = path.join(pluginStagedDir, op.path);
+      if (pluginStagedDir && fs.existsSync(path.join(pluginStagedDir, sourcePath))) {
+        sourceFilePath = path.join(pluginStagedDir, sourcePath);
       } else {
         // Fallback: resolve capability source
         const resolved = await resolveCapabilitySource(op.plugin_id, { projectRoot: targetDir });
-        sourceFilePath = path.join(resolved.stagedDir, op.path);
+        sourceFilePath = path.join(resolved.stagedDir, sourcePath);
       }
 
       if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
@@ -211,6 +217,10 @@ export async function applyDeploymentPlan(planOrSource, options = {}) {
     for (const op of plan.file_operations || []) {
       if (op.action === 'identical') continue;
 
+      if (op.source_path) {
+        assertContainedRuntimePath(targetDir, op.path);
+        if (fs.existsSync(path.join(targetDir, op.path))) throw new AppApplyPreflightError(`Runtime export destination changed after planning: '${op.path}'`);
+      }
       const targetPath = path.join(targetDir, op.path);
       if (fs.existsSync(targetPath)) {
         const backupPath = path.join(backupDir, op.path);

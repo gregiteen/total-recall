@@ -1,6 +1,6 @@
 import {lstat,realpath,opendir} from 'node:fs/promises';
 import {isAbsolute,resolve,join,sep} from 'node:path';
-import {native,parseMounts,localMounts} from './mounts.mjs';
+import {native,parseMounts,localMounts,sourceMountAllowed} from './mounts.mjs';
 import {placementPlan} from './placement.mjs';
 const within=(p,r)=>p===r||p.startsWith(r===sep?r:r+sep);
 const same=(a,b)=>['dev','ino','mtimeNs','ctimeNs','size','blocks','nlink'].every(k=>a[k]===b[k]);
@@ -21,8 +21,7 @@ export async function directoryPlan({directory,maxEntries=2000,reserveBytes=0},{
   const matches=row&&all?.mounts?.filter(m=>m.path===row.path&&m.source===row.source);
   if(!matches||matches.length!==1||matches[0].kind!=='filesystem'||all.skipped>0)return unread('source-mount-unverified');
   const sourceMount=matches[0];
-  // macOS firmlinks report Data for normal /Users paths; never enter /System itself.
-  if(sourceMount.protection!=='unclassified'&&!(sourceMount.path==='/System/Volumes/Data'&&within(directory,'/Users')))return unread('protected-source');
+  if(!sourceMountAllowed(sourceMount,directory))return unread('protected-source');
   const nested=new Set(all.mounts.filter(m=>m.path!==row.path&&within(m.path,directory)).map(m=>m.path));
   const started=clock(),reasons=new Set(),seen=new Map(),queue=[{path:directory,before:first}],directories=[],filePaths=[];
   let entries=0,files=0,folders=0,links=0,other=0,logical=0n,allocated=0n,pathLogical=0n,pathAllocated=0n,copyEstimate=0n,shared=0;
