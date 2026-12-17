@@ -1,0 +1,348 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "project-manager",
+  "name": "Project Manager",
+  "version": "0.2.6",
+  "description": "The sanctioned front door for project work: resolve the owning project, track direct or orchestrated work in its five Project Manager documents and Action Log, and verify closure.",
+  "license": "MIT",
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "gate": {
+    "tasks": [
+      "Inspect documented project status across registered repositories",
+      "Log direct in-session changes, decisions, and verification evidence to the owning project tracker",
+      "Submit one bounded single-repo orchestration brief when Metaharness is enabled and track it to closure"
+    ],
+    "owned_commands": []
+  },
+  "use_cases": [
+    "project-management"
+  ],
+  "cli": {
+    "command": "project-manager",
+    "handler": "./cli.mjs",
+    "subcommands": [
+      {
+        "name": "status",
+        "description": "Read project status and tracked Metaharness runs across registered repositories",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "checkout",
+            "flag": "--checkout",
+            "label": "Local Git checkout to inspect",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          },
+          {
+            "name": "noTelemetry",
+            "flag": "--no-telemetry",
+            "label": "Skip Git and version telemetry",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "archive-legacy",
+        "description": "Preview or archive exact pre-verification completed project revisions in the portfolio ledger without moving files",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "args": [
+          { "name": "before", "flag": "--before", "type": "string", "label": "Exact UTC verification cutoff" },
+          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Record archive receipts" },
+          { "name": "repo", "flag": "--repo", "type": "string", "label": "Registered repository" },
+          { "name": "project", "flag": "--project", "type": "string", "label": "Project name" }
+        ]
+      },
+      {
+        "name": "auto-advance",
+        "description": "Toggle automatic advancement for a single project during background campaigns",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "checkout",
+            "flag": "--checkout",
+            "label": "Local Git checkout",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          },
+          {
+            "name": "on",
+            "flag": "--on",
+            "label": "Enable auto-advance",
+            "type": "boolean"
+          },
+          {
+            "name": "off",
+            "flag": "--off",
+            "label": "Disable auto-advance",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "plan",
+        "description": "Preview eligible project work and blockers",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "checkout",
+            "flag": "--checkout",
+            "label": "Local Git checkout to inspect",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "log",
+        "description": "Append a timestamped Action Log entry and optionally tick completed tracker tasks directly without invoking Metaharness",
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "checkout",
+            "flag": "--checkout",
+            "label": "Local Git checkout",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          },
+          {
+            "name": "action",
+            "flag": "--action",
+            "label": "What was done",
+            "type": "string"
+          },
+          {
+            "name": "outcome",
+            "flag": "--outcome",
+            "label": "Observed outcome",
+            "type": "string"
+          },
+          {
+            "name": "verification",
+            "flag": "--verification",
+            "label": "Verification evidence",
+            "type": "string"
+          },
+          {
+            "name": "actor",
+            "flag": "--actor",
+            "label": "Actor name",
+            "type": "string"
+          },
+          {
+            "name": "tick",
+            "flag": "--tick",
+            "label": "Task ID or substring to check off in tracker",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "verify",
+        "description": "Coordinate the configured fast Code Quality gates for one registered project on the selected local node",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          },
+          {
+            "name": "node",
+            "flag": "--node",
+            "label": "Sanctioned Mesh node",
+            "type": "string"
+          }
+        ],
+        "timeout_ms": 600000
+      },
+      {
+        "name": "run",
+        "description": "Submit one orchestration brief and track it until deployed and docs-updated",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 600000,
+        "cli_timeout_ms": 5400000,
+        "args": [
+          {
+            "name": "repo",
+            "flag": "--repo",
+            "label": "Registered repository",
+            "type": "string"
+          },
+          {
+            "name": "project",
+            "flag": "--project",
+            "label": "Project name",
+            "type": "string"
+          },
+          {
+            "name": "objective",
+            "flag": "--objective",
+            "label": "Operator objective for one resolved project",
+            "type": "string"
+          },
+          {
+            "name": "execute",
+            "flag": "--execute",
+            "label": "Start real Metaharness work",
+            "type": "boolean"
+          },
+          {
+            "name": "once",
+            "flag": "--once",
+            "label": "Run a single reconciliation pass",
+            "type": "boolean"
+          },
+          {
+            "name": "background",
+            "flag": "--background",
+            "label": "Continue with the selected node's Project Manager task",
+            "type": "boolean"
+          },
+          {
+            "name": "retryBlocked",
+            "flag": "--retry-blocked",
+            "label": "Retry recorded failures",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "reconcile",
+        "description": "Refresh existing job receipts and advance any armed campaign on the selected node",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true
+      },
+      {
+        "name": "stop",
+        "description": "Stop scheduling new work for the background run",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true
+      }
+    ]
+  },
+  "status": {
+    "command": "status",
+    "refresh_seconds": 60
+  },
+  "tasks": [
+    {
+      "id": "portfolio-reconciliation",
+      "intent": "Refresh Project Manager job receipts and advance any armed campaign",
+      "schedule": "0 */6 * * *",
+      "command": "reconcile",
+      "placement": "selected-node",
+      "cost_tier": "frontier"
+    }
+  ],
+  "reuse": {
+    "commands": [
+      "total-recall meta-harness orchestrate",
+      "total-recall meta-harness watch"
+    ],
+    "owned": "Discovers registered project suites and reconciles Metaharness execution with verified project completion."
+  },
+  "branding": {
+    "name": "Project Manager",
+    "color": "#124347",
+    "accent": "#95d5cb",
+    "font": "ibm-plex",
+    "density": "comfortable",
+    "radius": "sm",
+    "header": "ledger-rule"
+  },
+  "ui": {
+    "home": "portfolio",
+    "design_tokens": "DESIGN.md",
+    "elements": [
+      {
+        "id": "portfolio",
+        "kind": "panel",
+        "tag": "tr-project-manager-home",
+        "module": "ui/home.js",
+        "description": "Registered project progress and Metaharness run status"
+      }
+    ]
+  },
+  "skills": [
+    {
+      "id": "project-manager",
+      "path": "./skills/project-manager/SKILL.md",
+      "description": "Read project docs and coordinate Metaharness through verified completion across registered repositories."
+    }
+  ],
+  "runtime": {
+    "modules": {
+      "project-provision": "./provision.mjs"
+    }
+  }
+}

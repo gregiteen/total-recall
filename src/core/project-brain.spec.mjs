@@ -10,7 +10,7 @@ import {
 } from './project-brain.mjs';
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pbrain-'));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pbrain-')));
 }
 
 describe('project-brain', () => {

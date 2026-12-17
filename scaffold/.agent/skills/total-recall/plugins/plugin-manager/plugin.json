@@ -1,0 +1,141 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "plugin-manager",
+  "name": "Plugin Manager",
+  "version": "0.1.0",
+  "description": "Autonomous plugin lifecycle manager: create, install, update, refresh, info, library, vendor, share, and audit Total Recall plugins and their skills.",
+  "license": "MIT",
+  "reuse": {
+    "commands": [],
+    "owned": "Manage owner dependency layout using the Total Recall core plugin and project brain inventories."
+  },
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "gate": {
+    "tasks": [
+      "Manage Total Recall plugins",
+      "Create, install, update, refresh, vendor, or inspect plugins",
+      "Audit plugin SKILL.md and manifest.skills coverage",
+      "Audit a plugin checkout against the end-to-end plugin lifecycle checklist",
+      "Audit and migrate plugin owner dependencies to the machine's shared store"
+    ],
+    "router": {
+      "pattern": "plugin-manager\\s+(list|info|refresh|create|install|update|vendor|audit-skills|audit-lifecycle|dependency-audit|dependency-migrate|dependency-finalize)",
+      "use": "total-recall plugin-manager <subcommand>"
+    },
+    "owned_commands": [
+      {
+        "pattern": "npm\\s+view\\b|npm\\s+info\\b|npm\\s+show\\b",
+        "use": "total-recall plugin-manager info <plugin-id>"
+      },
+      {
+        "pattern": "npm\\s+publish\\b",
+        "use": "total-recall release publish <package> --apply"
+      }
+    ]
+  },
+  "use_cases": [
+    "software-development"
+  ],
+  "cli": {
+    "command": "plugin-manager",
+    "handler": "./cli.mjs",
+    "answers_help": true,
+    "subcommands": [
+      { "name": "status", "description": "Show implemented Plugin Manager subcommands", "effect": "read", "output": "json" },
+      { "name": "list", "description": "List installed plugins with source and sharing state", "effect": "read", "output": "text" },
+      { "name": "library", "description": "Inspect installed plugin CLI operation library", "effect": "read", "output": "json" },
+      { "name": "chunks", "description": "Search installed SSSS UI chunks and validate owner files", "effect": "read", "output": "text" },
+      { "name": "refresh", "description": "Rebuild installed command inventories and instruction surfaces", "effect": "write", "output": "json" },
+      { "name": "info", "description": "Show manifest, provenance, hash and task history for a plugin", "effect": "read", "output": "text" },
+      { "name": "available", "description": "List bundled plugins available to install", "effect": "read", "output": "text" },
+      { "name": "peers", "description": "List plugins shared by mesh peers", "effect": "read", "output": "text" },
+      { "name": "search", "description": "Search bundled and peer plugins", "effect": "read", "output": "json" },
+      { "name": "update", "description": "Reinstall plugins whose source moved ahead", "effect": "write", "output": "json" },
+      { "name": "create", "description": "Scaffold a plugin with a private GitHub repository by default; use --local-only for offline or --public for explicit public creation", "effect": "write", "output": "text", "timeout_ms": 600000 },
+      { "name": "install", "description": "Install a plugin from bundled id, path, git URL, HTTPS share link, or peer", "effect": "write", "output": "text" },
+      { "name": "remove", "description": "Uninstall a plugin from the shared folder", "effect": "write", "output": "text" },
+      { "name": "on", "description": "Enable a plugin for this repo or --all-repos", "effect": "write", "output": "text" },
+      { "name": "off", "description": "Disable a plugin for this repo or --all-repos", "effect": "write", "output": "text" },
+      { "name": "on-use", "description": "Enable a plugin on deliberate use", "effect": "write", "output": "text" },
+      { "name": "share", "description": "Offer an installed plugin by direct link and mesh", "effect": "write", "output": "text" },
+      { "name": "unshare", "description": "Stop offering an installed plugin", "effect": "write", "output": "text" },
+      { "name": "publish", "description": "Publish an installed plugin to the Store and generate a share link", "effect": "write", "output": "json" },
+      { "name": "monetize", "description": "Configure plugin pricing, billing period, and payout recipient", "effect": "write", "output": "json" },
+      { "name": "license", "description": "Check, activate, or checkout a plugin license", "effect": "write", "output": "json" },
+      { "name": "vendor", "description": "Vendor a plugin into a project as a brick", "effect": "write", "output": "text" },
+      { "name": "audit-skills", "description": "Verify every installed plugin ships SKILL.md and manifest.skills", "effect": "read", "output": "json" },
+      {
+        "name": "audit-lifecycle",
+        "description": "Audit a plugin checkout against the complete end-to-end plugin lifecycle checklist",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          { "name": "path", "flag": "--path", "type": "string", "label": "Plugin checkout path" },
+          { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Installed plugin ID" },
+          { "name": "json", "flag": "--json", "type": "boolean", "label": "Machine-readable JSON output" }
+        ]
+      },
+      { "name": "dependency-audit", "description": "Inspect source checkout host versions and physical dependency targets", "effect": "read", "output": "json", "timeout_ms": 95000 },
+      {
+        "name": "dependency-migrate",
+        "description": "Preview, provision the first shared target, or migrate one owner to an approved shared target",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 600000,
+        "args": [
+          { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Installed plugin ID", "required": true },
+          { "name": "checkout", "flag": "--checkout", "type": "string", "label": "Absolute owner checkout path", "required": true },
+          { "name": "sharedHost", "flag": "--shared-host", "type": "string", "label": "Approved absolute shared host realpath" },
+          { "name": "provisionFirst", "flag": "--provision-first", "type": "boolean", "label": "Provision the first shared target for this exact version" },
+          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Apply the migration" },
+          { "name": "quiesced", "flag": "--quiesced", "type": "boolean", "label": "Checkout users and installers have been stopped" }
+        ]
+      },
+      {
+        "name": "dependency-finalize",
+        "description": "Remove one recorded migration rollback after verifying the active shared owner",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 120000,
+        "args": [
+          { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Installed plugin ID", "required": true },
+          { "name": "checkout", "flag": "--checkout", "type": "string", "label": "Absolute owner checkout path", "required": true },
+          { "name": "rollback", "flag": "--rollback", "type": "string", "label": "Recorded absolute rollback directory", "required": true },
+          { "name": "apply", "flag": "--apply", "type": "boolean", "label": "Remove the recorded rollback" },
+          { "name": "quiesced", "flag": "--quiesced", "type": "boolean", "label": "Checkout users and installers have been stopped" }
+        ]
+      }
+    ]
+  },
+  "status": {
+    "command": "status",
+    "refresh_seconds": 60
+  },
+  "ui": {
+    "home": "home",
+    "design_tokens": "DESIGN.md",
+    "elements": [
+      {
+        "id": "home",
+        "kind": "panel",
+        "tag": "tr-plugin-manager-home",
+        "module": "ui/home.js",
+        "description": "Plugin Manager lifecycle console and SKILL.md coverage audit"
+      }
+    ]
+  },
+  "skills": [
+    {
+      "id": "plugin-manager",
+      "path": "./skills/plugin-manager/SKILL.md",
+      "description": "Autonomous plugin lifecycle manager: create, install, update, refresh, info, library, vendor, share, and audit Total Recall plugins and their skills."
+    }
+  ]
+}

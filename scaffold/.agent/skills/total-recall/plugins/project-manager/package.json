@@ -1,0 +1,26 @@
+{
+  "name": "tr-plugin-project-manager",
+  "version": "0.2.6",
+  "private": true,
+  "type": "module",
+  "files": [
+    "*.mjs",
+    "plugin.json",
+    "skills/",
+    "ui/",
+    "README.md",
+    "DESIGN.md",
+    "LICENSE"
+  ],
+  "description": "Read registered repositories' project docs and coordinate Metaharness runs through verified completion.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "ssss": "ssss",
+    "export": "ssss export vault --profile sale --out dist/bundle.ucw.json",
+    "validate": "ssss conformance --engine"
+  },
+  "dependencies": {
+    "@gregiteen/ssss-cli": "0.17.0"
+  },
+  "license": "MIT"
+}

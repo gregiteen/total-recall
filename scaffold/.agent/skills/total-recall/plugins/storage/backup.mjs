@@ -9,20 +9,44 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function backupHealth(owner){
   let data;
   try{data=await owner(['automations','list','--local','--json']);}catch{return {coverage:'unread',jobs:[]};}
-  const jobs=[],seen=new Set();
-  function walk(x){
-    if(!x||typeof x!=='object')return;
-    if(Array.isArray(x)){x.forEach(walk);return;}
-    if(typeof x.id==='string'&&typeof x.source==='string'&&/backup|restic/i.test([x.name,x.intent,x.command].filter(v=>typeof v==='string').join(' '))&&!seen.has(x.id)){
-      seen.add(x.id);
-      jobs.push({id:x.id,name:x.name??null,source:x.source,schedule:x.schedule??null,
-        enabled:x.enabled??null,state:x.state??'unknown',lastRun:x.last_run?{at:x.last_run.at??null,state:x.last_run.state??'unknown',exitCode:x.last_run.exit_code??null}:null,
-        restoreVerified:false});
+  if(!data||typeof data!=='object'||Array.isArray(data))return {coverage:'unread',jobs:[]};
+  const byId=new Map(),conflicts=new Set(),visited=new Set(),now=Date.now();
+  const str=x=>typeof x==='string'?x:null;
+  // Do not infer backup integrity from a scheduler success, a loaded job or a duplicate record.
+  const outcome=j=>{
+    if(!j.lastRun)return 'unobserved';
+    if(j.lastRun.exitCode!==null&&j.lastRun.exitCode!==0||j.lastRun.state==='failed')return 'failed';
+    if(j.lastRun.state==='success'||j.lastRun.state==='succeeded'||j.lastRun.state==='completed'){
+      return j.lastRun.exitCode===0?'reported-success':'unverified-outcome';
     }
-    Object.values(x).forEach(walk);
+    return 'unverified-outcome';
+  };
+  const pending=[data];let inspected=0,truncated=false;
+  while(pending.length){
+    if(++inspected>20000){truncated=true;break;}
+    const x=pending.pop();
+    if(!x||typeof x!=='object'||visited.has(x))continue;
+    visited.add(x);
+    if(!Array.isArray(x)&&typeof x.id==='string'&&typeof x.source==='string'&&/backup|restic/i.test([x.name,x.intent,x.command].filter(v=>typeof v==='string').join(' '))){
+      const j={id:x.id,name:str(x.name),source:x.source,schedule:str(x.schedule),
+        enabled:typeof x.enabled==='boolean'?x.enabled:null,state:str(x.state)??'unknown',
+        lastRun:x.last_run&&typeof x.last_run==='object'?{at:str(x.last_run.at),state:str(x.last_run.state)??'unknown',exitCode:Number.isInteger(x.last_run.exit_code)?x.last_run.exit_code:null}:null,
+        restoreVerified:false};
+      const previous=byId.get(j.id);
+      if(previous&&JSON.stringify(previous)!==JSON.stringify(j))conflicts.add(j.id);
+      else if(!previous)byId.set(j.id,j);
+    }
+    for(const value of Object.values(x))if(value&&typeof value==='object')pending.push(value);
   }
-  walk(data);
-  return {coverage:'local-automation-metadata-only',observedAt:new Date().toISOString(),sourceComplete:data.complete===true,jobs};
+  const jobs=[...byId.values()].map(j=>{
+    if(conflicts.has(j.id))return {...j,name:null,schedule:null,enabled:null,state:'conflicting-evidence',lastRun:null,outcome:'conflicting-evidence',lastRunAgeMs:null};
+    const t=Date.parse(j.lastRun?.at);
+    const lastRunAgeMs=Number.isFinite(t)&&t<=now?now-t:null;
+    const result=outcome(j);
+    return {...j,outcome:result==='reported-success'&&lastRunAgeMs===null?'unverified-outcome':result,lastRunAgeMs};
+  });
+  const summary={failed:jobs.filter(j=>j.outcome==='failed').length,reportedSuccess:jobs.filter(j=>j.outcome==='reported-success').length,unobserved:jobs.filter(j=>j.outcome==='unobserved').length,unverifiedOutcome:jobs.filter(j=>j.outcome==='unverified-outcome').length,conflicting:conflicts.size,restoreVerified:0};
+  return {coverage:'local-automation-metadata-only',observedAt:new Date(now).toISOString(),sourceComplete:data.complete===true&&!truncated&&conflicts.size===0,summary,jobs};
 }
 export async function restoreDrill(){
   const root=await realpath(await mkdtemp(join(tmpdir(),'storage-drill-')));

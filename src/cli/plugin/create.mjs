@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { dependencyStorageStatus } from "../../core/dependency-storage.mjs";
@@ -86,9 +87,56 @@ export function pluginDependencyLayout({ storage = dependencyStorageStatus, exec
     workspace: 'nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: auto\n' };
 }
 
-export async function createPlugin(args = []) {
+/** Select the owner checkout independently of the shell's working directory. */
+export function resolvePluginRepositoryDir(id, {
+  repoDirArg, cwd = process.cwd(), home = os.homedir(), env = process.env,
+  exists = fs.existsSync,
+} = {}) {
+  if (repoDirArg) return path.resolve(cwd, repoDirArg);
+  const configured = env.TR_REPOSITORIES_ROOT?.trim();
+  if (configured) {
+    if (!path.isAbsolute(configured)) throw new Error('TR_REPOSITORIES_ROOT must be an absolute path');
+    return path.join(path.normalize(configured), `tr-plugin-${id}`);
+  }
+  const conventional = [path.join(home, 'github'), path.join(home, 'GitHub')].find(exists);
+  const root = conventional || (path.resolve(cwd) === path.resolve(home)
+    ? path.join(home, 'github')
+    : path.dirname(cwd));
+  return path.join(root, `tr-plugin-${id}`);
+}
+
+/** Validate managed creation intent before filesystem, account or network work. */
+export function validateManagedCreateArgs(args) {
+  const flags = new Set(['--global', '-g', '--with-cli', '--with-generator', '--with-ui',
+    '--with-task', '--with-skill', '--capability', '--github', '--public', '--no-install', '--managed-lifecycle']);
+  const valued = new Set(['--api-key', '--repo-dir', '--name', '--description', '--use-case',
+    '--category', '--from-skill', '--task-command', '--task-schedule', '--task-intent']);
+  const repeatable = new Set(['--api-key', '--use-case']);
+  const seen = new Set();
+  let positional = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (flags.has(arg)) continue;
+    if (valued.has(arg)) {
+      if (seen.has(arg) && !repeatable.has(arg)) throw new Error('Duplicate creation option: ' + arg);
+      seen.add(arg);
+      const value = args[++i];
+      if (typeof value !== 'string' || !value.trim() || value.startsWith('-')) {
+        throw new Error('Missing or invalid value for ' + arg);
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) throw new Error('Unknown creation option: ' + arg);
+    if (++positional > 1) throw new Error('Only one plugin ID is allowed');
+  }
+}
+
+export async function createPlugin(args = [], { provision = provisionPluginRepository, install = installPlugin } = {}) {
   // Every plugin is installed in the shared folder; --global is accepted and changes nothing.
-  let withCli = args.includes("--with-cli");
+  // A plugin always has a typed, discoverable CLI, including a truthful scaffold status.
+  let withCli = true;
+  const managed = args.includes("--managed-lifecycle");
+  if (managed) validateManagedCreateArgs(args);
   const withGenerator = args.includes("--with-generator");
   // The owner authors the native Home after defining the plugin's workflows.
   const asksForUi = args.includes("--with-ui");
@@ -111,7 +159,7 @@ export async function createPlugin(args = []) {
   const cleanArgs = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (["--global", "-g", "--with-cli", "--with-generator", "--with-ui", "--with-task", "--with-skill", "--capability", "--github", "--public", "--no-install"].includes(arg)) {
+    if (["--global", "-g", "--with-cli", "--with-generator", "--with-ui", "--with-task", "--with-skill", "--capability", "--github", "--public", "--no-install", "--managed-lifecycle"].includes(arg)) {
       continue;
     }
     if (arg === "--api-key" && args[i + 1]) { apiKeys.push(args[++i]); continue; }
@@ -220,7 +268,7 @@ export async function createPlugin(args = []) {
   // Every plugin is its own repository (tr-plugin-<id>). The repo root IS the
   // plugin directory (plugin.json at the root); the project/global install is
   // a symlink to it, so edits in the repo are what runs.
-  const repoDir = path.resolve(repoDirArg || path.join(path.dirname(process.cwd()), `tr-plugin-${id}`));
+  const repoDir = resolvePluginRepositoryDir(id, { repoDirArg });
   if (fs.existsSync(repoDir) && (fs.lstatSync(repoDir).isSymbolicLink() || !fs.lstatSync(repoDir).isDirectory())) {
     throw new Error(`Plugin repository must be a directory, not a link: ${repoDir}`);
   }
@@ -401,7 +449,7 @@ This skill is provided by the \`${id}\` Total Recall capability plugin.
 ### Composable CLI
 \`\`\`bash
 npx total-recall ${id} status
-npx total-recall ${id} run
+npx total-recall ${id} --help
 \`\`\`
 `;
     fs.writeFileSync(path.join(skillDir, "SKILL.md"), skillContent, "utf8");
@@ -572,32 +620,19 @@ test('every file the manifest references exists', () => {
   }
   pluginDir = repoDir;
 
-  // ── Install: a link to the repo, so the repo is what runs ───────────────
+  // A managed plugin is a project regardless of whether its runtime is linked.
+  // Complete local provisioning before installing or creating an external repository.
   let installed = false;
-  if (!skipInstall) {
-    await installPlugin(pluginDir, { link: true, projectRoot: process.cwd() });
-    installed = true;
-  }
-
-  // ── Project brain and provisioning ──────────────────────────────────────
-  // A plugin repository is a Total Recall project from the start: its own SSSS vault, then whatever
-  // the enabled plugins set up in a new project (quality gates, for code-quality).
-  if (installed) {
+  if (managed || !skipInstall) {
     try {
-      const { ensureFullProjectBrain } = await import('../../core/project-brain.mjs');
-      const { globalBrainDirFor } = await import('../../core/brain-registry.mjs');
-      const { ensureProjectGitignore } = await import('../init.mjs');
-      const { provisionProject } = await import('../../core/project-provisioning.mjs');
-      ensureFullProjectBrain(pluginDir, { name: path.basename(pluginDir), tags: ['plugin', 'project-brain'], globalBrainDir: globalBrainDirFor() });
-      ensureProjectGitignore(pluginDir);
-      for (const result of await provisionProject(pluginDir)) {
-        if (result.status === 'ok') console.log(`   Provisioned: ${result.plugin} — ${result.summary}`);
-        else if (result.status === 'failed') console.error(`⚠️  ${result.plugin} could not provision this repository: ${result.summary}`);
-      }
+      await provision(pluginDir, { managed });
     } catch (err) {
-      console.error(`⚠️  Project brain setup failed; run 'total-recall brain ensure ${pluginDir}': ${err.message}`);
-      process.exitCode = 1;
+      throw new Error(`Local scaffold retained at ${pluginDir}; project provisioning incomplete: ${err.message}`, { cause: err });
     }
+  }
+  if (!skipInstall) {
+    await install(pluginDir, { link: true, projectRoot: process.cwd() });
+    installed = true;
   }
 
   // ── Optional GitHub repository (private unless --public) ────────────────
@@ -626,7 +661,7 @@ test('every file the manifest references exists', () => {
     }
   }
 
-  console.log(`\n🎉 Successfully scaffolded plugin "${pluginName}" as its own repository!`);
+  console.log(`\n${process.exitCode ? 'Scaffold retained; setup incomplete' : 'Plugin scaffold created'}: "${pluginName}" (not release-ready)`);
   console.log(`   Repository: \x1b[36m${pluginDir}\x1b[0m`);
   console.log(`   Manifest:   \x1b[33m${path.join(pluginDir, "plugin.json")}\x1b[0m`);
   if (withCli) {
@@ -639,6 +674,40 @@ test('every file the manifest references exists', () => {
   console.log(`   Test:    \x1b[32mcd ${pluginDir} && ${testManager} test\x1b[0m`);
   console.log(`   Inspect: \x1b[32mnpx total-recall plugin info ${id}\x1b[0m`);
   console.log(`   List:    \x1b[32mnpx total-recall plugin list\x1b[0m\n`);
+}
+
+// Generic orchestration only: each plugin owns its own provisioning logic.
+export async function provisionPluginRepository(pluginDir, { managed = false, deps } = {}) {
+  const brain = deps?.brain ?? await import('../../core/project-brain.mjs');
+  const registry = deps?.registry ?? await import('../../core/brain-registry.mjs');
+  const init = deps?.init ?? await import('../init.mjs');
+  const required = deps?.required ?? await import('../../core/required-plugins.mjs');
+  const hooks = deps?.hooks ?? await import('../../core/project-provisioning.mjs');
+  const globalBrainDir = registry.globalBrainDirFor();
+  const result = brain.ensureFullProjectBrain(pluginDir, {
+    name: path.basename(pluginDir), tags: ['plugin', 'project-brain'], globalBrainDir
+  });
+  init.ensureProjectGitignore(pluginDir);
+  if (managed) {
+    const health = required.inspectRequiredPlugins(result.brainDir, { sharedBrainDir: globalBrainDir });
+    if (health.status !== 'ready') throw new Error('Required SSSS/Auth installation incomplete: ' + health.errors.join('; '));
+    if (!brain.inspectProjectBrain(pluginDir).complete) throw new Error('Project brain incomplete');
+    const registration = registry.readRegisteredProjects(globalBrainDir).find(row =>
+      row.path === path.resolve(pluginDir) && row.brainDir === result.brainDir && row.full_brain === true && row.project_id);
+    if (!registration) throw new Error('Project brain registry readback failed');
+  }
+  const receipts = await hooks.provisionProject(pluginDir);
+  for (const receipt of receipts) {
+    if (receipt.status === 'ok') console.log(`   Provisioned: ${receipt.plugin} — ${receipt.summary}`);
+    else if (receipt.status === 'failed') console.error(`⚠️  ${receipt.plugin} could not provision this repository: ${receipt.summary}`);
+  }
+  if (managed) {
+    const missing = ['project-manager', 'code-quality'].filter(id => !receipts.some(r => r.plugin === id && r.status === 'ok'));
+    if (missing.length) throw new Error('Required project provisioning incomplete: ' + missing.join(', '));
+    const failures = receipts.filter(r => r.status === 'failed');
+    if (failures.length) throw new Error('Project provisioning failed: ' + failures.map(r => r.plugin).join(', '));
+  }
+  return receipts;
 }
 
 function gitOutput(gitArgs, cwd) {

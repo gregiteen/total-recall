@@ -109,7 +109,7 @@ describe('CLI Plugin Manager', () => {
     const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
 
     try {
-      await run(['plugin', 'create', 'test-widget', '--name', 'Test Widget', '--use-case', 'research', '--with-cli', '--with-generator']);
+      await run(['plugin', 'create', 'test-widget', '--repo-dir', path.join(tmpParent, 'tr-plugin-test-widget'), '--name', 'Test Widget', '--use-case', 'research', '--with-cli', '--with-generator']);
       const pluginDir = path.join(sharedAgent, 'skills', 'total-recall', 'plugins', 'test-widget');
       const manifestPath = path.join(pluginDir, 'plugin.json');
       expect(fs.existsSync(manifestPath)).toBe(true);
@@ -137,7 +137,7 @@ describe('CLI Plugin Manager', () => {
     const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
 
     try {
-      await run(['plugin', 'create', 'mon-plugin', '--name', 'Monetized Plugin', '--with-cli']);
+      await run(['plugin', 'create', 'mon-plugin', '--repo-dir', path.join(tmpParent, 'tr-plugin-mon-plugin'), '--name', 'Monetized Plugin', '--with-cli']);
       const pluginDir = path.join(sharedAgent, 'skills', 'total-recall', 'plugins', 'mon-plugin');
       const manifestPath = path.join(pluginDir, 'plugin.json');
       expect(fs.existsSync(manifestPath)).toBe(true);

@@ -35,7 +35,7 @@ import {
 } from './skills-registry.mjs';
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'tr-skreg-'));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-skreg-')));
 }
 
 function writeSkill(dir, name, description = 'Use this skill when testing.') {

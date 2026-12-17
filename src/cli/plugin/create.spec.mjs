@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { createPlugin, pluginDependencyLayout } from './create.mjs';
+import { createPlugin, pluginDependencyLayout, provisionPluginRepository, resolvePluginRepositoryDir } from './create.mjs';
 import { generateUiElements } from '../../core/app-deploy/ui-elements.mjs';
 import { packPlugin, decodeBundle, writeEntriesAtomic } from '../../core/plugin-bundle.mjs';
 
@@ -15,6 +15,7 @@ describe('Plugin Creation CLI (cli/plugin/create.mjs)', () => {
   let tmpSkillDir;
   let logSpy;
   let previousAgentDir;
+  let previousRepositoriesRoot;
   // `plugin create` links the new plugin into the shared folder; keep that folder private to the test.
   const sharedPlugin = (id) => path.join(tmpParent, 'shared-agent', 'skills', 'total-recall', 'plugins', id);
 
@@ -25,6 +26,8 @@ describe('Plugin Creation CLI (cli/plugin/create.mjs)', () => {
     tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-create-'));
     tmpProject = path.join(tmpParent, 'project');
     fs.mkdirSync(tmpProject);
+    previousRepositoriesRoot = process.env.TR_REPOSITORIES_ROOT;
+    process.env.TR_REPOSITORIES_ROOT = tmpParent;
     previousAgentDir = process.env._TR_TEST_AGENT_DIR;
     process.env._TR_TEST_AGENT_DIR = path.join(tmpParent, 'shared-agent');
     tmpSkillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-source-skill-'));
@@ -48,10 +51,25 @@ Instructions here.
 
   afterEach(() => {
     logSpy.mockRestore();
+    if (previousRepositoriesRoot === undefined) delete process.env.TR_REPOSITORIES_ROOT;
+    else process.env.TR_REPOSITORIES_ROOT = previousRepositoriesRoot;
     if (previousAgentDir === undefined) delete process.env._TR_TEST_AGENT_DIR;
     else process.env._TR_TEST_AGENT_DIR = previousAgentDir;
     if (fs.existsSync(tmpParent)) fs.rmSync(tmpParent, { recursive: true, force: true });
     if (fs.existsSync(tmpSkillDir)) fs.rmSync(tmpSkillDir, { recursive: true, force: true });
+  });
+
+  it('resolves the repository root without escaping the home directory', () => {
+    const home = path.join(tmpParent, 'home');
+    const root = path.join(home, 'github');
+    const opts = { home, cwd: home, env: {}, exists: p => p === root };
+    expect(resolvePluginRepositoryDir('shopping', opts)).toBe(path.join(root, 'tr-plugin-shopping'));
+    expect(resolvePluginRepositoryDir('shopping', { ...opts, cwd: path.join(root, 'nested', 'project') })).toBe(path.join(root, 'tr-plugin-shopping'));
+    expect(resolvePluginRepositoryDir('shopping', { ...opts, exists: () => false })).toBe(path.join(root, 'tr-plugin-shopping'));
+    expect(resolvePluginRepositoryDir('shopping', { ...opts, env: { TR_REPOSITORIES_ROOT: tmpParent } })).toBe(path.join(tmpParent, 'tr-plugin-shopping'));
+    expect(resolvePluginRepositoryDir('shopping', { ...opts, repoDirArg: 'explicit', env: { TR_REPOSITORIES_ROOT: tmpParent } })).toBe(path.join(home, 'explicit'));
+    expect(() => resolvePluginRepositoryDir('shopping', { ...opts, env: { TR_REPOSITORIES_ROOT: 'relative' } })).toThrow(/absolute path/);
+    expect(resolvePluginRepositoryDir('shopping', { ...opts, cwd: tmpProject, exists: () => false })).toBe(path.join(tmpParent, 'tr-plugin-shopping'));
   });
 
   it('selects a portable shared layout without persisting host paths', () => {
@@ -68,6 +86,51 @@ Instructions here.
     const result = spawnSync('git', ['remote'], {cwd: repo, encoding: 'utf8'});
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe('');
+    const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'plugin.json'), 'utf8'));
+    expect(manifest.cli.command).toBe('offline-owner');
+    const generated = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+    const host = JSON.parse(fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
+    expect(generated.dependencies['@gregiteen/ssss-cli']).toBe(host.dependencies['@gregiteen/ssss-cli']);
+    expect(generated.devDependencies['total-recall-brain']).toBe(host.version);
+    expect(fs.readFileSync(path.join(repo, 'skills/offline-owner/SKILL.md'), 'utf8')).not.toContain('offline-owner run');
+    expect(fs.existsSync(path.join(repo, 'cli.mjs'))).toBe(true);
+  });
+
+  it.each([
+    ['--unknown'], ['--repo-dir'], ['--name', '--no-install'],
+    ['extra-id'], ['--name', 'first', '--name', 'second'],
+  ])('rejects malformed managed creation arguments before provisioning', async (...invalid) => {
+    const repo = path.join(tmpParent, 'invalid-owner');
+    const provision = vi.fn();
+    const install = vi.fn();
+    await expect(createPlugin(['invalid-owner', '--repo-dir', repo, '--managed-lifecycle', ...invalid], { provision, install })).rejects.toThrow();
+    expect(fs.existsSync(repo)).toBe(false);
+    expect(provision).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it('managed offline/no-install still provisions the project before returning', async () => {
+    const repo = path.join(tmpParent, 'managed-offline');
+    const provision = vi.fn(async (root, opts) => {
+      expect(root).toBe(repo);
+      expect(opts.managed).toBe(true);
+      expect(fs.existsSync(path.join(root, 'cli.mjs'))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'plugin.json'))).toBe(true);
+    });
+    const install = vi.fn();
+    await createPlugin(['managed-offline', '--repo-dir', repo, '--no-install', '--managed-lifecycle'], { provision, install });
+    expect(provision).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    expect(spawnSync('git', ['remote'], {cwd: repo, encoding: 'utf8'}).stdout.trim()).toBe('');
+  });
+
+  it('retains local scaffold and refuses linking after managed provisioning fails', async () => {
+    const repo = path.join(tmpParent, 'incomplete-owner');
+    const provision = vi.fn(async () => { throw new Error('missing owner receipt'); });
+    const install = vi.fn();
+    await expect(createPlugin(['incomplete-owner', '--repo-dir', repo, '--managed-lifecycle'], { provision, install })).rejects.toThrow(/Local scaffold retained.*missing owner receipt/);
+    expect(fs.existsSync(path.join(repo, 'plugin.json'))).toBe(true);
+    expect(install).not.toHaveBeenCalled();
   });
 
   it('provisions an exact verified private origin using an isolated GitHub CLI fixture', async () => {
@@ -310,3 +373,44 @@ esac
     expect(fs.existsSync(path.join(tmpProject, '.agent', 'skills', 'total-recall', 'plugins', 'daily-review'))).toBe(false);
   });
 });
+
+ describe('managed plugin project provisioning', () => {
+  const ok = [{ plugin: 'project-manager', status: 'ok' }, { plugin: 'code-quality', status: 'ok' }];
+  function dependencies(receipts = ok, health = { status: 'ready' }, complete = true) {
+    return {
+      brain: { ensureFullProjectBrain: vi.fn(() => ({ brainDir: '/fixture/brain' })), inspectProjectBrain: vi.fn(() => ({ complete })) },
+      registry: { globalBrainDirFor: () => '/fixture/shared', readRegisteredProjects: () => [
+        { path: '/fixture/project', brainDir: '/fixture/brain', full_brain: true, project_id: 'fixture-project-id' }
+      ] },
+      init: { ensureProjectGitignore: vi.fn() },
+      required: { inspectRequiredPlugins: vi.fn(() => health) },
+      hooks: { provisionProject: vi.fn(async () => receipts) },
+    };
+  }
+  it('checks the registered brain and SSSS before requiring both owner receipts', async () => {
+    const deps = dependencies();
+    await expect(provisionPluginRepository('/fixture/project', { managed: true, deps })).resolves.toEqual(ok);
+    expect(deps.brain.ensureFullProjectBrain).toHaveBeenCalledWith('/fixture/project', expect.objectContaining({globalBrainDir: '/fixture/shared'}));
+    expect(deps.required.inspectRequiredPlugins).toHaveBeenCalledWith('/fixture/brain', {sharedBrainDir: '/fixture/shared'});
+    expect(deps.init.ensureProjectGitignore).toHaveBeenCalledWith('/fixture/project');
+    expect(deps.hooks.provisionProject).toHaveBeenCalledWith('/fixture/project');
+  });
+  it.each([
+    [[], /project-manager, code-quality/],
+    [[ok[0]], /code-quality/],
+    [[ok[0], {plugin: 'code-quality', status: 'inactive'}], /code-quality/],
+    [[...ok, {plugin: 'other', status: 'failed'}], /other/],
+  ])('rejects incomplete provisioning rather than reporting success', async (receipts, error) => {
+    await expect(provisionPluginRepository('/fixture/project', { managed: true, deps: dependencies(receipts) })).rejects.toThrow(error);
+  });
+  it('refuses missing SSSS and incomplete brain before owner provisioning', async () => {
+    const bad = dependencies(ok, { status: 'failed', errors: ['missing SSSS'] });
+    await expect(provisionPluginRepository('/fixture/project', { managed: true, deps: bad })).rejects.toThrow(/missing SSSS/);
+    expect(bad.hooks.provisionProject).not.toHaveBeenCalled();
+    const unregistered = dependencies();
+    unregistered.registry.readRegisteredProjects = () => [];
+    await expect(provisionPluginRepository('/fixture/project', { managed: true, deps: unregistered })).rejects.toThrow(/registry readback failed/);
+    expect(unregistered.hooks.provisionProject).not.toHaveBeenCalled();
+    await expect(provisionPluginRepository('/fixture/project', { managed: true, deps: dependencies(ok, {status: 'ready'}, false) })).rejects.toThrow(/brain incomplete/);
+  });
+ });

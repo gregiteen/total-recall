@@ -89,6 +89,51 @@ describe('plugin-store', () => {
     expect(listAvailableBundled(projA).every(p => p.installed)).toBe(true);
   }, 120_000); // Includes a clean install of every bundle and rebuilds their command catalogs.
 
+  it('installs bundled Storage into clean shared state, runs its real handler and rolls back a failed upgrade', async () => {
+    const bundled = listBundledPlugins().find(p => p.id === 'storage');
+    expect(bundled?.valid).toBe(true);
+    const options = { projectRoot: projA, recompile: false, installDependencies: noOpInstallDependencies };
+    const initial = await installPlugin('storage', options);
+    const installedDir = path.join(globalPluginsDir(), 'storage');
+    expect(initial.source.kind).toBe('bundled');
+    expect(fs.lstatSync(installedDir).isSymbolicLink()).toBe(false);
+    expect(fs.existsSync(path.join(projectPluginsDir(projA), 'storage'))).toBe(false);
+    for (const file of ['cli.mjs', 'ui/home.js', 'DESIGN.md', 'storage.registry.lock.json', 'skills/storage/SKILL.md']) {
+      expect(fs.readFileSync(path.join(installedDir, file))).toEqual(fs.readFileSync(path.join(bundled.dir, file)));
+    }
+    for (const file of ['.agent', 'docs', 'test', 'node_modules', 'secrets.enc']) expect(fs.existsSync(path.join(installedDir,file))).toBe(false);
+    const { runPluginCommand } = await import('./plugin-runner.mjs');
+    const installed = discoverPlugins(projA).find(p=>p.id==='storage');
+    expect(installed.dir).toBe(installedDir);
+    const status = await runPluginCommand(installed, {subcommand:'status',args:['--json'],cwd:projA,projectRoot:projA});
+    expect(status.exitCode).toBe(0);
+    expect(JSON.parse(status.stdout)).toMatchObject({plugin:'storage',cleanup:false,restore:false});
+    expect(installed.manifest.tasks || []).toHaveLength(0);
+    const next = path.join(tmp, 'storage-upgrade');
+    fs.cpSync(bundled.dir, next, {recursive:true});
+    const manifest = JSON.parse(fs.readFileSync(path.join(next,'plugin.json'),'utf8'));
+    const previousVersion = manifest.version;
+    manifest.version = '99.0.0';
+    fs.writeFileSync(path.join(next,'plugin.json'),JSON.stringify(manifest));
+    const nativeRename = fs.renameSync;
+    const rename = vi.spyOn(fs,'renameSync').mockImplementation((from,to)=>{
+      if(to===installedDir && path.basename(path.dirname(from)).startsWith('.install-')) throw new Error('storage fixture promotion failed');
+      return nativeRename(from,to);
+    });
+    try {
+      await expect(installPlugin(next,{...options,replace:true})).rejects.toThrow('storage fixture promotion failed');
+    } finally { rename.mockRestore(); }
+    const restored = discoverPlugins(projA).find(p=>p.id==='storage');
+    expect(restored.manifest.version).toBe(previousVersion);
+    expect(readStoreRecord(restored)).toMatchObject({version:previousVersion,sha256:initial.sha256});
+    const upgraded = await installPlugin(next,{...options,replace:true});
+    expect(discoverPlugins(projA).find(p=>p.id==='storage').manifest.version).toBe('99.0.0');
+    expect(fs.existsSync(upgraded.previousDirectory)).toBe(true);
+    const rolledBack = await installPlugin('storage',{...options,replace:true});
+    expect(discoverPlugins(projA).find(p=>p.id==='storage').manifest.version).toBe(previousVersion);
+    expect(rolledBack.sha256).toBe(initial.sha256);
+  }, 60000);
+
   it('refuses a repository install; every repository resolves the shared folder', async () => {
     const id = 'git';
     await expect(installPlugin(id, { projectRoot: projB, project: true })).rejects.toThrow(/only in the shared folder.*plugin on\|off/);
