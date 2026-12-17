@@ -595,7 +595,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
     await save({ phase: 'executing', inFlight: ['offload'], sandboxQuotas: quotaHolds });
     const jobId = options.orchestrationId;
     const { placement } = options;
-    const placementContext = { jobId, cwd: options.cwd, quotaHolds, request: { allowBusy: true, offloaded: true } };
+    const placementContext = { jobId, cwd: options.cwd, quotaHolds, request: { offloaded: true } };
     const run = options.placeJob || (placement.node === 'cloudroom' ? (await import('./sandbox-placement.mjs')).placeSandboxJob
       : (await import('./fleet-placement.mjs')).placeFleetJob);
     let result = await run(goal, placement, placementContext);

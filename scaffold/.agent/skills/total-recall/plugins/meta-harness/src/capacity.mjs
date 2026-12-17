@@ -54,9 +54,9 @@ export function diskHoldReasons(capacity, now = Date.now()) {
   return Math.min(disk.workspaceFreeBytes, disk.scratchFreeBytes) < floor ? ['disk-free-limit'] : [];
 }
 
-export function canReserveCapacity(capacity, { readOnly = false } = {}) {
+export function canReserveCapacity(capacity) {
   return diskHoldReasons(capacity).length === 0 && capacity?.ok === true &&
-    (capacity.verdict === 'admit' || (readOnly && capacity.verdict === 'hold'));
+    capacity.verdict === 'admit';
 }
 
 async function admissionSource({ cwd = process.cwd(), scratch } = {}) {
@@ -141,13 +141,13 @@ async function mutateReservations(change) {
   }
 }
 
-export async function reserveCapacity(id, { readOnly = false, cwd, scratch } = {}) {
+export async function reserveCapacity(id, { cwd, scratch } = {}) {
   const measure = await admissionSource({ cwd, scratch });
   const token = randomUUID();
   return mutateReservations(reservations => {
     const ids = currentIds(reservations);
     const capacity = measure(ids.size);
-    if (!canReserveCapacity(capacity, { readOnly })) return { value: { capacity } };
+    if (!canReserveCapacity(capacity)) return { value: { capacity } };
     if (ids.has(id)) throw new Error('The job already has a live owner.');
     reservations.push({ id, token, pid: process.pid, recordedAt: Date.now() });
     return {

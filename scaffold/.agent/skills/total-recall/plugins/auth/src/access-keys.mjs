@@ -236,13 +236,21 @@ function revokeKey(id) {
 }
 
 function recordKeyUsage(token, details = {}) {
-  const keys = loadKeys();
   const tokenHash = hashToken(token);
-  const key = keys.find(k => safeEqualHex(k.token_hash, tokenHash) && !k.revoked && !isExpiredKey(k));
-  if (!key) return false;
-  key.hit_count = (key.hit_count || 0) + 1;
-  key.last_used_at = new Date().toISOString();
-  saveKeys(keys);
+  let key;
+  // Re-read after a rejected compare-and-swap. Never overwrite a concurrent revocation,
+  // scope change, or usage increment with an earlier registry snapshot.
+  for (let attempt = 0; ; attempt++) {
+    const keys = loadKeys();
+    key = keys.find(k => safeEqualHex(k.token_hash, tokenHash) && !k.revoked && !isExpiredKey(k));
+    if (!key) return false;
+    key.hit_count = (key.hit_count || 0) + 1;
+    key.last_used_at = new Date().toISOString();
+    try { saveKeys(keys); break; }
+    catch (error) {
+      if (attempt >= 5 || error.message !== 'Plugin state version conflict; reload before retrying') throw error;
+    }
+  }
   appendAuthMetadata(usageFile, { key_id: key.id, timestamp: key.last_used_at, action: 'request',
     ...(typeof details.method === 'string' ? { method: details.method } : {}),
     ...(typeof details.path === 'string' ? { path: usagePath(details.path) } : {}),

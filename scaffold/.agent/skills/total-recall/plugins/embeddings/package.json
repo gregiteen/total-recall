@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-embeddings",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "type": "module",
   "description": "Local embedding model management: provider/model status, benchmark, index build and coverage",
   "scripts": {
@@ -18,9 +18,9 @@
     "skills/"
   ],
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.15.1"
+    "@gregiteen/ssss-cli": "0.17.0"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.14.8"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.17.0"
   }
 }

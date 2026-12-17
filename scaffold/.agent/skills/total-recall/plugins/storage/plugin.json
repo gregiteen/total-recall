@@ -1,0 +1,175 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "storage",
+  "name": "Storage",
+  "version": "0.1.0",
+  "description": "Unified mesh and cloud filestore inventory, capacity, backup, restore and safe storage lifecycle management",
+  "license": "MIT",
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "gate": {
+    "tasks": [
+      "Inspect storage capacity and disk pressure across mesh and cloud filestores",
+      "Browse connected cloud file metadata and identify large files",
+      "Preview protected cache reclamation or capacity placement without moving files",
+      "Inspect backup outcomes and verify isolated copy or restore fixtures"
+    ],
+    "owned_commands": []
+  },
+  "use_cases": [
+    "storage-management"
+  ],
+  "ssss_schemas": {
+    "categories": [
+      {
+        "name": "storage",
+        "description": "Custom storage memory nodes for Storage",
+        "node_type": "memory"
+      }
+    ]
+  },
+  "cli": {
+    "command": "storage",
+    "handler": "./cli.mjs",
+    "subcommands": [
+      {
+        "name": "status",
+        "description": "Show implemented Storage capabilities",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "inventory",
+        "description": "Read live primary disk capacity across mesh and provider connection metadata",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "mounts",
+        "description": "Read mounted filesystems and identify local APFS shared capacity pools",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "drive-browse",
+        "description": "Browse paginated Drive folder metadata through Google Accounts",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
+          {"name":"folderId","label":"Folder ID","flag":"--folder-id","type":"string"},
+          {"name":"driveId","label":"Shared drive ID","flag":"--drive-id","type":"string"},
+          {"name":"pageToken","label":"Continuation token","flag":"--page-token","type":"string"},
+          {"name":"limit","label":"Maximum items","flag":"--limit","type":"number"}
+        ]
+      },
+      {
+        "name": "shared-drives",
+        "description": "List member-accessible shared drives through Google Accounts",
+        "effect": "read",
+        "output": "json",
+        "args": [
+          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
+          {"name":"pageToken","label":"Continuation token","flag":"--page-token","type":"string"},
+          {"name":"limit","label":"Maximum drives","flag":"--limit","type":"number"}
+        ]
+      },
+      {
+        "name": "drive-scan",
+        "description": "Recursively inventory Drive metadata with bounded page budget; no downloads or writes",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 120000,
+        "args": [
+          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
+          {"name":"folderId","label":"Folder ID","flag":"--folder-id","type":"string"},
+          {"name":"driveId","label":"Shared drive ID","flag":"--drive-id","type":"string"},
+          {"name":"maxPages","label":"Page budget","flag":"--max-pages","type":"number"}
+        ]
+      },
+      {
+        "name": "backup-health",
+        "description": "Inspect existing backup automation outcomes without changing schedules",
+        "effect": "read",
+        "output": "json"
+      },
+      {
+        "name": "pressure",
+        "description": "Read current disk pressure, recent history, cache preview and separate external pool capacity",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 60000,
+        "args": [{"name":"target","label":"Free-space target (e.g. 40GB or 40GiB)","flag":"--target","type":"string"}]
+      },
+      {
+        "name": "source-file-plan",
+        "description": "Inspect an explicitly selected regular file's logical and allocated size without opening its contents; preview capacity placement only",
+        "effect": "read",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 60000,
+        "args": [
+          {"name":"file","label":"Absolute source file","flag":"--file","type":"string","required":true},
+          {"name":"reserve","label":"Capacity reserve (GB or GiB)","flag":"--reserve","type":"string"}
+        ]
+      },
+      {
+        "name": "copy-drill",
+        "description": "Verify exclusive copy and restore of generated local fixture bytes; no external source or destination",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 60000
+      },
+      {
+        "name": "placement-plan",
+        "description": "Rank distinct local capacity pools for a proposed copy; no transfer authorization or mutation",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 60000,
+        "args": [
+          {"name":"size","label":"Copy size (GB or GiB)","flag":"--size","type":"string","required":true},
+          {"name":"reserve","label":"Remaining capacity reserve (GB or GiB)","flag":"--reserve","type":"string"},
+          {"name":"sourceMount","label":"Source mount path","flag":"--source-mount","type":"string"}
+        ]
+      },
+      {
+        "name": "cleanup-plan",
+        "description": "Preview protected host cache reclamation through System Monitor; never delete files",
+        "effect": "read",
+        "output": "json",
+        "timeout_ms": 60000
+      },
+      {
+        "name": "restore-drill",
+        "description": "Run an isolated encrypted Restic fixture backup and restore verification",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "timeout_ms": 300000
+      }
+    ]
+  },
+  "ui": {
+    "home": "home",
+    "design_tokens": "DESIGN.md",
+    "elements": [{"id":"home","kind":"panel","tag":"tr-storage-home","module":"ui/home.js","description":"Storage pressure, inventory, mounts, recovery and read-only Drive browsing"}]
+  },
+  "status": {
+    "command": "status",
+    "refresh_seconds": 60
+  },
+  "skills": [
+    {
+      "id": "storage",
+      "path": "./skills/storage/SKILL.md",
+      "description": "Unified mesh and cloud filestore inventory, capacity, backup, restore and safe storage lifecycle management"
+    }
+  ]
+}

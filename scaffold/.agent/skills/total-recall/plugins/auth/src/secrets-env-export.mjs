@@ -164,6 +164,8 @@ export function loadProjectRegistry() {
  * @param {{ projectPath?: string, projectSlug?: string, includeGlobal?: boolean, keys?: string[] }} target
  */
 export function secretMatchesTarget(metaRow, target = {}) {
+  // Media signing keys are Auth-host-only, including explicit key requests.
+  if (/^(?:MEDIA_SPEECH|PHONE_APPROVAL)_[A-Z0-9_]{1,96}_PRIVATE_KEY$/i.test(metaRow?.key || '')) return false;
   if (target.keys?.length && !target.keys.includes(metaRow.key)) return false;
 
   const slug = target.projectSlug || projectSlugFromPath(target.projectPath);

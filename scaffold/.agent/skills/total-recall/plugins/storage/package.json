@@ -1,0 +1,44 @@
+{
+  "name": "tr-plugin-storage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@12.2.3",
+  "description": "Unified mesh and cloud filestore inventory, capacity, backup, restore and safe storage lifecycle management",
+  "files": [
+    "plugin.json",
+    "DESIGN.md",
+    "README.md",
+    "LICENSE",
+    "cli.mjs",
+    "inventory.mjs",
+    "mounts.mjs",
+    "icloud.mjs",
+    "drive.mjs",
+    "drive-scan.mjs",
+    "backup.mjs",
+    "cleanup.mjs",
+    "pressure.mjs",
+    "placement.mjs",
+    "source-file.mjs",
+    "copy-drill.mjs",
+    "capacity-history.mjs",
+    "records.mjs",
+    "storage.registry.json",
+    "storage.registry.lock.json",
+    "storage-capacity.primitive.json",
+    "storage-checkpoint.primitive.json",
+    "skills/storage/SKILL.md",
+    "ui/home.js"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "ssss": "ssss",
+    "export": "ssss export vault --profile sale --out dist/bundle.ucw.json",
+    "validate": "ssss conformance --engine"
+  },
+  "dependencies": {
+    "@gregiteen/ssss-cli": "0.17.0"
+  },
+  "license": "MIT"
+}

@@ -1,7 +1,7 @@
 ---
 name: security
 description: Audit plugin credentials, assess machine and mesh security, and verify machine and website protections using the Security plugin.
-version: 0.4.6
+version: 0.4.7
 ---
 
 # Security plugin

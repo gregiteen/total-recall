@@ -1,7 +1,7 @@
 ---
 name: meta-harness
 description: Discover, route, coordinate, review and run coding agent harnesses through Total Recall across mesh nodes.
-version: 0.5.77
+version: 0.5.80
 repo_scoped: false
 ---
 
@@ -17,7 +17,7 @@ OpenHands version checks use LiteLLM's bundled catalogs. OpenHands sessions cont
 
 Coordinates coding agent harnesses across mesh nodes. `cli-agents` is an alias of `meta-harness`. Google's coding harness is Antigravity (`agy`); Gemini CLI is deprecated, so never add, keep or route to a Gemini adapter. Run `total-recall meta-harness --help` for flags.
 
-Host load guides job placement. When local capacity refuses a standard orchestration before launch, Metaharness checks live mesh capacity and tries the least-loaded eligible peer. It uses a matching registered checkout when available. Otherwise the peer reserves capacity and provisions a job checkout from the registered source project's Git origin at the exact commit. The peer uses its configured Git access. The checkout stays while work needs recovery and is removed after clean completion. An explicit node, an exact local planner, or an explicit quality gate keeps the request on its designated host. A read-only dispatch can use its authorized local workspace when no peer accepts it.
+Host load guides job placement. When local capacity refuses a standard orchestration before launch, Metaharness checks live mesh capacity and tries the least-loaded eligible peer. It uses a matching registered checkout when available. Otherwise the peer reserves capacity and provisions a job checkout from the registered source project's Git origin at the exact commit. The peer uses its configured Git access. The checkout stays while work needs recovery and is removed after clean completion. An explicit node, an exact local planner, or an explicit quality gate keeps the request on its designated host. A read-only dispatch can use its authorized local workspace only when a fresh reservation admits it. All jobs require live admitting capacity and verified workspace/scratch disk; held nodes are excluded before submission and rechecked at the destination. Cloudroom Codex replies are correlated to the exact prompt turn, and tool operations remain refused in text-only jobs.
 
 The local capacity count verifies process ownership using the recorded start time. A reused PID neither consumes a worker slot nor receives the original job's cancellation.
 

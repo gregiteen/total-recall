@@ -1,4 +1,5 @@
 import manifest from '../plugin.json' with { type: 'json' };
+import path from 'node:path';
 import { hostModule } from './executor.mjs';
 import { isAgyForbiddenModel } from './worker.mjs';
 
@@ -28,7 +29,32 @@ export async function readMetaharnessConfiguration(env = process.env) {
   return { ...defaults, ...values };
 }
 
+/** Re-read the shared activation record, never a repository override or cached request configuration. */
+export async function sharedSubmissionRefusal() {
+  let reason = 'Shared Metaharness activation policy is unavailable.';
+  try {
+    const [{ globalBrainDirFor }, { readActivationRecord }] = await Promise.all([
+      hostModule('brain-registry'), hostModule('plugin-state'),
+    ]);
+    // A staged runtime or repository plugin directory does not own global policy.
+    const file = path.join(globalBrainDirFor(), 'memory-vault', 'system', 'plugins', manifest.id + '.md');
+    const record = readActivationRecord(file, manifest.id);
+    if (record && record.runtime_enabled !== false) return null;
+    if (record?.runtime_enabled === false) reason = 'Metaharness is held by shared activation policy.';
+  } catch {
+    // An unreadable or invalid owner policy cannot authorize a launch.
+  }
+  return { ok: false, failureKind: 'submission-held', launchPrevented: true, recoverable: false, error: reason };
+}
+
+export async function assertSubmissionOpen() {
+  const refusal = await sharedSubmissionRefusal();
+  if (refusal) throw Object.assign(new Error(refusal.error), refusal, { status: 403 });
+}
+
 export async function manualOrchestrationRefusal(manual = false, configuration) {
+  const held = await sharedSubmissionRefusal();
+  if (held) return held;
   if (manual || !(configuration ?? await readMetaharnessConfiguration()).manualOrchestrationOnly) return null;
   return {
     ok: false,

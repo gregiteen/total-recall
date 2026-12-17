@@ -131,9 +131,7 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
     }
     const id = target.self ? 'local' : target.hostname;
     try {
-      let capacity;
-      try { capacity = await readCapacity(target, mesh); }
-      catch (error) { if (!request.allowBusy) throw error; }
+      const capacity = await readCapacity(target, mesh);
       const diskReasons = diskHoldReasons(capacity);
       if (diskReasons.length) {
         reports.push({ node: target.hostname, reason: 'Destination disk capacity is unavailable or held.', diskReasons });
@@ -141,7 +139,7 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
       }
       const measured = currentCapacity(capacity);
       const admitted = admitsCapacity(capacity);
-      if (!admitted && !request.allowBusy) {
+      if (!admitted) {
         reports.push({ node: target.hostname, ...(measured
           ? { reason: 'Destination capacity is held.', capacity }
           : { reason: 'No current load and job count reading.' }) });
@@ -151,7 +149,7 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
       const brain = projectId ? `project:${projectId}` : 'global';
       const workspace = cwd || (await transport('workspace', projectId ? { projectId } : { brain }, id)).cwd;
       if (typeof workspace !== 'string' || !path.isAbsolute(workspace)) throw new Error('The destination has no verified workspace.');
-      return { node: id, cwd: workspace, admitted, capacity: measured ? capacity : null,
+      return { node: id, target, cwd: workspace, admitted, capacity: measured ? capacity : null,
         excludedHarnesses: new Set(), ...(registryLookup ? { brain } : {}) };
     } catch (error) {
       reports.push({ node: target.hostname, reason: error.message });
@@ -178,6 +176,18 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
     }
     if (!route?.ok || !route.selected || !route.model || route.requiresIncludedUsage !== true) {
       reports.push({ node: peer, reason: route?.error || 'No exact model with verified included usage.' });
+      continue;
+    }
+    // Routing and workspace discovery take time; recheck just before submission.
+    try {
+      const current = await readCapacity(candidate.target, mesh);
+      if (!admitsCapacity(current)) {
+        reports.push({ node: peer, reason: 'Destination capacity changed before submission.', capacity: current });
+        continue;
+      }
+      candidate.capacity = current;
+    } catch (error) {
+      reports.push({ node: peer, reason: error.message });
       continue;
     }
     const key = `${route.selected}/${route.model}`;
@@ -218,6 +228,11 @@ export async function placeFleetJob(task, { node, entries, discover }, { jobId, 
             if (result.ok && result.model && result.model !== route.model && ['codex', 'claude'].includes(route.selected)) {
               result = { ...result, ok: false, failureKind: 'model',
                 error: `The destination reported ${result.model} for selected model ${route.model}.` };
+            }
+            if (result.failureKind === 'host-capacity' && result.launchPrevented && !result.queued) {
+              reports.push({ node: peer, reason: result.error, remoteJob: peerJob.job_id });
+              lastAdmissionFailure = result;
+              break follow;
             }
             if (result.ok || result.queued || !retryableAdmission.has(result.failureKind)) {
               return reports.length ? { ...result, reports } : result;

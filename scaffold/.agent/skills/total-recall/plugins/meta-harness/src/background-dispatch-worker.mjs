@@ -65,13 +65,22 @@ try {
       // Private synchronous evidence must never be offloaded or queued for replay.
       job=startJob('dispatch',{...details,observerOnly:true});
       result={ok:false,failureKind:'capacity',launchPrevented:true,error:'Local application inference capacity is unavailable.'};
+    } else if (dispatch.offloaded === true) {
+      // The originating scheduler owns failover; a destination must not queue or forward again.
+      job = startJob('dispatch', { ...details, observerOnly: true });
+      result = { ok: false, failureKind: 'host-capacity', launchPrevented: true,
+        capacity: reservation.capacity, error: 'Destination capacity changed before launch.' };
     } else if (readOnly) {
       job = startJob('dispatch', { ...details, observerOnly: true });
       process.env.TR_METAHARNESS_JOB = job.job;
       const placed = await runInOrchestratorContext(() => offloadHeldDispatch(dispatch, job.job), provenance);
       if (placed.fallbackSafe) {
         reservation = await reserveCapacity(job.job, { readOnly: true, cwd: dispatch.cwd });
-        if (!reservation.release) result = { ok: false, failureKind: 'host-capacity', launchPrevented: true, capacity: reservation.capacity, error: 'Local fallback capacity is held.' };
+        if (!reservation.release) {
+          const replay = { kind: 'host-dispatch', request: dispatch, ...(selection ? { selection } : {}) };
+          result = { ...await holdHostJob({ ...details, workspace: dispatch.cwd, replay, priority: dispatch.priority },
+            reservation.capacity), job: details.id, placementReports: placed.reports };
+        }
       } else result = placed;
     } else {
       const replay = { kind: 'host-dispatch', request: dispatch, ...(selection ? { selection } : {}) };

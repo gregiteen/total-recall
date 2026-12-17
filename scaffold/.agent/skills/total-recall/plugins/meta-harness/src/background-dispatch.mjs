@@ -14,7 +14,7 @@ import { submissionProvenance, migrationPendingProducer, SUBMISSION } from './su
 import { detachedEnvelope } from './detached-admission.mjs';
 import { reservedGateRepair, matchesGateRepair } from './gate-repair-owner.mjs';
 import { takeConsumedAlertIntake } from './alert-response-owner.mjs';
-import { manualOrchestrationRefusal } from './configuration.mjs';
+import { assertSubmissionOpen, manualOrchestrationRefusal } from './configuration.mjs';
 
 /** Reserve the familiar job log and wait only for the detached owner's PID receipt. */
 export async function launchDetachedJob(args, { input = null, key, env = process.env, admission } = {}) {
@@ -22,6 +22,7 @@ export async function launchDetachedJob(args, { input = null, key, env = process
     throw Object.assign(new Error('A managed worker cannot submit Metaharness jobs.'), { status: 403 });
   }
   if (!admission || !isOrchestratorContext()) throw Object.assign(new Error('Detached jobs require an owning admission.'), { status: 403 });
+  await assertSubmissionOpen();
   if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key))) {
     throw new Error('Invalid background job key');
   }

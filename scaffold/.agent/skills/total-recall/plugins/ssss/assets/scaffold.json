@@ -1,5 +1,5 @@
 {
-  "version": "0.15.1",
+  "version": "0.17.0",
   "files": {
     ".gitignore": {
       "sha256": "0d6c69a5cbd2270c9163d8e1563976b6d15131d0ef599e6fbc413ee287a86da0",
@@ -18,8 +18,8 @@
       "content": "# ssss-project — System Architecture & Design\n\n> Technical design and architecture specification for ssss-project.\n\n## Overview\n\n<High-level summary of the system and its primary goals.>\n\n## Component Architecture\n\n- **Vault Structure**: Typed Markdown documents under `vault/` serving as the source of truth.\n- **Workflows & Execution**: Automated procedures defined in `vault/workflows/` triggered by operational events.\n- **Capabilities & Resources**: Tools and external service integrations required for execution.\n\n## Data & Schema Contracts\n\n<Core entities, external dependencies, and integration interfaces.>\n\n## Open Decisions & Invariants\n\n- SSSS VFS is the single source of truth for application state.\n- Structural business logic is strictly decoupled from private tenant operational data.\n- App-specific primitives reside in `registry/extensions/` within this repository and extend `core`.\n- Core SSSS library (`@gregiteen/ssss-cli`) remains vendor-neutral and dependency-free.\n"
     },
     "package.json": {
-      "sha256": "c46c42e3b14511adca80c7d3cbf8c3f483d5f365cad7792cf8e223b8386a1b75",
-      "content": "{\n  \"name\": \"ssss-project\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"description\": \"An SSSS-native project — Markdown vault as source of truth.\",\n  \"scripts\": {\n    \"ssss\": \"ssss\",\n    \"test\": \"node --test\",\n    \"export\": \"ssss export vault --profile sale --out dist/bundle.ucw.json\",\n    \"validate\": \"ssss conformance --engine\"\n  },\n  \"dependencies\": {\n    \"@gregiteen/ssss-cli\": \"github:gregiteen/ssss#v0.15.1\"\n  }\n}\n"
+      "sha256": "a9a355fd4178d34278cea19aa6c9a115d86a107d3f5eca65d38bc10633e6af89",
+      "content": "{\n  \"name\": \"ssss-project\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"description\": \"An SSSS-native project — Markdown vault as source of truth.\",\n  \"scripts\": {\n    \"ssss\": \"ssss\",\n    \"test\": \"node --test\",\n    \"export\": \"ssss export vault --profile sale --out dist/bundle.ucw.json\",\n    \"validate\": \"ssss conformance --engine\"\n  },\n  \"dependencies\": {\n    \"@gregiteen/ssss-cli\": \"github:gregiteen/ssss#v0.17.0\"\n  }\n}\n"
     },
     "test/ssss-conformance.test.mjs": {
       "sha256": "f626d2f56799fcfda74375d3ddf546cc181a10caf2df08b72b7f2e36782c9bc1",
@@ -43,10 +43,10 @@
     }
   },
   "skill": {
-    "SKILL.md": "d97f46db0418efd867a824822f2266a0a5ebd97a1e07dd250ef4c9c05a92a105",
-    "core/SKILL.md": "e5d66c727cfbe94889312d3800ca63f0e5aea8a76f28cddc9d051406eec5fb67",
+    "SKILL.md": "a38c8817d70e6007fcccc8c431fbfa4a473e978c0cd4cf8fbc9963cff9b3912d",
+    "core/SKILL.md": "d5a6078c4d3975aff8ddf065375510110cfb081b8102c8e5663296accb2329ed",
     "core/references/core-registry.json": "16831aa3b6be3f561a9ca7abdc36065a4843ff595aa3acf5c3fb8af2d733b7e3",
-    "core/references/ssss-spec.md": "ad45fe8214aeb8f372859461638759052ab83c226456b13a6604c84cd17483f6",
+    "core/references/ssss-spec.md": "1b9a38b37b4ab0b9769d2ee70f0378e6803e203c496cb0807307ebb8cc7065fb",
     "core/scripts/maintain.mjs": "eebcae898f2ce0cf3f0059c6f6737bee8877409de2d370d54a4015a9a82414e9",
     "evals/evals.json": "8c182937f374783a44b8aafb9779a723624e0ed07e27b18423b071324e9a947f",
     "evals/maintain.test.mjs": "1eb53112c6dd32f7f30a330a5638ef9bdaeb5b2e67d6779e012223dafc99f455",

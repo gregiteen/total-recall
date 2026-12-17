@@ -1,0 +1,33 @@
+{
+  "type": "ssss:primitive",
+  "version": 1,
+  "revision": 1,
+  "mutation": "append",
+  "portability": "tenant_private",
+  "scopes": [
+    "workspace"
+  ],
+  "namespace": "storage",
+  "name": "Drive Inventory Checkpoint",
+  "fields": [
+    {
+      "name": "scan_id",
+      "kind": "string",
+      "required": true,
+      "id": "field_a6554dad675c"
+    },
+    {
+      "name": "sequence",
+      "kind": "string",
+      "required": true,
+      "id": "field_b26092a89887"
+    },
+    {
+      "name": "state_digest",
+      "kind": "string",
+      "required": true,
+      "id": "field_d27e92a0ecee"
+    }
+  ],
+  "primitive_id": "storage:p_45e651f8ae73d1e12dd6"
+}

@@ -183,6 +183,7 @@ async function runSandboxAttempt(client, sandbox, pair, prompt, { cancelled, pau
 
 async function followPrompt(client, session, request, { pause, cancelled, progress }) {
   let after = 0;
+  let turnId;
   const completedText = [];
   const deltaText = [];
   for (;;) {
@@ -200,14 +201,24 @@ async function followPrompt(client, session, request, { pause, cancelled, progre
       }
       if (event.kind === 'secret_request') return { ok: false, failureKind: 'security', error: 'Sandbox job requested a credential.' };
       if (event.kind === 'model_fallback') return { ok: false, failureKind: 'model', error: 'Sandbox provider switched away from the selected model.' };
-      if (data.request_id !== request) continue;
+      // Codex Core native events can omit request_id; bind them to the
+      // exact turn recorded by the matching prompt's running state.
+      if (event.kind === 'state' && data.request_id === request && typeof data.turn_id === 'string') {
+        turnId = data.turn_id;
+      }
+      const native = data.value;
+      const matched = data.request_id === request ||
+        (data.request_id == null && turnId && native?.turnId === turnId);
+      if (!matched) continue;
       if (event.kind === 'usage_limited') return { ok: false, failureKind: 'quota', error: 'Sandbox subscription usage is exhausted.',
         ...(Number.isFinite(data.resets_at_ms) ? { resetsAt: new Date(data.resets_at_ms).toISOString() } : {}) };
-      if (['item_started', 'item_completed'].includes(event.kind) && /tool|command|mcp/i.test(data.item_type || data.item?.type || '')) {
+      const item = data.item || native?.item;
+      if (['item_started', 'item_completed'].includes(event.kind) &&
+          /tool|command|mcp|filechange|websearch|imageview|collabagent/i.test(data.item_type || item?.type || '')) {
         return { ok: false, failureKind: 'security', error: 'Sandbox job attempted a tool operation.' };
       }
       if (event.kind === 'item_completed' && data.item_type === 'text' && typeof data.text === 'string') completedText.push(data.text);
-      if (event.kind === 'item_completed' && data.item?.type === 'agentMessage' && typeof data.item.text === 'string') completedText.push(data.item.text);
+      else if (event.kind === 'item_completed' && item?.type === 'agentMessage' && typeof item.text === 'string') completedText.push(item.text);
       if (event.kind === 'text_delta' && typeof data.delta === 'string') deltaText.push(data.delta);
       if (event.kind === 'receipt' && terminal.has(data.state)) outcome = data;
       progress?.event({ kind: 'sandbox-event', sequence: after, text: event.kind });

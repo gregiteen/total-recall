@@ -6,7 +6,7 @@
  * and answers. It then adds memories, edits a seeded one, runs every install path again, and
  * compares every vault file byte for byte. The dependency tree is used for module resolution only.
  *
- * Usage: node scripts/verify-harness-install.mjs [--tarball <file>] [--keep]
+ * Usage: node scripts/verify-harness-install.mjs [--tarball <file>] [--keep] [--storage-only] [--storage-browser-test <path>]
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -20,6 +20,10 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const tarballOption = args.indexOf('--tarball');
 const keep = args.includes('--keep');
+const storageOnly = args.includes('--storage-only');
+const browserOption = args.indexOf('--storage-browser-test');
+const browserTest = browserOption === -1 ? null : args[browserOption + 1];
+if (browserOption !== -1 && (!browserTest || browserTest.startsWith('--'))) throw new Error('Expected browser test path');
 
 const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tr-harness-install-'));
 const home = path.join(root, 'home');
@@ -96,6 +100,12 @@ function verifyVaultsSurvive(bin) {
   fs.mkdirSync(path.join(vaults.machine, 'owner-notes'), { recursive: true });
   fs.writeFileSync(path.join(vaults.machine, 'owner-notes', 'not-a-standard-folder.md'), 'Nothing should touch this.\n');
 
+  // Retired Research records are private per-brain state outside the vault tree.
+  const legacyResearch = Object.values(vaults).flatMap(dir =>
+    ['research-queue.jsonl', 'research-queue.jsonl.bak', 'research-agenda.jsonl', 'research-agenda.jsonl.bak'].map(file => path.join(dir, '..', file)));
+  const legacyHistory = Buffer.from('{"id":"legacy-fixture","status":"pending"}\n');
+  for (const file of legacyResearch) fs.writeFileSync(file, legacyHistory);
+
   // Keep default refresh and hook setup in the update check. The fixture plugins already
   // use the shared tree, and package maintenance would replace their links with local installs.
   const updateEnv = {
@@ -114,6 +124,7 @@ function verifyVaultsSurvive(bin) {
     const before = Object.fromEntries(Object.entries(vaults).map(([name, dir]) => [name, snapshot(dir)]));
     const done = run(bin, argv, { cwd: project, ...options });
     const detail = done.code === 0 ? '' : `exit ${done.code}: ${(done.err || done.out).trim().split('\n').slice(-2).join(' | ').slice(0, 200)}`;
+    check(`${label} preserves retired Research records`, legacyResearch.every(file => fs.existsSync(file) && fs.readFileSync(file).equals(legacyHistory)));
     if (label === 'update') check('update finished', done.code === 0, detail);
     else if (detail) console.log(`  note: ${label}: ${detail}`);
     for (const [name, dir] of Object.entries(vaults)) {
@@ -142,6 +153,7 @@ try {
     tarball = path.join(root, packed.out.trim().split('\n').pop());
   }
   console.log(`Staging ${path.basename(tarball)} with existing Core dependencies at ${dependencies}`);
+  console.log(`Artifact SHA-256: ${crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex')}`);
   await stageHarnessPackage(tarball, dependencies, prefix);
 
   fakeHarnesses();
@@ -158,6 +170,38 @@ try {
   const projection = run(bin, ['skill-manager', 'bundled-project', '--json'], { cwd: project });
   check('installed Skill Manager serves its public skill projection', projection.code === 0 &&
     JSON.parse(projection.out).skills?.length === 4);
+  const storageDir = path.join(home, '.agent', 'skills', 'total-recall', 'plugins', 'storage');
+  const storageSource = path.join(path.dirname(fs.realpathSync(bin)), '..', 'scaffold', '.agent', 'skills', 'total-recall', 'plugins', 'storage');
+  const storageManifest = path.join(storageDir, 'plugin.json');
+  check('Storage installed from the packaged scaffold', fs.existsSync(storageManifest) &&
+    !fs.lstatSync(storageDir).isSymbolicLink() && fs.readFileSync(storageManifest).equals(fs.readFileSync(path.join(storageSource, 'plugin.json'))));
+  check('Storage runtime dependency wired', fs.existsSync(path.join(storageDir, 'node_modules', '@gregiteen', 'ssss-cli', 'package.json')));
+  check('Storage Home and registry shipped', ['ui/home.js','DESIGN.md','storage.registry.lock.json','skills/storage/SKILL.md'].every(file => fs.existsSync(path.join(storageDir,file))));
+  check('Storage starts no schedules', fs.existsSync(storageManifest) && (JSON.parse(fs.readFileSync(storageManifest,'utf8')).tasks || []).length === 0);
+  for (const [op, flags] of [['status',[]], ['pressure',['--target','40GiB']], ['cleanup-plan',[]]]) {
+    const result = run(bin, ['storage', op, ...flags, '--json'], {cwd:project, timeout:90000});
+    let data;
+    try { data = JSON.parse(result.out); } catch {}
+    const valid = op === 'status' ? data?.plugin === 'storage' && data.cleanup === false :
+      data?.effect === 'preview-only' && data.actualReclaimedBytes === 0 && data.applySupported === false &&
+      (op !== 'pressure' || (data.targetBytes === 42949672960 && Number.isSafeInteger(data.freeBytes) && data.freeBytes >= 0 && ['native-root-filesystem','system-monitor'].includes(data.source)));
+    check('packaged Storage '+op, result.code === 0 && valid, result.code !== 0 ? 'exit '+result.code : data ? 'state '+(data.state ?? 'reported') : 'invalid JSON');
+  }
+  const placement = run(bin, ['storage','placement-plan','--size','1GB','--reserve','1GiB','--json'], {cwd:project,timeout:90000});
+  let placementData; try { placementData = JSON.parse(placement.out); } catch {}
+  check('packaged Storage placement preview',placement.code===0 && placementData?.effect==='preview-only' && placementData.requiredBytes===2073741824 && placementData.transferAuthorized===false && placementData.actualReclaimedBytes===0);
+  const sourcePlan = run(bin, ['storage','source-file-plan','--file',storageManifest,'--json'], {cwd:project,timeout:90000});
+  let sourceData; try { sourceData = JSON.parse(sourcePlan.out); } catch {}
+  check('packaged Storage source metadata',sourcePlan.code===0 && sourceData?.state==='metadata-observed' && sourceData.source?.logicalBytes===fs.statSync(storageManifest).size && sourceData.transferAuthorized===false);
+  if (browserTest) {
+    const cache=process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), ...(process.platform==='darwin'?['Library','Caches']:['.cache']), 'ms-playwright');
+    const browser=run(process.execPath,[path.resolve(browserTest),repo,storageDir,bin],{cwd:project,env:{...env,PLAYWRIGHT_BROWSERS_PATH:cache},timeout:180000});
+    let result; try { result=JSON.parse(browser.out.trim().split('\n').at(-1)); } catch {}
+    check('packaged Storage native browser frame',browser.code===0 && result?.ok===true && result.scope==='installed-runtime-native-frame-in-isolated-headless-chromium',browser.code===0?browser.out.trim():(browser.err||browser.out).trim().slice(-1500));
+  }
+  if (storageOnly) {
+    exitCode = failures.length ? 1 : 0;
+  } else {
   const line = (init.out + init.err).split('\n').find((text) => text.includes('Harness hooks'));
   console.log(`  ${line ? line.trim() : 'init printed no harness hook line'}`);
 
@@ -256,11 +300,12 @@ try {
   const unmounted = !fs.existsSync(patch) || !fs.readFileSync(patch, 'utf8').includes('dsh-hooks-claude-code');
   check('dsh hook bridge unmounted', unmounted);
   exitCode = failures.length ? 1 : 0;
+  }
 } catch (err) {
   console.error(`✖ ${err.message}`);
 } finally {
   if (keep) console.log(`Kept ${root}`);
   else fs.rmSync(root, { recursive: true, force: true });
 }
-console.log(exitCode === 0 ? 'Fresh install sets up every harness, and installing leaves vaults intact.' : `Failed: ${failures.join(', ') || 'see above'}`);
+console.log(exitCode === 0 ? (storageOnly ? 'Packaged Storage acceptance passed.' : 'Fresh install sets up every harness, and installing leaves vaults intact.') : `Failed: ${failures.join(', ') || 'see above'}`);
 process.exit(exitCode);

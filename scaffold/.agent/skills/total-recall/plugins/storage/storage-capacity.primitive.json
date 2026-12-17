@@ -1,0 +1,39 @@
+{
+  "type": "ssss:primitive",
+  "version": 1,
+  "revision": 1,
+  "mutation": "append",
+  "portability": "tenant_private",
+  "scopes": [
+    "workspace"
+  ],
+  "namespace": "storage",
+  "name": "Capacity Observation",
+  "fields": [
+    {
+      "name": "observed_at",
+      "kind": "datetime",
+      "required": true,
+      "id": "field_92d25a006f3b"
+    },
+    {
+      "name": "source_ref",
+      "kind": "string",
+      "required": true,
+      "id": "field_5291e3ebef5f"
+    },
+    {
+      "name": "available_bytes",
+      "kind": "string",
+      "required": true,
+      "id": "field_bdd3ebb04370"
+    },
+    {
+      "name": "coverage",
+      "kind": "string",
+      "required": true,
+      "id": "field_43fdb3126687"
+    }
+  ],
+  "primitive_id": "storage:p_cfe33d8f71fa403033b3"
+}

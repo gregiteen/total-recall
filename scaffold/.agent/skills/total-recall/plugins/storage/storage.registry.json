@@ -1,0 +1,59 @@
+{
+  "registry": "storage",
+  "extends": "ssss",
+  "version": "1.0.0",
+  "requires": {},
+  "document_primitives": {
+    "storage:p_cfe33d8f71fa403033b3": {
+      "family": "extension",
+      "canonical_path": null,
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "field_92d25a006f3b",
+        "field_5291e3ebef5f",
+        "field_bdd3ebb04370",
+        "field_43fdb3126687"
+      ],
+      "optional_fields": [],
+      "scopes": [
+        "workspace"
+      ],
+      "capabilities": {},
+      "events": [],
+      "projections": [],
+      "ui": {},
+      "aliases": [],
+      "migrations": [],
+      "primitive_version": 1,
+      "primitive_revision": 1,
+      "authored_language": null
+    },
+    "storage:p_45e651f8ae73d1e12dd6": {
+      "family": "extension",
+      "canonical_path": null,
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "field_a6554dad675c",
+        "field_b26092a89887",
+        "field_d27e92a0ecee"
+      ],
+      "optional_fields": [],
+      "scopes": [
+        "workspace"
+      ],
+      "capabilities": {},
+      "events": [],
+      "projections": [],
+      "ui": {},
+      "aliases": [],
+      "migrations": [],
+      "primitive_version": 1,
+      "primitive_revision": 1,
+      "authored_language": null
+    }
+  }
+}

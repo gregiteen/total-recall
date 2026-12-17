@@ -121,10 +121,18 @@ const staleMark = (file) => (changed?.includes(file) ? ' ' : '');
 if (mode === 'raw') {
   if (!existsSync(REPORT_TXT)) { console.error('No raw output stored.'); process.exit(1); }
   const raw = readFileSync(REPORT_TXT, 'utf8');
-  if (!arg) { console.log(raw.slice(0, 20000)); process.exit(view.clean ? 0 : 1); }
-  const section = raw.split(/^# /m).find((s) => s.startsWith(arg));
-  console.log(section ? `# ${section}`.slice(0, 40000) : `No raw section for check "${arg}".`);
-  process.exit(section && view.clean ? 0 : 1);
+  // Preserve the end of noisy tool logs, where test runners print failures.
+  // Flush the bounded output before exiting even when stdout is a pipe.
+  const bounded = (value, limit) => {
+    if (value.length <= limit) return value;
+    const head = Math.floor(limit / 4);
+    const marker = '\n… middle omitted; final diagnostics retained …\n';
+    return value.slice(0, head) + marker + value.slice(-(limit - head - marker.length));
+  };
+  const section = arg ? raw.split(/^# /m).find(s => s.split('\n', 1)[0].trimEnd() === arg) : raw;
+  const output = section === undefined ? `No raw section for check "${arg}".` : bounded(arg ? `# ${section}` : section, arg ? 40000 : 20000);
+  await new Promise(resolve => process.stdout.write(output + '\n', resolve));
+  process.exit(section !== undefined && view.clean ? 0 : 1);
 }
 
 if (findings.length === 0) {

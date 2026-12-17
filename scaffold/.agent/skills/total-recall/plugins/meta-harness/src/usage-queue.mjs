@@ -12,7 +12,7 @@ import { decisionAuthRecoveryPreview, inspectDecisionAuthParent, safeDecisionPla
 import { classifyFailure } from './failure-classification.mjs';
 import { exactJob, isProjectManagerTrackingTitle, jobDisplay, jobSuccessors, repoLabel, summarizeTaskTitle, validJobId } from './jobs.mjs';
 import { readProgress } from './worker.mjs';
-import { lessonQueueMaxAgeMs, manualOrchestrationRefusal, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
+import { assertSubmissionOpen, lessonQueueMaxAgeMs, manualOrchestrationRefusal, readMetaharnessConfiguration, retryPolicy } from './configuration.mjs';
 import { runInOrchestratorContext } from './submission-guard.mjs';
 
 // Quota and capacity holds wait in the durable queue and retry automatically. Every other failure is bounded.
@@ -261,6 +261,7 @@ export async function findMatchingActiveOrRecentJob(workspace, task, { excludeId
 }
 
 export async function startOrchestrationJob(id, task, workspace, controls) {
+  await assertSubmissionOpen();
   assertWorkspaceAllowed(workspace);
   assertBoundedDiscreteTask(task, controls);
   const receipt = exactJob(id)?.record;
@@ -291,6 +292,7 @@ export async function startOrchestrationJob(id, task, workspace, controls) {
 }
 
 export async function holdHostJob({ id, task, title, workspace, replay, lesson, priority }, capacity) {
+  await assertSubmissionOpen();
   assertWorkspaceAllowed(workspace);
   const outcome = heldForCapacity(id, capacity);
   const key = normalizedTaskKey(workspace, task);
@@ -501,6 +503,7 @@ const workspaceConflict = (jobs, job) => !isolatedReplay(job) &&
   jobs.some(row => row !== job && retryInProgress(row) && !isolatedReplay(row) && retryWorkspace(row) === retryWorkspace(job));
 
 export async function queueIncludedJob(request, result, { role, replay, launchPrevented = false, includedUsageOnly = false } = {}) {
+  await assertSubmissionOpen();
   const workspace = request.contextCwd || request.cwd;
   const direct = !replay && role === 'Dispatch' && (includedUsageOnly || workspace === request.cwd);
   if (direct) replay = { kind: 'dispatch', request: destinationDispatchRequest(request),
@@ -554,6 +557,7 @@ export async function listIncludedJobs() {
 
 /** Arm reviewed parents in place. The normal queue still owns eligibility, claims and dispatch. */
 export async function recoverDecisionAuthParents({ ids, fingerprint, apply = false } = {}) {
+  if (apply) await assertSubmissionOpen();
   if (ids !== undefined && (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
       ids.some(id => typeof id !== 'string' || !/^[a-z0-9-]{1,120}$/.test(id)))) {
     throw new Error('Supply distinct exact parent IDs.');
@@ -582,6 +586,7 @@ export async function recoverDecisionAuthParents({ ids, fingerprint, apply = fal
 
 /** Admit a legacy native quota failure using the original local job records. */
 export async function recoverLegacyQuota(id, { resetsAt, apply = false } = {}) {
+  if (apply) await assertSubmissionOpen();
   const existing = (await listIncludedJobs()).find(job => job.id === id);
   if (existing) return { ok: true, job: existing, registered: false };
   const original = exactJob(id);

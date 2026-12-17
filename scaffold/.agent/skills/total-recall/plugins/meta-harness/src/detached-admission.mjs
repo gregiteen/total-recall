@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { runInOrchestratorContext, SUBMISSION } from './submission-guard.mjs';
+import { assertSubmissionOpen } from './configuration.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const operations = new Set(['dispatch', 'command', 'lesson', 'placement']);
@@ -14,7 +15,15 @@ export function detachedEnvelope({ id, pid, purpose, request, provenance = SUBMI
 }
 
 /** An inherited pipe is a transport from the actual live parent, not a caller-supplied boolean flag. */
-export async function readDetachedAdmission({ id, purpose, request, read = () => fs.createReadStream(null, { fd: 3, autoClose: true }) }) {
+function readParentPipe() {
+  // Without an inherited parent pipe, Node may reuse fd 3 for its event loop.
+  // Never read or close a runtime-owned descriptor.
+  const stat = fs.fstatSync(3);
+  if (!stat.isFIFO() && !stat.isSocket()) throw new Error('Missing detached parent pipe');
+  return fs.createReadStream(null, { fd: 3, autoClose: true });
+}
+
+export async function readDetachedAdmission({ id, purpose, request, read = readParentPipe }) {
   let packet;
   try {
     let data = '';
@@ -27,6 +36,7 @@ export async function readDetachedAdmission({ id, purpose, request, read = () =>
   if (packet?.v !== 1 || packet.id !== id || packet.pid !== process.pid || packet.parent !== process.ppid ||
       packet.parent < 2 || packet.purpose !== purpose || packet.digest !== hash(request) || !sources.has(packet.provenance) ||
       process.env.TR_META_HARNESS_RUN) throw new Error('Detached parent admission does not match this request');
+  await assertSubmissionOpen();
   return packet;
 }
 

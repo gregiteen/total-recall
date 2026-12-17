@@ -14,8 +14,8 @@ import { cancelJob, exactJob, jobDisplay, jobPage, validJobId, observeRecoveryAt
 import { readProgressStatus } from './worker.mjs';
 import { cancelIncludedJob, hostAdmissionJob, hostAdmissionResult, includedJobDisplay, includedJob, orchestrationJob, orchestrationResult, assertWorkspaceAllowed, assertBoundedDiscreteTask } from './usage-queue.mjs';
 import { headCommit, isDirty, isGitRepo } from './worktree.mjs';
-import { heldForCapacity } from './capacity.mjs';
-import { meshCheckoutPath, validPlacementRepository } from './mesh-checkout.mjs';
+import { heldForCapacity, readCapacityStatus, canReserveCapacity } from './capacity.mjs';
+import { meshCheckoutPath, meshCheckoutDiskPath, validPlacementRepository } from './mesh-checkout.mjs';
 import { manualOrchestrationRefusal } from './configuration.mjs';
 import { reservedGateRepair } from './gate-repair-owner.mjs';
 import { claimAlertResponseIntake } from './alert-response-owner.mjs';
@@ -108,6 +108,12 @@ async function createPlacedOrchestration(body) {
   if (!portableOrchestration(args)) throw jobError(403, 'This orchestration requires its origin node.');
   const { cwd, provision } = await planPlacementWorkspace({ projectId, revision, repository, key });
   if (expected !== undefined && expected !== cwd) throw jobError(409, 'The destination checkout changed after placement.');
+  const id = 'request-' + key;
+  // Existing idempotent requests remain observable even after capacity changes.
+  if (!exactJob(id)) {
+    const capacity = await readCapacityStatus({ cwd: provision ? meshCheckoutDiskPath(id, cwd) : cwd });
+    if (!canReserveCapacity(capacity)) throw jobError(409, 'Destination capacity is unavailable before submission.');
+  }
   const identity = { projectId, revision, ...(provision ? { repository } : {}) };
   const argv = ['node', 'total-recall', 'meta-harness', ...replayArguments(args, cwd), '--node', 'local'];
   const entry = new URL('../cli.mjs', import.meta.url).href;
@@ -131,7 +137,7 @@ function recoveryReason(recovery) {
   return descriptions.length ? descriptions.join(' ') : 'The selected node has reached its capacity limit.';
 }
 
-export async function createDispatchJob(body, { launch = launchBackgroundDispatch, resolve = resolveSelection, usagePolicy = readIncludedPolicy } = {}) {
+export async function createDispatchJob(body, { launch = launchBackgroundDispatch, resolve = resolveSelection, usagePolicy = readIncludedPolicy, capacityStatus = readCapacityStatus } = {}) {
   const refusal = await manualOrchestrationRefusal();
   if (refusal) throw jobError(403, refusal.error);
   if (process.env.TR_META_HARNESS_RUN) throw jobError(403, 'A managed worker cannot submit Metaharness jobs.');
@@ -174,6 +180,10 @@ export async function createDispatchJob(body, { launch = launchBackgroundDispatc
   } catch (error) {
     // An invalid request is a refusal the caller can act on, never a server failure.
     throw error.status ? error : jobError(400, error.message);
+  }
+  if (offloaded === true) {
+    const capacity = await capacityStatus({ cwd: targetCwd });
+    if (!canReserveCapacity(capacity)) throw jobError(409, 'Destination capacity is unavailable before submission.');
   }
   const launchResult = await runInOrchestratorContext(() => launch(request, { selection }));
   if (!launchResult.held) return { job_id: launchResult.job };

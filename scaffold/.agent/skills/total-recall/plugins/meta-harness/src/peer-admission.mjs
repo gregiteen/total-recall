@@ -7,6 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { isOrchestratorContext } from './submission-guard.mjs';
 import { configDir } from './paths.mjs';
+import { assertSubmissionOpen } from './configuration.mjs';
 
 export const PEER_ADMISSION_FLAG = '--peer-admission';
 const domain = 'total-recall/meta-harness/peer-admission/v1';
@@ -39,6 +40,7 @@ export async function issuePeerAdmission({ target, argv, input = '', cwd }, { tr
   const { secret, self, known } = await trust();
   target = nodeName(target);
   if (!isOrchestratorContext() || !secret || !self || !target || !known(target)) throw deny();
+  await assertSubmissionOpen();
   const claims = [1, nodeName(self), target, now(), randomUUID(), cwd, hash(JSON.stringify(argv)), hash(input)];
   return { claims, proof: sig(claims, secret), input };
 }
@@ -69,6 +71,7 @@ export async function verifyPeerAdmission({ argv, cwd, packet }, { trust = meshT
   const { secret, self, known } = await trust();
   if (!secret || target !== nodeName(self) || !source || !known(source)) throw deny();
   if (!timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(sig(claims, secret), 'hex'))) throw deny();
+  await assertSubmissionOpen();
   await consume(nonce, issued, time);
   return input;
 }

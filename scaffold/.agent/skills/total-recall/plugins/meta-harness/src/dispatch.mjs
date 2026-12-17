@@ -16,7 +16,7 @@ import { createModelValidator } from './model-selection.mjs';
 import { ensureAgyCatalog } from './model-catalog.mjs';
 import { enforceVelocityCircuitBreaker } from './alerts.mjs';
 import { roleModelRefusal, routingProfileName } from './model-policy.mjs';
-import { readMetaharnessConfiguration, routingProfiles } from './configuration.mjs';
+import { readMetaharnessConfiguration, routingProfiles, sharedSubmissionRefusal } from './configuration.mjs';
 import { commandPermissions } from './dispatch-request.mjs';
 import { publisherInputs } from './publisher-inputs.mjs';
 import { applicationInputs } from './application-inputs.mjs';
@@ -43,6 +43,8 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
       error: `Metaharness is the only entry point for job submissions. Submit this work with \`${ORCHESTRATION_COMMAND}\`; dispatchWithReceipt is internal to the orchestrator.`,
       agent: request.agent, exitCode: null, durationMs: Date.now() - started };
   }
+  const held = await sharedSubmissionRefusal();
+  if (held) return held;
   if (cancellationResult()) return cancellationResult();
   if (request.permissions?.read === false) {
     request = { ...request, permissions: commandPermissions(request.permissions) };
@@ -176,7 +178,13 @@ export async function dispatchWithReceipt(request, { dispatchFn, reviewFn, node 
         result = reservationRefusal();
         launchPrevented = true;
       } else {
-        result = dispatchFn ? await dispatchFn(effective) : await executeOnNode(node, { ...effective, operation: 'dispatch' });
+        const holdBeforeLaunch = await sharedSubmissionRefusal();
+        if (holdBeforeLaunch) {
+          result = holdBeforeLaunch;
+          launchPrevented = true;
+        } else {
+          result = dispatchFn ? await dispatchFn(effective) : await executeOnNode(node, { ...effective, operation: 'dispatch' });
+        }
       }
       if (requiresExactModel && result.ok && result.model && result.model !== admittedModel && ['codex', 'claude'].includes(request.agent)) {
         result = { ...result, ok: false, failureKind: 'model', error: `The runtime reported ${result.model} for selected model ${admittedModel}.` };
