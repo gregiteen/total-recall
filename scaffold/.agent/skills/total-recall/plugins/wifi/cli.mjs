@@ -173,9 +173,13 @@ export function parseMeshNodesOutput(stdout) {
           name: item.name || item.hostname || item.givenName || null,
           ip: item.ip || item.ipAddresses?.[0] || null,
           login: item.access?.ssh_user || item.login || item.user || null,
-          hasLogin: typeof item.hasLogin === "boolean" ? item.hasLogin :
+          hasLogin: item.access_state === "not-configured" ? false :
+            typeof item.hasLogin === "boolean" ? item.hasLogin :
             item.access_state === "configured" || Boolean(item.access?.ssh_user || item.login || item.user) && !String(item.login || item.user || "").includes("(unknown user)"),
           self: item.self === true,
+          vaultOnly: item.vault_only === true,
+          networkState: ["online", "offline", "unobserved"].includes(item.network_state) ? item.network_state : null,
+          os: typeof item.os === "string" ? item.os.toLowerCase() : null,
         }))
         .filter((item) => item.name);
     } catch {
@@ -281,6 +285,12 @@ export async function runFleet(flags, options = {}) {
   let cursor = 0;
   const observeNode = async (node) => {
       const local = node.self === true || Boolean(node.ip && localAddresses.has(node.ip));
+      if (!local && node.vaultOnly) return { node: node.name, ip: node.ip, state: "unobserved", ok: false,
+        reason: "Inventory-only record; no verified live Mesh endpoint." };
+      if (!local && node.networkState === "offline") return { node: node.name, ip: node.ip, state: "offline", ok: false,
+        reason: "Mesh reports this node offline; Wi-Fi status remains unknown." };
+      if (!local && ["ios","ipados","android"].includes(node.os)) return { node: node.name, ip: node.ip, state: "unsupported-platform", ok: false,
+        reason: "Reported mobile platform has no supported native Wi-Fi adapter." };
       if (!local && node.hasLogin === false) {
         return {
           node: node.name,
@@ -294,6 +304,10 @@ export async function runFleet(flags, options = {}) {
         const status = local
           ? await getStatus({ interface: flags.interface, timeoutMs: flags.timeout ?? undefined, platform: options.platform, runner: options.runner })
           : await runOnMeshNode(node.name, "status", flags, options);
+        if (status.ok === false && status.error?.code === "WIFI_NOT_APPLICABLE") return {
+          node: node.name, ip: node.ip, state: "not-applicable", ok: false, code: "WIFI_NOT_APPLICABLE",
+          reason: "No registered Wi-Fi device observed in the node's current kernel view."
+        };
         if (status.ok !== true) return {
           node: node.name, ip: node.ip, state: "status-error", ok: false,
           code: status.error?.code || "STATUS_FAILED",
@@ -310,6 +324,8 @@ export async function runFleet(flags, options = {}) {
           status,
         };
       } catch (err) {
+        if (err.code === "WIFI_NOT_APPLICABLE") return { node: node.name, ip: node.ip, state: "not-applicable", ok: false,
+          code: err.code, reason: "No registered Wi-Fi device observed in the node's current kernel view." };
         return {
           node: node.name,
           ip: node.ip,
@@ -328,12 +344,17 @@ export async function runFleet(flags, options = {}) {
   }));
 
   const okCount = results.filter((r) => r.ok).length;
+  const notApplicableCount = results.filter(r => r.state === "not-applicable").length;
+  const eligibleCount = results.length - notApplicableCount;
   return {
     ok: true,
     total: results.length,
     okCount,
-    failedCount: results.length - okCount,
-    coverage: results.length === 0 ? "unobserved" : okCount === results.length ? "complete" : "degraded",
+    notApplicableCount,
+    eligibleCount,
+    failedCount: eligibleCount - okCount,
+    coverage: results.length === 0 ? "unobserved" : eligibleCount === 0 ? "not-applicable" :
+      okCount === eligibleCount ? "complete" : "degraded",
     nodes: results,
     observedAt,
   };
@@ -385,7 +406,7 @@ function formatText(subcommand, data) {
     return lines.join("\n");
   }
   if (subcommand === "fleet") {
-    const lines = [`Mesh Wi-Fi Fleet (${data.okCount}/${data.total} read)`];
+    const lines = [`Mesh Wi-Fi Fleet (${data.okCount}/${data.eligibleCount ?? data.total} read; ${data.notApplicableCount ?? 0} not applicable)`];
     for (const item of data.nodes) {
       if (item.ok) {
         const s = item.status;

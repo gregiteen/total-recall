@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { runLinuxRollbackDrill } from "./linux-checkpoint.mjs";
 import {
   WifiError,
@@ -110,12 +112,38 @@ async function resolveLinuxInterface(requested, runner, options = {}) {
   return wifi;
 }
 
+// Only assert absence of registered wireless devices in a readable kernel view.
+export async function linuxWirelessInventory({ root = "/sys/class", io = fs } = {}) {
+  try {
+    const net = path.join(root, "net"), phy = path.join(root, "ieee80211");
+    const names = (await io.readdir(net)).sort();
+    if (!names.length || !names.includes("lo")) return "unknown";
+    if ((await io.readdir(phy)).length) return "present";
+    for (const name of names) {
+      const entries = await io.readdir(path.join(net, name));
+      if (entries.includes("wireless") || entries.includes("phy80211")) return "present";
+    }
+    if (JSON.stringify((await io.readdir(net)).sort()) !== JSON.stringify(names) ||
+        (await io.readdir(phy)).length) return "unknown";
+    return "not-observed";
+  } catch { return "unknown"; }
+}
+
 export async function getLinuxStatus(options = {}) {
   const runner = options.runner || defaultRunner;
   const observedAt = new Date().toISOString();
-  const radioRes = await runNmcli(["radio", "wifi"], runner);
+  let radioRes, iface;
+  try {
+    radioRes = await runNmcli(["radio", "wifi"], runner);
+    iface = await resolveLinuxInterface(options.interface, runner);
+  } catch (error) {
+    if (!options.interface && ["NMCLI_MISSING", "NO_WIFI_INTERFACE"].includes(error.code) &&
+        await linuxWirelessInventory(options.wirelessInventory) === "not-observed") {
+      throw new WifiError("WIFI_NOT_APPLICABLE", "No registered Wi-Fi device was observed in the current Linux kernel view.");
+    }
+    throw error;
+  }
   const power = parseLinuxRadioPower(radioRes.stdout);
-  const iface = await resolveLinuxInterface(options.interface, runner);
   const connected = iface.state === "connected";
 
   let ipv4 = null;

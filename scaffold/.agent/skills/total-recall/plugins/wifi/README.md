@@ -26,6 +26,10 @@ const status = await getStatus();
 console.log(status);
 ```
 
+## Using this from an agent
+
+Use `total-recall wifi --help` to discover the supported operations. Start with read-only `status`, `diagnose`, `health`, or `recovery`; select a mesh node explicitly when needed. Treat missing or unverified observations as unknown, not as proof of a disconnected host. Use Auth for network credentials; do not put passwords in commands, logs, or memory. Confirm local radio or association changes and respect the remote recovery gate. Only use `observe` when an explicit signed observation is required.
+
 ## Reused Owners
 
 - **Credentials:** `total-recall auth secret` (`tr-plugin-auth`)
@@ -51,3 +55,5 @@ A separate Linux rollback-only laboratory capability is implemented in the stand
 ### Native readiness and Home
 
 Use `total-recall wifi helper-status --json` to check the target-local macOS helper. Use `total-recall wifi helper-build --json` for explicit local compilation and verification. Neither performs an association. The Home exposes read-only Link Health, Signing Readiness and Native Helper Readiness. The build is not an automatic lifecycle script or a remote operation.
+
+Fleet coverage distinguishes offline, unsupported-platform, inventory-only unobserved, unconfigured and transport/status failures. Linux hosts with verified absence of registered Wi-Fi in a readable kernel view report not-applicable; they are excluded from eligibleCount, not falsely marked connected. All other unresolved records remain visible and count toward degraded coverage.

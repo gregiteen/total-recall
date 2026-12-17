@@ -36,7 +36,7 @@ function renderDetail(command, data) {
     return '<p>Saved profiles · ' + display(data.preferred.length) + '</p>' + table(["Profile name"], data.preferred.map(n => [typeof n === "string" ? n : n?.name]));
   }
   if (command === "fleet" && Array.isArray(data.nodes)) {
-    return '<p>Coverage: ' + display(data.coverage) + ' · ' + display(data.okCount) + ' of ' + display(data.total) + ' observed. Missing observations do not establish an outage.</p>' +
+    return '<p>Coverage: ' + display(data.coverage) + ' · ' + display(data.okCount) + ' of ' + display(data.eligibleCount ?? data.total) + ' observed; ' + display(data.notApplicableCount ?? 0) + ' not applicable. Missing observations do not establish an outage.</p>' +
       table(["Node", "Observation", "Link", "Reason"], data.nodes.map(n => [n.node, n.state, n.status?.connected === true ? "Associated" : n.status?.connected === false ? "Not associated" : "Unknown", n.code || n.reason]));
   }
   if (command === "diagnose" && data.layers && typeof data.layers === "object") {
