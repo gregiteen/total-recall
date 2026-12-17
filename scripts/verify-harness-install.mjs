@@ -192,7 +192,12 @@ try {
   check('packaged Storage placement preview',placement.code===0 && placementData?.effect==='preview-only' && placementData.requiredBytes===2073741824 && placementData.transferAuthorized===false && placementData.actualReclaimedBytes===0);
   const sourcePlan = run(bin, ['storage','source-file-plan','--file',storageManifest,'--json'], {cwd:project,timeout:90000});
   let sourceData; try { sourceData = JSON.parse(sourcePlan.out); } catch {}
-  check('packaged Storage source metadata',sourcePlan.code===0 && sourceData?.state==='metadata-observed' && sourceData.source?.logicalBytes===fs.statSync(storageManifest).size && sourceData.transferAuthorized===false);
+  const sourceSafe = sourcePlan.code===0 && sourceData?.scope==='single-file-metadata' && sourceData.transferAuthorized===false && sourceData.actualReclaimedBytes===0;
+  check('packaged Storage isolated install file policy',sourceSafe &&
+    (process.platform==='darwin'
+      ? sourceData.state==='unread' && sourceData.reason==='protected-source' && sourceData.source===null && sourceData.placement===null
+      : (sourceData.state==='metadata-observed' && sourceData.source?.logicalBytes===fs.statSync(storageManifest).size) || (sourceData.state==='unread' && sourceData.placement===null)),
+    sourceData ? `${sourceData.state}: ${sourceData.reason ?? 'reported'}` : `exit ${sourcePlan.code}`);
   const protectedDirectory = run(bin, ['storage','directory-plan','--directory',storageDir,'--max-entries','500','--json'], {cwd:project,timeout:90000});
   let protectedData; try { protectedData = JSON.parse(protectedDirectory.out); } catch {}
   const protectedSafe = protectedDirectory.code===0 && protectedData?.scope==='bounded-directory-metadata' && protectedData.transferAuthorized===false && protectedData.actualReclaimedBytes===0;
@@ -210,6 +215,10 @@ try {
   try {
     fs.writeFileSync(directoryFile,Buffer.alloc(4096,7),{flag:'wx',mode:0o600});
     fs.linkSync(directoryFile,directoryLink);
+    const fixtureSource = run(bin, ['storage','source-file-plan','--file',directoryFile,'--json'], {cwd:project,timeout:90000});
+    let fixtureSourceData; try { fixtureSourceData = JSON.parse(fixtureSource.out); } catch {}
+    check('packaged Storage source metadata',fixtureSource.code===0 && fixtureSourceData?.scope==='single-file-metadata' && fixtureSourceData.state==='metadata-observed' && fixtureSourceData.source?.logicalBytes===4096 && fixtureSourceData.source.linkCount===2 && fixtureSourceData.source.exclusiveReclaimableBytes===null && fixtureSourceData.transferAuthorized===false && fixtureSourceData.actualReclaimedBytes===0,
+      fixtureSourceData ? `${fixtureSourceData.state}: ${fixtureSourceData.reason ?? 'reported'}` : `exit ${fixtureSource.code}`);
     const directoryPlan = run(bin, ['storage','directory-plan','--directory',directoryFixture,'--max-entries','20','--json'], {cwd:project,timeout:90000});
     let directoryData; try { directoryData = JSON.parse(directoryPlan.out); } catch {}
     check('packaged Storage directory metadata',directoryPlan.code===0 && directoryData?.scope==='bounded-directory-metadata' && directoryData.state==='metadata-observed' && directoryData.transferAuthorized===false && directoryData.actualReclaimedBytes===0 && directoryData.atomicSnapshot===false && directoryData.source?.files===2 && directoryData.source.uniqueFiles===1 && directoryData.source.hardlinkedFiles===1 && directoryData.source.logicalBytes==='4096' && directoryData.source.pathLogicalBytes==='8192',
