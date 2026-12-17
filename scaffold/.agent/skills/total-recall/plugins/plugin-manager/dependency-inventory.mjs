@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 
 export const HOST = "total-recall-brain";
 export const EXACT_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -58,15 +59,26 @@ function inventoryCommand(args) {
   return JSON.parse(execFileSync("total-recall", args, {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
-    timeout: 30_000,
+    timeout: 120_000,
     stdio: ["ignore", "pipe", "pipe"],
   }));
 }
 
-export function globalVirtualStore(cwd = process.cwd()) {
-  const store = execFileSync("pnpm", ["store", "path"], {
+export function globalVirtualStore(cwd = process.cwd(), { read = inventoryCommand, execute = execFileSync } = {}) {
+  // Resolve through Core's verified host-local storage contract, not an ambient
+  // pnpm default (which can silently put another graph on the internal SSD).
+  const policy = read(["update", "--dependency-storage", "--json"]);
+  if (!policy || typeof policy.configured !== "boolean") throw new Error("Dependency storage policy unavailable");
+  let args = ["store", "path"];
+  if (policy.configured) {
+    if (!path.isAbsolute(policy.pnpm) || fs.realpathSync(policy.pnpm) !== policy.pnpm ||
+        !fs.statSync(policy.pnpm).isDirectory()) throw new Error("Invalid configured pnpm store");
+    args = ["--store-dir", policy.pnpm, ...args];
+  }
+  const store = execute("pnpm", args, {
     cwd, encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"],
   }).trim();
+  if (policy.configured && !inside(policy.pnpm, store)) throw new Error("pnpm returned a store outside configured storage");
   if (!path.isAbsolute(store)) throw new Error("pnpm returned an invalid store path");
   const existing = existingDirectory(store);
   return path.join(fs.realpathSync(existing), path.relative(existing, store), "links");
@@ -147,9 +159,23 @@ export function dependencyInventory(installed, projects, store = null) {
   return { store, installedPlugins: installed.length, checkoutCount, owners, groups };
 }
 
+export function nativeOwnerInventory(root = process.env.TR_PACKAGE_ROOT) {
+  if (!root || !path.isAbsolute(root)) throw new Error("Verified Total Recall host required for dependency inventory");
+  const host = fs.realpathSync(root);
+  const manifest = readJson(path.join(host,"package.json"));
+  if (manifest.name !== HOST) throw new Error("Verified Total Recall host required for dependency inventory");
+  const load = createRequire(path.join(host,"package.json"));
+  const {listInstalledPlugins} = load("./src/core/plugin-store.mjs");
+  const {readRegisteredProjects} = load("./src/core/brain-registry.mjs");
+  // Dependency inventory needs provenance and paths, not full content hashes
+  // or recursive counts of the Markdown nodes in every registered brain.
+  const installed = listInstalledPlugins(process.cwd(),{includeCurrentHash:false});
+  const projects = readRegisteredProjects().map(row=>({...row,kind:"project",exists:typeof row.path==="string"&&fs.existsSync(row.path)}));
+  return {installed,projects};
+}
+
 export function liveDependencyInventory(store) {
-  const installed = inventoryCommand(["plugin", "list", "--json"]);
-  const projects = inventoryCommand(["brain", "list", "--json"]);
+  const {installed,projects} = nativeOwnerInventory();
   if (store === undefined) {
     try {
       store = globalVirtualStore();

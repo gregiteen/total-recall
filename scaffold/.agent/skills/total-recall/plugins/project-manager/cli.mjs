@@ -27,7 +27,7 @@ const commands = {
   'archive-legacy': { ...scope, before: { type: 'string' }, apply: { type: 'boolean' } },
   'auto-advance': { ...readScope, on: { type: 'boolean' }, off: { type: 'boolean' } },
   log: { ...readScope, action: { type: 'string' }, outcome: { type: 'string' }, verification: { type: 'string' }, actor: { type: 'string' }, tick: { type: 'string' } },
-  verify: { ...scope, node: { type: 'string' } },
+  verify: { ...scope, node: { type: 'string' }, 'release-receipt': { type: 'string' } },
   run: { ...scope, execute: { type: 'boolean' }, once: { type: 'boolean' }, background: { type: 'boolean' },
     'retry-blocked': { type: 'boolean' }, objective: { type: 'string' } },
   observe: { json: { type: 'boolean' }, snapshot: { type: 'boolean' } },
@@ -93,7 +93,7 @@ export async function run(argv = []) {
   const json = args.includes('--json');
   try {
     if (args.includes('--help') || subcommand === 'help' || subcommand === '--help') {
-      console.log('Usage: total-recall project-manager <status|plan|observe|observation|changes|fleet-observe|fleet-observation|archive-legacy|auto-advance|workspace-hold|log|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
+      console.log('Usage: total-recall project-manager <status|plan|observe|observation|changes|fleet-observe|fleet-observation|archive-legacy|auto-advance|workspace-hold|log|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates, or add --release-receipt ID to verify recorded committed Cloudroom evidence without running gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
       return;
     }
     if (!Object.hasOwn(commands, subcommand)) throw new Error(`Unknown Project Manager command ${subcommand}`);
@@ -265,9 +265,9 @@ export async function run(argv = []) {
         const repositories = discover(scope);
         for (const repository of repositories) assertNotHeld(repository.path);
         return repositories;
-      }, { ...selected, node: values.node });
+      }, { ...selected, node: values.node, releaseReceipt: values['release-receipt'] });
       console.log(json ? JSON.stringify(verification)
-        : `${verification.project} on ${verification.node}: ${verification.ok ? 'passed' : 'failed'} (Code Quality ${verification.receipt?.runId ?? 'receipt unavailable'}).`);
+        : `${verification.project} on ${verification.node}: ${verification.ok ? 'passed' : 'failed'} (Code Quality ${verification.receipt?.receiptId ?? verification.receipt?.runId ?? 'receipt unavailable'}).`);
       if (!verification.ok) process.exitCode = verification.exitCode || 1;
       return;
     }

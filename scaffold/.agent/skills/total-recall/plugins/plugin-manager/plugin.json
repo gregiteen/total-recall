@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "plugin-manager",
   "name": "Plugin Manager",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "description": "Autonomous plugin lifecycle manager: create, install, update, refresh, info, library, vendor, share, and audit Total Recall plugins and their skills.",
   "license": "MIT",
   "reuse": {
@@ -57,10 +57,10 @@
       { "name": "available", "description": "List bundled plugins available to install", "effect": "read", "output": "text" },
       { "name": "peers", "description": "List plugins shared by mesh peers", "effect": "read", "output": "text" },
       { "name": "search", "description": "Search bundled and peer plugins", "effect": "read", "output": "json" },
-      { "name": "update", "description": "Reinstall plugins whose source moved ahead", "effect": "write", "output": "json" },
+      { "name": "update", "description": "Reinstall plugins whose source moved ahead", "effect": "write", "output": "json", "timeout_ms": 600000 },
       { "name": "create", "description": "Scaffold a plugin with a private GitHub repository by default; use --local-only for offline or --public for explicit public creation", "effect": "write", "output": "text", "timeout_ms": 600000 },
       { "name": "resume-private", "description": "Preview or resume private GitHub origin for an existing registered plugin without re-scaffolding or pushing", "effect": "write", "output": "json", "terminal_only": true, "timeout_ms": 150000, "args": [{"name":"plugin","flag":"--plugin","type":"string","label":"Installed plugin ID","required":true},{"name":"apply","flag":"--apply","type":"string","label":"Reviewed revision"}] },
-      { "name": "install", "description": "Install a plugin from bundled id, path, git URL, HTTPS share link, or peer", "effect": "write", "output": "text" },
+      { "name": "install", "description": "Install a plugin from bundled id, path, git URL, HTTPS share link, or peer", "effect": "write", "output": "text", "timeout_ms": 600000 },
       { "name": "remove", "description": "Uninstall a plugin from the shared folder", "effect": "write", "output": "text" },
       { "name": "on", "description": "Enable a plugin for this repo or --all-repos", "effect": "write", "output": "text" },
       { "name": "off", "description": "Disable a plugin for this repo or --all-repos", "effect": "write", "output": "text" },
@@ -80,10 +80,11 @@
         "args": [
           { "name": "path", "flag": "--path", "type": "string", "label": "Plugin checkout path" },
           { "name": "plugin", "flag": "--plugin", "type": "string", "label": "Installed plugin ID" },
+          { "name": "releaseReceipt", "flag": "--release-receipt", "type": "string", "label": "Named recorded Cloudroom release receipt" },
           { "name": "json", "flag": "--json", "type": "boolean", "label": "Machine-readable JSON output" }
         ]
       },
-      { "name": "dependency-audit", "description": "Inspect source checkout host versions and physical dependency targets", "effect": "read", "output": "json", "timeout_ms": 95000 },
+      { "name": "dependency-audit", "description": "Inspect source checkout host versions and physical dependency targets", "effect": "read", "output": "json", "timeout_ms": 300000 },
       {
         "name": "dependency-migrate",
         "description": "Preview, provision the first shared target, or migrate one owner to an approved shared target",

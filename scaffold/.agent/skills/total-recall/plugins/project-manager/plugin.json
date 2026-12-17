@@ -205,7 +205,7 @@
       },
       {
         "name": "verify",
-        "description": "Coordinate the configured fast Code Quality gates for one registered project on the selected local node",
+        "description": "Coordinate focused Code Quality gates or verify a named recorded committed Cloudroom receipt for one registered project",
         "effect": "write",
         "output": "json",
         "terminal_only": true,
@@ -226,6 +226,12 @@
             "name": "node",
             "flag": "--node",
             "label": "Sanctioned Mesh node",
+            "type": "string"
+          },
+          {
+            "name": "releaseReceipt",
+            "flag": "--release-receipt",
+            "label": "Named recorded Cloudroom release receipt",
             "type": "string"
           }
         ],

@@ -172,10 +172,11 @@ function auditLifecycle(args) {
         ...DEPENDENCY_OPTIONS,
         path: { type: "string" },
         plugin: { type: "string" },
+        "release-receipt": { type: "string" },
       },
     });
     if (values.help) {
-      return console.log("Usage: total-recall plugin-manager audit-lifecycle [--path PATH | --plugin ID] [--json]");
+      return console.log("Usage: total-recall plugin-manager audit-lifecycle [--path PATH | --plugin ID] [--release-receipt ID] [--json]");
     }
     if (values.path !== undefined && !values.path.trim()) {
       throw new Error("--path must be a non-empty path");
@@ -186,6 +187,7 @@ function auditLifecycle(args) {
     const report = auditLifecycleCheckout({
       pathArg: values.path,
       pluginId: values.plugin,
+      releaseReceipt: values['release-receipt'],
     });
     if (!report.ok && process.env.TR_PLUGIN_COMMAND_MODE !== "composable") {
       process.exitCode = 1;

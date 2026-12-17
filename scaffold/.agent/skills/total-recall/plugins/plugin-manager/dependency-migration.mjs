@@ -306,8 +306,12 @@ function migrateOwner(owner, store, expected, yaml) {
   const builds = npmLockConfiguration(pkg, lock);
   const overrides = workspaceOverrides(pkg.overrides);
   const snapshot = { manifest, npmLock, tree: installedTree(root) };
-  if (snapshot.tree.dev !== fs.statSync(expected ?? existingDirectory(store)).dev) {
-    throw new Error("Checkout and shared store must be on the same filesystem");
+  // The atomic exchange is between the two checkout-local directories.
+  // pnpm's global virtual store and content-addressed files live together on
+  // the configured store volume; the checkout contains relocatable links.
+  // Do not require the external store to share the checkout's filesystem.
+  if (!fs.statSync(expected ?? existingDirectory(store)).isDirectory()) {
+    throw new Error("Shared store is not a directory");
   }
   if (lock.packages[`node_modules/${HOST}`]?.version !== version) throw new Error("Host pin disagrees with the npm lockfile");
 
@@ -330,7 +334,8 @@ function migrateOwner(owner, store, expected, yaml) {
     const configuredOverrides = Object.entries(overrides).map(([name, spec]) => `  ${JSON.stringify(name)}: ${JSON.stringify(spec)}`);
     const overrideConfig = configuredOverrides.length ? `\noverrides:\n${configuredOverrides.join("\n")}` : "";
     fs.writeFileSync(path.join(stage, WORKSPACE), `nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: hardlink${allowBuilds}${overrideConfig}\n`);
-    run("pnpm", ["import"], { cwd: stage, timeout: 180_000 });
+    const storeDir = path.dirname(path.dirname(store));
+    run("pnpm", ["--store-dir", storeDir, "import"], { cwd: stage, timeout: 180_000 });
     const stagedLock = path.join(stage, PNPM_LOCK);
     const frozen = regularFile(stagedLock);
     const documents = yaml.parseAllDocuments(frozen.toString()).map((document) => {
@@ -338,7 +343,7 @@ function migrateOwner(owner, store, expected, yaml) {
       return document.toJS();
     });
     const verifiedLockResolutions = verifyImportedLock(lock, projectLockDocument(documents));
-    run("pnpm", ["install", "--frozen-lockfile", "--prod=false"], { cwd: stage, timeout: 300_000 });
+    run("pnpm", ["--store-dir", storeDir, "install", "--frozen-lockfile", "--prod=false"], { cwd: stage, timeout: 300_000 });
     if (!regularFile(stagedLock).equals(frozen)) throw new Error("Frozen install changed the staged lockfile");
     const target = expected ?? approvedHost(store, inspectHost(stage, store).realpath ?? "", version);
     verifyRuntime(stage, store, target, version);

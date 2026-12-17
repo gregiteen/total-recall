@@ -1,10 +1,12 @@
 import { hostname } from 'node:os';
 import { hostCore } from './host.mjs';
 
-export async function verifyProject(discover, { repo, project, node }, {
+export async function verifyProject(discover, { repo, project, node, releaseReceipt }, {
   host = hostname, core = hostCore,
 } = {}) {
   if (!repo || !project || !node) throw new Error('Supply --repo, --project and the sanctioned --node.');
+  if (releaseReceipt !== undefined && !/^cq-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(releaseReceipt))
+    throw new Error('Supply a valid named Cloudroom release receipt.');
   const portfolio = discover({ repo, project });
   const targets = portfolio.flatMap(repository => repository.projects
     .filter(entry => !repository.error && !entry.missing.length)
@@ -17,7 +19,7 @@ export async function verifyProject(discover, { repo, project, node }, {
   const mesh = await loadPluginModule('mesh', 'mesh');
   await mesh.ensureMeshStatus?.();
   const target = mesh.findMeshNode(node);
-  if (!target?.self) throw new Error('Run Project Manager verification on the selected sanctioned node.');
+  if (!target || (!releaseReceipt && !target.self)) throw new Error('Run Project Manager verification on the selected sanctioned node.');
   const quality = getPlugin('code-quality', cwd);
   if (!quality?.valid) throw new Error('The registered checkout has no valid Code Quality plugin.');
 
@@ -30,6 +32,19 @@ export async function verifyProject(discover, { repo, project, node }, {
     catch { throw new Error(`Code Quality ${subcommand} returned no structured receipt.`); }
   }
 
+  if (releaseReceipt) {
+    const { payload, exitCode } = await command('report', ['--release-receipt', releaseReceipt]);
+    const ok = exitCode === 0 && payload?.schema === 1 && payload.ok === true &&
+      payload.recorded === true && payload.releaseQualified === true &&
+      payload.provenance === 'local-cloudroom-receipt' && payload.receiptId === releaseReceipt &&
+      payload.node === node && /^[a-f0-9]{40}$/.test(payload.revision || '') &&
+      /^[a-f0-9]{40}$/.test(payload.tree || '') && /^[a-f0-9]{64}$/.test(payload.receiptSha256 || '') &&
+      /^[a-f0-9]{64}$/.test(payload.configDigest || '') && Array.isArray(payload.expectedChecks) &&
+      payload.expectedChecks.length > 0;
+    return { ok, repo: cwd, project, node: target.hostname, tier: 'full',
+      receipt: ok ? payload : null, exitCode: ok ? 0 : exitCode || 1,
+      ...(!ok ? {error:'Code Quality did not verify the selected recorded release receipt.'} : {}) };
+  }
   const { payload: before } = await command('report', ['--runs']);
   const prior = new Set(before.runs.map(run => run.runId));
   const started = Date.now();

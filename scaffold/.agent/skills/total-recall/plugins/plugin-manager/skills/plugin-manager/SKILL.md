@@ -2,6 +2,8 @@
 name: plugin-manager
 description: Autonomous plugin lifecycle manager for Total Recall plugins (create, install, update, refresh, info, library, vendor, audit-skills, and audit-lifecycle).
 repo_scoped: false
+metadata:
+  version: "0.1.4"
 ---
 
 # Plugin Manager (`total-recall plugin-manager` / `total-recall plugin`)
@@ -21,14 +23,14 @@ Plugin Manager owns and enforces the complete end-to-end plugin lifecycle. Every
 2. **(b) Current compatible core dependencies**: Declare current compatible `@gregiteen/ssss-cli` and `total-recall-brain` versions in `package.json` matching the host fleet baseline.
 3. **(c) Project brain, SSSS vault, and quality gates**: Run `total-recall init --project --yes` in the plugin repository so it has a registered project brain, an SSSS vault (`.agent/skills/total-recall`), and configured `code-quality` gates.
 4. **(d) Per-repo Project Manager 5-doc set**: Maintain the plugin repository's own Project Manager 5-doc set under `docs/projects/<state>/<PROJECT>/` (`<PROJECT>_AUDIT.md`, `<PROJECT>_PRD.md`, `<PROJECT>_ARCHITECTURE.md`, `<PROJECT>_DEVELOPMENT_PLAN.md`, and `<PROJECT>_PROJECT_TRACKER.md` with an `Action Log`) tracked via `total-recall project-manager`. Record design decisions, changes, and verification evidence in the repo's tracker.
-5. **(e) Bespoke interactive native Home UI**: For every non-brick plugin, author a bespoke interactive native Home UI (`ui/home.js` + `DESIGN.md`, declared via `ui.home` in `plugin.json`) that exposes all configs, preferences, workflows, and primary actions interactively — never read-only tables, CLI help wrappers, or placeholder dashboards.
+5. **(e) Bespoke interactive native Home UI**: For every non-brick plugin, author a bespoke interactive native Home UI (the relative `.js` or `.mjs` module of the panel selected by `ui.home`, plus `DESIGN.md`, declared in `plugin.json`) that exposes all configs, preferences, workflows, and primary actions interactively — never read-only tables, CLI help wrappers, or placeholder dashboards.
 6. **(f) Skills and compliance verification**: Ensure `plugin.json` declares `manifest.skills` pointing to a valid `SKILL.md`, and verify both `total-recall plugin-manager audit-skills --json` and `total-recall code-quality plugin-check` pass with zero errors.
 7. **(g) Global link and inventory refresh**: Install the plugin globally via `total-recall plugin-manager install <path> --link` and rebuild inventories with `total-recall plugin-manager refresh` — never maintain per-repo copies of plugins.
 8. **(h) Clean push to private GitHub repo**: Verify `git remote origin` is configured, working tree is clean, all quality gates pass, and push cleanly to the private GitHub repository through the Git owner gate.
 9. **(i) Publish to the Total Recall Plugin Store and share**: Publish to the Total Recall Plugin Store via `total-recall plugin-manager publish <id>` (never publish plugins to public npm) and share via `total-recall plugin-manager share <id>`.
 10. **(j) Mesh fleet deployment and live verification**: Deploy across the Mesh fleet and verify live execution, native Home rendering, and operations on target nodes before archiving the owning project.
 
-Run `total-recall plugin-manager audit-lifecycle --path <checkout> --json` (or `--plugin <id> --json`) to verify checkout readiness against these lifecycle gates.
+Run `total-recall plugin-manager audit-lifecycle --path <checkout> --json` (or `--plugin <id> --json`) to verify checkout readiness against these lifecycle gates. Add `--release-receipt <cq-uuid>` to require Code Quality's recorded exact committed Cloudroom release evidence. A normal scaffold audit has `releaseEvidenceVerified:false`; configured gates alone never prove release qualification. A named receipt audit starts no gates and does not prove publication or deployment.
 
 ## Mandatory Home design and functionality SOP
 

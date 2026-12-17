@@ -469,6 +469,21 @@ function checkQualityGates(checkoutReal, probe) {
   };
 }
 
+function checkReleaseEvidence(checkoutReal, probe, id, gateIds) {
+  if (!/^cq-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id || ""))
+    return {ok:false, receipt:null, issues:["Invalid named Cloudroom release receipt"]};
+  const receipt=probe(["code-quality","report","--release-receipt",id,"--json"],checkoutReal);
+  const covered=Array.isArray(receipt?.expectedChecks) && gateIds.length>0 &&
+    receipt.expectedChecks.length===gateIds.length && new Set(receipt.expectedChecks).size===gateIds.length &&
+    gateIds.every(g=>receipt.expectedChecks.includes(g));
+  const ok=receipt?.schema===1 && receipt.ok===true && receipt.recorded===true &&
+    receipt.releaseQualified===true && receipt.provenance==="local-cloudroom-receipt" &&
+    receipt.receiptId===id && /^[a-f0-9]{40}$/.test(receipt.revision||"") &&
+    /^[a-f0-9]{40}$/.test(receipt.tree||"") && /^[a-f0-9]{64}$/.test(receipt.receiptSha256||"") &&
+    /^[a-f0-9]{64}$/.test(receipt.configDigest||"") && covered;
+  return {ok,receipt:ok?receipt:null,issues:ok?[]:["Code Quality did not verify exact recorded release evidence"]};
+}
+
 function checkProjectDocs(checkoutReal) {
   const issues = [];
   const docsProjectsDir = path.join(checkoutReal, "docs", "projects");
@@ -621,9 +636,9 @@ function checkHomeUi(checkoutReal, manifest, manifestError) {
 
   const homeJsCheck = resolveConfinedFile(checkoutReal, path.join(checkoutReal, "ui", "home.js"));
   const hasHomeJs = Boolean(homeJsCheck.found);
-  if (!hasHomeJs) {
-    issues.push(homeJsCheck.escaped ? "ui/home.js escapes checkout" : "ui/home.js is missing for non-brick plugin");
-  }
+  // Legacy filename is informational; the manifest defines the actual Home.
+  let homeModule = null;
+  let hasHomeModule = false;
 
   if (declaresUiHome) {
     const elements = Array.isArray(manifest?.ui?.elements) ? manifest.ui.elements : null;
@@ -633,8 +648,14 @@ function checkHomeUi(checkoutReal, manifest, manifestError) {
     } else if (typeof homeEl.module !== "string" || !homeEl.module.trim()) {
       issues.push(`declared ui.home element "${uiHome}" is missing a module path`);
     } else {
-      const modPath = path.resolve(checkoutReal, homeEl.module.trim());
+      homeModule = homeEl.module.trim();
+      const modPath = path.resolve(checkoutReal, homeModule);
       const modCheck = resolveConfinedFile(checkoutReal, modPath);
+      hasHomeModule = Boolean(modCheck.found) && !modCheck.escaped;
+      if (homeEl.kind !== "panel") issues.push("declared ui.home must identify a panel");
+      if (path.isAbsolute(homeModule) || !/\.(?:m?js)$/.test(homeModule)) {
+        issues.push("declared ui.home module must be a relative JavaScript module");
+      }
       if (modCheck.escaped) {
         issues.push(`declared ui.home module escapes checkout: ${homeEl.module}`);
       } else if (!modCheck.found) {
@@ -649,6 +670,8 @@ function checkHomeUi(checkoutReal, manifest, manifestError) {
     declaresUiHome,
     uiHome,
     hasHomeJs,
+    homeModule,
+    hasHomeModule,
     hasDesignMd,
     issues,
   };
@@ -731,6 +754,7 @@ export function auditLifecycleCheckout({
   installedPlugins,
   registeredBrains,
   expectedVersions,
+  releaseReceipt,
   gitRunner = defaultGitRunner,
   probe = defaultTotalRecallJson,
 } = {}) {
@@ -776,6 +800,9 @@ export function auditLifecycleCheckout({
     gitStatus: checkGitStatus(checkout, gitRunner, gitRoot),
   };
 
+  if (releaseReceipt !== undefined)
+    checks.releaseEvidence=checkReleaseEvidence(checkout,probe,releaseReceipt,checks.qualityGates.gateIds);
+
   const failedChecks = Object.entries(checks)
     .filter(([, result]) => !result.ok)
     .map(([name]) => name);
@@ -784,6 +811,7 @@ export function auditLifecycleCheckout({
     ok: failedChecks.length === 0,
     pluginId: manifest?.id ?? pluginId ?? path.basename(checkout),
     checkout,
+    releaseEvidenceVerified: checks.releaseEvidence?.ok === true,
     checks,
     failedChecks,
   };
