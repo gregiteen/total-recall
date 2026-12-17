@@ -47,6 +47,15 @@ function renderDetail(command, data) {
     return '<p>Independent recovery: ' + display(data.independentRecovery) + '</p><p>' + display(data.reason) + '</p>' +
       table(["Checkpoint", "Permission", "Scope"], [[data.checkpoint.state, data.checkpoint.permission, data.checkpoint.scope]]);
   }
+  if (command === "health" && data.schema === "wifi.health.v1") {
+    return '<p>Passive link: ' + display(data.state) + ' · signal: ' + display(data.signal) + ' · freshness: ' + display(data.freshness) + '</p><p>Internet and Mesh reachability are untested.</p>';
+  }
+  if (command === "evidence-status" && data.scope === "read-only-policy") {
+    return '<p>Signing policy: ' + display(data.policy) + ' · writer: ' + display(data.writer) + '</p><p>Key access and event persistence are not verified by this check.</p>';
+  }
+  if (command === "helper-status" && ["verified","missing","unverified","not-required"].includes(data.readiness)) {
+    return '<p>Native helper: ' + display(data.readiness) + '</p><p>Association is not verified. Use the explicit local helper-build command if needed.</p>';
+  }
   if (command === "observe" && typeof data.eventId === "string" && data.eventId && Number.isFinite(Date.parse(data.committedAt))) {
     return '<p>Signed observation committed.</p><dl><dt>Event</dt><dd>' + display(data.eventId) + '</dd><dt>Committed</dt><dd>' + display(data.committedAt) + '</dd></dl>';
   }
@@ -326,6 +335,9 @@ class WifiHome extends HTMLElement {
           <button type="button" id="btn-fleet">Mesh Fleet Status</button>
           <button type="button" id="btn-diagnose">Diagnose</button>
           <button type="button" id="btn-recovery">Recovery Readiness</button>
+          <button type="button" id="btn-health">Link Health</button>
+          <button type="button" id="btn-evidence">Signing Readiness</button>
+          <button type="button" id="btn-helper">Native Helper Readiness</button>
           <button type="button" id="btn-observe">Record Signed Observation</button>
         </div>
         <p class="note">Recording is explicit and requires configured SSSS signing. Status refreshes never persist observations.</p>
@@ -340,6 +352,9 @@ class WifiHome extends HTMLElement {
     this.shadowRoot.querySelector("#btn-fleet")?.addEventListener("click", () => void this.runDetail("fleet", "Checking mesh fleet Wi-Fi"));
     this.shadowRoot.querySelector("#btn-diagnose")?.addEventListener("click", () => void this.runDetail("diagnose", "Assessing passive link evidence"));
     this.shadowRoot.querySelector("#btn-recovery")?.addEventListener("click", () => void this.runDetail("recovery", "Checking recovery prerequisites"));
+    this.shadowRoot.querySelector("#btn-health")?.addEventListener("click", () => void this.runDetail("health", "Reading passive health"));
+    this.shadowRoot.querySelector("#btn-evidence")?.addEventListener("click", () => void this.runDetail("evidence-status", "Checking signing readiness"));
+    this.shadowRoot.querySelector("#btn-helper")?.addEventListener("click", () => void this.runDetail("helper-status", "Checking native helper"));
     this.shadowRoot.querySelector("#btn-observe")?.addEventListener("click", () => void this.runDetail("observe", "Recording signed observation"));
     this.paint();
   }

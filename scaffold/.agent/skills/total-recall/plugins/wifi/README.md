@@ -47,3 +47,7 @@ A separate Linux rollback-only laboratory capability is implemented in the stand
 `total-recall wifi evidence-status --json` reports local signed-observation host compatibility and policy state without reading private keys or writing events. A configured policy does not verify Auth key availability or event persistence.
 
 `total-recall wifi health --json` returns `wifi.health.v1`, a minimized passive link-health report for authorized consumers; `--node` uses existing Mesh transport. It includes freshness and coarse signal, not identifiers, presence inference, actual reachability or mutation authority. Remote results are revalidated; unverified responses fail closed.
+
+### Native readiness and Home
+
+Use `total-recall wifi helper-status --json` to check the target-local macOS helper. Use `total-recall wifi helper-build --json` for explicit local compilation and verification. Neither performs an association. The Home exposes read-only Link Health, Signing Readiness and Native Helper Readiness. The build is not an automatic lifecycle script or a remote operation.

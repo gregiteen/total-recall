@@ -184,6 +184,21 @@
         ]
       },
       {
+        "name": "helper-status",
+        "description": "Inspect target-local native association helper readiness without reading credentials",
+        "effect": "read",
+        "output": "json",
+        "args": [{ "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }]
+      },
+      {
+        "name": "helper-build",
+        "description": "Explicitly compile and verify the native macOS association helper locally; no radio mutation",
+        "effect": "write",
+        "output": "json",
+        "timeout_ms": 150000,
+        "args": [{ "name": "json", "flag": "--json", "label": "JSON output", "type": "boolean" }]
+      },
+      {
         "name": "evidence-status",
         "description": "Inspect local signed observation policy and host compatibility without accessing keys or writing events",
         "effect": "read",

@@ -35,3 +35,5 @@ Radio power mutations require OS readback before success. Linux power is host-wi
 Use `total-recall wifi evidence-status --json` before explicit evidence recording. It reports unsupported host, missing/invalid policy, or configured policy; it does not prove Auth key access, signature validity or persistence. Never enable automatic recording or delete chain segments as a workaround.
 
 Use `total-recall wifi health --json` for consumer and agent workflows; discover the read-only operation through Composable CLI. Treat stale or unknown evidence as unknown. Link-observed does not establish internet/Mesh reachability, human presence or permission to mutate networking.
+
+`wifi helper-status --json` reads local native helper readiness. `wifi helper-build --json` explicitly builds and verifies it on macOS; never dispatch remotely or infer successful hardware association from a build receipt.

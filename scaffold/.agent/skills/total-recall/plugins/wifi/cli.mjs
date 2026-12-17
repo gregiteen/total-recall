@@ -19,6 +19,7 @@ import {
 import { defaultRunner } from "./capability/validate.mjs";
 import { recordObservation, observationReadiness } from "./observation.mjs";
 import { projectHealth, sanitizeHealth } from "./capability/health.mjs";
+import { buildMacHelper, verifyMacHelper } from "./capability/mac-helper.mjs";
 
 const SECRET_KEY_RE = /^[A-Z0-9][A-Z0-9_]{1,63}$/;
 const FLEET_CONCURRENCY = 4;
@@ -44,6 +45,8 @@ export function formatHelp() {
     "  observe     Explicitly record a signed, minimized local observation (requires strict SSSS signing)",
     "  evidence-status  Inspect local signed observation policy without reading keys or writing events",
     "  health      Read privacy-minimized passive link health for authorized consumers",
+    "  helper-status  Inspect target-local native association helper readiness",
+    "  helper-build   Explicitly build and verify the native macOS helper locally; no association",
     "  scan        Scan nearby wireless networks",
     "  preferred   List saved preferred Wi-Fi profiles",
     "  fleet       Inspect Wi-Fi link status across known mesh nodes",
@@ -420,6 +423,8 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
       "observe",
       "evidence-status",
       "health",
+      "helper-status",
+      "helper-build",
       "scan",
       "preferred",
       "fleet",
@@ -434,7 +439,27 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     if (flags.interface) validateInterfaceName(flags.interface);
 
     let result;
-    if (subcommand === "health") {
+    if (subcommand === "helper-status" || subcommand === "helper-build") {
+      if (flags.node || flags.interface || flags.secretKey || flags.state || flags.ssid || flags.confirmRemote || flags.timeout !== null) {
+        throw new WifiError("HELPER_SCOPE", "Native helper operations accept only local JSON or help options.");
+      }
+      const platform = options.platform ?? process.platform;
+      if (platform !== "darwin") {
+        if (subcommand === "helper-build") throw new WifiError("UNSUPPORTED_PLATFORM", "Native helper build requires macOS.");
+        result = { ok: true, platform, readiness: "not-required", associationVerified: false };
+      } else {
+        try {
+          const helperOptions = { ...options.nativeHelper, platform, runner: options.runner ?? defaultRunner };
+          const receipt = subcommand === "helper-build" ? await buildMacHelper(helperOptions) : verifyMacHelper(helperOptions);
+          result = { ok: true, platform, readiness: "verified", arch: receipt.arch,
+            sourceSha256: receipt.sourceSha256, binarySha256: receipt.binarySha256, associationVerified: false };
+        } catch (err) {
+          if (subcommand === "helper-build") throw new WifiError("HELPER_BUILD_FAILED", "Native helper build or verification failed.");
+          result = { ok: true, platform, readiness: err.code === "NATIVE_HELPER_MISSING" ? "missing" : "unverified",
+            associationVerified: false };
+        }
+      }
+    } else if (subcommand === "health") {
       if (flags.secretKey || flags.state || flags.ssid || flags.confirmRemote) throw new WifiError("HEALTH_SCOPE", "Health supports read-only observations only.");
       try {
         result = flags.node ? sanitizeHealth(await runOnMeshNode(flags.node, "health", flags, options)) :
@@ -511,6 +536,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
         timeoutMs: flags.timeout ?? undefined,
         platform: options.platform,
         runner: options.runner,
+        nativeHelper: options.nativeHelper,
       });
     } else if (subcommand === "forget") {
       if (!flags.ssid) {
@@ -563,5 +589,5 @@ export default run;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const code = await runCli(process.argv.slice(2));
-  process.exit(code);
+  process.exitCode = code;
 }
