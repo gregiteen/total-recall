@@ -370,6 +370,23 @@ describe('acknowledge hands over the capsule', () => {
     ack();
     expect(ack({ hash: 'bbbb2222bbbb2222' }).capsule).toContain('the rules');
   });
+  it('redelivers changed and cleared attention on the same task, without a rule change', () => {
+    const start = Date.now();
+    const withAttention = (revision, text, now) => ack({ now, run: run({ context: {
+      ...capsule(), out: capsule().out.replace('\n', '\nTASK-SKILL-RECEIPT: ' +
+        Buffer.from(JSON.stringify({taskSkills:[], heldSkills:{}, attentionHash:revision})).toString('base64url') + '\n') + text + '\n'
+    }}) });
+    ack({now:start}); // legacy delivery stamp without a revision
+    const first = withAttention('a'.repeat(64),'Active alert',start+1000);
+    expect(first.capsule).toContain('Active alert');
+    expect(first.receipt.rules_hash).toBe('aaaa1111aaaa1111');
+    expect(lastCapsuleDelivery(root,'s1',{home}).attention_hash).toBe('a'.repeat(64));
+    expect(withAttention('a'.repeat(64),'Active alert',start+2000).capsule).toBeNull();
+    expect(withAttention('b'.repeat(64),'Changed alert',start+3000).capsule).toContain('Changed alert');
+    expect(withAttention('c'.repeat(64),'No active alerts',start+4000).capsule).toContain('No active alerts');
+    expect(withAttention('c'.repeat(64),'No active alerts',start+5000).capsule).toBeNull();
+    expect(withAttention('invalid','bad revision',start+6000).ok).toBe(false);
+  });
   it('returns it when a mandatory skill changes', () => {
     ack();
     write(SKILLS[0], 'a rewritten skill');

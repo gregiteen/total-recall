@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SKILLS, markPrompt, skillHashes, lastSessionAck } from './preflight-receipt.mjs';
+import { SKILLS, markPrompt, skillHashes, lastSessionAck, lastCapsuleDelivery } from './preflight-receipt.mjs';
 import { startCodexDelivery, beginCodexAcknowledgment, stageCodexAcknowledgment, continueCodexAcknowledgment, confirmCodexAcknowledgment, checkCodexReceipt } from './codex-preflight-delivery.mjs';
 import { planInstructionDelivery } from './context-compiler.mjs';
 import { currentRuleRevision } from './rule-source.mjs';
@@ -28,7 +28,7 @@ describe('native Codex acknowledged delivery', () => {
   const begin = (toolUseId, continuation = false) => beginCodexAcknowledgment(session, toolUseId, { ...opts, continuation });
   const stage = (call, text = 'Current rule', sourceRevision) => {
     const skills = skillHashes(root, home).hashes;
-    const receipt = { at: new Date().toISOString(), repo: root, task: 'test', ready: true, skills, rules_hash: 'abc', ...(sourceRevision && { source_revision: sourceRevision }) };
+    const receipt = { at: new Date().toISOString(), repo: root, task: 'test', ready: true, skills, rules_hash: 'abc', attention_hash: 'b'.repeat(64), ...(sourceRevision && { source_revision: sourceRevision }) };
     const delivery = planInstructionDelivery({ scope: root, instructions: [{ id: 'rule', revision: 'v1', text }], supporting: [] }, { session, generation: call.generation });
     return stageCodexAcknowledgment({ session, ...call, result: { receipt, delivery, heldSkills: {} } }, opts);
   };
@@ -38,12 +38,14 @@ describe('native Codex acknowledged delivery', () => {
     const call = begin('first');
     const block = stage(call);
     expect(check().ok).toBe(false);
+    expect(lastCapsuleDelivery(root, session, opts)).toBeNull();
     expect(confirm('wrong', block)).toBe(false);
     expect(confirm('first', block.replace('Current rule', 'changed rule'))).toBe(false);
     expect(check().ok).toBe(false);
     expect(confirm('first', JSON.stringify({ capsule: block }))).toBe(true);
     expect(check().ok).toBe(true);
     expect(lastSessionAck(session, opts)).toMatchObject({ root });
+    expect(lastCapsuleDelivery(root, session, opts).attention_hash).toBe('b'.repeat(64));
     expect(confirm('first', block)).toBe(false);
   });
   it('does not grant standing while a multipart result is incomplete', () => {

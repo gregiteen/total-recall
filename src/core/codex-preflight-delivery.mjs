@@ -167,7 +167,7 @@ export function confirmCodexAcknowledgment({ session, toolUseId, cwd, toolRespon
   });
   if (!file) return false;
   recordCapsuleDelivery(receipt.repo, session, {
-    rulesHash: receipt.rules_hash, skills: receipt.skills, task: receipt.task, taskSkills: receipt.task_skills, sourceRevision: receipt.source_revision,
+    rulesHash: receipt.rules_hash, skills: receipt.skills, task: receipt.task, taskSkills: receipt.task_skills, sourceRevision: receipt.source_revision, attentionHash: receipt.attention_hash,
   }, { home });
   if (Object.keys(heldSkills).length) recordSkillRuleDelivery(receipt.repo, session, heldSkills, { home });
   if (!storeDelivery(session, { generation: state.generation, retained, receipt }, home)) return false;

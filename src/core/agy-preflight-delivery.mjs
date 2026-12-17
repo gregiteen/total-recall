@@ -201,6 +201,7 @@ export function deliverAgyPart({
     task: receipt.task,
     taskSkills: receipt.task_skills || [],
     sourceRevision: pending.sourceRevision || undefined,
+    attentionHash: receipt.attention_hash,
   }, { home, now });
   if (Object.keys(pending.heldSkills || {}).length) {
     recordSkillRuleDelivery(root, session, pending.heldSkills, { home, now });

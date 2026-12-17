@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SKILLS, checkReceipt, lastSessionAck, markPrompt, sessionHasStanding, skillHashes } from './preflight-receipt.mjs';
+import { SKILLS, checkReceipt, lastCapsuleDelivery, lastSessionAck, markPrompt, sessionHasStanding, skillHashes } from './preflight-receipt.mjs';
 import { AGY_MAX_CHUNK_BYTES, clearAgyDelivery, deliverAgyPart, readAgyPending, splitAgyBody, stageAgyAcknowledgment } from './agy-preflight-delivery.mjs';
 import { currentRuleRevision } from './rule-source.mjs';
 
@@ -41,6 +41,7 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
         ready: true,
         skills,
         rules_hash: 'deadbeef12345678',
+        attention_hash: 'a'.repeat(64),
         ...(sourceRevision && { source_revision: sourceRevision }),
       },
       heldSkills: {},
@@ -73,6 +74,8 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
     expect(sessionHasStanding(root, session, opts)).toBe(false);
     expect(readAgyPending(session, opts)).toMatchObject({ nextPart: 2, totalParts: staged.totalParts });
 
+    expect(lastCapsuleDelivery(root, session, opts)).toBeNull();
+
     // Skipping part 2 is refused.
     const skipped = deliverAgyPart({ root, session, requestedPart: 3, ...opts });
     expect(skipped.ok).toBe(false);
@@ -99,6 +102,7 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
         expect(checkReceipt(root, opts).ok).toBe(true);
         expect(sessionHasStanding(root, session, opts)).toBe(true);
         expect(lastSessionAck(session, opts)).toMatchObject({ root });
+        expect(lastCapsuleDelivery(root, session, opts).attention_hash).toBe('a'.repeat(64));
         expect(readAgyPending(session, opts)).toBeNull();
       }
     }

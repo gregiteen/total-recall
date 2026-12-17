@@ -274,10 +274,11 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
       `context exit=${context.code ?? '?'}`] };
   }
   const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
-  let taskSkills = [], heldSkills = {}, instructionDelivery, sourceRevision;
+  let taskSkills = [], heldSkills = {}, instructionDelivery, sourceRevision, attentionHash;
   if (marker) {
     try {
-      ({ taskSkills, heldSkills, instructionDelivery, sourceRevision } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      ({ taskSkills, heldSkills, instructionDelivery, sourceRevision, attentionHash } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      if (attentionHash !== undefined && !/^[a-f0-9]{64}$/.test(attentionHash)) throw new Error('Invalid attention revision');
       if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
     } catch (error) {
       return { ok: false, problems: [error.message] };
@@ -304,7 +305,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     }
   }
   const last = session && rulesHash ? lastCapsuleDelivery(root, session, { home }) : null;
-  const unchanged = Boolean(last && (!sourceRevision || last.source_revision === sourceRevision) && last.rules_hash === rulesHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
+  const unchanged = Boolean(last && (!sourceRevision || last.source_revision === sourceRevision) && last.rules_hash === rulesHash && last.attention_hash === attentionHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
     JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
     ...(cwd && { cwd: normalizeScopePath(cwd) }),
@@ -312,6 +313,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
     ...(brainDir && { brainDir: normalizeScopePath(brainDir) }),
     ...(taskSkills.length && { task_skills: taskSkills }),
     ...(sourceRevision && { source_revision: sourceRevision }),
+    ...(attentionHash && { attention_hash: attentionHash }),
     ...(Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? { max_age_ms: maxAgeMs } : {}) };
   if (prepareDelivery) {
     if (!instructionDelivery || !rulesHash) return { ok: false, problems: ['The acknowledgement is missing its compiled instruction manifest'] };
@@ -335,7 +337,7 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   if (!file) return { ok: false, problems: [`could not write the receipt to ${receiptPath(root, home)} or the temp folder`] };
   pruneSessionStamps(home, now);
   if (session && !unchanged && !deferSessionDelivery) {
-    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills, sourceRevision }, { home, now });
+    recordCapsuleDelivery(root, session, { rulesHash, skills: hashes, task, taskSkills, sourceRevision, attentionHash }, { home, now });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
   }
   return { ok: true, problems: [], receipt, file, skillFiles: files,
@@ -353,7 +355,7 @@ export function commitDeferredReceipt(root, result, { home = os.homedir(), now =
   pruneSessionStamps(home, now);
   if (session && !result.unchanged && !deferSessionDelivery) {
     const r = result.receipt;
-    recordCapsuleDelivery(root, session, { rulesHash: r.rules_hash, skills: r.skills, task: r.task, taskSkills: r.task_skills || [], sourceRevision: r.source_revision }, { home, now });
+    recordCapsuleDelivery(root, session, { rulesHash: r.rules_hash, skills: r.skills, task: r.task, taskSkills: r.task_skills || [], sourceRevision: r.source_revision, attentionHash: r.attention_hash }, { home, now });
     if (Object.keys(result.heldSkills || {}).length) recordSkillRuleDelivery(root, session, result.heldSkills, { home, now });
   }
   return { ok: true, file, problems: [] };
@@ -393,9 +395,9 @@ export function takeCaller(root, verb, { args = [], home = os.homedir(), now = D
 const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
 
 /** This session has just been handed a capsule with these rules and skills. */
-export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], sourceRevision, fullScope }, { home = os.homedir(), now = Date.now() } = {}) {
+export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], sourceRevision, fullScope, attentionHash }, { home = os.homedir(), now = Date.now() } = {}) {
   writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task,
-    ...(taskSkills.length && { task_skills: taskSkills }), ...(sourceRevision && { source_revision: sourceRevision }), ...(fullScope !== undefined && { full_scope: fullScope }) }), { mode: 0o600 }));
+    ...(taskSkills.length && { task_skills: taskSkills }), ...(sourceRevision && { source_revision: sourceRevision }), ...(fullScope !== undefined && { full_scope: fullScope }), ...(attentionHash && { attention_hash: attentionHash }) }), { mode: 0o600 }));
 }
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {
@@ -501,7 +503,7 @@ export function completeSessionAcknowledgment(root, caller, result, { home = os.
   if (!unchanged) {
     const receipt = result.receipt;
     recordCapsuleDelivery(root, session, { rulesHash: receipt.rules_hash, skills: receipt.skills,
-      task: receipt.task, taskSkills: receipt.task_skills || [], sourceRevision }, { home, now });
+      task: receipt.task, taskSkills: receipt.task_skills || [], sourceRevision, attentionHash: receipt.attention_hash }, { home, now });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
   }
   markSessionAck(root, session, { home, now, sourceRevision });
