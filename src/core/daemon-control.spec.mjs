@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import child_process from 'node:child_process';
 
+const hostPolicy = vi.hoisted(() => ({ disabled: false }));
+vi.mock('./local-daemon-policy.mjs', () => ({
+  localDaemonDisabled: () => hostPolicy.disabled,
+  assertLocalDaemonAllowed: () => { if (hostPolicy.disabled) throw new Error('Local daemon disabled'); }
+}));
 vi.mock('./logger.mjs', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./config.mjs', () => ({ agentDir: '/mock/agent', brainDir: '/mock/brain' }));
 vi.mock('node:os');
@@ -63,6 +68,7 @@ describe('daemon-control', () => {
   let killSpy;
 
   beforeEach(async () => {
+    hostPolicy.disabled = false;
     vi.resetModules();
     vi.clearAllMocks();
 
@@ -105,6 +111,12 @@ describe('daemon-control', () => {
   // ---------------------------------------------------------------------------
   // readPid
   // ---------------------------------------------------------------------------
+  it('blocks explicit and automatic starts on a disabled host', async () => {
+    hostPolicy.disabled = true;
+    expect(() => startDaemon()).toThrow('Local daemon disabled');
+    expect(await ensureDaemonRunning()).toBeNull();
+    expect(child_process.spawn).not.toHaveBeenCalled();
+  });
   describe('readPid', () => {
     it('returns null when PID file does not exist', async () => {
       fs.existsSync.mockReturnValue(false);

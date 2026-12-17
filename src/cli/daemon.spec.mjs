@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+const hostPolicy = vi.hoisted(() => ({ disabled: false }));
+vi.mock('../core/local-daemon-policy.mjs', () => ({
+  localDaemonDisabled: () => hostPolicy.disabled,
+  assertLocalDaemonAllowed: () => { if (hostPolicy.disabled) throw new Error('Local daemon disabled'); }
+}));
 vi.mock('node:os', () => ({ default: { platform: () => 'darwin', homedir: () => '/fixture' } }));
 vi.mock('node:fs', () => ({ default: { existsSync: () => true, accessSync: () => {}, constants: { X_OK: 1 }, statSync: () => ({ isFile: () => true }) } }));
 vi.mock('node:child_process', () => {
@@ -12,8 +17,14 @@ import { getDaemonObservation, startDaemon, stopDaemon } from '../core/daemon-co
 import daemon, { requireDaemonUnit } from './daemon.mjs';
 
 describe('daemon manager ownership', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
+  beforeEach(() => { hostPolicy.disabled = false; vi.clearAllMocks(); });
   afterEach(() => { vi.restoreAllMocks(); });
+  it.each(['start', 'ensure'])('refuses %s when host policy disables local daemon', async command => {
+    hostPolicy.disabled = true;
+    await expect(daemon([command])).rejects.toThrow('Local daemon disabled');
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
   for (const status of ['conflict', 'unknown']) {
     it.each(['start', 'ensure', 'stop'])(`refuses managed %s on ${status} without manager mutation`, async command => {
       getDaemonObservation.mockReturnValue({ status, reason: 'foreign-pid', expected_entry: '/own/daemon', entry: '/other/daemon' });

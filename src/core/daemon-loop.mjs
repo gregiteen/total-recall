@@ -1,4 +1,5 @@
 import './source-daemon-startup.mjs';
+import { localDaemonDisabled } from './local-daemon-policy.mjs';
 import { loadPluginModule as __loadOwnedPlugin } from './plugin-runtime.mjs';
 /**
  * Total Recall Active Intelligence Daemon Loop — v3
@@ -880,6 +881,10 @@ async function main() {
 }
 
 async function runDaemon() {
+  if (localDaemonDisabled()) {
+    console.error('Local daemon disabled by host policy; use the configured cloud daemon.');
+    return;
+  }
   try { await main(); }
   catch (err) {
     logger.info({ subsystem: 'daemon-loop', message: `Fatal error: ${err.message}` });

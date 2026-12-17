@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from './logger.mjs';
 import { resolveDaemonMode } from './daemon-memory-mode.mjs';
+import { localDaemonDisabled, assertLocalDaemonAllowed } from './local-daemon-policy.mjs';
 import { agentDir, brainDir } from './config.mjs';
 import { observeDaemon, observeRuntimeDaemon, daemonStatusString } from './startup-health.mjs';
 
@@ -101,6 +102,7 @@ export function clearStaleDaemonLock({ observe = getDaemonObservation } = {}) {
  * @returns {number} The PID of the newly spawned daemon.
  */
 export function startDaemon() {
+  assertLocalDaemonAllowed();
   const mode = resolveDaemonMode(brainDir);
   const observation = getDaemonObservation();
   if (['conflict', 'unknown'].includes(observation.status)) {
@@ -202,6 +204,7 @@ export async function stopDaemon({ graceMs = 35_000, pollMs = 250 } = {}) {
  * @returns {number|null} The PID of the daemon.
  */
 export async function ensureDaemonRunning() {
+  if (localDaemonDisabled()) return null;
   const status = getDaemonStatus();
   if (status === 'running') {
     return readPid();

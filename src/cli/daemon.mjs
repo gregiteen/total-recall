@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveBrainDir } from './agent-dir.mjs';
 import { startDaemon, stopDaemon, readPid, getDaemonObservation } from '../core/daemon-control.mjs';
 import { resolveDaemonMode, setDaemonMode } from '../core/daemon-memory-mode.mjs';
+import { assertLocalDaemonAllowed } from '../core/local-daemon-policy.mjs';
 import { stableNodePath, isVersionedCellarPath } from '../core/stable-node.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -334,6 +335,7 @@ export default async function daemon(args) {
     return;
   }
 
+  if (['start', 'ensure'].includes(subcommand)) assertLocalDaemonAllowed();
   const useSystemd = hasSystemd();
   const useLaunchd = !useSystemd && hasLaunchd();
 
