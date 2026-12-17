@@ -76,7 +76,7 @@ it('prunes a large backlog below 100 and clears the warning', async () => {
   expect(cancelled[0].cancellation_reason).toMatch(/^Queue hygiene: /);
   expect(done.lessonArchives.length).toBeGreaterThan(50);
   expect(listTasks(queueDir,{status:'all'}).some(t=>t.category==='lesson-review-batch')).toBe(false);
-});
+}, 90_000); // Hundreds of real durable VFS writes, not a mocked queue.
 
 it('warns when one kind passes its bound even below the total threshold', () => {
   for (let i = 0; i < 6; i++) addTask(gap(i), queueDir);
