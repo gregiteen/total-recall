@@ -40,6 +40,12 @@ describe('distribution pack hygiene (LR-4)', () => {
     expect(leaked).toEqual([]);
   });
 
+  it('excludes deferred Semantic Mesh runtime from the base package', () => {
+    const files = inventory.map(file => file.path);
+    expect(files).toContain('src/server/index.mjs');
+    expect(files.filter(file => /^src\/server\/semantic-mesh-.*\.mjs$/.test(file))).toEqual([]);
+  });
+
   it('keeps local .tmp / .tmp-* scratch directories untracked in git', () => {
     const tracked = execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
       .split('\n')

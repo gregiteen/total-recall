@@ -15,6 +15,7 @@
     "src/",
     "!src/**/*.spec.mjs",
     "!src/**/*.test.mjs",
+    "!src/server/semantic-mesh-*.mjs",
     "frontend/dist/",
     "frontend/package.json",
     "frontend/vite.config.ts",

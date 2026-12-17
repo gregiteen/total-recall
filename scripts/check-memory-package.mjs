@@ -31,6 +31,7 @@ for (const file of files.keys()) {
   assert(!/(^|\/)(node_modules|memory-derived|memory-inbox|logs)(\/|$)/.test(file), `Private state in package: ${file}`);
   assert(!/(^|\/)(secrets\.enc|\.env|\.npmrc)$/.test(file), `Credential state in package: ${file}`);
   assert(!/^(src|frontend)\/.*\.(spec|test)\./.test(file), `Runtime test in package: ${file}`);
+  assert(!/^src\/server\/semantic-mesh-.*\.mjs$/.test(file), `Deferred Semantic Mesh runtime in base package: ${file}`);
   if (!file.endsWith('.mjs')) continue;
   const source = fs.readFileSync(path.join(root, file), 'utf8');
   // Literal relative imports only; computed child/template paths are checked below.
