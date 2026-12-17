@@ -130,43 +130,49 @@ export async function pnpmSharedTreeMatchesLock(root, manifest, storage = depend
 /** Verify the native pnpm 12 isolated project-store workspace layout.
  * Limit recognition to explicit paths and one-level positive workspace globs.
  * Installed metadata, lock graph and real importer links must all agree. */
-export async function pnpmProjectTreeMatchesLock(root, manifest, storage = dependencyStorageStatus) {
+export async function pnpmProjectTreeMatchesLock(root, manifest, storage = dependencyStorageStatus, onFailure = () => {}) {
+  let context={};
+  const reject=(reason,details={})=>{try{onFailure({reason,...context,...details});}catch{/* diagnostics cannot change admission */}return false;};
   try {
-    if (!/^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') || manifest.workspaces) return false;
+    if (!/^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') || manifest.workspaces) return reject('unsupported-manager');
     root = fs.realpathSync(root);
     const {parse,parseAllDocuments} = await import('yaml');
     const workspace = parse(fs.readFileSync(path.join(root,'pnpm-workspace.yaml'),'utf8'));
     if (workspace?.virtualStoreType !== 'project' || (workspace.nodeLinker ?? 'isolated') !== 'isolated' ||
-        !Array.isArray(workspace.packages) || !workspace.packages.length) return false;
+        !Array.isArray(workspace.packages) || !workspace.packages.length) return reject('unsupported-workspace-layout');
     const physical = directory => fs.lstatSync(directory).isDirectory() && fs.realpathSync(directory) === directory;
     const expected = new Set(['.']);
     for (const pattern of workspace.packages) {
-      if (typeof pattern !== 'string' || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\/\*)?$/.test(pattern)) return false;
+      if (typeof pattern !== 'string' || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\/\*)?$/.test(pattern)) return reject('unsupported-workspace-pattern');
       const glob = pattern.endsWith('/*');
       const base = path.join(root,glob ? pattern.slice(0,-2) : pattern);
-      if (!physical(base)) return false;
+      if (!physical(base)) return reject('workspace-base-not-physical');
       const candidates = glob ? fs.readdirSync(base,{withFileTypes:true}).filter(d=>!d.name.startsWith('.') && d.name!=='node_modules').map(d=>path.join(base,d.name)) : [base];
       for (const dir of candidates) {
         if (!fs.existsSync(path.join(dir,'package.json'))) continue;
-        if (!physical(dir) || !fs.lstatSync(path.join(dir,'package.json')).isFile()) return false;
+        if (!physical(dir) || !fs.lstatSync(path.join(dir,'package.json')).isFile()) return reject('workspace-member-not-physical');
         expected.add(path.relative(root,dir).split(path.sep).join('/'));
       }
     }
     const modules=path.join(root,'node_modules'), virtual=path.join(modules,'.pnpm');
-    if (!physical(modules) || !physical(virtual)) return false;
-    const record=JSON.parse(fs.readFileSync(path.join(modules,'.modules.yaml'),'utf8'));
-    if (record.packageManager !== manifest.packageManager || record.nodeLinker !== 'isolated' ||
-        !record.included?.dependencies || !record.included?.devDependencies || !record.included?.optionalDependencies ||
-        !Array.isArray(record.pendingBuilds) || record.pendingBuilds.length ||
-        !isDeepStrictEqual(record.allowBuilds ?? {}, workspace.allowBuilds ?? {}) ||
-        typeof record.storeDir !== 'string' || !path.isAbsolute(record.storeDir) ||
-        typeof record.virtualStoreDir !== 'string' || fs.realpathSync(path.resolve(modules,record.virtualStoreDir)) !== virtual) return false;
+    context={phase:'installed-metadata'};
+    if (!physical(modules) || !physical(virtual)) return reject('missing-root-tree');
+    const recordPath=path.join(modules,'.modules.yaml');
+    if(!fs.existsSync(recordPath))return reject('missing-installed-metadata');
+    const record=JSON.parse(fs.readFileSync(recordPath,'utf8'));
+    if(record.packageManager!==manifest.packageManager||record.nodeLinker!=='isolated')return reject('installed-manager-or-linker');
+    if(!record.included?.dependencies||!record.included?.devDependencies||!record.included?.optionalDependencies)return reject('dependency-classes-not-included');
+    if(!Array.isArray(record.pendingBuilds))return reject('pending-builds-metadata-missing');
+    if(record.pendingBuilds.length)return reject('pending-builds',{count:record.pendingBuilds.length});
+    if(!isDeepStrictEqual(record.allowBuilds??{},workspace.allowBuilds??{}))return reject('build-policy-mismatch');
+    if(typeof record.storeDir!=='string'||!path.isAbsolute(record.storeDir))return reject('invalid-content-store');
+    if(typeof record.virtualStoreDir!=='string'||fs.realpathSync(path.resolve(modules,record.virtualStoreDir))!==virtual)return reject('virtual-store-mismatch');
     // Project-store runtime links are contained in this checkout, unlike a
     // global-store projection. Verify the native content-store location but
     // do not confuse the cache selected for future mutations with tree validity.
     // A manually maintained SSD cache may differ from the configured shared cache.
     const store=fs.realpathSync(record.storeDir);
-    if (!physical(store) || !/^v\d+$/.test(path.basename(store))) return false;
+    if (!physical(store) || !/^v\d+$/.test(path.basename(store))) return reject('content-store-not-physical');
     storage(); // Still validate the host storage configuration; never mask a broken policy.
     const readGraph=file=>{
       const docs=parseAllDocuments(fs.readFileSync(file,'utf8'));
@@ -177,13 +183,17 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
       if(graphs.length!==1) throw new Error('Expected one project lock');
       return graphs[0];
     };
+    context={phase:'lock-graph'};
     const project=readGraph(path.join(root,'pnpm-lock.yaml')), installed=readGraph(path.join(virtual,'lock.yaml'));
-    if(String(project.lockfileVersion)!=='9.0'||!isDeepStrictEqual(project,installed) ||
-       !isDeepStrictEqual(project.overrides ?? {},workspace.overrides ?? {}) ||
-       !isDeepStrictEqual(Object.keys(project.importers).sort(),[...expected].sort()))return false;
+    if(String(project.lockfileVersion)!=='9.0')return reject('unsupported-lock-version');
+    if(!isDeepStrictEqual(project,installed))return reject('installed-lock-mismatch',{sections:[...new Set([...Object.keys(project),...Object.keys(installed)])].filter(k=>!isDeepStrictEqual(project[k],installed[k]))});
+    if(!isDeepStrictEqual(project.overrides??{},workspace.overrides??{}))return reject('lock-overrides-mismatch');
+    if(!isDeepStrictEqual(Object.keys(project.importers).sort(),[...expected].sort()))return reject('importer-membership-mismatch');
     for(const [rel,importer] of Object.entries(project.importers)){
+      context={phase:'importer',importer:rel};
       const dir=path.resolve(root,rel), pkg=rel==='.'?manifest:JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
       for(const field of ['dependencies','devDependencies','optionalDependencies']){
+        context={phase:'importer',importer:rel,field};
         const declared={...(pkg[field]||{})}, locked=importer[field]||{};
         // Native pnpm auto-installs declared peers into the dependency importer.
         // Permit only declared peer specs, never arbitrary extra lock entries.
@@ -195,37 +205,38 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
             }
           }
         }
-        if(Object.keys(declared).length!==Object.keys(locked).length)return false;
+        if(Object.keys(declared).length!==Object.keys(locked).length)return reject('dependency-count-mismatch',{declared:Object.keys(declared).length,locked:Object.keys(locked).length});
         for(const [name,spec] of Object.entries(declared)){
-          if(!/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name))return false;
+          context={phase:'importer',importer:rel,field,package:name};
+          if(!/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name))return reject('invalid-package-name');
           const entry=locked[name], ref=entry?.version;
           // Exact-name overrides are supported. Selector/range-dependent
           // rewrites are not inferred from an untrusted installed tree.
           const override=Object.hasOwn(workspace.overrides??{},name)?workspace.overrides[name]:undefined;
-          if(typeof spec!=='string'||typeof ref!=='string'||typeof entry.specifier!=='string'||(entry.specifier!==spec && entry.specifier!==override))return false;
+          if(typeof spec!=='string'||typeof ref!=='string'||typeof entry.specifier!=='string'||(entry.specifier!==spec && entry.specifier!==override))return reject('locked-specifier-mismatch');
           const localModules=path.join(dir,'node_modules');
-          if(!physical(localModules))return false;
+          if(!physical(localModules))return reject('importer-tree-not-physical');
           const link=path.join(localModules,name), stat=fs.lstatSync(link,{throwIfNoEntry:false});
           if(!stat&&field==='optionalDependencies')continue;
-          if(!stat?.isSymbolicLink())return false;
+          if(!stat?.isSymbolicLink())return reject('missing-or-invalid-package-link');
           const real=fs.realpathSync(link);
           const actual=JSON.parse(fs.readFileSync(path.join(real,'package.json'),'utf8'));
           if(ref.startsWith('link:')){
-            if(typeof spec!=='string'||!spec.startsWith('workspace:'))return false;
+            if(typeof spec!=='string'||!spec.startsWith('workspace:'))return reject('unexpected-local-link');
             const target=path.resolve(dir,ref.slice(5));
             if(!expected.has(path.relative(root,target).split(path.sep).join('/')||'.') ||
-              real!==target || !physical(target) || actual.name!==name)return false;
+              real!==target || !physical(target) || actual.name!==name)return reject('workspace-link-mismatch');
           }else{
             const bare=ref.split('(')[0], at=bare.lastIndexOf('@');
             const actualName=at>0?bare.slice(0,at):name, version=at>0?bare.slice(at+1):bare;
             if(!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) ||
-              !real.startsWith(virtual+path.sep) || actual.name!==actualName || (actual.version!==version && actual.version!=='v'+version))return false;
+              !real.startsWith(virtual+path.sep) || actual.name!==actualName || (actual.version!==version && actual.version!=='v'+version))return reject('registry-package-identity-mismatch');
           }
         }
       }
     }
     return true;
-  }catch{return false;}
+  }catch(error){return reject('verification-exception',{code:typeof error?.code==='string'&&/^[A-Z0-9_]{1,40}$/.test(error.code)?error.code:null});}
 }
 
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -316,7 +327,7 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
     const sharedPnpm = manager === 'pnpm' && /^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') &&
       fs.existsSync(path.join(root,'pnpm-workspace.yaml'));
     const verifiedGlobalPnpm = sharedPnpm && await pnpmSharedTreeMatchesLock(root,manifest);
-    const verifiedProjectPnpm = sharedPnpm && !verifiedGlobalPnpm && await pnpmProjectTreeMatchesLock(root,manifest);
+    const verifiedProjectPnpm = sharedPnpm && !verifiedGlobalPnpm && await pnpmProjectTreeMatchesLock(root,manifest,undefined,failure=>{base.projectGraphFailure=failure;});
     const verifiedPnpm = verifiedGlobalPnpm || verifiedProjectPnpm;
     if (current && (!verifiableNpm || npmTreeMatchesLock(root, lockfile)) && (!sharedPnpm || verifiedPnpm)) return result('current');
     const writeMarker = () => {

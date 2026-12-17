@@ -118,7 +118,10 @@ it.skipIf(!process.env.TR_PNPM_STAGE_ACCEPTANCE_ROOT)('captures real workspace i
   let prepared;
   try{
     const manifest=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
-    expect(await pnpmProjectTreeMatchesLock(root,manifest)).toBe(true);
+    let failure=null;
+    const ok=await pnpmProjectTreeMatchesLock(root,manifest,undefined,reason=>{failure=reason;});
+    if(!ok)console.log('PNPM_PROJECT_GRAPH_REJECTION '+JSON.stringify(failure));
+    expect(ok).toBe(true);
     prepared=preparePnpmWorkspaceStage(root);
     prepared.checkInputs();prepared.checkCandidateInputs();
     console.log('Verified real workspace importers:',prepared.workspaces.length);
