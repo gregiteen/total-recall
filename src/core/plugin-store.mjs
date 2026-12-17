@@ -697,6 +697,11 @@ export async function installPlugin(source, options = {}) {
   const { projectRoot = process.cwd(), link = false, resolveBundle, expectedPluginId, expectedSource } = options;
   if (!source || typeof source !== 'string') throw new Error('Missing plugin source');
   source = source.trim();
+  const pin = options.commit;
+  if (pin !== undefined && (typeof pin !== 'string' || !/^[0-9a-f]{40}$/i.test(pin))) {
+    throw new Error('Git commit pin must be a full 40-character hexadecimal object ID');
+  }
+  if (pin !== undefined && (!isGitSource(source) || link)) throw new Error('A commit pin requires a copied Git source');
   if (/^(?:http|git):\/\//i.test(source)) throw new Error('Git plugin sources require an encrypted transport. Use HTTPS or SSH.');
   // Every install goes to the shared folder. A repository only switches activation.
   if (options.project === true) throw new Error("Plugins are installed only in the shared folder; a repository switches them with 'total-recall plugin on|off <id>'");
@@ -722,6 +727,7 @@ export async function installPlugin(source, options = {}) {
     const bundled = !resolved && ID_PATTERN.test(source) ? listBundledPlugins().find((p) => p.id === source) : null;
     let candidate;
     if (resolved) {
+      if (pin !== undefined) throw new Error('A commit pin requires a Git source, not a resolved plugin bundle');
       manifest = resolved.manifest;
       const validation = validatePluginManifest(manifest);
       if (!validation.valid) throw new Error(`Invalid plugin manifest: ${validation.errors.join('; ')}`);
@@ -738,14 +744,22 @@ export async function installPlugin(source, options = {}) {
       try {
         let commit;
         try {
-          await execFileAsync('git', ['clone', '--depth', '1', '--', source, tmp], { timeout: 120_000 });
-          commit = (await execFileAsync('git', ['-C', tmp, 'rev-parse', 'HEAD'], { timeout: 30_000 })).stdout.trim();
+          if (pin !== undefined) {
+            await execFileAsync('git', ['-C', tmp, 'init', '--quiet'], { timeout: 30_000 });
+            await execFileAsync('git', ['-C', tmp, 'fetch', '--depth=1', '--no-tags', '--', source, pin.toLowerCase()], { timeout: 120_000 });
+            await execFileAsync('git', ['-C', tmp, 'checkout', '--detach', 'FETCH_HEAD'], { timeout: 30_000 });
+          } else {
+            await execFileAsync('git', ['clone', '--depth', '1', '--', source, tmp], { timeout: 120_000 });
+          }
+          commit = (await execFileAsync('git', ['-C', tmp, 'rev-parse', '--verify', 'HEAD'], { timeout: 30_000 })).stdout.trim();
+          if (pin !== undefined && commit !== pin.toLowerCase()) throw new Error('Fetched Git commit does not match the requested pin');
         } catch (error) {
-          throw new Error(`Failed to clone ${source}: ${(error.stderr || error.message).toString().trim()}`);
+          const action = pin === undefined ? 'clone' : `fetch pinned Git commit ${pin.toLowerCase()} from`;
+          throw new Error(`Failed to ${action} ${source}: ${(error.stderr || error.message).toString().trim()}`);
         }
         manifest = readManifestFrom(tmp);
         candidate = stage((dir, id) => copyPluginAtomic(tmp, dir, id));
-        sourceRecord = { kind: 'git', ref: source, commit };
+        sourceRecord = { kind: 'git', ref: source, commit, ...(pin !== undefined ? { pinned: true } : {}) };
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

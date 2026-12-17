@@ -302,15 +302,15 @@ router.get("/api/plugins/peers", requireAuth, requireScope("config:read"), async
 
 /**
  * POST /api/plugins/install
- * body: { source: "<bundled id>" | "<share link>" | "peer:<host>/<id>" | "<git url>" | "<path>", link?, global? }
+ * body: { source: "<bundled id>" | "<share link>" | "peer:<host>/<id>" | "<git url>" | "<path>", link?, global?, commit? }
  */
 router.post("/api/plugins/install", requireAuth, requireScope("config:write"), async (req, res) => {
   try {
-    const { source, link = false, global: isGlobal = false } = req.body || {};
+    const { source, link = false, global: isGlobal = false, commit } = req.body || {};
     if (!source || typeof source !== "string") {
       return badRequest(res, "Missing plugin source (bundled id, share link, peer:<host>/<id>, git URL, or path)");
     }
-    const result = await installPlugin(source, { projectRoot: projectRoot(), link: !!link, global: !!isGlobal });
+    const result = await installPlugin(source, { projectRoot: projectRoot(), link: !!link, global: !!isGlobal, commit });
     if (result.compilation?.ok === false) {
       return res.status(500).json({ success: false, installed: true, ...result,
         message: `Plugin installed, but inventory/surface compilation failed: ${result.compilation.error}. Run total-recall compile.` });

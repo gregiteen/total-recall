@@ -4,7 +4,26 @@ import { syncPluginCommands } from '../command.mjs';
 export async function installPlugin(args = []) {
   // Every plugin installs into the shared folder; `--global` is accepted and changes nothing.
   const isLink = args.includes('--link') || args.includes('-l');
-  const source = args.find(a => !a.startsWith('-'));
+  const values = [];
+  let commit;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--commit' || arg.startsWith('--commit=')) {
+      const pin = arg === '--commit' ? args[++i] : arg.slice('--commit='.length);
+      if (commit !== undefined || !/^[0-9a-f]{40}$/i.test(pin || '')) {
+        console.error('Git commit pin must be supplied once as a full 40-character hexadecimal object ID');
+        process.exitCode = 1;
+        return;
+      }
+      commit = pin;
+    } else if (!arg.startsWith('-')) values.push(arg);
+  }
+  const source = values[0];
+  if (values.length > 1) {
+    console.error('Supply exactly one plugin source');
+    process.exitCode = 1;
+    return;
+  }
 
   if (args.includes('--project')) {
     console.error("❌ Plugins are installed only in the shared folder. In a repository, switch one with 'total-recall plugin on|off <id>'.");
@@ -12,12 +31,12 @@ export async function installPlugin(args = []) {
   }
   if (!source) {
     console.error('❌ Error: Missing plugin source.');
-    console.error('   Usage: total-recall plugin install <bundled-id | share-link | peer:<host>/<id> | git-url | path> [--link]\n');
+    console.error('   Usage: total-recall plugin install <bundled-id | share-link | peer:<host>/<id> | git-url | path> [--link] [--commit SHA]\n');
     process.exit(1);
   }
 
   try {
-    const result = await install(source, { projectRoot: process.cwd(), link: isLink, replace:args.includes('--replace') });
+    const result = await install(source, { projectRoot: process.cwd(), link: isLink, replace:args.includes('--replace'), commit });
     const from = result.source.kind === 'peer' ? `peer ${result.source.peer_hostname}` : result.source.kind;
     console.log(`\n✅ Installed '${result.plugin.name}' (id: ${result.plugin.id}, v${result.plugin.version}) from ${from}`);
     console.log(`   Location: ${result.plugin.dir}`);

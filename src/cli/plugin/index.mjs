@@ -59,6 +59,7 @@ Commands:
                               <git-url>           a git repository with plugin.json
                               <path>              a local directory
                               --link, -l    Symlink a local directory instead of copying
+                              --commit SHA  Require the exact 40-character Git commit; do not auto-update
                               --replace     Replace an install, retain previous source and restore on failure
                             Every plugin installs into the shared folder for all repositories;
                             a repository switches it with 'plugin on|off <id>'.
