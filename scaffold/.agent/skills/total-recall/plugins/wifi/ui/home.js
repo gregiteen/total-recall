@@ -54,7 +54,7 @@ function renderDetail(command, data) {
     return '<p>Signing policy: ' + display(data.policy) + ' · writer: ' + display(data.writer) + '</p><p>Key access and event persistence are not verified by this check.</p>';
   }
   if (command === "helper-status" && ["verified","missing","unverified","not-required"].includes(data.readiness)) {
-    return '<p>Native helper: ' + display(data.readiness) + '</p><p>Association is not verified. Use the explicit local helper-build command if needed.</p>';
+    return '<p>Native helper: ' + display(data.readiness) + '</p><p>Association is not verified. Prepare the native helper here if needed.</p>';
   }
   if (command === "observe" && typeof data.eventId === "string" && data.eventId && Number.isFinite(Date.parse(data.committedAt))) {
     return '<p>Signed observation committed.</p><dl><dt>Event</dt><dd>' + display(data.eventId) + '</dd><dt>Committed</dt><dd>' + display(data.committedAt) + '</dd></dl>';
@@ -110,6 +110,7 @@ class WifiHome extends HTMLElement {
 
   disconnectedCallback() {
     this.connected = false;
+    this.clearJoin();
     this.confirmPowerOff = null;
     if (this.timer) {
       clearInterval(this.timer);
@@ -117,7 +118,7 @@ class WifiHome extends HTMLElement {
     }
   }
 
-  async runCommand(subcommand, args = []) {
+  async runCommand(subcommand, args = [], options) {
     if (!this.host || typeof this.host.run !== "function") {
       throw new Error("The host did not provide a command runner.");
     }
@@ -130,7 +131,7 @@ class WifiHome extends HTMLElement {
       if (this.target.node) scoped.push("--node", this.target.node);
       if (this.target.interface) scoped.push("--interface", this.target.interface);
     } else if (subcommand === "observe" && this.target.interface) scoped.push("--interface", this.target.interface);
-    const raw = await this.host.run(subcommand, [...scoped, "--json"]);
+    const raw = options ? await this.host.run(subcommand, [...scoped, "--json"], options) : await this.host.run(subcommand, [...scoped, "--json"]);
     const parsed = asObject(raw);
     if (!parsed || parsed.ok !== true) {
       throw new Error(parsed?.error?.message || `Command "${subcommand}" failed.`);
@@ -150,6 +151,8 @@ class WifiHome extends HTMLElement {
     }
     error.textContent = "";
     this.target = { node, interface: iface };
+    this.clearJoin();
+    this.shadowRoot.querySelector("#join-networks").replaceChildren();
     this.reading = null;
     this.lastError = null;
     this.confirmPowerOff = null;
@@ -166,6 +169,7 @@ class WifiHome extends HTMLElement {
     try {
       const next = await this.runCommand("status");
       if (!freshReading(next) || typeof next.interface !== "string" || !next.interface || (this.target.interface && next.interface !== this.target.interface) || !["darwin","linux"].includes(next.platform) || !["on","off","unknown"].includes(next.power) || ![true,false,null].includes(next.connected)) throw new Error("Invalid or stale Wi-Fi status.");
+      if (this.reading && (next.interface !== this.reading.interface || next.platform !== this.reading.platform)) this.clearJoin();
       this.reading = next;
       this.lastError = null;
     } catch (err) {
@@ -217,11 +221,116 @@ class WifiHome extends HTMLElement {
     try {
       const data = await this.runCommand(command);
       if (output) output.innerHTML = renderDetail(command, data);
+      if (command === "scan") this.populateNetworks(data.networks);
     } catch (err) {
       if (output) output.textContent = `${label} failed: ${err?.message || String(err)}`;
     } finally {
       this.busy = false;
       this.paint();
+    }
+  }
+
+
+  clearJoin() {
+    const root = this.shadowRoot;
+    if (!root) return;
+    for (const id of ["#join-ssid", "#join-password", "#join-key"]) {
+      const field = root.querySelector(id);
+      if (field) field.value = "";
+    }
+    const confirm = root.querySelector("#join-confirm");
+    if (confirm) confirm.checked = false;
+    const result = root.querySelector("#join-result");
+    if (result) result.textContent = "";
+  }
+
+  populateNetworks(networks) {
+    const list = this.shadowRoot.querySelector("#join-networks");
+    list.replaceChildren();
+    if (this.target.node || !Array.isArray(networks)) return;
+    for (const name of new Set(networks.map(n => n?.ssid).filter(n => typeof n === "string" && n && !/[\x00-\x1f\x7f]/.test(n)))) {
+      const option = document.createElement("option");
+      option.value = name;
+      list.append(option);
+    }
+  }
+
+  paintJoin() {
+    const root = this.shadowRoot;
+    const blocked = this.busy || Boolean(this.target.node) || !this.reading || !freshReading(this.reading) || Boolean(this.lastError);
+    const mode = root.querySelector("#join-mode").value;
+    root.querySelector("#join-password-label").hidden = mode !== "password";
+    root.querySelector("#join-key-label").hidden = mode !== "auth";
+    for (const control of root.querySelectorAll("#join-form input, #join-form select, #join-submit")) control.disabled = blocked;
+    root.querySelector("#join-submit").disabled = blocked || this.reading?.power !== "on" || !root.querySelector("#join-confirm").checked;
+    root.querySelector("#btn-prepare").disabled = blocked || this.reading?.platform !== "darwin";
+  }
+
+  async prepareHelper() {
+    if (this.target.node || this.busy || this.reading?.platform !== "darwin" || !freshReading(this.reading) || this.lastError) return;
+    const output = this.shadowRoot.querySelector("#join-result");
+    this.busy = true;
+    this.paint();
+    try {
+      const result = await this.runCommand("helper-build");
+      if (result.readiness !== "verified") throw new Error();
+      output.textContent = "Native Wi-Fi helper ready.";
+    } catch {
+      output.textContent = "Could not prepare the native helper on this host. Check its build tools and permissions.";
+    } finally { this.busy = false; this.paint(); }
+  }
+
+  async joinNetwork() {
+    const root = this.shadowRoot;
+    const output = root.querySelector("#join-result");
+    if (this.target.node || this.busy || !freshReading(this.reading) || this.lastError || this.reading?.power !== "on" || !root.querySelector("#join-confirm").checked) return;
+    const ssid = root.querySelector("#join-ssid").value;
+    const mode = root.querySelector("#join-mode").value;
+    const field = root.querySelector("#join-password");
+    let password = field.value;
+    const key = root.querySelector("#join-key").value.trim();
+    field.value = "";
+    root.querySelector("#join-confirm").checked = false;
+    if (!ssid || new TextEncoder().encode(ssid).length > 32 || /[\x00-\x1f\x7f]/.test(ssid) ||
+        !["password","auth","open"].includes(mode) || (mode === "password" && (!password || /[\r\n\x00]/.test(password))) ||
+        (mode === "auth" && !/^[A-Z0-9][A-Z0-9_]{1,63}$/.test(key))) {
+      password = "";
+      output.textContent = "Enter a valid network name and selected credential.";
+      this.paint();
+      return;
+    }
+    const iface = this.reading.interface;
+    const args = ["--ssid", ssid, "--interface", iface];
+    if (mode === "auth") args.push("--secret-key", key);
+    this.busy = true;
+    this.confirmPowerOff = null;
+    this.paint();
+    output.textContent = "Connecting on the local execution host…";
+    try {
+      const pending = mode === "password" ? this.runCommand("connect", args, { stdin: password }) : this.runCommand("connect", args);
+      password = "";
+      const result = await pending;
+      // The sandbox intentionally suppresses secret-operation output; only its success
+      // acknowledgement is available. The native owner verifies the requested association.
+      if (mode !== "password" && (!["native-association","active-profile"].includes(result.verification) || result.ssid !== ssid || result.interface !== iface)) {
+        throw new Error("Unverified connection receipt");
+      }
+      output.textContent = "Connection accepted; refreshing link status.";
+    } catch {
+      output.textContent = "Connection could not be verified. Check the network, credential and native helper. If disconnected, use the device’s Wi-Fi menu.";
+      return;
+    } finally {
+      password = "";
+      this.busy = false;
+      await this.readStatus();
+      this.paint();
+    }
+    if (!this.lastError && freshReading(this.reading) && this.reading.interface === iface && this.reading.connected === true && this.reading.ssid === ssid) {
+      output.textContent = "Connected to " + ssid + ". Fresh link status verified.";
+    } else if (!this.lastError && freshReading(this.reading) && this.reading.interface === iface && this.reading.connected === true && this.reading.ssidRedacted) {
+      output.textContent = "Connection accepted. Link is associated; macOS redacts the network name.";
+    } else {
+      output.textContent = "Connection accepted, but fresh link identity is not yet confirmed. Refresh after the device reconnects.";
     }
   }
 
@@ -250,6 +359,7 @@ class WifiHome extends HTMLElement {
     }
     for (const input of this.shadowRoot.querySelectorAll(".target-fields input")) input.disabled = this.busy;
     this.shadowRoot.querySelector("#active-target").textContent = "Inspecting: " + (this.target.node || "Local host") + (this.target.interface ? " · " + this.target.interface : " · Automatic interface");
+    this.paintJoin();
     if (!r) {
       stateEl.dataset.state = this.lastError ? "error" : "idle";
       stateEl.textContent = this.lastError ? "Error" : "Not read";
@@ -331,6 +441,9 @@ class WifiHome extends HTMLElement {
         .target-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 10px; }
         .target-fields label { display: grid; gap: 4px; flex: 1 1 160px; min-width: 0; font-size: 12px; }
         .target-fields input { min-width: 0; width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--w-line); border-radius: var(--w-radius); background: transparent; color: inherit; font: inherit; }
+        .target-fields [hidden] { display: none; }
+        .target-fields input[type="checkbox"] { width: auto; min-height: auto; }
+        .target-fields select { min-height: 44px; max-width: 100%; font: inherit; color: inherit; background: var(--w-surface); }
         .target-fields input:focus-visible { outline: 2px solid var(--w-primary); }
         button { min-height: 44px; padding: 8px 14px; font: inherit; font-size: 12px; font-weight: 600; border-radius: var(--w-radius); border: 1px solid var(--w-line); background: transparent; color: var(--w-text); cursor: pointer; transition: border-color var(--w-motion); }
         button:hover { border-color: var(--w-primary); }
@@ -374,6 +487,20 @@ class WifiHome extends HTMLElement {
         <p class="error" id="error" role="alert" hidden></p>
         <div id="body"></div>
       </section>
+      <section class="card detail" aria-labelledby="join-title">
+        <h2 id="join-title">Connect to Wi-Fi</h2>
+        <p class="note">Local execution host only. Changing networks may interrupt this connection. Linux requires an existing saved profile.</p>
+        <form id="join-form" class="target-fields">
+          <label>Network name<input id="join-ssid" list="join-networks" maxlength="32" autocomplete="off"><datalist id="join-networks"></datalist></label>
+          <label>Credential<select id="join-mode"><option value="password">Enter password</option><option value="auth">Saved Auth credential</option><option value="open">Open network</option></select></label>
+          <label id="join-password-label">Wi-Fi password<input type="password" id="join-password" maxlength="4096" autocomplete="new-password"></label>
+          <label id="join-key-label" hidden>Auth credential name<input id="join-key" maxlength="128" autocomplete="off"></label>
+          <label><span><input type="checkbox" id="join-confirm"> I approve connecting this host to the selected network.</span></label>
+          <button type="submit" id="join-submit" disabled>Connect</button>
+        </form>
+        <button type="button" id="btn-prepare">Prepare native helper</button>
+        <p id="join-result" class="note" role="status" aria-live="polite"></p>
+      </section>
       <section class="detail" data-design-component="wifi-action-bar" aria-label="Wi-Fi inspection actions">
         <div class="actions">
           <button type="button" id="btn-scan">Scan Nearby Networks</button>
@@ -391,6 +518,11 @@ class WifiHome extends HTMLElement {
       </section>
     `;
 
+    this.shadowRoot.querySelector("#join-form").addEventListener("submit", event => { event.preventDefault(); void this.joinNetwork(); });
+    this.shadowRoot.querySelector("#join-confirm").addEventListener("change", () => this.paintJoin());
+    this.shadowRoot.querySelector("#join-mode").addEventListener("change", () => { this.shadowRoot.querySelector("#join-password").value = ""; this.shadowRoot.querySelector("#join-confirm").checked = false; this.paintJoin(); });
+    for (const id of ["#join-ssid", "#join-key", "#join-password"]) this.shadowRoot.querySelector(id).addEventListener("input", () => { this.shadowRoot.querySelector("#join-confirm").checked = false; this.paintJoin(); });
+    this.shadowRoot.querySelector("#btn-prepare").addEventListener("click", () => void this.prepareHelper());
     this.shadowRoot.querySelector("#apply-target")?.addEventListener("click", () => void this.applyTarget());
     this.shadowRoot.querySelector("#refresh")?.addEventListener("click", () => void this.readStatus());
     this.shadowRoot.querySelector("#toggle-power")?.addEventListener("click", () => void this.togglePower());

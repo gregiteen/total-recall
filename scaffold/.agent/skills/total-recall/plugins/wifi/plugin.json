@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "wifi",
   "name": "Wi-Fi",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Inspect and manage OS-level Wi-Fi interfaces, scans, saved profiles, and connections locally and across mesh nodes.",
   "author": "Greg",
   "license": "MIT",
@@ -436,7 +436,7 @@
         "kind": "panel",
         "tag": "tr-wifi-home",
         "module": "ui/home.js",
-        "description": "Live Wi-Fi link status, nearby network scan, saved profiles, and radio controls"
+        "description": "Live Wi-Fi link status, nearby network scan, saved profiles, local secure connection and radio controls"
       },
       {
         "id": "wifi-remote-health",
