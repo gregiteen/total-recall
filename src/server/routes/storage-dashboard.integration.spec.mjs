@@ -80,10 +80,14 @@ describe('Storage authenticated native dashboard bridge', () => {
     const result=await actual.json();
     expect(result.success).toBe(true);
     expect(JSON.parse(result.output)).toMatchObject({plugin:'storage',backup:false,cleanup:false,restore:false});
-    for(const subcommand of ['copy-drill','restore-drill','source-file-plan']){
-      expect((await request(command,{token:writeKey.token,body:run(subcommand)})).status).toBe(403);
+    const terminalOnly=['copy-drill','restore-drill','source-file-plan','directory-plan','cross-pool-drill'];
+    for(const subcommand of terminalOnly){
+      const flags=subcommand==='directory-plan'?['--directory',root,'--json']:subcommand==='cross-pool-drill'?['--destination',root,'--json']:subcommand==='source-file-plan'?['--file',path.join(bundled,'plugin.json'),'--json']:['--json'];
+      for(const token of [readKey.token,writeKey.token]){
+        expect((await request(command,{token,body:run(subcommand,flags)})).status).toBe(403);
+        expect((await request(command,{token,body:run('',[subcommand,...flags])})).status).toBe(403);
+      }
     }
-    expect((await request(command,{token:writeKey.token,body:run('',['copy-drill','--json'])})).status).toBe(403);
   },60000);
   it('logs into the real Auth router, loads the installed UI via HTTP and renders a real placement result in Chromium',async()=>{
     browser=await chromium.launch({headless:true});
@@ -106,6 +110,7 @@ describe('Storage authenticated native dashboard bridge', () => {
     expect(loaded.source).toBe(fs.readFileSync(path.join(bundled,'ui/home.js'),'utf8'));
     const manifest=JSON.parse(fs.readFileSync(path.join(bundled,'plugin.json'),'utf8'));
     const operations=browserPluginOperations({manifest,cli:manifest.cli}).map(x=>x.name);
+    for(const op of ['copy-drill','restore-drill','source-file-plan','directory-plan','cross-pool-drill'])expect(operations).not.toContain(op);
     const channel=randomBytes(18).toString('hex'), permitted=new Set(operations);
     // Real browser messages, actual Core command validator, real authenticated HTTP.
     // Prevent automatic inventory/provider queries from reaching live external owners.

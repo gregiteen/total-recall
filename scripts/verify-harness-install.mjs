@@ -193,6 +193,38 @@ try {
   const sourcePlan = run(bin, ['storage','source-file-plan','--file',storageManifest,'--json'], {cwd:project,timeout:90000});
   let sourceData; try { sourceData = JSON.parse(sourcePlan.out); } catch {}
   check('packaged Storage source metadata',sourcePlan.code===0 && sourceData?.state==='metadata-observed' && sourceData.source?.logicalBytes===fs.statSync(storageManifest).size && sourceData.transferAuthorized===false);
+  const protectedDirectory = run(bin, ['storage','directory-plan','--directory',storageDir,'--max-entries','500','--json'], {cwd:project,timeout:90000});
+  let protectedData; try { protectedData = JSON.parse(protectedDirectory.out); } catch {}
+  const protectedSafe = protectedDirectory.code===0 && protectedData?.scope==='bounded-directory-metadata' && protectedData.transferAuthorized===false && protectedData.actualReclaimedBytes===0;
+  check('packaged Storage isolated install directory policy', protectedSafe &&
+    (process.platform==='darwin'
+      ? protectedData.state==='unread' && protectedData.reason==='protected-source' && protectedData.source===null && protectedData.placement===null
+      : (['metadata-observed','partial'].includes(protectedData.state) || (protectedData.state==='unread' && protectedData.placement===null))),
+    protectedData ? `${protectedData.state}: ${protectedData.reason ?? protectedData.coverage ?? 'reported'}` : `exit ${protectedDirectory.code}`);
+  // The Mac's temp directories are protected by Storage's Data-volume policy.
+  // Exercise the positive metadata case with only two generated directory entries
+  // in a fresh private directory under the canonical development checkout.
+  const directoryFixture = fs.mkdtempSync(path.join(fs.realpathSync(repo),'.tr-storage-dir-fixture-'));
+  const directoryFile = path.join(directoryFixture,'generated.bin');
+  const directoryLink = path.join(directoryFixture,'generated.link');
+  try {
+    fs.writeFileSync(directoryFile,Buffer.alloc(4096,7),{flag:'wx',mode:0o600});
+    fs.linkSync(directoryFile,directoryLink);
+    const directoryPlan = run(bin, ['storage','directory-plan','--directory',directoryFixture,'--max-entries','20','--json'], {cwd:project,timeout:90000});
+    let directoryData; try { directoryData = JSON.parse(directoryPlan.out); } catch {}
+    check('packaged Storage directory metadata',directoryPlan.code===0 && directoryData?.scope==='bounded-directory-metadata' && directoryData.state==='metadata-observed' && directoryData.transferAuthorized===false && directoryData.actualReclaimedBytes===0 && directoryData.atomicSnapshot===false && directoryData.source?.files===2 && directoryData.source.uniqueFiles===1 && directoryData.source.hardlinkedFiles===1 && directoryData.source.logicalBytes==='4096' && directoryData.source.pathLogicalBytes==='8192',
+      directoryData ? `${directoryData.state}: ${directoryData.reason ?? directoryData.coverage ?? 'reported'}` : `exit ${directoryPlan.code}`);
+  } finally {
+    // Never recurse over a fixture parent or delete unknown names.
+    for (const file of [directoryLink,directoryFile]) if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(directoryFixture);
+  }
+  const copy = run(bin, ['storage','copy-drill','--json'], {cwd:project,timeout:90000});
+  let copyData; try { copyData = JSON.parse(copy.out); } catch {}
+  check('packaged Storage generated local recovery',copy.code===0 && copyData?.ok===true && copyData.bytes===65536 && copyData.copyVerified===true && copyData.restoreVerified===true && copyData.sourcePreserved===true && copyData.overwriteRejected===true && copyData.productionTransferVerified===false && copyData.actualReclaimedBytes===0);
+  // No external writes in package acceptance; the dedicated real-device drill has its own receipt.
+  const crossPool = run(bin, ['storage','cross-pool-drill','--destination',storageDir,'--json'], {cwd:project,timeout:90000});
+  check('packaged Storage rejects same-device/temporary fixture destination',crossPool.code!==0 && /Cross-pool fixture drill failed/.test(crossPool.err));
   if (browserTest) {
     const cache=process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), ...(process.platform==='darwin'?['Library','Caches']:['.cache']), 'ms-playwright');
     const browser=run(process.execPath,[path.resolve(browserTest),repo,storageDir,bin],{cwd:project,env:{...env,PLAYWRIGHT_BROWSERS_PATH:cache},timeout:180000});

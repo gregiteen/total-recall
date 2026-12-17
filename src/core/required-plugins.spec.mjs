@@ -64,6 +64,33 @@ describe('required native auth installation', () => {
     ensureRequiredPlugins(brain);
     expect(fs.readFileSync(file, 'utf8')).toContain('retained owner customization');
   });
+  it('upgrades existing creator owners without copying them into each project', () => {
+    const root = fixture();
+    const brain = sharedBrain(root);
+    ensureRequiredPlugins(brain);
+    const owners = [['project-manager', '0.2.6'], ['plugin-manager', '0.1.0']];
+    const expected = new Map();
+    for (const [id, old] of owners) {
+      const dir = path.join(brain, 'plugins', id);
+      const manifestFile = path.join(dir, 'plugin.json');
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+      expected.set(id, manifest.version);
+      fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, version: old }));
+      if (id === 'project-manager') fs.rmSync(path.join(dir, 'provision.mjs'));
+      else fs.rmSync(path.join(dir, 'repository-init.mjs'));
+    }
+    const projectBrain = path.join(root, 'project', '.agent', 'skills', 'total-recall');
+    const result = ensureRequiredPlugins(projectBrain, { sharedBrainDir: brain });
+    expect(result.status).toBe('ready');
+    for (const [id] of owners) {
+      expect(result.refreshed).toContain(id);
+      const dir = path.join(brain, 'plugins', id);
+      expect(JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')).version).toBe(expected.get(id));
+      expect(fs.existsSync(path.join(projectBrain, 'plugins', id))).toBe(false);
+    }
+    expect(fs.existsSync(path.join(brain, 'plugins/project-manager/provision.mjs'))).toBe(true);
+    expect(fs.existsSync(path.join(brain, 'plugins/plugin-manager/repository-init.mjs'))).toBe(true);
+  });
   it('fails on invalid manifests and missing executable modules without replacing them', () => {
     const root = fixture();
     const brain = sharedBrain(root);
