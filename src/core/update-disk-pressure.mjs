@@ -5,6 +5,18 @@ import { dependencyStorageStatus } from './dependency-storage.mjs';
 
 const GiB = 1024 ** 3;
 const bulkMinimum = 40 * GiB;
+// The reserve protects a dependency staging exchange, which is bounded by the disk it runs on.
+// A flat 40 GiB requirement can never be met on a small or nearly full volume, so automatic
+// restoration stays refused even when the machine is healthy. Scale the default reserve with the
+// volume: 40 GiB when the volume can afford it, otherwise a quarter of the volume, never below 8 GiB.
+const bulkReserve = directory => {
+  try {
+    const { blocks, bsize } = fs.statfsSync(directory);
+    const total = blocks * bsize;
+    if (!Number.isSafeInteger(total) || total <= 0 || !(bsize > 0)) return bulkMinimum;
+    return Math.max(8 * GiB, Math.min(bulkMinimum, Math.floor(total / 4)));
+  } catch { return bulkMinimum; }
+};
 const readFree = directory => {
   try {
     const { bavail, bsize } = fs.statfsSync(directory);
@@ -37,7 +49,7 @@ export function updateDiskPressure(directory, {
   operation = 'bulk', storage = dependencyStorageStatus, free = readFree, measure = stageBytes,
   workspaceRoots, completeGraph = false, candidateBytes,
 } = {}) {
-  if (!['npm-stage','source-stage','pnpm-stage','pnpm-external-stage','pnpm-copy-stage','pnpm-hot-start','pnpm-hot-running'].includes(operation)) return pressure(directory, bulkMinimum, free, operation);
+  if (!['npm-stage','source-stage','pnpm-stage','pnpm-external-stage','pnpm-copy-stage','pnpm-hot-start','pnpm-hot-running'].includes(operation)) return pressure(directory, bulkReserve(directory), free, operation);
   let configured;
   try { configured = storage(); }
   catch { return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation}; }
@@ -60,7 +72,7 @@ export function updateDiskPressure(directory, {
     const reserve=(policy.reserveGiB ?? 10)*GiB;
     const cacheReserve=(policy.cacheReserveGiB ?? 8)*GiB;
     if (operation==='pnpm-external-stage') {
-      return pressure(configured.root,Math.max(bulkMinimum,cacheReserve+(policy.minimumStageGiB ?? 4)*GiB),free,operation) ||
+      return pressure(configured.root,Math.max(bulkReserve(configured.root),cacheReserve+(policy.minimumStageGiB ?? 4)*GiB),free,operation) ||
         pressure(directory,reserve,free,operation);
     }
     if (!completeGraph || !Number.isSafeInteger(candidateBytes) || candidateBytes<=0) {
@@ -70,11 +82,11 @@ export function updateDiskPressure(directory, {
     if (!Number.isSafeInteger(required)) return {reason:'candidate-size-unverified',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
     return pressure(configured.pnpm,cacheReserve,free,operation) || pressure(directory,required,free,operation);
   }
-  if (!configured.configured) return pressure(directory, bulkMinimum, free, operation);
+  if (!configured.configured) return pressure(directory, bulkReserve(directory), free, operation);
   const pnpm = operation === 'pnpm-stage';
   const cache = pnpm ? configured.pnpm : configured.npm;
   if (typeof cache !== 'string' || !path.isAbsolute(cache)) return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
-  const fallback = () => pressure(cache, (configured.diskBudget?.cacheReserveGiB ?? 8)*GiB, free, operation) || pressure(directory, bulkMinimum, free, operation);
+  const fallback = () => pressure(cache, (configured.diskBudget?.cacheReserveGiB ?? 8)*GiB, free, operation) || pressure(directory, bulkReserve(directory), free, operation);
   let size;
   if (pnpm) {
     // A partial or missing graph cannot estimate the replacement footprint.
@@ -95,7 +107,7 @@ export function updateDiskPressure(directory, {
   const stage = Math.max((policy.minimumStageGiB ?? 4) * GiB, size * 2);
   const extra = operation === 'source-stage' ? 2 * GiB : 0;
   const cacheMinimum = (policy.cacheReserveGiB ?? 8) * GiB;
-  if (!Number.isSafeInteger(reserve + stage + extra)) return pressure(directory, bulkMinimum, free, operation);
+  if (!Number.isSafeInteger(reserve + stage + extra)) return pressure(directory, bulkReserve(directory), free, operation);
   return pressure(cache, cacheMinimum, free, operation) ||
     pressure(directory, reserve + stage + extra, free, operation);
 }
