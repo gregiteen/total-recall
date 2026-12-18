@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isBrainState } from './brain-state.mjs';
@@ -20,10 +21,64 @@ export function isReleaseFile(rel) {
   return !TEST_PATTERNS.some((re) => re.test(unix));
 }
 
+/** Maximum time npm pack may spend listing a plugin before we fail loudly. */
+export const PACK_TIMEOUT_MS = 60_000;
+
+/**
+ * Copy the pack-relevant tree into a staging directory that omits `node_modules`
+ * and hidden directories. npm-packlist follows a `node_modules` symlink (a pnpm
+ * global virtual store link) into the external package store and can crawl it
+ * forever; the release inventory never includes node_modules, so listing from a
+ * staging copy gives the same files without the traversal. Files are hardlinked
+ * where possible and copied otherwise.
+ */
+function stagePackTree(pluginDir) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pack-stage-'));
+  const copy = (dir, dest) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      if (entry.isSymbolicLink()) continue; // npm packlist never follows symlinks in the package root
+      if (entry.isDirectory() && entry.name.startsWith('.')) continue; // dot directories (.agent, .cursor, ...)
+      const from = path.join(dir, entry.name);
+      const to = path.join(dest, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(to, { recursive: true });
+        copy(from, to);
+      } else if (entry.isFile()) {
+        try { fs.linkSync(from, to); }
+        catch { fs.copyFileSync(from, to); }
+      }
+    }
+  };
+  try {
+    copy(pluginDir, root);
+  } catch (error) {
+    fs.rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  return root;
+}
+
 /** The portable release inventory shared by scaffold and explicit plugin bundles. */
 export function releaseFiles(pluginDir, run = spawnSync) {
-  const r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: pluginDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  if (r.error || r.status !== 0) throw new Error(`npm pack --dry-run failed in ${pluginDir}: ${(r.stderr || '').trim().split('\n').pop() || r.error?.message}`);
+  const staged = stagePackTree(pluginDir);
+  let r;
+  try {
+    r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+      cwd: staged,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: PACK_TIMEOUT_MS
+    });
+  } finally {
+    fs.rmSync(staged, { recursive: true, force: true });
+  }
+  if (r.error || r.status !== 0) {
+    const detail = r.error?.code === 'ETIMEDOUT' || r.signal === 'SIGTERM'
+      ? `timed out after ${PACK_TIMEOUT_MS} ms`
+      : (r.stderr || '').trim().split('\n').pop() || r.error?.message;
+    throw new Error(`npm pack --dry-run failed in ${pluginDir}: ${detail}`);
+  }
   const expectedName = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8')).name;
   const packed = parseNpmPackInventory(r.stdout, expectedName).files.map(f => f.path);
   const files = new Set(packed.filter(isReleaseFile));
