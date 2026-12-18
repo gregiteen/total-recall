@@ -10,6 +10,7 @@ import { currentRuleRevision } from '../core/rule-source.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled, resolveRegisteredRepoRoot } from '../core/brain-registry.mjs';
+import { projectActivationOverride, readActivationRecord } from '../core/plugin-state.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
@@ -742,6 +743,41 @@ function evaluate(call, options = {}) {
   }
 }
 
+/**
+ * The rule "when Metaharness is paused, work directly" made enforceable. A dispatch command
+ * (`orchestrate`, `route --execute`, `dispatch`, `decompose`, ...) is refused by the plugin itself
+ * when it is paused or automatic jobs are off; the gate denies it first so the agent never
+ * spends a dispatch attempt, and returns the rule's own instruction. The activation record is
+ * the shared plugin policy, with the repository override applied, exactly as the CLI reads it.
+ */
+export function metaharnessPaused(command) {
+  const text = String(command || '');
+  const m = /\bmeta-harness\b/.test(text) ? text.match(/\bmeta-harness\s+([a-z][a-z0-9-]*)/) : null;
+  if (!m || /--help\b|\s-h\s*$/.test(text)) return null;
+  const verb = m[1];
+  const executes = ['orchestrate', 'route', 'coordinate', 'dispatch', 'fork', 'resume', 'decompose', 'review', 'process', 'usage-drain'];
+  if (!executes.includes(verb)) return null;
+  if (verb === 'orchestrate' && /--manual\b/.test(text)) return null;
+  if (verb === 'route' && !/--execute\b/.test(text)) return null;
+  if (verb === 'process' && !/\bspawn\b/.test(text)) return null;
+  let record = null;
+  try {
+    const file = path.join(globalBrainDirFor(), 'memory-vault', 'system', 'plugins', 'meta-harness.md');
+    record = readActivationRecord(file, 'meta-harness');
+  } catch { /* unreadable policy: the plugin refuses the dispatch on its own */ }
+  let enabled = record?.runtime_enabled !== false;
+  try {
+    const root = findRoot(ackDirectory(text, process.cwd()));
+    const override = projectActivationOverride('meta-harness', root).record;
+    if (typeof override?.runtime_enabled === 'boolean') enabled = override.runtime_enabled;
+  } catch { /* no repository override */ }
+  if (enabled) return null;
+  return {
+    reason: 'TR-PREFLIGHT gate: Metaharness is paused (shared activation policy), so its dispatch is refused. Do the work directly in this session with Total Recall and the owning plugins: investigate, implement, test, document with `total-recall project-manager log` and update the project docs.',
+    fix: 'work directly with Total Recall and the owning plugins',
+  };
+}
+
 function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, skillWrite = null, nativeToolUseId } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
@@ -781,6 +817,7 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   let layers;
   const agyPending = session && !delegated ? readAgyPending(session) : null;
   const decision = decide(call, {
+    metaharnessPaused,
     readablePaths,
     skillWrite,
     ownedCommands: () => declared.owned,

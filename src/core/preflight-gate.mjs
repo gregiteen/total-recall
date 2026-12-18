@@ -957,6 +957,13 @@ function cliFirstDenial(command) {
 }
 
     if (tool === 'shell') {
+      // The rule "when MetaHarness is paused, work directly" is enforced here, not only delivered:
+      // a paused Metaharness refuses the dispatch anyway, and the refusal must stop the call
+      // before the agent burns a dispatch attempt and then waits on a job it never runs.
+      const paused = deps.metaharnessPaused ? deps.metaharnessPaused(call.command) : null;
+      if (paused) {
+        return deny('metaharness:paused', paused.reason, paused.fix);
+      }
       const owner = findOwnedCommand(call.command, deps.ownedCommands ? deps.ownedCommands() : []);
       if (owner) {
         const result = steer(deps, {
