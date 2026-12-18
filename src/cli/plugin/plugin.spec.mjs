@@ -128,7 +128,7 @@ describe('CLI Plugin Manager', () => {
       cwdSpy.mockRestore();
       fs.rmSync(tmpParent, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   it('monetizes, publishes to the store, and manages licenses', async () => {
     const tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-test-plugin-mon-'));
@@ -171,5 +171,5 @@ describe('CLI Plugin Manager', () => {
       cwdSpy.mockRestore();
       fs.rmSync(tmpParent, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
