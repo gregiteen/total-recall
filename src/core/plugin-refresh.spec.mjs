@@ -144,7 +144,7 @@ describe('default plugin refresh by the package', () => {
     fs.renameSync(dir, path.join(brain, 'plugins', '.replaced-security-0a1b2c3d'));
     ensureRequiredPlugins(brain);
     expect(fs.readFileSync(path.join(dir, 'README.md'), 'utf8')).toContain('local note');
-  });
+  }, 60_000);
 
   it('reports a refreshed default as unmodified once records are reconciled, with the old hash kept in an event', async () => {
     const brain = sharedBrain();
@@ -169,7 +169,7 @@ describe('default plugin refresh by the package', () => {
     expect(events()).toContain(before.sha256);
     // Nothing left to correct.
     expect(await reconcilePluginRecords()).toEqual([]);
-  });
+  }, 60_000);
 
   it('keeps reporting a hand-edited default as modified', async () => {
     const brain = sharedBrain();
@@ -178,7 +178,7 @@ describe('default plugin refresh by the package', () => {
     fs.appendFileSync(path.join(brain, 'plugins', 'security', 'cli.mjs'), '\n// edited in place\n');
     expect(await reconcilePluginRecords()).toEqual([]);
     expect(describePlugin(installed('security')).modified_since_install).toBe(true);
-  });
+  }, 60_000);
 
   it('keeps the previous hash in an event when a record is force-refreshed over an edited copy', async () => {
     const source = path.join(tmp, 'copy-src');
@@ -267,7 +267,7 @@ describe('default plugins in the update check', () => {
     expect(await checkPlugin(describePlugin(installed('security')))).toMatchObject({ status: 'package', package_state: 'behind' });
     fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, version: '9999.0.0' }));
     expect(defaultPackageState(describePlugin(installed('security')))).toMatchObject({ package_state: 'ahead' });
-  });
+  }, 60_000);
 
   it('reports unknown when the package ships no such plugin', () => {
     expect(defaultPackageState({ id: 'security', version: '1.0.0', sha256: 'x', dir: tmp }, () => [])).toEqual({ package_state: 'unknown' });

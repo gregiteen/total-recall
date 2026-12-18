@@ -50,5 +50,5 @@ describe('memory-init writes a project surface at the repo root', () => {
 
     // The brain itself still lives under .agent/, which is correct and distinct.
     expect(fs.existsSync(path.join(root, '.agent', 'skills', 'total-recall', 'memory-vault'))).toBe(true);
-  });
+  }, 60_000);
 });

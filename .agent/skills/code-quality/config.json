@@ -2,7 +2,8 @@
   "version": 3,
   "toolchain": "javascript",
   "repoDescription": "Total Recall brain — Node ESM, no TypeScript, no ESLint. Quality here means: dist stays in sync with src, the open-source path invariant holds, and the SSSS reference kernel still passes its own suites.",
-  "globalLock": true,
+  "globalLock": false,
+  "stallSeconds": 300,
   "memory": {
     "maxOldSpaceMb": 4096
   },

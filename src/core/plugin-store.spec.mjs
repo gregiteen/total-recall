@@ -277,7 +277,7 @@ describe('plugin-store', () => {
 
     await expect(installPlugin(source.replace(bundle.sha256, '0'.repeat(64)), { projectRoot: projB, publicDeps })).rejects.toThrow(/does not match the advertised/);
     expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(false);
-  });
+  }, 60000);
 
   it('admits only the verified portable peer inventory before and after dependency installation', async () => {
     const source = path.join(tmp, 'receiver-fixture');

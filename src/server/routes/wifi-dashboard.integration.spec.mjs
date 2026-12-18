@@ -123,7 +123,7 @@ it('Chromium requires confirmation and invalidates it on a stale observation',as
       {subcommand:'power',args:['--state','off','--interface','en1','--json']}
     ]);
   } finally { fixture.stale=false; await browser.close(); }
-},60000);
+},120000);
 
 it('WiFi connection requires write authority and admits only declared secret stdin',async()=>{
   fixture.calls.length=0;

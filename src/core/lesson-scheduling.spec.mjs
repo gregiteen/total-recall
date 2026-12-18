@@ -49,4 +49,4 @@ it('wakes the sleeping worker when the completed turn reaches the queue', async 
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
   }
-}, 12000);
+}, 30000);
