@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 
-function resolveHost() {
+export function resolveHost() {
   const candidates = process.env.TR_PACKAGE_ROOT ? [process.env.TR_PACKAGE_ROOT] :
     (process.env.PATH || '').split(path.delimiter).filter(Boolean).flatMap(dir => {
       try {

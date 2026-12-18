@@ -202,6 +202,7 @@ function printHelp() {
     generate <key>        Generate a random secret for outside integrations
     get <key> [--json]    Read selected-store value (audited); JSON reports found/value
     list                  List keys + metadata only (no values)
+    sync-grants [--json]  Pull the pinned leader's scoped grants; no daemon or login projection
     prune                 Read-only report: unbound, errored and duplicate keys
     rotate <key>          Replace value and mark rotated. Prompts for the value;
                            --stdin reads fd0, --from-clipboard reads the OS
@@ -843,6 +844,18 @@ export default async function secretCli(argv) {
   }
 
   try {
+    if (opts.command === 'sync-grants') {
+      if (remainingArgs.slice(1).some(arg => arg !== '--json')) {
+        console.error('Usage: total-recall auth secret sync-grants [--json]');
+        await exitAfterFlush(1);
+        return;
+      }
+      const { syncFromLeader } = await import('./secrets-sync.mjs');
+      const result = await syncFromLeader({ dir: brainDir });
+      console.log(JSON.stringify(result));
+      if (!result.ok) await exitAfterFlush(1);
+      return;
+    }
     if (opts.command === 'rekey') {
       const carriers = [
         ...opts.launchAgents.filter(Boolean).map((carrierPath) => ({

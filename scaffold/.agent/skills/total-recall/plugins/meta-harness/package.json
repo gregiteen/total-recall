@@ -23,10 +23,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.17.0"
+    "@gregiteen/ssss-cli": "0.18.0"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.17.0",
-    "@gregiteen/ssss-cli": "0.17.0"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.18.0",
+    "@gregiteen/ssss-cli": "0.18.0"
   }
 }

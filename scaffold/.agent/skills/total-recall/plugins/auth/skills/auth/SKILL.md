@@ -1,7 +1,7 @@
 ---
 name: auth
 description: "Encrypted credentials, repository bindings, dashboard sign-in and access across brains and machines."
-version: 1.3.16
+version: 1.3.20
 repo_scoped: false
 ---
 
@@ -26,6 +26,7 @@ total-recall auth probe  # Run HTTP 200 health verification probe
 total-recall auth session  # Inspect active session tokens
 total-recall auth agent  # Sign in an agent CLI that authenticates on its own terminal
 total-recall auth secret  # Manage and inspect auth secrets in the Total Recall store
+total-recall auth secret sync-grants --json  # Pull only leader-authorized grants into this node's encrypted store; no daemon or login projection
 total-recall auth password  # Set dashboard password through encrypted auth store: set --stdin [--force-reset]
 total-recall auth key  # Issue, list, revoke and audit scoped tokens; inspect and update role policy
 ```
@@ -66,3 +67,15 @@ Architecture decision approved by operator: the new dedicated Payments plugin (t
 ## December 12 — Auth-owned Link lifecycle and operator-reviewed Accounting evidence
 
 Auth now owns link-status, link-connect and link-disconnect. The native CLI preserves a connected or pending session, requests payment-only enrollment, projects only safe status and validates pairing URL before returning it. Disconnect verifies local session clearing only; remote revocation requires Link Connections. Stripe delegates grant status to Auth. No native token export, duplicate store, or production logout. Focused 4/4 Link tests passed.
+
+## Delegated household voice grants
+
+The native `profile-grants` module exports `createDelegatedVoiceGrants` for trusted in-process application owners. Explicit expiring grants bind an exact HTTPS issuer, tenant and household subject to literal voice scopes; the separate ledger never supplies dashboard, PAT, payment or credential authority. The consuming host must verify its own session, match the issuer to its configured origin, recheck scope and revocation, and never implicitly issue grants. No public grant API is provided.
+
+## Checkpoint witness custody
+
+Trusted native hosts may use the `checkpoint-witness-signer` runtime module. `provisionCheckpointWitnessKey` requires an explicit authorized node/workspace binding, creates a locally held ML-DSA-87 key once and returns only public key and pin. `createCheckpointWitnessSigner` verifies domain-separated receipt shape, current durable head, exact workspace, pin and live custody authorization. The purpose-specific encrypted compartment is excluded from the ordinary Auth inventory, Mesh grants and environment export; normal master-password rotation includes it. Do not copy the compartment across nodes or claim protection against root. Production provisioning requires independent administrative custody and an authorized host lifecycle. No agent-facing private-key export or generic sign endpoint.
+
+## Service credential custody
+
+The `service-credential-custody` runtime module provides a reviewed exact-scope plan and a native owner capability for verified administrative hosts. The key is initially revoked/pending, the named encrypted project-bound credential is created without replacement, and only matching readback and current issuer authority permit activation. No credential value is returned. A rejected or interrupted attempt remains revoked; a leftover encrypted reference must be reviewed before recovery. This is not an unattended CLI, browser, or agent issuance endpoint. The host must supply independently verified operator approval tied to the exact plan digest.

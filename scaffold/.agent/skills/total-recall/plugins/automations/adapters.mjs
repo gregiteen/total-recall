@@ -246,33 +246,23 @@ export async function sourceAdapters(ctx) {
   return {
     'plugin-tasks': async () => {
       const store = await load('plugin-store');
-      let plugins;
-      if (ctx.activity) {
-        // A dashboard read needs manifests and scheduler receipts. The full
-        // plugin inventory also hashes the bytes of every installed plugin.
-        const [{ discoverPlugins }, { pluginActivation }] = await Promise.all([load('plugin-loader'), load('plugin-state')]);
-        plugins = discoverPlugins(ctx.projectRoot).filter(plugin => plugin.manifest?.tasks?.length).map(plugin => {
-          const record = store.readPluginRecord(plugin);
-          return { id: plugin.id, name: plugin.manifest.name, valid: plugin.valid,
-            activation: pluginActivation(plugin, { projectRoot: ctx.projectRoot }),
-            task_nodes: record?.task_nodes || {}, task_outcomes: record?.task_outcomes || {}, tasks: plugin.manifest.tasks.map(task => ({
-              ...task, last_run: record?.task_runs?.[task.command] ?? null,
-            })) };
-        });
-      } else plugins = store.listInstalledPlugins(ctx.projectRoot).map(plugin => ({ ...plugin }));
-      if (!ctx.activity && plugins.some(plugin => plugin.tasks?.some(task => task.placement === 'selected-node'))) {
-        const loader = await load('plugin-loader');
-        const discovered = new Map(loader.discoverPlugins(ctx.projectRoot).map(plugin => [plugin.id, plugin]));
-        for (const plugin of plugins) {
-          if (!plugin.tasks?.some(task => task.placement === 'selected-node')) continue;
-          const source = discovered.get(plugin.id);
-          if (source) plugin.task_nodes = store.readPluginRecord(source)?.task_nodes || {};
-        }
-      }
+      // Both read paths need declarations, activation, placement and scheduler
+      // receipts, not a byte hash of the entire installed plugin fleet. Keep
+      // full event replay below for historical outcome and receipt fidelity.
+      const [{ discoverPlugins, getPlugin }, { pluginActivation }] = await Promise.all([load('plugin-loader'), load('plugin-state')]);
+      const plugins = discoverPlugins(ctx.projectRoot).filter(plugin => plugin.manifest?.tasks?.length).map(plugin => {
+        const record = store.readPluginRecord(plugin);
+        return { id: plugin.id, name: plugin.manifest.name, valid: plugin.valid,
+          activation: pluginActivation(plugin, { projectRoot: ctx.projectRoot }),
+          task_nodes: record?.task_nodes || {}, task_outcomes: record?.task_outcomes || {}, tasks: plugin.manifest.tasks.map(task => ({
+            ...task, last_run: record?.task_runs?.[task.command] ?? null,
+          })) };
+      });
       let automationOwner = plugins.find(plugin => plugin.id === 'automations');
-      const bindings = automationOwner || ctx.activity ? readBindings(ctx.home) : [];
+      // Composed bindings can exist even when the owner has no static tasks.
+      const bindings = readBindings(ctx.home);
       if (bindings.length) {
-        const storeOwner = (await load('plugin-loader')).getPlugin('automations', ctx.projectRoot);
+        const storeOwner = getPlugin('automations', ctx.projectRoot);
         if (storeOwner) {
           if (!automationOwner) {
             automationOwner = { id: 'automations', name: storeOwner.manifest.name, valid: storeOwner.valid, tasks: [] };

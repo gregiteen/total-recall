@@ -201,8 +201,10 @@ function issueKey(nameOrOpts, options = {}) {
     created_at: new Date().toISOString(),
     last_used_at: null,
     hit_count: 0,
-    revoked: false,
+    revoked: opts.pendingService === true,
+    ...(opts.pendingService === true ? { service_provisioning: true } : {}),
   };
+  if (opts.pendingService === true && (!issuer || !expiresAt)) throw new Error('Staged service key requires scoped issuer and expiry');
   keys.push(key);
   saveKeys(keys);
   return { ...key, token };
@@ -229,10 +231,29 @@ function revokeKey(id) {
   const keys = loadKeys();
   const key = keys.find(k => k.id === id);
   if (!key) return null;
-  if (key.revoked) return key;
+  if (key.revoked && !key.service_provisioning) return key;
   key.revoked = true;
+  delete key.service_provisioning;
   saveKeys(keys);
   return key;
+}
+
+// Only the Auth custody owner uses this staged activation after encrypted readback.
+function activateStagedServiceKey(id, token, issuerId) {
+  const keys = loadKeys();
+  const key = keys.find(k => k.id === id);
+  const issuer = keys.find(k => k.id === issuerId);
+  if (!key || key.service_provisioning !== true || !key.revoked || isExpiredKey(key) ||
+      key.issued_by !== issuerId || !issuer || issuer.device_id ||
+      !keyHasScope(issuer, 'keys:write') || key.scopes.some(s => !keyHasScope(issuer, s)) ||
+      (issuer.expires_at && Date.parse(key.expires_at) > Date.parse(issuer.expires_at)) ||
+      typeof token !== 'string' || !safeEqualHex(key.token_hash, hashToken(token))) {
+    throw new Error('Staged service key activation denied');
+  }
+  key.revoked = false;
+  delete key.service_provisioning;
+  saveKeys(keys);
+  return { id: key.id, active: true };
 }
 
 function recordKeyUsage(token, details = {}) {
@@ -275,5 +296,5 @@ function findValidKeyByToken(token) {
   return keys.find(k => safeEqualHex(k.token_hash, tokenHash) && !k.revoked && !isExpiredKey(k)) || null;
 }
 
-return { ALL_SCOPES, KNOWN_SCOPES, normalizeScopes, isExpiredKey, keyHasScope, keyHasAnyScope, loadKeys, issueKey, issueDeviceKey, setDeviceConfigWrite, revokeKey, recordKeyUsage, isValidToken, findValidKeyByToken, loadRoles, setRole, listKeyUsage, recordKeyOutcome };
+return { ALL_SCOPES, KNOWN_SCOPES, normalizeScopes, isExpiredKey, keyHasScope, keyHasAnyScope, loadKeys, issueKey, issueDeviceKey, setDeviceConfigWrite, revokeKey, activateStagedServiceKey, recordKeyUsage, isValidToken, findValidKeyByToken, loadRoles, setRole, listKeyUsage, recordKeyOutcome };
 }

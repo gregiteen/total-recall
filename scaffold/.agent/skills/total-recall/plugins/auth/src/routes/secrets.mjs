@@ -213,24 +213,11 @@ router.post('/api/secrets/sync/trigger-pull', requireMeshSyncAuth, async (req, r
   
   async function runPull(response) {
     try {
-      const { getLeaderInfo, isLeader } = await import('../leader-election.mjs');
-      const { syncGrantedSecrets } = await import('../secrets-sync.mjs');
-      
-      if (await isLeader()) {
-        return response.json({ success: true, message: 'Current node is leader, skip pull' });
-      }
-      
-      const leaderInfo = await getLeaderInfo();
-      if (!leaderInfo || !leaderInfo.ip) {
-        return response.status(400).json({ error: 'Leader IP not found' });
-      }
-      
-      const result = await syncGrantedSecrets(leaderInfo.ip);
-      if (result) {
-        response.json({ success: true, ...result });
-      } else {
-        response.status(500).json({ error: 'Failed to pull secrets from leader' });
-      }
+      const { syncFromLeader } = await import('../secrets-sync.mjs');
+      const result = await syncFromLeader({ dir: BRAIN_DIR });
+      if (!result.ok) return response.status(400).json({ error: result.error });
+      if (result.skipped === 'leader') return response.json({ success: true, message: 'Current node is leader, skip pull' });
+      response.json({ success: true, granted: result.granted, updated: result.updated, removed: result.removed });
     } catch (err) {
       serverError(response, err);
     }

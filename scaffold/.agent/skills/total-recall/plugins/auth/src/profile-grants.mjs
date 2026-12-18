@@ -44,3 +44,38 @@ export function createProfileGrants({brainDir,now=()=>new Date()}){
  }
  return {list,change,authority};
 }
+
+const delegatedScopes=new Set(['voice:listen','voice:turn','transcription:cloud','transcription:local','inference:cloud','speech:cloud']);
+const externalRef=/^[A-Za-z0-9._:-]{1,128}$/;
+function delegatedIdentity({issuer,tenantRef,subject}={}){
+ let url;try{url=new URL(issuer)}catch{throw deny()}
+ if(url.protocol!=='https:'||url.origin!==issuer||!externalRef.test(tenantRef??'')||!externalRef.test(subject??'')||subject==='both')throw deny();
+ return 'household:'+crypto.createHash('sha256').update(JSON.stringify([issuer,tenantRef,subject])).digest('hex');
+}
+// Only trusted in-process owners may use this port. It deliberately exposes no
+// dashboard/PAT authority, no token issuance, and no public route.
+export function createDelegatedVoiceGrants({brainDir,now=()=>new Date()}={}){
+ if(typeof brainDir!=='string'||!path.isAbsolute(brainDir))throw Error('Explicit Auth brain required');
+ const file=path.join(brainDir,'config','delegated-voice-grants.jsonl');
+ const rows=()=>authLedger(file).map(row=>{
+  if(!/^household:[a-f0-9]{64}$/.test(row.profile)||!delegatedScopes.has(row.scope)||!['grant','revoke'].includes(row.action)||!Number.isFinite(Date.parse(row.at))||typeof row.id!=='string'||(row.action==='grant'&&!Number.isFinite(Date.parse(row.expiresAt))))throw Error('Invalid delegated voice grant ledger');
+  return row;
+ });
+ return Object.freeze({
+  list(identity){
+   const profile=delegatedIdentity(identity),current=new Map();
+   for(const row of rows())if(row.profile===profile)current.set(row.scope,row);
+   const time=+now();
+   return [...current.values()].filter(r=>r.action==='grant'&&Date.parse(r.expiresAt)>time).map(r=>({scope:r.scope,expiresAt:r.expiresAt,grantId:r.id}));
+  },
+  change({identity,scope,action,expiresAt}={}){
+   const profile=delegatedIdentity(identity),time=now();
+   if(!delegatedScopes.has(scope)||!['grant','revoke'].includes(action))throw deny();
+   if(action==='grant'&&(!Number.isFinite(Date.parse(expiresAt))||Date.parse(expiresAt)<=+time))throw deny();
+   if(action==='revoke'&&expiresAt!==undefined)throw deny();
+   rows(); // Refuse writes into malformed state.
+   const row={id:crypto.randomUUID(),profile,scope,action,at:time.toISOString(),...(action==='grant'?{expiresAt:new Date(expiresAt).toISOString()}:{})};
+   appendAuthMetadata(file,row);return row;
+  }
+ });
+}

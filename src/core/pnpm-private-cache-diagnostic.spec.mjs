@@ -35,6 +35,20 @@ const restoreAttachmentState=(target,probe)=>{
   if(converted.status!==0||converted.error)return 'unknown';
   try{return attachmentState(JSON.parse(converted.stdout),target,probe);}catch{return 'unknown';}
 };
+const restoreCleanupAction=(attachCompleted,state,localDirectory)=>{
+  if(!attachCompleted)return 'retain';
+  if(state==='owned')return 'detach';
+  if(state==='absent'&&localDirectory)return 'remove-empty-directory';
+  return 'retain';
+};
+it('requires verified ownership and detachment before restore cleanup',()=>{
+  expect(restoreCleanupAction(true,'owned',false)).toBe('detach');
+  expect(restoreCleanupAction(false,'owned',false)).toBe('retain');
+  expect(restoreCleanupAction(true,'unknown',true)).toBe('retain');
+  expect(restoreCleanupAction(true,'absent',false)).toBe('retain');
+  expect(restoreCleanupAction(false,'absent',true)).toBe('retain');
+  expect(restoreCleanupAction(true,'absent',true)).toBe('remove-empty-directory');
+});
 it('requires exact image and mount ownership before any restore detach',()=>{
   const target='/fixture/restore.sparseimage',probe='/fixture/probe';
   const image=(imagePath,mountPoint)=>({'image-path':imagePath,'system-entities':[{'mount-point':mountPoint}]});
@@ -120,17 +134,18 @@ it.skipIf(process.platform!=='darwin'||!process.env.TR_PNPM_PRIVATE_CACHE_ROOT)(
         }finally{
           // A mount observed after an ambiguous attach is not an ownership receipt.
           // Leave the attachment and its mountpoint for explicit operator review.
-          if(mounted&&attachCompleted){
-            const inventory=command('hdiutil',['info','-plist']);
-            if(inventory.status!==0||inventory.error||!inventory.stdout.includes(target)||!inventory.stdout.includes(probe))throw new Error('Restore probe attachment ownership unverified: '+probe);
+          const beforeCleanup=restoreAttachmentState(target,probe);
+          if(restoreCleanupAction(attachCompleted,beforeCleanup,false)==='detach'){
             const detach=spawnSync('hdiutil',['detach',probe],{encoding:'utf8',timeout:120000,maxBuffer:65536});
-            if(detach.status!==0||fs.statSync(probe).dev!==fs.statSync(parent).dev)throw new Error('Restore probe detach unverified: '+probe);
+            if(detach.status!==0||detach.error)throw new Error('Restore probe detach unverified: '+probe);
           }
-          const remaining=command('hdiutil',['info','-plist']);
-          if(attachCompleted&&remaining.status===0&&!remaining.stdout.includes(target)&&fs.statSync(probe).dev===fs.statSync(parent).dev){
+          const remaining=restoreAttachmentState(target,probe);
+          const localDirectory=remaining==='absent'&&physicalDir(probe)&&fs.statSync(probe).dev===fs.statSync(parent).dev;
+          if(restoreCleanupAction(attachCompleted,remaining,localDirectory)==='remove-empty-directory'){
             fs.rmdirSync(probe);
           }else{
-            console.log('PNPM_PRIVATE_RESTORE_RETAINED '+JSON.stringify({probe,target,attachCompleted,attachmentInventoryVerified:remaining.status===0}));
+            console.log('PNPM_PRIVATE_RESTORE_RETAINED '+JSON.stringify({probe,target,attachCompleted,attachmentState:remaining}));
+            throw new Error('Restore probe cleanup unverified: '+probe);
           }
         }
         expect(verified).toBe(true);

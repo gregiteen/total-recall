@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-automations",
-  "version": "1.4.17",
+  "version": "1.4.18",
   "type": "module",
   "description": "Scheduled plugin task runner plus automation sources, triggers, observed outcomes and coverage across the Total Recall mesh.",
   "scripts": {
@@ -34,10 +34,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.17.0"
+    "@gregiteen/ssss-cli": "0.18.0"
   },
   "overrides": {
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.17.0",
-    "@gregiteen/ssss-cli": "0.17.0"
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.18.0",
+    "@gregiteen/ssss-cli": "0.18.0"
   }
 }

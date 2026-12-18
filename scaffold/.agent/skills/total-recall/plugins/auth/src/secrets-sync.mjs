@@ -123,6 +123,18 @@ export async function syncGrantedSecrets(leaderIp, { dir = brainDir, fetchImpl =
   return { granted: keys.length, updated, removed: removed.length };
 }
 
+/** Explicit one-shot follower sync; does not start a daemon or project logins. */
+export async function syncFromLeader({ dir = brainDir, leaderCheck = isLeader, resolveLeader = getLeaderInfo, sync = syncGrantedSecrets } = {}) {
+  secretsSyncMode();
+  if (await leaderCheck()) return { ok: true, skipped: 'leader' };
+  const leader = await resolveLeader();
+  if (!leader?.ip || !Number.isInteger(leader.port) || leader.port < 1 || leader.port > 65535) {
+    return { ok: false, error: 'Pinned Mesh leader address or port unavailable' };
+  }
+  const result = await sync(leader.ip, { dir, port: leader.port });
+  return { ok: true, ...result };
+}
+
 const githubKeyName = (secrets) => (secrets.GITHUB_TOKEN && !secrets.github_token ? 'GITHUB_TOKEN' : 'github_token');
 
 /** Reloads first: the checks take seconds, and a key saved meanwhile must survive. */

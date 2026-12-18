@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { clearDerivedKeyCache, decryptSecrets, encryptSecrets } from './crypto.mjs';
 import { isPlainJsonStore } from './secrets-store.mjs';
-import { withStoreCommitLocks } from './secrets-commit-lock.mjs';
+import { withStoreCommitLocks, canonicalStorePath } from './secrets-commit-lock.mjs';
+import { witnessCustodyPath } from './checkpoint-witness-custody.mjs';
 import {
   describeKeychainCarrier,
   readKeychainPassword,
@@ -171,7 +172,15 @@ export async function rekeySecretsTransaction(options) {
   if (!files.length) throw new Error('No secrets stores were provided');
   const existingParents = files.filter(file => fs.existsSync(path.dirname(path.resolve(file))));
   if (!existingParents.length) throw new Error('None of the provided secrets stores exist');
-  return withStoreCommitLocks(existingParents, targets => rekeyLocked({ ...options, storePaths: targets }));
+  const siblings = existingParents.flatMap(file => path.basename(file)==='secrets.enc'
+    ? [witnessCustodyPath(file)] : path.basename(file)==='checkpoint-witness.enc' ? [path.join(path.dirname(file),'secrets.enc')] : []);
+  const present = siblings.filter(file => fs.existsSync(file));
+  return withStoreCommitLocks([...existingParents,...present], targets => {
+    // Enrollment holds the primary-store lock as well. If a compartment was
+    // created between discovery and acquisition, abort rather than orphan it.
+    for(const file of siblings) if(fs.existsSync(file)&&!targets.includes(canonicalStorePath(file))) throw Error('Witness custody changed during rekey; retry');
+    return rekeyLocked({ ...options, storePaths: targets });
+  });
 }
 
 async function rekeyLocked({
