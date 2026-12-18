@@ -295,11 +295,12 @@ export async function sourceAdapters(ctx) {
       }
       const eventTime = event => Date.parse(event.at || event.slot || '') || 0;
       const outcome = event => ({ at: event.at || event.slot || null, slot: event.slot || null,
-        state: event.timed_out ? 'failed' : ['review', 'in-progress', 'idle'].includes(event.outcome) ? event.outcome : event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown',
+        state: event.timed_out ? 'failed' : ['review', 'in-progress', 'idle', 'skipped'].includes(event.outcome) ? event.outcome : event.ok === true ? 'success' : event.ok === false ? 'failed' : 'unknown',
         exit_code: event.timed_out ? TASK_TIMEOUT_EXIT_CODE : event.exit_code ?? null,
         ...(typeof event.review_summary === 'string' ? { review_summary: text(event.review_summary) } : {}),
         ...(Number.isInteger(event.attempts) ? { attempts: event.attempts } : {}),
         ...(event.recovered_from ? { recovered_from: event.recovered_from } : {}),
+        ...(event.skip_reason ? { skip_reason: event.skip_reason } : {}),
       });
       for (const record of records) {
         const matching = payloads.filter(event => event.plugin_id === record.plugin_id && event.command === record.command)

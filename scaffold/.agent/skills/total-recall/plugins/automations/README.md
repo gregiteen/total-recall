@@ -14,6 +14,8 @@ total-recall automations show <automation-id>
 total-recall automations cancel <local-task-id>
 total-recall automations queue prune
 total-recall automations queue prune --apply
+total-recall automations resume
+total-recall automations resume --apply [--latest]
 total-recall automations dream --all-brains --json
 total-recall automations schedule <command> --cron "0 9 * * 1"
 total-recall automations run <command-or-binding-id>
@@ -44,7 +46,8 @@ This plugin runs the `tasks` every plugin declares in its manifest. Total Recall
 - The timeout is the task's `timeout_ms`, else the subcommand's declared `timeout_ms`, else 60 seconds.
 - Scheduling runs against the global brain in the home folder, so run records and `plugin.task_run` events are where `list` reads them.
 - A failed run logs its reason and the end of its output, and alerts the operator through operator-alerts once per task per day.
-- A plugin switched off runs no tasks; a missed slot within the last day runs once; the first run is the first matching slot after the task is first seen.
+- A plugin switched off runs no tasks; the first run is the first matching slot after the task is first seen.
+- A slot missed while the daemon was down is skipped by default once it is more than 15 minutes late (`MISSED_SLOT_GRACE_MINUTES`). The scheduler advances the handled marker, records a `skipped` (`missed-slot`) outcome, and never replays the archived backlog. `automations resume` previews those missed slots and `--apply` advances the stale markers; `--latest` runs the latest missed slot once instead. `task_policy.missedSlots: "latest"` in a plugin record opts in to one-day catch-up for that plugin.
 
 ## Schedule a Composable CLI command
 

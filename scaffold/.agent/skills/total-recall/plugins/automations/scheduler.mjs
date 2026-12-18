@@ -129,6 +129,27 @@ export function latestDueSlot(cron, lastSlot, now = new Date()) {
   return null;
 }
 
+/** How late a due slot may run before the scheduler treats it as a historical missed slot. */
+export const MISSED_SLOT_GRACE_MINUTES = 15;
+
+/**
+ * A due slot is historical when the scheduler did not reach it within the grace window:
+ * the daemon was down or blocked. Historical slots are skipped by default so an archived
+ * backlog never replays automatically; an operator can opt in with `missedSlots: 'latest'`.
+ */
+export function isMissedSlot(slot, now = new Date()) {
+  const at = slotToDate(slot);
+  return !at || now.getTime() - at.getTime() > MISSED_SLOT_GRACE_MINUTES * 60_000;
+}
+
+export const MISSED_SLOT_POLICIES = Object.freeze(['skip', 'latest']);
+
+/** Operator policy for missed slots: skip by default, or run the latest missed slot once. */
+export function missedSlotPolicy(record, override) {
+  if (MISSED_SLOT_POLICIES.includes(override)) return override;
+  return record?.task_policy?.missedSlots === 'latest' ? 'latest' : 'skip';
+}
+
 /** Last non-empty lines of a run's output, bounded for logs and alerts. */
 export function outputTail(output, maxChars = 400) {
   const lines = String(output || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
@@ -268,6 +289,27 @@ export async function runDuePluginTasks(options) {
       const last = boundary && (!previous || boundary > previous) ? boundary : previous;
       const slot = latestDueSlot(cron, last, now);
       if (!slot) continue;
+
+      // Skip a historical missed slot by default instead of replaying an archived
+      // backlog. Advance the handled marker and record the skip so the slot stays
+      // observable; `missedSlots: 'latest'` (or `--latest` at resume) runs it once.
+      if (isMissedSlot(slot, now) && missedSlotPolicy(record, options.missedSlots) !== 'latest') {
+        runs[task.command] = slot;
+        changed = true;
+        const skipped = { at: now.toISOString(), slot, state: 'skipped', exit_code: 0 };
+        outcomes[task.command] = { node_id: selfNode?.ip || hostname, handled: skipped, latest: skipped };
+        results.push({ plugin: plugin.id, command: task.command, slot, ok: true, skipped: true, skipReason: 'missed-slot' });
+        try {
+          await core.appendVfsEvent(`plugins/${plugin.id}/task-skip-${Date.now()}`, {
+            kind: 'plugin.task_run', plugin_id: plugin.id, command: task.command, intent: task.intent,
+            slot, ok: true, exit_code: 0, timed_out: false, duration_ms: 0, output_tail: '',
+            outcome: 'skipped', skip_reason: 'missed-slot',
+          }, { actorRole: 'system', intent: 'Record skipped missed plugin task slot', vaultRoot: core.vaultForPluginsDir(plugin.pluginsDir) });
+        } catch (err) {
+          core.logger.warn('plugin-tasks', `Could not record skipped slot for ${plugin.id}: ${err.message}`);
+        }
+        continue;
+      }
 
       const previousIncident = incidents[task.command];
       // Consecutive-failure backoff: avoid hammering chronically broken tasks every slot.
@@ -447,8 +489,68 @@ export async function runDuePluginTasks(options) {
   return results;
 }
 
+/**
+ * Preview or apply the operator-approved scheduler resume.
+ *
+ * A preview lists every task whose handled marker leaves a scheduled slot in the
+ * past (a slot missed while the scheduler was off). `apply` advances those markers
+ * past the missed slot and clears their failure incidents, so the next tick resumes
+ * from the next future slot and never replays the archived backlog. Nothing runs
+ * during a plain resume. With `latest: true`, the missed slot is not skipped: the
+ * latest missed slot runs once, now, through the normal task runner.
+ */
+export async function resumeScheduler(options = {}) {
+  const { core, projectRoot = os.homedir(), now = new Date() } = options;
+  const apply = options.apply === true;
+  const latest = options.latest === true;
+  const tasks = [];
+  let catchup = false;
+  for (const plugin of core.discoverPlugins(projectRoot)) {
+    if (!plugin.valid || !Array.isArray(plugin.manifest.tasks) || plugin.manifest.tasks.length === 0) continue;
+    let record = core.readPluginRecord(plugin);
+    if (!record && !apply) continue;
+    if (!record) record = await core.ensurePluginRecord(plugin);
+    if (!core.pluginExecutionEnabled(plugin, { projectRoot })) continue;
+    const runs = { ...(record?.task_runs || {}) };
+    const incidents = { ...(record?.task_incidents || {}) };
+    let changed = false;
+    for (const task of plugin.manifest.tasks) {
+      let cron;
+      try { cron = parseCron(task.schedule); } catch { continue; }
+      const previous = runs[task.command];
+      if (!previous) continue;
+      const slot = latestDueSlot(cron, previous, now);
+      if (!slot) continue;
+      const missed = isMissedSlot(slot, now);
+      if (!missed) continue;
+      tasks.push({ plugin: plugin.id, command: task.command, last_slot: previous, missed_slot: slot, action: latest ? 'run' : 'skip' });
+      if (apply) {
+        if (latest) {
+          // Let the normal runner dispatch this one missed slot; clear the failure
+          // incident so backoff does not hold it, and keep the marker so it is due.
+          if (Object.hasOwn(incidents, task.command)) { delete incidents[task.command]; changed = true; }
+          catchup = true;
+        } else {
+          runs[task.command] = slot;
+          if (Object.hasOwn(incidents, task.command)) delete incidents[task.command];
+          changed = true;
+        }
+      }
+    }
+    if (apply && changed) {
+      await core.patchPluginRecord(plugin, { task_runs: runs, task_incidents: incidents });
+    }
+  }
+  if (apply && latest && catchup) {
+    const runs = await runDuePluginTasks({ core, projectRoot, now, missedSlots: 'latest' });
+    return { ok: true, applied: true, tasks, runs };
+  }
+  return { ok: true, applied: apply, tasks };
+}
+
 /** One log line per run; failures carry the reason and the output tail. */
 export function describeRun(r) {
+  if (r.skipped) return `${r.plugin}:${r.command} slot ${r.slot} skipped (${r.skipReason || 'skipped'})`;
   if (r.outcome) return `${r.plugin}:${r.command} slot ${r.slot} ${r.outcome}`;
   if (r.needsReview) return `${r.plugin}:${r.command} slot ${r.slot} requires review`;
   if (r.ok) return `${r.plugin}:${r.command} slot ${r.slot} ok`;

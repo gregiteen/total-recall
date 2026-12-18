@@ -13,6 +13,10 @@ Run scheduled plugin tasks and inspect automation sources, triggers, observed ou
 
 `total-recall automations queue prune` previews durable queue policy across the active global and project brains on this node; `--apply` explicitly authorizes cancellations through the Core queue owner. Inspect the preview before applying. Applying requires Core with the repository-bound lesson archive contract. It does not resume schedulers or change their enablement.
 
+## Resume after downtime
+
+A scheduled slot that the scheduler reaches more than 15 minutes late is historical. The scheduler skips it by default: it advances the handled marker, records a `skipped` outcome with `missed-slot`, and does not replay it. `total-recall automations resume` previews every task with a missed slot and its planned action (`skip`). `--apply` advances those stale markers and clears their failure incidents without running anything. `--latest` runs the latest missed slot once through the normal runner. Prefer skip; opt in to `--latest` only for work that is still relevant now. Tasks run sequentially; the FinOps gate bounds cost.
+
 ## When to Use
 
 Use the `automations` Total Recall plugin (`total-recall automations`) instead of ad-hoc scripts or raw commands whenever working on automations tasks.
@@ -27,6 +31,7 @@ total-recall automations status  # Report observed automation states and source 
 total-recall automations list --source agent-platforms  # Read managed lifecycle, retry-queue and process states across reachable peers
 total-recall automations show  # Inspect one automation by its stable id
 total-recall automations dream  # Run dream, including decay, for every brain on this node
+total-recall automations resume  # Preview missed schedule slots; --apply skips them, --latest runs one
 total-recall automations cancel  # Cancel one pending local durable task through its owner
 total-recall automations schedule <command> --cron "0 9 * * 1"
 total-recall automations run <command-or-binding-id>

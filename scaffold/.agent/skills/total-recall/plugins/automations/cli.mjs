@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { placeTasks } from './place.mjs';
 import { manageBinding, RUN_ID } from './bindings.mjs';
 import { runScheduledDream } from './dream-schedule.mjs';
+import { loadCore, resumeScheduler } from './scheduler.mjs';
 
 const bindingCommands = ['schedule', 'run', 'unschedule'];
 
@@ -19,6 +20,8 @@ Commands:
                         Preview by default; --apply cancels the planned tasks
   dream --all-brains   Run dream, including decay, for every brain on this node
                         Add --scheduled to advance the saved scheduled cycle
+  resume               Preview missed schedule slots and the planned resume action
+                        --apply advances stale markers past those slots (skips them)
   schedule <command> --cron "<five fields>" [--timeout-ms <1000–585000>] [--reconcile <read-command>] [-- <command arguments>]
                                               Schedule a registered command in this workspace
   run <command|binding-id>                    Run a scheduled command now
@@ -84,6 +87,17 @@ export function parseArgs(argv) {
       throw new Error(`Unknown option: ${flag}`);
     }
     if (result.apply && result.dryRun) throw new Error('Choose --apply or --dry-run, not both');
+    return result;
+  }
+  if (command === 'resume') {
+    const result = { command, apply: false, latest: false };
+    while (args.length) {
+      const flag = args.shift();
+      if (flag === '--json') continue;
+      if (flag === '--apply') { result.apply = true; continue; }
+      if (flag === '--latest') { result.latest = true; continue; }
+      throw new Error(`Unknown option: ${flag}`);
+    }
     return result;
   }
   if (!['list', 'activity', 'status', 'show', 'cancel', 'dream', 'place'].includes(command)) throw new Error(`Unknown command: ${command}`);
@@ -188,6 +202,16 @@ export async function run(argv = [], dependencies = {}) {
   if (!root) throw new Error('TR_PACKAGE_ROOT is required');
   if (parsed.command === 'queue') {
     const result = await (dependencies.pruneQueues || pruneQueues)(root, { apply: parsed.apply });
+    write(`${JSON.stringify(result)}\n`);
+    if (result.ok !== true) (dependencies.setExitCode || (code => { process.exitCode = code; }))(1);
+    return result;
+  }
+  if (parsed.command === 'resume') {
+    const core = dependencies.core || await (dependencies.loadCore || loadCore)(root);
+    const result = await (dependencies.resume || resumeScheduler)({
+      core, projectRoot: dependencies.projectRoot || process.env.TR_PROJECT_ROOT || undefined,
+      apply: parsed.apply, latest: parsed.latest,
+    });
     write(`${JSON.stringify(result)}\n`);
     if (result.ok !== true) (dependencies.setExitCode || (code => { process.exitCode = code; }))(1);
     return result;

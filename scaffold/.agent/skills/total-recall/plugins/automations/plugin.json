@@ -85,6 +85,27 @@
         "args": []
       },
       {
+        "name": "resume",
+        "description": "Preview missed schedule slots and the planned resume action; --apply advances stale markers past them and --latest runs the latest missed slot once",
+        "timeout_ms": 600000,
+        "effect": "write",
+        "output": "json",
+        "args": [
+          {
+            "name": "apply",
+            "flag": "--apply",
+            "label": "Advance stale task markers past missed slots",
+            "type": "boolean"
+          },
+          {
+            "name": "latest",
+            "flag": "--latest",
+            "label": "Run the latest missed slot once instead of skipping it",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
         "name": "cancel",
         "description": "Cancel one pending local durable task through its owner",
         "effect": "write",
