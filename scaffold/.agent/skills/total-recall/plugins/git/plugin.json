@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "git",
   "name": "Git",
-  "version": "2.5.4",
+  "version": "2.5.5",
   "description": "The whole git CLI through Total Recall: sign-in from the auth store, guarded commits and pushes, undo, fleet state, and the intent behind every change.",
   "author": "Total Recall",
   "license": "MIT",
@@ -102,7 +102,13 @@
           }
         ]
       },
-      {"name":"provision-private","description":"Preview or bind an exact registered private GitHub repository using Auth; never push code","effect":"write","terminal_only":true,"timeout_ms":120000},
+      {
+        "name": "provision-private",
+        "description": "Preview or bind an exact registered private GitHub repository using Auth; never push code",
+        "effect": "write",
+        "terminal_only": true,
+        "timeout_ms": 120000
+      },
       {
         "name": "credential-helper",
         "description": "Git credential helper: give git the mapped auth-store credential (get); store and erase do nothing",

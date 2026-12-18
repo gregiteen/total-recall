@@ -5,8 +5,8 @@ import { bundledSkillManifest } from 'tr-plugin-skill-manager/bundled-skills';
 import { bundledPluginSource } from '../src/core/plugin-loader.mjs';
 
 const name = 'tr-plugin-skill-manager';
-const version = '1.2.13';
-const integrity = 'sha512-++b6cd5gHkuAYVpV+ZNiPZnXojaSxz0CHeAQA/4nxTTMYPqzQ18M3kOShlNF9H8w/3efnJ2MgnoiG6BAgPNsAw==';
+const version = '1.2.14';
+const integrity = 'sha512-PiqQRzKxdzKCNoosGwZ1bUd9xYJdhm9n9nZFyhWKiNjHIP5M7LOEBjS3gEhOHmd5nGIzD1QrcB450bSF50SjnQ==';
 const revision = '9c08407628e22ad94d4488aa513483d1f044006916c6599e899c6fe0860e36f7';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 

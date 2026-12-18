@@ -99,7 +99,7 @@
     "openwiki": "^0.7.3",
     "preact": "^10.29.7",
     "sqlite-vss": "^0.1.2",
-    "tr-plugin-skill-manager": "1.2.13",
+    "tr-plugin-skill-manager": "1.2.14",
     "web-push": "4.0.0",
     "ws": "^8.23.1",
     "yaml": "^2.9.0",

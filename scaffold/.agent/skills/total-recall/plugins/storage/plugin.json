@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "storage",
   "name": "Storage",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified mesh and cloud filestore inventory, capacity, backup, restore and safe storage lifecycle management",
   "license": "MIT",
   "auth": {
@@ -62,11 +62,37 @@
         "effect": "read",
         "output": "json",
         "args": [
-          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
-          {"name":"folderId","label":"Folder ID","flag":"--folder-id","type":"string"},
-          {"name":"driveId","label":"Shared drive ID","flag":"--drive-id","type":"string"},
-          {"name":"pageToken","label":"Continuation token","flag":"--page-token","type":"string"},
-          {"name":"limit","label":"Maximum items","flag":"--limit","type":"number"}
+          {
+            "name": "account",
+            "label": "Google account",
+            "flag": "--account",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "folderId",
+            "label": "Folder ID",
+            "flag": "--folder-id",
+            "type": "string"
+          },
+          {
+            "name": "driveId",
+            "label": "Shared drive ID",
+            "flag": "--drive-id",
+            "type": "string"
+          },
+          {
+            "name": "pageToken",
+            "label": "Continuation token",
+            "flag": "--page-token",
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "label": "Maximum items",
+            "flag": "--limit",
+            "type": "number"
+          }
         ]
       },
       {
@@ -75,9 +101,25 @@
         "effect": "read",
         "output": "json",
         "args": [
-          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
-          {"name":"pageToken","label":"Continuation token","flag":"--page-token","type":"string"},
-          {"name":"limit","label":"Maximum drives","flag":"--limit","type":"number"}
+          {
+            "name": "account",
+            "label": "Google account",
+            "flag": "--account",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "pageToken",
+            "label": "Continuation token",
+            "flag": "--page-token",
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "label": "Maximum drives",
+            "flag": "--limit",
+            "type": "number"
+          }
         ]
       },
       {
@@ -87,10 +129,31 @@
         "output": "json",
         "timeout_ms": 120000,
         "args": [
-          {"name":"account","label":"Google account","flag":"--account","type":"string","required":true},
-          {"name":"folderId","label":"Folder ID","flag":"--folder-id","type":"string"},
-          {"name":"driveId","label":"Shared drive ID","flag":"--drive-id","type":"string"},
-          {"name":"maxPages","label":"Page budget","flag":"--max-pages","type":"number"}
+          {
+            "name": "account",
+            "label": "Google account",
+            "flag": "--account",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "folderId",
+            "label": "Folder ID",
+            "flag": "--folder-id",
+            "type": "string"
+          },
+          {
+            "name": "driveId",
+            "label": "Shared drive ID",
+            "flag": "--drive-id",
+            "type": "string"
+          },
+          {
+            "name": "maxPages",
+            "label": "Page budget",
+            "flag": "--max-pages",
+            "type": "number"
+          }
         ]
       },
       {
@@ -105,7 +168,14 @@
         "effect": "read",
         "output": "json",
         "timeout_ms": 60000,
-        "args": [{"name":"target","label":"Free-space target (e.g. 40GB or 40GiB)","flag":"--target","type":"string"}]
+        "args": [
+          {
+            "name": "target",
+            "label": "Free-space target (e.g. 40GB or 40GiB)",
+            "flag": "--target",
+            "type": "string"
+          }
+        ]
       },
       {
         "name": "source-file-plan",
@@ -115,8 +185,19 @@
         "terminal_only": true,
         "timeout_ms": 60000,
         "args": [
-          {"name":"file","label":"Absolute source file","flag":"--file","type":"string","required":true},
-          {"name":"reserve","label":"Capacity reserve (GB or GiB)","flag":"--reserve","type":"string"}
+          {
+            "name": "file",
+            "label": "Absolute source file",
+            "flag": "--file",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "reserve",
+            "label": "Capacity reserve (GB or GiB)",
+            "flag": "--reserve",
+            "type": "string"
+          }
         ]
       },
       {
@@ -127,9 +208,25 @@
         "terminal_only": true,
         "timeout_ms": 60000,
         "args": [
-          {"name":"directory","label":"Absolute source directory","flag":"--directory","type":"string","required":true},
-          {"name":"maxEntries","label":"Entry budget","flag":"--max-entries","type":"number"},
-          {"name":"reserve","label":"Capacity reserve (GB or GiB)","flag":"--reserve","type":"string"}
+          {
+            "name": "directory",
+            "label": "Absolute source directory",
+            "flag": "--directory",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "maxEntries",
+            "label": "Entry budget",
+            "flag": "--max-entries",
+            "type": "number"
+          },
+          {
+            "name": "reserve",
+            "label": "Capacity reserve (GB or GiB)",
+            "flag": "--reserve",
+            "type": "string"
+          }
         ]
       },
       {
@@ -139,7 +236,15 @@
         "output": "json",
         "terminal_only": true,
         "timeout_ms": 180000,
-        "args": [{"name":"destination","label":"Designated fixture parent","flag":"--destination","type":"string","required":true}]
+        "args": [
+          {
+            "name": "destination",
+            "label": "Designated fixture parent",
+            "flag": "--destination",
+            "type": "string",
+            "required": true
+          }
+        ]
       },
       {
         "name": "copy-drill",
@@ -156,9 +261,25 @@
         "output": "json",
         "timeout_ms": 60000,
         "args": [
-          {"name":"size","label":"Copy size (GB or GiB)","flag":"--size","type":"string","required":true},
-          {"name":"reserve","label":"Remaining capacity reserve (GB or GiB)","flag":"--reserve","type":"string"},
-          {"name":"sourceMount","label":"Source mount path","flag":"--source-mount","type":"string"}
+          {
+            "name": "size",
+            "label": "Copy size (GB or GiB)",
+            "flag": "--size",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "reserve",
+            "label": "Remaining capacity reserve (GB or GiB)",
+            "flag": "--reserve",
+            "type": "string"
+          },
+          {
+            "name": "sourceMount",
+            "label": "Source mount path",
+            "flag": "--source-mount",
+            "type": "string"
+          }
         ]
       },
       {
@@ -181,7 +302,15 @@
   "ui": {
     "home": "home",
     "design_tokens": "DESIGN.md",
-    "elements": [{"id":"home","kind":"panel","tag":"tr-storage-home","module":"ui/home.js","description":"Storage pressure, inventory, mounts, recovery and read-only Drive browsing"}]
+    "elements": [
+      {
+        "id": "home",
+        "kind": "panel",
+        "tag": "tr-storage-home",
+        "module": "ui/home.js",
+        "description": "Storage pressure, inventory, mounts, recovery and read-only Drive browsing"
+      }
+    ]
   },
   "status": {
     "command": "status",
