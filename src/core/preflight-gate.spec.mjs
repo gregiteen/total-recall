@@ -667,3 +667,13 @@ describe('controlPlaneWriteDenial and --repo ackDirectory (A-SEC-03/04)', () => 
     }
   });
 });
+
+describe('Project Manager before task work', () => {
+  const due = { reason: 'use Project Manager first', fix: 'total-recall project-manager plan --repo <repo> --json' };
+  it('denies a working tool until the session has used Project Manager', () => {
+    const deps = fresh({ projectManagerRequired: ({ tool }) => (tool === 'write' || tool === 'shell') ? due : null });
+    expect(decide({ tool: 'write', path: '/repo/a.txt' }, deps)).toEqual({ decision: 'deny', rule: 'project-manager:first', reason: due.reason, fix: due.fix });
+    expect(decide({ tool: 'shell', command: 'total-recall git status' }, deps)).toMatchObject({ decision: 'deny', rule: 'project-manager:first' });
+    expect(decide({ tool: 'read', path: '/repo/a.txt' }, deps)).toMatchObject({ decision: 'allow' });
+  });
+});

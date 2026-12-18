@@ -14,7 +14,7 @@ import { projectActivationOverride, readActivationRecord } from '../core/plugin-
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck } from '../core/preflight-receipt.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck, sessionUsedProjectManager, touchProjectManager } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
 import { AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
 
@@ -868,6 +868,24 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       const receipt = check().receipt;
       return Boolean(receipt && now - Date.parse(receipt.at) < SWEEP_CONSULT_MS);
     },
+    projectManagerRequired: ({ tool, command, path: targetPath }) => {
+      if (delegated || !session || !canKeepStamps()) return null;
+      // Reads are always open, and the Project Manager commands themselves are how the rule is met.
+      const pmCommand = typeof command === 'string' && /\btotal-recall\b[^\n]*\bproject-manager\b/.test(command);
+      if (tool === 'read' || tool === 'search' || tool === 'web' || tool === 'meta' || tool === 'ui' || pmCommand) return null;
+      if (sessionUsedProjectManager(root, session)) return null;
+      // A write outside the repository root (e.g. the global brain) is not repository work.
+      // Resolve symlinks on both sides: macOS temp paths differ between /var and /private/var.
+      if (tool === 'write' && targetPath) {
+        let resolved = String(targetPath);
+        try { resolved = fs.realpathSync(targetPath); } catch { try { resolved = path.join(fs.realpathSync(path.dirname(targetPath)), path.basename(targetPath)); } catch { /* keep as given */ } }
+        if (!resolved.startsWith(root + path.sep) && resolved !== root) return null;
+      }
+      return {
+        reason: `TR-PREFLIGHT gate: this session has not used Project Manager for ${root} yet. The rule is: before doing any task, use Project Manager — read the owning project and document the work. Run \`total-recall project-manager plan --repo ${root} --json\` (or status) and follow it with a \`project-manager log\` as you work.`,
+        fix: `total-recall project-manager plan --repo ${root} --json`,
+      };
+    },
   });
   // Caller identity is admission, not optional bookkeeping. An allowed
   // shell call must not claim a previous session's note if the new write fails.
@@ -895,6 +913,13 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // Optional bookkeeping does not decide admission.
   try {
     if (arrivedAt && decision.warned?.includes('arrival')) markArrival(arrivedAt, session);
+    // A Project Manager command for this repository satisfies the "use Project Manager before
+    // any task" rule for this session, whatever root the command itself resolved.
+    if (decision.decision === 'allow' && session && !delegated && typeof call.command === 'string' &&
+        /\btotal-recall\b[^\n]*\bproject-manager\b/.test(call.command)) {
+      const pmRoot = findRoot(ackDirectory(call.command, call.cwd || process.cwd()));
+      touchProjectManager(pmRoot, session);
+    }
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
     const loaded = session && !delegated && decision.decision === 'allow' ? (loadedSkill || (call.tool === 'read' ? skillOfPath(call.path) : null)) : null;
     if (loaded && readSkillRuleIndex(root)?.[loaded] && !skillRuleState(root, session).loaded[loaded]) markSkillLoaded(root, session, loaded);

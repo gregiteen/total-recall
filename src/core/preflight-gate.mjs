@@ -988,6 +988,14 @@ function cliFirstDenial(command) {
   return null;
 }
 
+    // The rule "before any task, use Project Manager" is enforced before the first working tool:
+    // until this session has run a Project Manager command for this repository, a writing or
+    // running tool waits. Reads, the ack, and Project Manager commands themselves stay open.
+    const pmRequired = deps.projectManagerRequired ? deps.projectManagerRequired({ tool, command: call.command, path: call.path }) : null;
+    if (pmRequired) {
+      return deny('project-manager:first', pmRequired.reason, pmRequired.fix);
+    }
+
     if (tool === 'shell') {
       // The rule "when MetaHarness is paused, work directly" is enforced here, not only delivered:
       // a paused Metaharness refuses the dispatch anyway, and the refusal must stop the call

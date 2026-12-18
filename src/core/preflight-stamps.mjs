@@ -76,3 +76,17 @@ export function touchConsult(root, { now = Date.now(), home = os.homedir() } = {
 export function lastConsultMs(root, { home = os.homedir() } = {}) {
   return readStamp(consultPath(root, home));
 }
+
+const projectManagerPath = (root, session, home) => path.join(stateDir(home), `project-manager-${rootKey(root)}-${crypto.createHash('sha256').update(String(session)).digest('hex').slice(0, 16)}.stamp`);
+
+/** Marks that this session used Project Manager for `root` (status, plan, log, verify, ...). */
+export function touchProjectManager(root, session, { now = Date.now(), home = os.homedir() } = {}) {
+  if (!session) return;
+  writeStamp(projectManagerPath(root, session, home), now);
+}
+
+/** True when this session has used Project Manager for `root`. */
+export function sessionUsedProjectManager(root, session, { home = os.homedir() } = {}) {
+  if (!session) return false;
+  return readStamp(projectManagerPath(root, session, home)) > 0;
+}

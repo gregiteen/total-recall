@@ -19,7 +19,7 @@ import { currentRuleRevision } from './rule-source.mjs';
 import { withCallerStore, readCaller, writeCaller, pruneCallers } from './preflight-caller-store.mjs';
 import { fallbackFile, readStamp, rootKey, stateDir, writeBookkeeping, writeStamp } from './preflight-stamps.mjs';
 
-export { consultPath, findRoot, lastConsultMs, touchConsult } from './preflight-stamps.mjs';
+export { consultPath, findRoot, lastConsultMs, sessionUsedProjectManager, touchConsult, touchProjectManager } from './preflight-stamps.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
