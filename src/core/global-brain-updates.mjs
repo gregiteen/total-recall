@@ -53,6 +53,61 @@ function npmBins(pkg) {
   return typeof pkg.bin === 'string' ? { [pkg.name.split('/').at(-1)]: pkg.bin } : pkg.bin || {};
 }
 
+// The version command does not load native dependencies. Probe real operations
+// against the exact package-local modules rather than an ambient installation.
+const NATIVE_PROBES = {
+  'better-sqlite3': "const DB = require(process.argv[1]); const db = new DB(':memory:'); try { if (db.prepare('SELECT 1 AS ok').get().ok !== 1) throw Error('SQLite readback failed'); } finally { db.close(); }",
+  bcrypt: "const bcrypt = require(process.argv[1]); if (!bcrypt.compareSync('probe', bcrypt.hashSync('probe', 4))) throw Error('bcrypt readback failed');",
+};
+
+function nativeRuntimeProblems(directory, exec) {
+  const pkg = manifest(directory);
+  const problems = [];
+  for (const [name, probe] of Object.entries(NATIVE_PROBES)) {
+    if (!pkg.dependencies?.[name]) continue;
+    const dependency = path.join(directory, 'node_modules', name);
+    let dependencyVersion;
+    try {
+      const installed = manifest(dependency);
+      if (installed.name !== name) throw new Error('Dependency identity mismatch');
+      dependencyVersion = installed.version;
+    } catch (error) {
+      problems.push({ name, error: error.message });
+      continue;
+    }
+    const execution = exec(process.execPath, ['--eval', probe, dependency], {
+      cwd: directory, encoding: 'utf8', timeout: 20_000,
+    });
+    if (execution.status !== 0) problems.push({
+      name, version: dependencyVersion,
+      error: execution.error?.message || String(execution.stderr || 'Native runtime probe failed').slice(-1000),
+    });
+  }
+  return problems;
+}
+
+function requireNativeRuntime(directory, exec) {
+  const problems = nativeRuntimeProblems(directory, exec);
+  if (problems.length) throw new Error(`Core native runtime verification failed: ${problems.map(p => `${p.name}: ${p.error}`).join('; ')}`);
+}
+
+function repairStagedNativeRuntime(directory, stage, exec) {
+  const problems = nativeRuntimeProblems(directory, exec);
+  if (!problems.length) return;
+  const pkg = manifest(directory);
+  const specs = problems.map(({ name, version }) => {
+    const spec = `${name}@${version}`;
+    if (!version || pkg.allowScripts?.[spec] !== true) throw new Error(`Core native dependency is missing or not approved for rebuild: ${spec}`);
+    return spec;
+  });
+  const result = exec('npm', ['rebuild', '--global', '--prefix', stage, '--ignore-scripts=false',
+    '--allow-scripts', specs.join(','), '--no-bin-links', ...specs], {
+    encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024, env: dependencyStorageEnv(),
+  });
+  if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Native dependency rebuild failed');
+  requireNativeRuntime(directory, exec);
+}
+
 function inspectStage(directory, row, exec) {
   const pkg = manifest(directory);
   if (pkg.name !== row.package || pkg.version !== row.latest) throw new Error(`Staged package identity is not ${row.package}@${row.latest}`);
@@ -143,6 +198,7 @@ function publishStagedPackage({ row, root, directory, bins, exchange, guard, exe
     }
     if (manifest(live).version !== row.latest) throw new Error('Live version verification failed');
     for (const [name] of bins) fs.accessSync(path.join(binDir, name), fs.constants.X_OK);
+    if (row.package === 'total-recall-brain') requireNativeRuntime(live, exec);
   } catch (error) {
     try {
       for (const file of created) fs.unlinkSync(file);
@@ -169,7 +225,10 @@ function stageGlobalPackages(rows, root, exec, exchange, brainDir, guard) {
     if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Global package staging failed');
     const staged = rows.map(row => {
       const directory = path.join(stage, 'lib', 'node_modules', row.package);
-      if(row.package==='total-recall-brain')verifyRestrictedRelease(directory,{brainDir});
+      if(row.package==='total-recall-brain') {
+        verifyRestrictedRelease(directory,{brainDir});
+        repairStagedNativeRuntime(directory, stage, exec);
+      }
       return { row, directory, bins: inspectStage(directory, row, exec) };
     });
     for (const item of staged) {
@@ -225,7 +284,12 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
       Object.assign(row,{status:'skipped',linked:true,source:true,target:linkedTarget,reason:'linked-git-checkout'});
       continue;
     }
-    if(installed===versions[name] && !(fs.existsSync(path.join(directory,'.git')) && sourceNeedsDependencyRepair(directory)))continue;
+    if(installed===versions[name]) {
+      const source = fs.existsSync(path.join(directory,'.git'));
+      const needsRepair = source ? sourceNeedsDependencyRepair(directory) :
+        name === 'total-recall-brain' && installed && nativeRuntimeProblems(directory, exec).length > 0;
+      if (!needsRepair) continue;
+    }
     if(!versions[name]){row.status='failed';row.error='Published version is unavailable';continue;}
     if(installed && comparePackageVersions(installed,versions[name])===1){row.status='failed';row.error='Newer local/preview global package; refusing implicit downgrade';continue;}
     if(fs.existsSync(path.join(directory,'.git'))){

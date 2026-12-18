@@ -39,7 +39,12 @@ CLIs without pinning project consumers. The updater installs into a private
 prefix, verifies the staged CLI and its executable files, then exchanges the
 installed directory on macOS or Linux. Existing bin links keep their paths.
 The exchange uses Python 3 and the filesystem's atomic rename exchange. A
-staging error leaves the old package available. Set `TR_UPDATE_EXCLUDED_ROOTS`
+staging error leaves the old package available. Core also executes local SQLite
+and bcrypt probes against the actual package dependencies before and after
+exchange. If a native dependency fails, the updater rebuilds only its exact
+version when the staged Core manifest explicitly approves that script. It can
+repair a broken same-version install, never widens the global npm script
+policy, and rolls back if post-exchange verification fails. Set `TR_UPDATE_EXCLUDED_ROOTS`
 to a JSON list of absolute workspace paths to omit those roots and their
 descendants from an explicit propagation run.
 

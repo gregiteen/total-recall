@@ -138,6 +138,72 @@ describe('updateGlobalBrainPackages', () => {
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 
+  it.each(['repair', 'unapproved', 'still-broken', 'promotion-fails'])('handles same-version native runtime %s before promotion', (outcome) => {
+    const { base, root } = fakeGlobalRoot();
+    const live = path.join(root, 'total-recall-brain');
+    const versions = { 'total-recall-brain': '3.52.33', '@gregiteen/ssss-cli': '0.18.0' };
+    const nativeSpec = 'better-sqlite3@12.11.1';
+    const modulePath = directory => path.join(directory, 'node_modules/better-sqlite3');
+    const writeCore = (directory, approved, marker) => {
+      fs.mkdirSync(path.join(directory, 'src/core'), { recursive: true });
+      fs.writeFileSync(path.join(directory, 'src/core/daemon-loop.mjs'), '');
+      fs.mkdirSync(path.join(directory, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(directory, 'bin/cli.mjs'), 'console.log("3.52.33");', { mode: 0o755 });
+      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+        name: 'total-recall-brain', version: versions['total-recall-brain'],
+        bin: { 'total-recall': 'bin/cli.mjs' },
+        dependencies: { 'better-sqlite3': '12.11.1' },
+        allowScripts: { [nativeSpec]: approved },
+      }));
+      fs.mkdirSync(modulePath(directory), { recursive: true });
+      fs.writeFileSync(path.join(modulePath(directory), 'package.json'), JSON.stringify({
+        name: 'better-sqlite3', version: '12.11.1', main: 'index.js',
+      }));
+      fs.writeFileSync(path.join(modulePath(directory), 'index.js'), 'throw Error("missing native binding");');
+      fs.writeFileSync(path.join(directory, 'marker'), marker);
+    };
+    const calls = [];
+    try {
+      writeCore(live, true, 'old');
+      const ssss = path.join(root, '@gregiteen/ssss-cli');
+      fs.mkdirSync(ssss, { recursive: true });
+      fs.writeFileSync(path.join(ssss, 'package.json'), JSON.stringify({ name: '@gregiteen/ssss-cli', version: versions['@gregiteen/ssss-cli'] }));
+      const exec = (cmd, args, opts) => {
+        if (cmd !== 'npm') {
+          if (outcome === 'promotion-fails' && args[0] === '--eval' &&
+              args.at(-1) === modulePath(live) && fs.readFileSync(path.join(live, 'marker'), 'utf8') === 'new') {
+            return { status: 1, stderr: 'post-promotion probe failed' };
+          }
+          return spawnSync(cmd, args, opts);
+        }
+        calls.push(args);
+        if (args[0] === 'root') return { status: 0, stdout: root };
+        const stage = path.join(args[args.indexOf('--prefix') + 1], 'lib/node_modules/total-recall-brain');
+        if (args[0] === 'install') writeCore(stage, outcome !== 'unapproved', 'new');
+        if (args[0] === 'rebuild') {
+          expect(args).toContain('--allow-scripts');
+          expect(args[args.indexOf('--allow-scripts') + 1]).toBe(nativeSpec);
+          expect(args.at(-1)).toBe(nativeSpec);
+          expect(fs.readFileSync(path.join(live, 'marker'), 'utf8')).toBe('old');
+          if (outcome === 'repair' || outcome === 'promotion-fails') fs.writeFileSync(path.join(modulePath(stage), 'index.js'),
+            'module.exports = class DB { prepare() { return { get: () => ({ ok: 1 }) }; } close() {} };');
+        }
+        return { status: 0 };
+      };
+      const result = updateGlobalBrainPackages({ versions, exec });
+      expect(calls.some(args => args[0] === 'install')).toBe(true);
+      expect(calls.some(args => args[0] === 'rebuild')).toBe(outcome !== 'unapproved');
+      const repaired = outcome === 'repair';
+      expect(result.results[0].status).toBe(repaired ? 'updated' : 'failed');
+      expect(fs.readFileSync(path.join(live, 'marker'), 'utf8')).toBe(repaired ? 'new' : 'old');
+      if (repaired) {
+        calls.length = 0;
+        expect(updateGlobalBrainPackages({ versions, exec }).results[0].status).toBe('up_to_date');
+        expect(calls.some(args => args[0] === 'install')).toBe(false);
+      }
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
   it('stages both packages and identifies the old server after a real directory exchange', async () => {
     const { base, root } = fakeGlobalRoot();
     const live = path.join(root, 'total-recall-brain');
