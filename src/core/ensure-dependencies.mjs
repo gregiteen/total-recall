@@ -183,7 +183,18 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
     if(record.packageManager!==manifest.packageManager||record.nodeLinker!=='isolated')return reject('installed-manager-or-linker');
     if(!record.included?.dependencies||!record.included?.devDependencies||!record.included?.optionalDependencies)return reject('dependency-classes-not-included');
     if(!Array.isArray(record.pendingBuilds))return reject('pending-builds-metadata-missing');
-    if(record.pendingBuilds.length)return reject('pending-builds',{count:record.pendingBuilds.length});
+    // A build the workspace policy explicitly denies (allowBuilds:<name> = false) is expected to
+    // stay unbuilt; pnpm lists it under pendingBuilds too. Counting it as pending judged every
+    // correctly configured workspace stale and made the core reinstall a working tree.
+    const allowedPending=record.pendingBuilds.filter(entry=>{
+      const name=String(entry).replace(/\(.*$/,'');
+      // Workspace packages (. / packages/...) are allowed by their file: specifier key.
+      if(workspace.allowBuilds?.[name]===true) return true;
+      if(workspace.allowBuilds?.[name]===false) return false;
+      const fileKey=Object.entries(workspace.allowBuilds??{}).find(([key,value])=>value===true&&key.startsWith(name+'@file:'));
+      return Boolean(fileKey);
+    });
+    if(allowedPending.length)return reject('pending-builds',{count:allowedPending.length});
     if(!isDeepStrictEqual(record.allowBuilds??{},workspace.allowBuilds??{}))return reject('build-policy-mismatch');
     if(typeof record.storeDir!=='string'||!path.isAbsolute(record.storeDir))return reject('invalid-content-store');
     if(typeof record.virtualStoreDir!=='string')return reject('virtual-store-mismatch');

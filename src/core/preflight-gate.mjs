@@ -935,10 +935,42 @@ export function decide(call, deps) {
 const CLI_FIRST_BLOCKED = new Set([
   'ls', 'cat', 'head', 'tail', 'sed', 'awk', 'find', 'curl', 'wget',
   'python', 'python3', 'sh', 'bash', 'zsh', 'ssh', 'scp', 'gh', 'docker', 'pm2',
+  // The rest are ways around the CLI-first rule: raw process and service inspection and
+  // generic build tools an owning plugin already wraps. Inline interpreter scripts
+  // (`node -e`, `python -c`) are handled separately below because the base binary is a
+  // legitimate runner for a real script file.
+  'ps', 'kill', 'pkill', 'lsof', 'netstat', 'systemctl', 'launchctl', 'service',
+  'make', 'cargo', 'go', 'java', 'javac', 'gradle', 'mvn', 'npx', 'pnpm', 'yarn', 'bun', 'deno',
 ]);
+
+/**
+ * A command that runs inline code through an interpreter (`node -e`, `python3 -c`,
+ * `deno eval`, `bun -e`). That code can read, search and write anything the agent can,
+ * which is exactly what the plugins own, so the gate refuses it like `grep`/`sed`.
+ */
+function inlineInterpreters(text) {
+  for (const { words } of shellCommands(text)) {
+    const unwrapped = unwrap(words);
+    if (!unwrapped.length) continue;
+    const base = path.basename(unwrapped[0]).toLowerCase();
+    const args = unwrapped.slice(1).map(a => String(a));
+    const inlineFlag = args.some(a => /^(?:-e|-p|--eval|--print|-c|-)$/.test(a) || /^--input-type=/.test(a));
+    if (/^(?:node|nodejs|deno|bun)$/.test(base) && inlineFlag) return base;
+    if (/^python3?(?:\.\d+)?$/.test(base) && args.some(a => a === '-c' || a === '-')) return base;
+  }
+  return null;
+}
 
 function cliFirstDenial(command) {
   if (isPlainTotalRecall(command)) return null;
+  const inline = inlineInterpreters(command);
+  if (inline) {
+    return deny(
+      'cli-first',
+      `TR-PREFLIGHT gate: inline interpreter code through \`${inline}\` is blocked by CLI-first policy. Use the owning plugin or Total Recall CLI instead: \`total-recall --help\`, \`total-recall openwiki\`, \`total-recall project-manager\`, or write the script and register it with \`total-recall composable-cli create\`.`,
+      'total-recall --help',
+    );
+  }
   const segments = runnableText(command).split(/(?:&&|\|\||[;|\n])+/);
   for (const rawSegment of segments) {
     const segment = rawSegment.trim().replace(/^(?:env\s+-C\s+\S+\s+)+/, '').replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
