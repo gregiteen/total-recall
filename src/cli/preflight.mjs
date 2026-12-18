@@ -5,7 +5,7 @@ import path from 'node:path';
 import tty from 'node:tty';
 import { readStdinSync } from '../core/stdin-sync.mjs';
 import { skillWritePaths, skillWriteDecision } from '../core/skill-write-gate.mjs';
-import { ensureDependencies } from '../core/ensure-dependencies.mjs';
+import { ensureDependencies, MAX_INSTALL_TIMEOUT_MS } from '../core/ensure-dependencies.mjs';
 import { currentRuleRevision } from '../core/rule-source.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
@@ -22,6 +22,7 @@ const USAGE = `Usage: total-recall preflight <command>
                                                             A new task always prints the capsule. Prints one line instead only when this session
                                                             acknowledged the same task with the same rules and skills in the last 15 minutes
                                                             Restores missing or stale locked dependencies for edit/test actions
+                                                            --dependency-idle-timeout-ms <ms> sets installer silence budget (1..3600000); default 5 min, 30 min for native pnpm workspaces.
   ack --continue                                            Read the next part of a native Codex or Antigravity acknowledgment
   ack --part <n>                                            Read part <n> of a paged Antigravity acknowledgment in order
   check [--repo <name>] [--json]                            Exit 1 unless a fresh receipt covers this agent, wherever it acknowledged.
@@ -210,6 +211,15 @@ async function ack(args) {
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
   const rulesOnly = args.includes('--rules-only');
+  const timeoutFlag = '--dependency-idle-timeout-ms';
+  const timeoutValue = flag(args, timeoutFlag);
+  const dependencyTimeout = timeoutValue === undefined ? undefined : Number(timeoutValue);
+  if (args.includes(timeoutFlag) && (!/^\d+$/.test(timeoutValue ?? '') || !Number.isInteger(dependencyTimeout) || dependencyTimeout < 1 || dependencyTimeout > MAX_INSTALL_TIMEOUT_MS || !actions.split(',').some(action => ['edit','test'].includes(action.trim())))) {
+    const problems = ['--dependency-idle-timeout-ms requires an edit/test acknowledgment and an integer from 1 to 3600000'];
+    if (wantsJson) { console.log(JSON.stringify({ok:false,problems})); process.exitCode=1; }
+    else printFailure(problems);
+    return;
+  }
   const partArg = flag(args, '--part');
   const caller = takeCaller(root, 'ack', { args: args.slice(1), details: true });
   const codexCall = caller?.codexCall;
@@ -263,7 +273,11 @@ async function ack(args) {
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
       planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
-  const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, { reason: `preflight:${actions}` }) : null;
+  const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, {
+    reason: `preflight:${actions}`,
+    timeoutMs: dependencyTimeout,
+    onProgress: ({elapsedMs, outputBytes, lastOutputAgeMs}) => console.error(`  dependencies: restoring — ${Math.round(elapsedMs/1000)}s elapsed; ${outputBytes} output bytes; ${lastOutputAgeMs === null ? 'no output yet' : Math.round(lastOutputAgeMs/1000)+'s since output'}`),
+  }) : null;
   const ok = result.ok && dependencies?.ok !== false;
   const commands = result.ok && !rulesOnly ? await taskCommands(task, { projectRoot: root }) : [];
   if (codexCall && ok) {

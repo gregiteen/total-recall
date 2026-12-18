@@ -73,7 +73,34 @@ function inspectStage(directory, row, exec) {
   return paths;
 }
 
-function publishStagedPackage({ row, root, directory, bins, exchange }) {
+/** Production services must not be displaced by a global npm directory exchange. */
+export function globalProductionServerGuard(directory, {
+  exec = spawnSync, platform = process.platform, systemd = fs.existsSync('/run/systemd/system')
+} = {}) {
+  if (platform !== 'linux' || !systemd) return null;
+  const result = exec('systemctl', ['show', 'total-recall-server.service', '-p', 'LoadState', '-p', 'WorkingDirectory'], {
+    encoding: 'utf8', timeout: 10000
+  });
+  const values = Object.fromEntries(String(result.stdout || '').split('\n').filter(line => line.includes('=')).map(line => {
+    const i = line.indexOf('=');
+    return [line.slice(0, i), line.slice(i + 1)];
+  }));
+  if (values.LoadState === 'not-found') return null;
+  if (result.status !== 0 || values.LoadState !== 'loaded' || !path.isAbsolute(values.WorkingDirectory || '')) {
+    return 'Cannot verify production systemd server working directory; refusing global Core replacement';
+  }
+  const canonical = value => {
+    try { return fs.realpathSync(value); } catch { return path.resolve(value); }
+  };
+  const live = canonical(directory);
+  const service = canonical(values.WorkingDirectory);
+  if (service === live || service.startsWith(live + path.sep)) {
+    return 'Production systemd server uses the mutable global Core package; migrate it to a separately managed deployment before replacing Core';
+  }
+  return null;
+}
+
+function publishStagedPackage({ row, root, directory, bins, exchange, guard, exec }) {
   const live = path.join(root, row.package);
   const binDir = path.resolve(root, '..', '..', 'bin');
   const alreadyInstalled = fs.lstatSync(live, { throwIfNoEntry: false });
@@ -102,6 +129,10 @@ function publishStagedPackage({ row, root, directory, bins, exchange }) {
   }
   fs.mkdirSync(path.dirname(live), { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
+  if (row.package === 'total-recall-brain') {
+    const reason = guard(live, { exec });
+    if (reason) throw new Error(reason);
+  }
   if (alreadyInstalled) exchange(directory, live);
   else fs.renameSync(directory, live);
   const created = [];
@@ -124,7 +155,7 @@ function publishStagedPackage({ row, root, directory, bins, exchange }) {
   }
 }
 
-function stageGlobalPackages(rows, root, exec, exchange, brainDir) {
+function stageGlobalPackages(rows, root, exec, exchange, brainDir, guard) {
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, '.total-recall-global-update.lock');
   const fd = acquireBrainUpdateLock(lock, { waitMs: 0 });
@@ -144,7 +175,7 @@ function stageGlobalPackages(rows, root, exec, exchange, brainDir) {
     for (const item of staged) {
       try {
         if(item.row.package==='total-recall-brain')verifyRestrictedRelease(item.directory,{brainDir});
-        publishStagedPackage({ ...item, root, exchange });
+        publishStagedPackage({ ...item, root, exchange, guard, exec });
         item.row.installed = item.row.latest;
         item.row.status = 'updated';
       } catch (error) {
@@ -171,7 +202,7 @@ export function managedGlobalRoot(runtimeRoot) {
 }
 
 export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages,
-  brainDir,runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
+  guard=globalProductionServerGuard,brainDir,runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
   const prefix=exec('npm',['root','--global'],{encoding:'utf8',timeout:15000});
   if(prefix.status!==0)return {failed:1,results:[{status:'failed',error:'Cannot resolve global npm root'}]};
   const root=prefix.stdout.trim();
@@ -203,10 +234,14 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
       if(result.ok){row.installed=result.installed;row.commit=result.commit;}else if(result.serving)row.note=result.error;else row.error=`Source checkout update failed: ${result.error}`;
       continue;
     }
+    if(name==='total-recall-brain') {
+      const reason=guard(directory,{exec});
+      if(reason){row.status='failed';row.error=reason;continue;}
+    }
     row.status='pending';install.push(row);
   }
   if(install.length){
-    try { stageGlobalPackages(install,root,exec,exchange,brainDir); }
+    try { stageGlobalPackages(install,root,exec,exchange,brainDir,guard); }
     catch(error) {
       for(const row of install.filter(row=>row.status==='pending'))Object.assign(row,{status:'failed',error:error.message});
       if(!install.some(row=>row.status==='failed'))results.push({status:'failed',error:error.message});

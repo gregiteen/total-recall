@@ -14,6 +14,10 @@ import { sourceRuntimeLeasesActive } from './source-runtime-guard.mjs';
 import { markNpmInstallerComplete, recoverAbandonedNpmStages, recoverAbandonedPnpmStages } from './npm-stage-recovery.mjs';
 
 export const DEFAULT_INSTALL_TIMEOUT_MS = 300_000;
+// Native workspace installs can spend minutes inspecting a large, slow content store
+// before emitting a single progress record. Give that quiet phase a separate budget.
+export const DEFAULT_WORKSPACE_INSTALL_TIMEOUT_MS = 1_800_000;
+export const MAX_INSTALL_TIMEOUT_MS = 3_600_000;
 const MARKER = '.total-recall-install.json';
 const LOCKFILES = [
   ['npm', 'npm-shrinkwrap.json'], ['npm', 'package-lock.json'],
@@ -127,27 +131,43 @@ export async function pnpmSharedTreeMatchesLock(root, manifest, storage = depend
   } catch { return false; }
 }
 
-/** Verify the native pnpm 12 isolated project-store workspace layout.
- * Limit recognition to explicit paths and one-level positive workspace globs.
+/** Verify a native pnpm 12 isolated workspace in a project or configured global store.
+ * Recognize only explicit paths and positive, whole-segment workspace globs.
  * Installed metadata, lock graph and real importer links must all agree. */
 export async function pnpmProjectTreeMatchesLock(root, manifest, storage = dependencyStorageStatus, onFailure = () => {}) {
   let context={};
   const reject=(reason,details={})=>{try{onFailure({reason,...context,...details});}catch{/* diagnostics cannot change admission */}return false;};
   try {
-    if (!/^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') || manifest.workspaces) return reject('unsupported-manager');
+    if (!/^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '')) return reject('unsupported-manager');
     root = fs.realpathSync(root);
     const {parse,parseAllDocuments} = await import('yaml');
     const workspace = parse(fs.readFileSync(path.join(root,'pnpm-workspace.yaml'),'utf8'));
-    if (workspace?.virtualStoreType !== 'project' || (workspace.nodeLinker ?? 'isolated') !== 'isolated' ||
+    if (!workspace || ![undefined,'project','global'].includes(workspace.virtualStoreType) ||
+        (workspace.nodeLinker ?? 'isolated') !== 'isolated' ||
         !Array.isArray(workspace.packages) || !workspace.packages.length) return reject('unsupported-workspace-layout');
     const physical = directory => fs.lstatSync(directory).isDirectory() && fs.realpathSync(directory) === directory;
     const expected = new Set(['.']);
     for (const pattern of workspace.packages) {
-      if (typeof pattern !== 'string' || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\/\*)?$/.test(pattern)) return reject('unsupported-workspace-pattern');
-      const glob = pattern.endsWith('/*');
-      const base = path.join(root,glob ? pattern.slice(0,-2) : pattern);
-      if (!physical(base)) return reject('workspace-base-not-physical');
-      const candidates = glob ? fs.readdirSync(base,{withFileTypes:true}).filter(d=>!d.name.startsWith('.') && d.name!=='node_modules').map(d=>path.join(base,d.name)) : [base];
+      if (typeof pattern !== 'string' || !/^[A-Za-z0-9_-]+(?:\/(?:[A-Za-z0-9_-]+|\*))*$/.test(pattern)) return reject('unsupported-workspace-pattern');
+      let candidates = [root];
+      for (const segment of pattern.split('/')) {
+        const next = [];
+        for (const dir of candidates) {
+          if (!physical(dir)) return reject('workspace-base-not-physical');
+          if (segment === '*') {
+            for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+              if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+              if (entry.isSymbolicLink() && fs.statSync(path.join(dir,entry.name),{throwIfNoEntry:false})?.isDirectory()) return reject('workspace-member-not-physical');
+              if (entry.isDirectory()) next.push(path.join(dir,entry.name));
+            }
+          } else {
+            const child = path.join(dir,segment);
+            if (!physical(child)) return reject('workspace-base-not-physical');
+            next.push(child);
+          }
+        }
+        candidates = next;
+      }
       for (const dir of candidates) {
         if (!fs.existsSync(path.join(dir,'package.json'))) continue;
         if (!physical(dir) || !fs.lstatSync(path.join(dir,'package.json')).isFile()) return reject('workspace-member-not-physical');
@@ -166,14 +186,18 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
     if(record.pendingBuilds.length)return reject('pending-builds',{count:record.pendingBuilds.length});
     if(!isDeepStrictEqual(record.allowBuilds??{},workspace.allowBuilds??{}))return reject('build-policy-mismatch');
     if(typeof record.storeDir!=='string'||!path.isAbsolute(record.storeDir))return reject('invalid-content-store');
-    if(typeof record.virtualStoreDir!=='string'||fs.realpathSync(path.resolve(modules,record.virtualStoreDir))!==virtual)return reject('virtual-store-mismatch');
-    // Project-store runtime links are contained in this checkout, unlike a
-    // global-store projection. Verify the native content-store location but
-    // do not confuse the cache selected for future mutations with tree validity.
-    // A manually maintained SSD cache may differ from the configured shared cache.
+    if(typeof record.virtualStoreDir!=='string')return reject('virtual-store-mismatch');
     const store=fs.realpathSync(record.storeDir);
     if (!physical(store) || !/^v\d+$/.test(path.basename(store))) return reject('content-store-not-physical');
-    storage(); // Still validate the host storage configuration; never mask a broken policy.
+    const configured=storage();
+    const linkRoot=fs.realpathSync(path.resolve(modules,record.virtualStoreDir));
+    const projectStore=linkRoot===virtual && workspace.virtualStoreType!=='global';
+    // Global links must resolve to the explicitly selected shared store.
+    // An implicit global layout is accepted only with a configured host store.
+    const globalStore=linkRoot===path.join(store,'links') && physical(linkRoot) &&
+      workspace.virtualStoreType!=='project' &&
+      (configured.configured ? path.dirname(store)===fs.realpathSync(configured.pnpm) : workspace.virtualStoreType==='global');
+    if(!projectStore && !globalStore)return reject('virtual-store-mismatch');
     const readGraph=file=>{
       const docs=parseAllDocuments(fs.readFileSync(file,'utf8'));
       if(docs.some(d=>d.errors.length)) throw new Error('Malformed pnpm lock');
@@ -195,6 +219,12 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
       for(const field of ['dependencies','devDependencies','optionalDependencies']){
         context={phase:'importer',importer:rel,field};
         const declared={...(pkg[field]||{})}, locked=importer[field]||{};
+        // pnpm records an identical production/dev declaration once in dependencies.
+        if(field==='devDependencies'){
+          for(const [name,spec] of Object.entries(declared)){
+            if(!Object.hasOwn(locked,name) && pkg.dependencies?.[name]===spec && Object.hasOwn(importer.dependencies??{},name))delete declared[name];
+          }
+        }
         // Native pnpm auto-installs declared peers into the dependency importer.
         // Permit only declared peer specs, never arbitrary extra lock entries.
         if(field==='dependencies' && project.settings?.autoInstallPeers===true){
@@ -213,7 +243,10 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
           // Exact-name overrides are supported. Selector/range-dependent
           // rewrites are not inferred from an untrusted installed tree.
           const override=Object.hasOwn(workspace.overrides??{},name)?workspace.overrides[name]:undefined;
-          if(typeof spec!=='string'||typeof ref!=='string'||typeof entry.specifier!=='string'||(entry.specifier!==spec && entry.specifier!==override))return reject('locked-specifier-mismatch');
+          const localOverride=typeof override==='string' && override.startsWith('link:') &&
+            typeof entry?.specifier==='string' && entry.specifier.startsWith('link:') &&
+            path.resolve(dir,entry.specifier.slice(5))===path.resolve(root,override.slice(5));
+          if(typeof spec!=='string'||typeof ref!=='string'||typeof entry.specifier!=='string'||(entry.specifier!==spec && entry.specifier!==override && !localOverride))return reject('locked-specifier-mismatch');
           const localModules=path.join(dir,'node_modules');
           if(!physical(localModules))return reject('importer-tree-not-physical');
           const link=path.join(localModules,name), stat=fs.lstatSync(link,{throwIfNoEntry:false});
@@ -222,15 +255,25 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
           const real=fs.realpathSync(link);
           const actual=JSON.parse(fs.readFileSync(path.join(real,'package.json'),'utf8'));
           if(ref.startsWith('link:')){
-            if(typeof spec!=='string'||!spec.startsWith('workspace:'))return reject('unexpected-local-link');
+            if(!spec.startsWith('workspace:') && !localOverride)return reject('unexpected-local-link');
             const target=path.resolve(dir,ref.slice(5));
+            if(localOverride && target!==path.resolve(root,override.slice(5)))return reject('workspace-link-mismatch');
             if(!expected.has(path.relative(root,target).split(path.sep).join('/')||'.') ||
               real!==target || !physical(target) || actual.name!==name)return reject('workspace-link-mismatch');
           }else{
             const bare=ref.split('(')[0], at=bare.lastIndexOf('@');
-            const actualName=at>0?bare.slice(0,at):name, version=at>0?bare.slice(at+1):bare;
-            if(!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) ||
-              !real.startsWith(virtual+path.sep) || actual.name!==actualName || (actual.version!==version && actual.version!=='v'+version))return reject('registry-package-identity-mismatch');
+            let actualName=at>0?bare.slice(0,at):name, version=at>0?bare.slice(at+1):bare;
+            // A direct HTTPS tarball records its version and integrity in the
+            // package entry, rather than in the importer's version string.
+            if(bare.startsWith('https://')){
+              const lockedPackage=project.packages?.[name+'@'+bare];
+              if(spec!==bare || lockedPackage?.resolution?.tarball!==bare ||
+                !/^sha(?:256|384|512)-[A-Za-z0-9+/=]+$/.test(lockedPackage.resolution.integrity??''))return reject('tarball-lock-mismatch');
+              actualName=name;
+              version=lockedPackage.version;
+            }
+            if(typeof version!=='string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) ||
+              !real.startsWith(linkRoot+path.sep) || actual.name!==actualName || (actual.version!==version && actual.version!=='v'+version))return reject('registry-package-identity-mismatch');
           }
         }
       }
@@ -241,8 +284,8 @@ export async function pnpmProjectTreeMatchesLock(root, manifest, storage = depen
 
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-/** No shell, bounded output, and a deadline that also stops lifecycle-script children. */
-function runInstall(command, args, { cwd, timeoutMs }) {
+/** No shell; bound output, inactivity and total duration; stop lifecycle-script children. */
+export function runInstall(command, args, { cwd, timeoutMs, onProgress, checkCapacity }) {
   return new Promise(resolve => {
     const env={ ...dependencyStorageEnv(), CI: 'true' };
     const launch=pnpmLaunchSpec(command,args,{cwd,env});
@@ -252,37 +295,59 @@ function runInstall(command, args, { cwd, timeoutMs }) {
     });
     let output = '', timedOut = false, error = null, outputBytes=0, lastOutput=null;
     const startedAt=Date.now();
-    const collect = chunk => {
-      outputBytes+=chunk.length;
-      lastOutput=Date.now();
-      output += chunk.toString().slice(0, Math.max(0, 65536 - output.length));
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const timer = setTimeout(() => {
+    const diagnostics = () => ({elapsedMs:Date.now()-startedAt,outputBytes,lastOutputAgeMs:lastOutput===null?null:Date.now()-lastOutput});
+    let timeoutKind=null;
+    const stop = kind => {
+      if (timedOut) return;
       timedOut = true;
+      timeoutKind=kind;
       try {
         if (process.platform === 'win32') child.kill('SIGKILL');
         else process.kill(-child.pid, 'SIGKILL');
       } catch { /* the install already exited */ }
-    }, timeoutMs);
+    };
+    // Output signals activity, not installation success. Bound even noisy hangs.
+    const idleTimer = setTimeout(() => stop('no-output'), timeoutMs);
+    const ceilingTimer = setTimeout(() => stop('total-duration'), Math.min(timeoutMs*4, 7_200_000));
+    const reportTimer = onProgress ? setInterval(() => {
+      try { onProgress(diagnostics()); } catch { /* telemetry cannot change admission */ }
+    }, 30_000) : null;
+    const capacityTimer=checkCapacity ? setInterval(()=>{
+      if (timedOut) return;
+      try {
+        const pressure=checkCapacity();
+        if (!pressure) return;
+        error='Dependency capacity guard stopped installation: '+pressure.reason;
+      } catch (cause) { error='Dependency capacity guard failed: '+cause.message; }
+      stop('capacity');
+    },1000) : null;
+    const collect = chunk => {
+      outputBytes+=chunk.length;
+      lastOutput=Date.now();
+      output += chunk.toString().slice(0, Math.max(0, 65536 - output.length));
+      if (!timedOut) idleTimer.refresh();
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
     child.on('error', err => { error = err.message; });
     child.on('close', (exitCode, signal) => {
-      clearTimeout(timer);
-      const endedAt=Date.now();
-      resolve({ exitCode, signal, timedOut, output, error,
-        installerDiagnostics:{elapsedMs:endedAt-startedAt,outputBytes,lastOutputAgeMs:lastOutput===null?null:endedAt-lastOutput} });
+      clearTimeout(idleTimer);
+      clearTimeout(ceilingTimer);
+      if (reportTimer) clearInterval(reportTimer);
+      if (capacityTimer) clearInterval(capacityTimer);
+      resolve({ exitCode, signal, timedOut, output, error, timeoutKind,
+        installerDiagnostics:diagnostics() });
     });
   });
 }
 
-async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEOUT_MS, run = runInstall, packageRoot = RUNNING_PACKAGE_ROOT, diskPressure = updateDiskPressure } = {}) {
+async function ensure(root, { reason = 'work', timeoutMs, onProgress, run = runInstall, packageRoot = RUNNING_PACKAGE_ROOT, diskPressure = updateDiskPressure } = {}) {
   const started = Date.now();
   const base = { root, reason, manager: null, lockfile: null, command: null };
   const result = (status, fields = {}) => ({ ...base, ok: status !== 'failed', status, durationMs: Date.now() - started, ...fields });
   let lock, lockFd;
   try {
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000) throw new Error('Install timeout must be 1..600000 ms');
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_INSTALL_TIMEOUT_MS)) throw new Error('Install inactivity timeout must be 1..3600000 ms');
     const pendingPromotion = fs.lstatSync(path.join(root,'.total-recall-pnpm-promotion.json'),{throwIfNoEntry:false});
     if (!pendingPromotion && !LOCKFILES.some(([,file])=>fs.existsSync(path.join(root,file)))) return result('skipped',{trigger:'no-lockfile'});
     lock = brainUpdateLockPath(root);
@@ -309,7 +374,14 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
     const lockMtimeMs = fs.statSync(lockPath).mtimeMs;
     const modernYarn = manager === 'yarn' && (/^yarn@(?:[2-9]|\d{2,})\./.test(manifest.packageManager || '') || /^__metadata:/m.test(fs.readFileSync(lockPath, 'utf8')));
     const rawArgs = manager === 'npm' ? ['ci'] : ['install', modernYarn ? '--immutable' : '--frozen-lockfile'];
-    const args = manager === 'pnpm' ? dependencyStoragePnpmArgs(rawArgs) : rawArgs;
+    const sharedPnpm = manager === 'pnpm' && /^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') &&
+      fs.existsSync(path.join(root,'pnpm-workspace.yaml'));
+    const placement=dependencyStorageStatus();
+    const preferFast=Boolean(sharedPnpm && placement.fastPnpm);
+    const hydrate=preferFast && placement.fastPnpmMode==='hydrate';
+    const selectedArgs=preferFast ? [...rawArgs,...(hydrate?['--prefer-offline']:['--offline','--frozen-store'])] : rawArgs;
+    const args = manager === 'pnpm' ? dependencyStoragePnpmArgs(selectedArgs,process.env,{preferFast}) : selectedArgs;
+    if(preferFast) base.cacheMode=hydrate?'local-capacity-guarded':'local-frozen-offline';
     Object.assign(base, { manager, lockfile, command: [manager, ...args] });
     const installDir = () => path.join(root, modernYarn && fs.existsSync(path.join(root, '.pnp.cjs')) ? '.yarn' : 'node_modules');
     const markerPath = () => path.join(installDir(), MARKER);
@@ -324,8 +396,8 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
       try { verifiableNpm = Boolean(JSON.parse(fs.readFileSync(lockPath, 'utf8')).packages); }
       catch { /* older/invalid locks still go through the package manager */ }
     }
-    const sharedPnpm = manager === 'pnpm' && /^pnpm@12\.\d+\.\d+$/.test(manifest.packageManager || '') &&
-      fs.existsSync(path.join(root,'pnpm-workspace.yaml'));
+    timeoutMs ??= sharedPnpm ? DEFAULT_WORKSPACE_INSTALL_TIMEOUT_MS : DEFAULT_INSTALL_TIMEOUT_MS;
+    const invokeInstaller = (manager,args,cwd,checkCapacity) => run(manager,args,{cwd,timeoutMs,...(onProgress ? {onProgress} : {}),...(checkCapacity ? {checkCapacity} : {})});
     const verifiedGlobalPnpm = sharedPnpm && await pnpmSharedTreeMatchesLock(root,manifest);
     const verifiedProjectPnpm = sharedPnpm && !verifiedGlobalPnpm && await pnpmProjectTreeMatchesLock(root,manifest,undefined,failure=>{base.projectGraphFailure=failure;});
     const verifiedPnpm = verifiedGlobalPnpm || verifiedProjectPnpm;
@@ -351,7 +423,7 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
     const trigger = fs.existsSync(installDir()) ? 'stale' : 'missing';
     if (sourceRuntimeLeasesActive(root)) return result('failed', { trigger: 'active-runtime', error: 'A source runtime may use this checkout; dependency replacement requires coordinated maintenance' });
     const stamp = { version: 1, manager, lockfile, lockHash, lockMtimeMs, installedAt: new Date().toISOString() };
-    const failure = installed => result('failed', { ...installed, trigger, error: installed.error || (installed.timedOut ? `Install timed out after ${timeoutMs} ms` : `Install exited ${installed.exitCode ?? installed.signal ?? 'without a status'}`) });
+    const failure = installed => result('failed', { ...installed, trigger, error: installed.error || (installed.timedOut ? (installed.timeoutKind === 'total-duration' ? 'Install reached its maximum total duration' : `Install produced no output for ${timeoutMs} ms`) : `Install exited ${installed.exitCode ?? installed.signal ?? 'without a status'}`) });
     const failed = installed => installed.error || installed.timedOut || installed.exitCode !== 0;
     // Reuse the fleet updater's native project-workspace transaction for a
     // frozen repair. Never run pnpm over the live importer trees.
@@ -397,7 +469,20 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
             }
           }
           if (pressure && !externalStorage) return result('failed',{trigger:pressure.reason,error:'Insufficient verified disk space for staged workspace recovery',diskPressure:pressure});
-          const mutationOwner = dependencyStorageMutationOwner({cwd:root});
+          const workspaceArgs=args;
+          const checkHotPolicy=()=>{
+            const current=dependencyStorageStatus();
+            if(current.fastPnpm!==placement.fastPnpm || current.fastPnpmMode!==placement.fastPnpmMode) throw new Error('Dependency store changed during recovery');
+          };
+          const checkCapacity=hydrate?()=>{
+            checkHotPolicy();
+            return diskPressure(root,{operation:'pnpm-hot-running'});
+          }:undefined;
+          if(hydrate) {
+            const hotPressure=diskPressure(root,{operation:'pnpm-hot-start'});
+            if(hotPressure) return result('failed',{trigger:hotPressure.reason,error:'Insufficient verified capacity for SSD cache hydration',diskPressure:hotPressure});
+          }
+          const mutationOwner = dependencyStorageMutationOwner({cwd:root,preferFast});
           if (mutationOwner) {
             storeLock = brainUpdateLockPath(mutationOwner);
             storeFd = acquireBrainUpdateLock(storeLock,{waitMs:0});
@@ -428,16 +513,23 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
             external.checkStage();
           };
           checkExternal();
-          if (!isDeepStrictEqual(args,dependencyStoragePnpmArgs(rawArgs))) throw new Error('Dependency store changed during recovery');
+          if(preferFast) {
+            checkHotPolicy();
+            if (!isDeepStrictEqual(workspaceArgs,dependencyStoragePnpmArgs(selectedArgs,process.env,{preferFast}))) throw new Error('Dependency store changed during recovery');
+          }
           if (candidate.resumed) {
             installerComplete=true;
             base.resumedCandidate=candidate.stage;
           } else {
             installerStarted = true;
-            const installed = await run(manager,args,{cwd:candidate.stage,timeoutMs});
+            const installed = await invokeInstaller(manager,workspaceArgs,candidate.stage,checkCapacity);
             installerComplete = !(installed.timedOut && process.platform==='win32');
             if (installerComplete) candidate.markInstallerComplete();
             if (failed(installed)) return failure(installed);
+          }
+          if (checkCapacity) {
+            const hotPressure=checkCapacity();
+            if(hotPressure) return result('failed',{trigger:hotPressure.reason,error:'SSD capacity changed during hydration',diskPressure:hotPressure});
           }
           candidate.checkCandidateInputs();
           const verify = async directory => hash(path.join(directory,lockfile))===lockHash &&
@@ -491,7 +583,7 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
       const prepared = prepareNpmStage(root, lockfile);
       let installerComplete = false;
       try {
-        const installed = await run(manager, [...args, '--global=false', '--prefix', prepared.stage], { cwd: prepared.stage, timeoutMs });
+        const installed = await invokeInstaller(manager, [...args, '--global=false', '--prefix', prepared.stage], prepared.stage);
         // POSIX runInstall kills the entire process group on timeout; an
         // unconfirmed Windows timeout remains isolated for explicit inspection.
         installerComplete = !(installed.timedOut && process.platform === 'win32');
@@ -527,7 +619,7 @@ async function ensure(root, { reason = 'work', timeoutMs = DEFAULT_INSTALL_TIMEO
         storeFd = acquireBrainUpdateLock(storeLock,{waitMs:0});
         assertDependencyStoreIdle(mutationOwner);
       }
-      installed = await run(manager, args, { cwd: root, timeoutMs });
+      installed = await invokeInstaller(manager, args, root);
     } finally {
       if (storeFd !== undefined) { fs.closeSync(storeFd); fs.unlinkSync(storeLock); }
     }

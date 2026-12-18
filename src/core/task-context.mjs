@@ -5,6 +5,7 @@ import { estimateTokens, RULE_CATEGORIES, ruleAppliesToRepo } from './context-po
 import { retrievePluginContext } from './context-providers.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
+import { observedMemorySource } from './vault-files.mjs';
 
 const hash = text => crypto.createHash('sha256').update(String(text)).digest('hex');
 const STOP = new Set('a an and are as at be before by can do for from how i in is it of on or our should so that the their this to use we what when which with you'.split(' '));
@@ -42,10 +43,17 @@ export function extractTaskPassage(text, task, { maxChars = 1000, anchorLine } =
   return { text: passage.trim(), startLine: start + 1, endLine: end, ...(startColumn > 1 ? { startColumn } : {}) };
 }
 
+function vaultEvidenceSource(node, layer, body) {
+  const observed = observedMemorySource(node);
+  return { kind: 'vault', layer, slug: node.slug, hash: hash(body), stale: 'unknown',
+    documentHash: observed?.documentHash ?? null, epistemicStatus: 'unknown',
+    documentProvenance: observed ? 'observed_serialized_bytes' : 'unavailable' };
+}
+
 export function renderTaskEvidence(item) {
   const source = item.source;
   const location = source.kind === 'vault' ? `memory ${source.layer}:${source.slug} (body)` : source.path;
-  return `### Task evidence [${item.id}]\n${item.title}\nSource: ${location}:${source.startLine}-${source.endLine}; sha256:${source.hash}${source.stale === false ? '' : `; freshness:${source.stale === true ? 'stale' : 'unknown'}`}${source.relatedTo ? `; vicinity:${source.relatedTo}` : ''}\n\n${item.text}`;
+  return `### Task evidence [${item.id}]\n${item.title}\nSource: ${location}:${source.startLine}-${source.endLine}; sha256:${source.hash}${source.stale === false ? '' : `; freshness:${source.stale === true ? 'stale' : 'unknown'}`}${source.relatedTo ? `; vicinity:${source.relatedTo}` : ''}${source.kind === 'vault' ? `; document-sha256:${source.documentHash ?? 'unavailable'}; validity:unknown` : ''}\n\n${item.text}`;
 }
 
 export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, indexScopes,
@@ -91,7 +99,7 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
     return { node, layer, body, score, relevant: lexical >= minLexicalOverlap && lexical > 0 || similarity >= .35 };
   }).filter(row => row.relevant).sort((a, b) => b.score - a.score || a.node.slug.localeCompare(b.node.slug));
   const evidence = candidates.slice(0, 4).map(row => ({ id: `vault:${row.layer}:${row.node.slug}`, provider: 'vault', title: row.node.title || row.node.slug,
-    score: row.score, ...extractTaskPassage(row.body, query), source: { kind: 'vault', layer: row.layer, slug: row.node.slug, hash: hash(row.body), stale: false } }));
+    score: row.score, ...extractTaskPassage(row.body, query), source: vaultEvidenceSource(row.node, row.layer, row.body) }));
   // One explicit memory relation may supply necessary vicinity; it never admits another rule or another repository.
   const selected = new Set(evidence.map(row => row.id));
   for (const seed of candidates.slice(0, 2)) {
@@ -101,7 +109,7 @@ export async function retrieveTaskKnowledge({ query, nodes = [], derivedDir, ind
       if (selected.has(id)) continue;
       const body = String(node.body || node.content || '');
       evidence.push({ id, provider: 'vault', title: node.title || node.slug, score: seed.score * .7, ...extractTaskPassage(body, query),
-        source: { kind: 'vault', layer: seed.layer, slug: node.slug, hash: hash(body), stale: false, relatedTo: seed.node.slug } });
+        source: { ...vaultEvidenceSource(node, seed.layer, body), relatedTo: seed.node.slug } });
       selected.add(id);
     }
   }

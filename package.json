@@ -82,9 +82,9 @@
   },
   "homepage": "https://github.com/gregiteen/total-recall#readme",
   "dependencies": {
-    "@gregiteen/ssss-cli": "0.17.0",
+    "@gregiteen/ssss-cli": "0.18.0",
     "@simplewebauthn/server": "^13.3.2",
-    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.17.0",
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.18.0",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^12.11.1",
     "cookie-parser": "^1.4.7",
@@ -133,7 +133,7 @@
     "argparse": "2.0.1",
     "minimatch": "^11.0.4",
     "tar": "8.0.5",
-    "@gregiteen/ssss-cli": "0.17.0"
+    "@gregiteen/ssss-cli": "0.18.0"
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true,

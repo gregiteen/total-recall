@@ -21,6 +21,27 @@ export function ssssEventSigningPolicy(env = process.env) {
   return { ref, pin };
 }
 
+/** Native document policy is explicit and host-owned. It never overrides or
+ * relaxes a global required policy. Scope declarations contain only references
+ * and public pins, and are not accepted from operation envelopes. */
+export function ssssNativeDocumentSigningPolicy(plugin, env = process.env) {
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin || '')) throw new Error('Invalid native document owner');
+  const global = ssssEventSigningPolicy(env);
+  const raw = env.TR_SSSS_NATIVE_DOCUMENT_PQ_POLICIES;
+  if (raw === undefined) return global;
+  let entries;
+  try { entries = JSON.parse(raw); } catch { throw new Error('Invalid native document PQ policy'); }
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries) || !Object.keys(entries).length) throw new Error('Invalid native document PQ policy');
+  for (const [owner, policy] of Object.entries(entries)) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(owner) || !policy || typeof policy !== 'object' || Array.isArray(policy) ||
+        Object.keys(policy).length !== 2 || !Object.hasOwn(policy, 'ref') || !Object.hasOwn(policy, 'pin') ||
+        typeof policy.ref !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(policy.ref) ||
+        typeof policy.pin !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(policy.pin)) throw new Error('Invalid native document PQ policy');
+    if (global && (global.ref !== policy.ref || global.pin !== policy.pin)) throw new Error('Native document PQ policy conflicts with global required policy');
+  }
+  return global || (Object.hasOwn(entries, plugin) ? Object.freeze(entries[plugin]) : null);
+}
+
 /** Only non-secret references and public key pins may enter host configuration. */
 export async function resolveSsssEventSigning(policy, { load = loadPluginModule, pqSupported = false } = {}) {
   if (policy === null) return undefined;

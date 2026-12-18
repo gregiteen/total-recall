@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { brainUpdateLockPath } from './brain-update-lock.mjs';
-import { ensureDependencies, DEFAULT_INSTALL_TIMEOUT_MS, pnpmSharedTreeMatchesLock, pnpmProjectTreeMatchesLock } from './ensure-dependencies.mjs';
+import { ensureDependencies, runInstall, DEFAULT_INSTALL_TIMEOUT_MS, DEFAULT_WORKSPACE_INSTALL_TIMEOUT_MS, MAX_INSTALL_TIMEOUT_MS, pnpmSharedTreeMatchesLock, pnpmProjectTreeMatchesLock } from './ensure-dependencies.mjs';
 
 describe('ensureDependencies', () => {
   let root, run;
@@ -226,6 +226,33 @@ describe('ensureDependencies', () => {
     expect(await ensure()).toMatchObject({ok:false,trigger:'workspace-lock-mismatch'});
     expect(run).not.toHaveBeenCalled();
   });
+  it('verifies a configured global pnpm workspace, nested members and importer-relative overrides',async()=>{
+    const manifest={name:'fixture',version:'1.0.0',packageManager:'pnpm@12.29.0',workspaces:['packages/*/*'],dependencies:{dep:'1.2.3'}};
+    write('package.json',manifest);
+    write('pnpm-workspace.yaml','packages: [packages/*/*]\noverrides:\n  lib: link:packages/vendor/lib\n');
+    fs.mkdirSync(file('packages/client/web/node_modules'),{recursive:true});
+    fs.mkdirSync(file('packages/vendor/lib'),{recursive:true});
+    write('packages/client/web/package.json',{name:'web',dependencies:{lib:'workspace:*'},devDependencies:{lib:'workspace:*'}});
+    write('packages/vendor/lib/package.json',{name:'lib',version:'1.0.0'});
+    const lock='lockfileVersion: "9.0"\noverrides:\n  lib: link:packages/vendor/lib\nimporters:\n  .:\n    dependencies:\n      dep:\n        specifier: 1.2.3\n        version: 1.2.3\n  packages/client/web:\n    dependencies:\n      lib:\n        specifier: link:../../vendor/lib\n        version: link:../../vendor/lib\n  packages/vendor/lib: {}\n';
+    const store=file('store/v11'), target=path.join(store,'links','dep','node_modules','dep');
+    fs.mkdirSync(target,{recursive:true});
+    fs.writeFileSync(path.join(target,'package.json'),JSON.stringify({name:'dep',version:'1.2.3'}));
+    fs.mkdirSync(file('node_modules/.pnpm'),{recursive:true});
+    fs.symlinkSync(target,file('node_modules/dep'),'dir');
+    fs.symlinkSync(file('packages/vendor/lib'),file('packages/client/web/node_modules/lib'),'dir');
+    write('pnpm-lock.yaml',lock);write('node_modules/.pnpm/lock.yaml',lock);
+    const metadata={packageManager:manifest.packageManager,nodeLinker:'isolated',storeDir:store,virtualStoreDir:path.join(store,'links'),included:{dependencies:true,devDependencies:true,optionalDependencies:true},pendingBuilds:[],allowBuilds:{}};
+    write('node_modules/.modules.yaml',metadata);
+    const check=()=>pnpmProjectTreeMatchesLock(root,manifest,()=>({configured:true,pnpm:file('store')}));
+    expect(await check()).toBe(true);
+    expect(await pnpmProjectTreeMatchesLock(root,manifest,()=>({configured:false}))).toBe(false);
+    write('packages/client/web/package.json',{name:'web',dependencies:{lib:'workspace:*'},devDependencies:{lib:'workspace:~'}});
+    expect(await check()).toBe(false);
+    write('packages/client/web/package.json',{name:'web',dependencies:{lib:'workspace:*'},devDependencies:{lib:'workspace:*'}});
+    fs.unlinkSync(file('packages/client/web/node_modules/lib'));
+    expect(await check()).toBe(false);
+  });
   it('recognizes only declared auto-installed peers and exact v-prefixed package versions in a project store',async()=>{
     const manifest={name:'fixture',version:'1.0.0',packageManager:'pnpm@12.29.0',peerDependencies:{dep:'^1.0.0'}};
     write('package.json',manifest);
@@ -299,7 +326,7 @@ describe('ensureDependencies', () => {
     expect(await ensure()).toMatchObject({ ok: false, error: expect.stringContaining('changed during install') });
     expect(fs.existsSync(marker())).toBe(false);
   });
-  it.each([0, -1, 1.5, 600001, NaN])('rejects an invalid timeout (%s)', async timeoutMs => {
+  it.each([0, -1, 1.5, MAX_INSTALL_TIMEOUT_MS + 1, NaN])('rejects an invalid timeout (%s)', async timeoutMs => {
     locked();
     expect((await ensure({ timeoutMs })).ok).toBe(false);
     expect(run).not.toHaveBeenCalled();
@@ -322,13 +349,46 @@ describe('ensureDependencies', () => {
     fs.writeFileSync(file('bin/npm'), `#!/usr/bin/env node\n${source}`, { mode: 0o700 });
     vi.stubEnv('PATH', file('bin'));
   };
-  it('bounds a real fixture process and kills it at its deadline', async () => {
+  it('bounds a real silent fixture process and reports the inactivity limit', async () => {
     locked();
     executable('setInterval(() => {}, 1000);');
     const result = await ensureDependencies(root, { timeoutMs: 100, diskPressure: () => null });
-    expect(result).toMatchObject({ ok: false, status: 'failed', timedOut: true });
+    expect(result).toMatchObject({ ok: false, status: 'failed', timedOut: true, timeoutKind: 'no-output' });
     expect(result.durationMs).toBeLessThan(5000);
     expect(fs.existsSync(marker())).toBe(false);
+  });
+  it('lets a real installer finish beyond the original silence window while output arrives', async () => {
+    locked();
+    executable('const timer = setInterval(() => console.log("progress"), 100); setTimeout(() => clearInterval(timer), 1500);');
+    const result = await ensureDependencies(root, { timeoutMs: 1000, diskPressure: () => null });
+    expect(result).toMatchObject({ ok: true, status: 'installed' });
+    expect(result.durationMs).toBeGreaterThan(1000);
+    expect(fs.existsSync(marker())).toBe(true);
+  });
+  it('terminates a real active installer on capacity pressure, independent of output', async () => {
+    locked();
+    executable('setInterval(() => console.log("progress"), 100);');
+    const result=await runInstall('npm',['ci'],{cwd:root,timeoutMs:5000,checkCapacity:()=>({reason:'disk-pressure'})});
+    expect(result).toMatchObject({timeoutKind:'capacity',error:expect.stringContaining('disk-pressure')});
+    expect(result.exitCode).not.toBe(0);
+    expect(fs.existsSync(marker())).toBe(false);
+  });
+  it('still terminates a noisy installer at the total-duration ceiling', async () => {
+    locked();
+    executable('setInterval(() => console.log("noise"), 50);');
+    const result = await ensureDependencies(root, { timeoutMs: 500, diskPressure: () => null });
+    expect(result).toMatchObject({ ok: false, timedOut: true, timeoutKind: 'total-duration' });
+    expect(fs.existsSync(marker())).toBe(false);
+  });
+  it('uses a longer default inactivity budget for native pnpm workspace restoration', async () => {
+    write('package.json', {name:'fixture', packageManager:'pnpm@12.29.0'});
+    write('pnpm-workspace.yaml', 'packages: [packages/*]\nvirtualStoreType: project\n');
+    fs.mkdirSync(file('packages/lib'), {recursive:true});
+    write('packages/lib/package.json', {name:'lib', version:'1.0.0'});
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\nimporters:\n  .: {}\n  packages/lib: {}\n');
+    run.mockResolvedValue({exitCode:9});
+    expect(await ensure()).toMatchObject({ok:false, exitCode:9});
+    expect(run).toHaveBeenCalledWith('pnpm', ['install','--frozen-lockfile'], expect.objectContaining({timeoutMs:DEFAULT_WORKSPACE_INSTALL_TIMEOUT_MS}));
   });
   it('handles a missing executable without an unhandled error event', async () => {
     locked();

@@ -87,6 +87,25 @@ fs.statfsSync = function (target, ...args) {
     }
     expect(calls()).toEqual([]);
   });
+  it.each(['0','-1','1.5','3600001','NaN'])('rejects invalid dependency inactivity budget %s before installation', value => {
+    const result = ack('edit', {extra:['--dependency-idle-timeout-ms',value]});
+    expect(result.status).toBe(1);
+    expect(parsed(result)).toMatchObject({ok:false,problems:[expect.stringContaining('--dependency-idle-timeout-ms')]});
+    expect(calls()).toEqual([]);
+  });
+  it('requires a value and an edit/test action for the dependency inactivity option', () => {
+    for (const [action,extra] of [['edit',['--dependency-idle-timeout-ms']],['read',['--dependency-idle-timeout-ms','1000']]]) {
+      const result=ack(action,{extra});
+      expect(result.status).toBe(1);
+      expect(parsed(result)).toMatchObject({ok:false});
+    }
+    expect(calls()).toEqual([]);
+  });
+  it('accepts a configured inactivity budget through the real CLI', () => {
+    const result=ack('edit',{extra:['--dependency-idle-timeout-ms','1800000']});
+    expect(result.status,result.stderr).toBe(0);
+    expect(parsed(result)).toMatchObject({ok:true,dependencies:{status:'installed'}});
+  });
   it('reports the no-lockfile skip in preflight output', () => {
     fs.rmSync(path.join(repo, 'package-lock.json'));
     expect(parsed(ack())).toMatchObject({ ok: true, dependencies: { status: 'skipped', trigger: 'no-lockfile' } });

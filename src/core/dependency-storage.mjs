@@ -33,6 +33,14 @@ function pathsFor(root, {create = false, device = p => fs.statSync(p).dev} = {})
   return paths;
 }
 
+/** Explicit existing hot cache on the home volume. Never create or move it implicitly. */
+export function verifyFastPnpmStore(directory, {home=os.homedir(), device=p=>fs.statSync(p).dev}={}) {
+  if(typeof directory!=='string'||!path.isAbsolute(directory)||/[\r\n\0]/.test(directory)) throw new Error('Fast pnpm store must be an absolute path');
+  if(fs.realpathSync(directory)!==directory||!fs.lstatSync(directory).isDirectory()||device(directory)!==device(home)) throw new Error('Fast pnpm store must be a physical directory on the home volume');
+  fs.accessSync(directory,fs.constants.W_OK);
+  return directory;
+}
+
 export function dependencyStorageStatus({env = process.env, home = env.HOME || os.homedir(), device} = {}) {
   const file = dependencyStorageFile(env);
   let policy;
@@ -50,19 +58,25 @@ export function dependencyStorageStatus({env = process.env, home = env.HOME || o
       if (value !== undefined && (!Number.isSafeInteger(value) || value < min || value > 1024)) throw new Error('Invalid dependency disk budget: '+key);
     }
   }
-  return {configured:true,root,...stores,...(diskBudget===undefined?{}:{diskBudget})};
+  const fastPnpm = policy.fastPnpm === undefined ? undefined : verifyFastPnpmStore(policy.fastPnpm,{home,device});
+  if (policy.fastPnpmMode!==undefined && (!fastPnpm || !['frozen','hydrate'].includes(policy.fastPnpmMode))) throw new Error('Invalid fast pnpm mode');
+  return {configured:true,root,...stores,...(diskBudget===undefined?{}:{diskBudget}),...(fastPnpm===undefined?{}:{fastPnpm,fastPnpmMode:policy.fastPnpmMode??'frozen'})};
 }
 
-export function configureDependencyStorage(root, {env=process.env,home=env.HOME||os.homedir(),device}={}) {
+export function configureDependencyStorage(root, {env=process.env,home=env.HOME||os.homedir(),device,fastPnpm,fastPnpmMode}={}) {
   root=verifyRoot(root,{home,device});
   pathsFor(root,{create:true,device});
   const file=dependencyStorageFile(env);
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   let prior;
   try { prior=JSON.parse(fs.readFileSync(file,'utf8')); } catch(error) { if(error.code!=='ENOENT')throw error; }
+  const hot = fastPnpm === undefined ? prior?.fastPnpm : fastPnpm;
+  if(hot!==undefined && hot!==null) verifyFastPnpmStore(hot,{home,device});
+  const hotMode=fastPnpmMode??prior?.fastPnpmMode??'frozen';
+  if(!['frozen','hydrate'].includes(hotMode) || (fastPnpmMode!==undefined && hot==null)) throw new Error('Invalid fast pnpm mode');
   const temporary=file+'.'+crypto.randomUUID();
   try {
-    fs.writeFileSync(temporary,JSON.stringify({version:1,root,...(prior?.diskBudget!==undefined?{diskBudget:prior.diskBudget}:{})},null,2)+'\n',{mode:0o600,flag:'wx'});
+    fs.writeFileSync(temporary,JSON.stringify({version:1,root,...(prior?.diskBudget!==undefined?{diskBudget:prior.diskBudget}:{}),...(hot==null?{}:{fastPnpm:hot,fastPnpmMode:hotMode})},null,2)+'\n',{mode:0o600,flag:'wx'});
     fs.renameSync(temporary,file);
   } finally {fs.rmSync(temporary,{force:true});}
   return dependencyStorageStatus({env,home,device});
@@ -82,19 +96,21 @@ export function dependencyStorageEnv(env=process.env,options={}) {
 /** pnpm 12 does not honor npm_config_store_dir; use its real CLI flag. */
 export function dependencyStoragePnpmArgs(args, env=process.env, options={}) {
   const status=dependencyStorageStatus({env,...options});
-  return status.configured ? ['--store-dir',status.pnpm,...args] : args;
+  const selected=options.preferFast && status.fastPnpm ? status.fastPnpm : status.pnpm;
+  return status.configured ? ['--store-dir',selected,...args] : args;
 }
 
 /** Same store mutation owner used by Plugin Manager. Its canonical lock
  * serializes managed pnpm writes across Core versions and project roots. */
-export function dependencyStorageMutationOwner({env=process.env,cwd=process.cwd(),exec=packageManagerSpawnSync,storage=dependencyStorageStatus}={}) {
+export function dependencyStorageMutationOwner({env=process.env,cwd=process.cwd(),exec=packageManagerSpawnSync,storage=dependencyStorageStatus,preferFast=false}={}) {
   const status=storage({env});
   if(!status.configured)return null;
-  const query=exec('pnpm',['--store-dir',status.pnpm,'store','path'],{
+  const selected=preferFast && status.fastPnpm ? status.fastPnpm : status.pnpm;
+  const query=exec('pnpm',['--store-dir',selected,'store','path'],{
     cwd,env,encoding:'utf8',timeout:15000,maxBuffer:65536,
   });
   const store=query.stdout?.trim();
-  if(query.status!==0||!path.isAbsolute(store||'')||path.dirname(store)!==status.pnpm||!/^v\d+$/.test(path.basename(store))) {
+  if(query.status!==0||!path.isAbsolute(store||'')||path.dirname(store)!==selected||!/^v\d+$/.test(path.basename(store))) {
     throw new Error('Unable to verify the configured pnpm store for mutation');
   }
   const stat=fs.lstatSync(store,{throwIfNoEntry:false});

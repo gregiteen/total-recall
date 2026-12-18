@@ -62,6 +62,9 @@ export function parseArgs(args) {
     else if (a === '--defaults') opts.defaults = true;
     else if (a === '--global-packages') opts.globalPackages = true;
     else if (a === '--dependency-storage') opts.dependencyStorage = true;
+    else if (a === '--fast-pnpm-dir') { if (!args[i+1] || args[i+1].startsWith('-')) throw new Error('--fast-pnpm-dir requires a path'); opts.fastPnpm = args[++i]; }
+    else if (a === '--clear-fast-pnpm') opts.fastPnpm = null;
+    else if (a === '--fast-pnpm-mode') { if (!['frozen','hydrate'].includes(args[i+1])) throw new Error('--fast-pnpm-mode must be frozen or hydrate'); opts.fastPnpmMode=args[++i]; }
     else if (a === '--store-dir') { if (!args[i+1] || args[i+1].startsWith('-')) throw new Error('--store-dir requires a path'); opts.storeDir = args[++i]; }
   }
   if (opts.onlyRepos && (!opts.allBrains || !opts.repos.length || opts.automatic || opts.defaults || opts.globalPackages || opts.dependencyStorage || opts.installAutopull || opts.status)) {
@@ -83,6 +86,8 @@ function printHelp() {
     total-recall update --repo <path>   Include extra root (repeatable)
     total-recall update --dependency-storage [--store-dir <mounted-directory> --apply]
         Inspect or configure host-local package caches on a separate volume.
+        With --apply, --fast-pnpm-dir <existing-local-store> selects an SSD cache for native workspace restoration.
+        --fast-pnpm-mode frozen (default) uses the read-only offline cache; hydrate fetches missing locked content with capacity protection. --clear-fast-pnpm restores the default.
     total-recall update --global-packages --apply
         Stage, verify and atomically exchange this node's installed CLI packages.
     total-recall update --all-brains    Plan SSSS + Total Recall updates, including plugins/nested packages
@@ -138,9 +143,10 @@ export default async function update(args = []) {
     return;
   }
 
-  if (opts.dependencyStorage || opts.storeDir) {
+  if (opts.dependencyStorage || opts.storeDir || opts.fastPnpm !== undefined || opts.fastPnpmMode !== undefined) {
     if (!opts.dependencyStorage || opts.automatic || opts.allBrains || opts.globalPackages || opts.defaults || opts.status || opts.repos.length || opts.installAutopull || (opts.apply && (!opts.storeDir || opts.dryRun)) || (opts.storeDir && !opts.apply)) throw new Error('Use --dependency-storage alone for status, or --dependency-storage --store-dir <path> --apply to configure');
-    const report = opts.apply ? configureDependencyStorage(opts.storeDir) : dependencyStorageStatus();
+    if ((opts.fastPnpm !== undefined || opts.fastPnpmMode !== undefined) && !opts.apply) throw new Error('Fast pnpm configuration requires --apply');
+    const report = opts.apply ? configureDependencyStorage(opts.storeDir, {fastPnpm:opts.fastPnpm,fastPnpmMode:opts.fastPnpmMode}) : dependencyStorageStatus();
     console.log(JSON.stringify(report,null,2));
     return report;
   }

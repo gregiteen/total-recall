@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { updateGlobalBrainPackages, findLinkedSourceCheckout } from './global-brain-updates.mjs';
+import { updateGlobalBrainPackages, findLinkedSourceCheckout, globalProductionServerGuard } from './global-brain-updates.mjs';
 import { planServerReplacement } from './server-restart.mjs';
 
 function fakeGlobalRoot() {
@@ -24,6 +24,35 @@ function execFor(root, calls) {
     return { status: 0, stdout: '' };
   };
 }
+
+describe('production systemd package guard', () => {
+  const guard = (stdout, status = 0) => globalProductionServerGuard('/opt/lib/node_modules/total-recall-brain', {
+    platform: 'linux', systemd: true, exec: () => ({ stdout, status })
+  });
+  it('rejects the mutable package even when the service is inactive', () => {
+    expect(guard('LoadState=loaded\nWorkingDirectory=/opt/lib/node_modules/total-recall-brain\n')).toContain('mutable global Core');
+  });
+  it('rejects a working directory below the mutable package', () => {
+    expect(guard('LoadState=loaded\nWorkingDirectory=/opt/lib/node_modules/total-recall-brain/src\n')).toContain('mutable global Core');
+  });
+  it('allows a separate deployment or an absent service', () => {
+    expect(guard('LoadState=loaded\nWorkingDirectory=/srv/total-recall\n')).toBeNull();
+    expect(guard('LoadState=not-found\nWorkingDirectory=\n', 1)).toBeNull();
+  });
+  it('fails closed if service configuration cannot be verified', () => {
+    expect(guard('', 1)).toContain('Cannot verify');
+    expect(guard('LoadState=loaded\nWorkingDirectory=\n')).toContain('Cannot verify');
+  });
+  it('blocks Core staging without invoking npm install', () => {
+    const {base, root}=fakeGlobalRoot();
+    try {
+      const calls=[];
+      const result=updateGlobalBrainPackages({versions:{'total-recall-brain':'3.52.28'},exec:execFor(root,calls),guard:()=> 'production service owns package'});
+      expect(result.results.find(row=>row.package==='total-recall-brain')).toMatchObject({status:'failed',error:'production service owns package'});
+      expect(calls.some(c=>c.includes('install'))).toBe(false);
+    } finally {fs.rmSync(base,{recursive:true,force:true});}
+  });
+});
 
 describe('updateGlobalBrainPackages', () => {
   it('refuses to install a competing global runtime when npm selects a different prefix', () => {
@@ -181,6 +210,17 @@ describe('updateGlobalBrainPackages', () => {
       });
       expect(incomplete.results[0]).toMatchObject({
         status: 'failed', error: expect.stringContaining('daemon-loop.mjs'), installed: '3.52.17',
+      });
+      expect(version(bin)).toBe('3.52.17');
+
+      let guardChecks = 0;
+      const serviceAppeared = updateGlobalBrainPackages({
+        versions: next, exec: stageWith(() => {}),
+        guard: () => ++guardChecks === 1 ? null : 'production service owns package',
+      });
+      expect(guardChecks).toBe(2);
+      expect(serviceAppeared.results[0]).toMatchObject({
+        status: 'failed', error: 'production service owns package', installed: '3.52.17',
       });
       expect(version(bin)).toBe('3.52.17');
 

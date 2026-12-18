@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import crypto from 'node:crypto';
-import { ssssEventSigningPolicy, resolveSsssEventSigning, isAuthResolvedSsssSigning } from './ssss-event-signing.mjs';
+import { ssssEventSigningPolicy, ssssNativeDocumentSigningPolicy, resolveSsssEventSigning, isAuthResolvedSsssSigning } from './ssss-event-signing.mjs';
 const keys = crypto.generateKeyPairSync('ml-dsa-87');
 const pin = 'sha256:' + crypto.createHash('sha256').update(keys.publicKey.export({format:'der',type:'spki'})).digest('hex');
 const config = { TR_SSSS_PQ_MODE:'required', TR_SSSS_PQ_KEY_REF:'fixture', TR_SSSS_PQ_PUBLIC_KEY_SHA256:pin };
@@ -38,5 +38,26 @@ describe('SSSS Auth-owned PQ signing',()=>{
       await expect(resolveSsssEventSigning(policy,{load:auth.load,pqSupported:true})).rejects.toThrow('unavailable or does not match');
     }
     await expect(resolveSsssEventSigning(policy,{load:async()=>{throw new Error('secret-test-sentinel')},pqSupported:true})).rejects.toThrow(/^SSSS post-quantum signing key unavailable or does not match trusted pin$/);
+  });
+});
+
+describe('native owner document signing policy',()=>{
+  const envFor = entries => ({TR_SSSS_NATIVE_DOCUMENT_PQ_POLICIES:JSON.stringify(entries)});
+  it('requires the configured owner key without blocking unrelated Auth metadata',()=>{
+    const env=envFor({'media-player':policy});
+    expect(ssssNativeDocumentSigningPolicy('media-player',env)).toEqual(policy);
+    expect(ssssNativeDocumentSigningPolicy('auth',env)).toBeNull();
+    expect(ssssEventSigningPolicy(env)).toBeNull();
+  });
+  it('never weakens a global required policy',()=>{
+    expect(ssssNativeDocumentSigningPolicy('auth',config)).toEqual(policy);
+    expect(ssssNativeDocumentSigningPolicy('auth',{...config,...envFor({'media-player':policy})})).toEqual(policy);
+    expect(()=>ssssNativeDocumentSigningPolicy('media-player',{...config,...envFor({'media-player':{...policy,ref:'other'}})})).toThrow(/conflicts/);
+  });
+  it('rejects malformed scope declarations before any owner writes',()=>{
+    for(const env of [{TR_SSSS_NATIVE_DOCUMENT_PQ_POLICIES:'{'},envFor([]),envFor({}),envFor({'media-player':{...policy,mode:'off'}}),envFor({'media-player':{ref:'bad ref',pin}}),envFor({'media-player':{ref:'valid',pin:'bad'}})]) {
+      expect(()=>ssssNativeDocumentSigningPolicy('auth',env)).toThrow(/Invalid native document PQ policy/);
+    }
+    expect(()=>ssssNativeDocumentSigningPolicy('../escape',{})).toThrow(/Invalid native document owner/);
   });
 });

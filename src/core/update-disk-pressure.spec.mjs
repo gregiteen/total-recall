@@ -35,6 +35,15 @@ describe('operation-specific dependency storage admission',()=>{
       expect(updateDiskPressure('/repo',{...options,...invalid})).toMatchObject({minimumFreeBytes:40*G});
     }
   });
+  it('protects internal capacity separately during explicit hot-cache hydration',()=>{
+    const storage=()=>({configured:true,fastPnpm:'/local/cache',fastPnpmMode:'hydrate'});
+    const free=bytes=>()=>bytes;
+    expect(updateDiskPressure('/repo',{operation:'pnpm-hot-start',storage,free:free(18*G)})).toBeNull();
+    expect(updateDiskPressure('/repo',{operation:'pnpm-hot-start',storage,free:free(17*G)})).toMatchObject({directory:'/local/cache',minimumFreeBytes:18*G});
+    expect(updateDiskPressure('/repo',{operation:'pnpm-hot-running',storage,free:free(11*G)})).toMatchObject({minimumFreeBytes:12*G});
+    expect(updateDiskPressure('/repo',{operation:'pnpm-hot-running',storage,free:()=>null})).toMatchObject({reason:'disk-space-unavailable'});
+    expect(updateDiskPressure('/repo',{operation:'pnpm-hot-start',storage:()=>({configured:true,fastPnpm:'/local/cache',fastPnpmMode:'frozen'}),free:free(100*G)})).toMatchObject({reason:'dependency-storage-unavailable'});
+  });
   it('honors a more conservative local budget',()=>{
     const options=setup(18);options.storage=()=>({configured:true,npm:'/external/npm',diskBudget:{reserveGiB:16}});
     expect(updateDiskPressure('/repo',{...options,operation:'npm-stage'})).toMatchObject({minimumFreeBytes:20*G});

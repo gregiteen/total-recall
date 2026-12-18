@@ -36,6 +36,20 @@ describe('host-local dependency storage',()=>{
     expect(()=>dependencyStorageMutationOwner({env,storage:store,exec:()=>({status:0,stdout:'/other/v11'})})).toThrow(/verify/);
     expect(dependencyStorageMutationOwner({env,storage:()=>({configured:false})})).toBeNull();
   });
+  it('selects an explicitly configured hot cache only for native workspace recovery and keeps other calls on the external store',()=>{
+    const hot=path.join(home,'pnpm-store');
+    fs.mkdirSync(hot);fs.mkdirSync(path.join(hot,'v11'));
+    const status=configureDependencyStorage(root,{env,device,fastPnpm:hot});
+    expect(status.fastPnpm).toBe(hot);
+    expect(dependencyStoragePnpmArgs(['install'],env,{device})).toEqual(['--store-dir',status.pnpm,'install']);
+    expect(dependencyStoragePnpmArgs(['install','--offline','--frozen-store'],env,{device,preferFast:true})).toEqual(['--store-dir',hot,'install','--offline','--frozen-store']);
+    const exec=(cmd,args)=>{expect(args).toEqual(['--store-dir',hot,'store','path']);return {status:0,stdout:path.join(hot,'v11')+'\n'};};
+    expect(dependencyStorageMutationOwner({env,exec,storage:()=>status,preferFast:true})).toBe(path.join(hot,'v11','links','.tr-store-mutation'));
+    expect(configureDependencyStorage(root,{env,device,fastPnpmMode:'hydrate'}).fastPnpmMode).toBe('hydrate');
+    expect(configureDependencyStorage(root,{env,device,fastPnpm:null}).fastPnpm).toBeUndefined();
+    expect(fs.existsSync(hot)).toBe(true);
+    expect(()=>configureDependencyStorage(root,{env,device,fastPnpm:root})).toThrow(/home volume/);
+  });
   it('rejects managed store writes while unmanaged processes hold the native store index',()=>{
     const owner=path.join(root,'pnpm','v11','links','.tr-store-mutation');
     const exists=()=>true;

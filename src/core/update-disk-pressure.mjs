@@ -37,10 +37,19 @@ export function updateDiskPressure(directory, {
   operation = 'bulk', storage = dependencyStorageStatus, free = readFree, measure = stageBytes,
   workspaceRoots, completeGraph = false, candidateBytes,
 } = {}) {
-  if (!['npm-stage','source-stage','pnpm-stage','pnpm-external-stage','pnpm-copy-stage'].includes(operation)) return pressure(directory, bulkMinimum, free, operation);
+  if (!['npm-stage','source-stage','pnpm-stage','pnpm-external-stage','pnpm-copy-stage','pnpm-hot-start','pnpm-hot-running'].includes(operation)) return pressure(directory, bulkMinimum, free, operation);
   let configured;
   try { configured = storage(); }
   catch { return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation}; }
+  if (operation==='pnpm-hot-start' || operation==='pnpm-hot-running') {
+    if (!configured.configured || configured.fastPnpmMode!=='hydrate' || !path.isAbsolute(configured.fastPnpm || '')) {
+      return {reason:'dependency-storage-unavailable',directory,freeBytes:free(directory),minimumFreeBytes:bulkMinimum,operation};
+    }
+    const policy=configured.diskBudget || {};
+    const reserve=(policy.reserveGiB??10)*GiB;
+    const headroom=(operation==='pnpm-hot-start'?(policy.cacheReserveGiB??8):2)*GiB;
+    return pressure(configured.fastPnpm,reserve+headroom,free,operation);
+  }
   if (operation==='pnpm-external-stage' || operation==='pnpm-copy-stage') {
     // The external path is allowed only by verified host storage policy.
     // An unknown graph is never installed into the checkout on a reduced budget.

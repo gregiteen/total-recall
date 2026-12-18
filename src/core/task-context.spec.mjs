@@ -7,6 +7,8 @@ import { retrieveTaskKnowledge, extractTaskPassage } from './task-context.mjs';
 import { retrievePluginContext } from './context-providers.mjs';
 import { nodeToEmbedText } from './embeddings.mjs';
 import { compileContext } from './context-compiler.mjs';
+import { loadNodes, safeStringify } from './vault.mjs';
+import { observedMemorySource } from './vault-files.mjs';
 vi.mock('./cli-semantic-index.mjs', () => ({ queryCliSemanticIndex: async () => [] }));
 
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -17,6 +19,38 @@ const freshIndex = (nodes, vectors = {}) => Object.fromEntries(nodes.map(node =>
   { embedding: vectors[node.slug] || [1, 0], content_sha256: sha(nodeToEmbedText(node)) }]));
 
 describe('TASK-CONTEXT-01 task evidence', () => {
+  it('binds exact loaded document bytes, not just body text, without treating a memory as verified', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-source-identity-'));
+    try {
+      const file = path.join(root, 'renewal.md');
+      const first = '---\ntype: memory\nslug: renewal\ncategory: facts\nstatus: active\nconfidence: 0.5\n---\nRotate password before expiry.\n';
+      const second = first.replace('confidence: 0.5', 'confidence: 0.9');
+      fs.writeFileSync(file, first);
+      const a = loadNodes(root)[0];
+      fs.writeFileSync(file, second);
+      const b = loadNodes(root)[0];
+      const retrieve = node => retrieveTaskKnowledge({ ...options, query: 'password expiry', nodes: [node],
+        semantic: false, loadIndex: () => ({}) });
+      const one = await retrieve({ ...a, _layer: 'project' });
+      const two = await retrieve({ ...b, _layer: 'project' });
+      expect(one.summary.sources[0]).toMatchObject({ hash: sha(a.body), documentHash: sha(first),
+        documentProvenance: 'observed_serialized_bytes', epistemicStatus: 'unknown', stale: 'unknown' });
+      expect(two.summary.sources[0].hash).toBe(one.summary.sources[0].hash);
+      expect(two.summary.sources[0].documentHash).toBe(sha(second));
+      expect(two.contributions.map(x => x.text).join('\n')).toContain('validity:unknown');
+      for (const changed of [{ ...b, confidence: 0.1 }, { ...b, body: 'Password changed.' },
+        { ...b, slug: 'other' }, JSON.parse(JSON.stringify(b)), { ...fact('fake', 'Password evidence.'), documentHash: sha(second) }]) {
+        const result = await retrieve(changed);
+        expect(result.summary.sources[0]).toMatchObject({ documentHash: null, epistemicStatus: 'unknown' });
+      }
+      expect(observedMemorySource({ ...b })).toEqual({ documentHash: sha(second) });
+      expect(safeStringify(b.body, b)).not.toContain('observed-memory-source');
+      const compiled = await compileContext({ query: 'password expiry', nodes: [b],
+        knowledgeOptions: { ...options, semantic: false, loadIndex: () => ({}) } });
+      expect(compiled.context).toContain('document-sha256:' + sha(second));
+      expect(compiled.context).toContain('validity:unknown');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
   it('retrieves semantically related memory without literal query terms and keeps layer identity', async () => {
     const nodes = [fact('session-renewal', 'Credentials are renewed periodically.'), fact('gardening', 'Water the roses.')];
     const result = await retrieveTaskKnowledge({ ...options, query: 'password rotation', nodes,

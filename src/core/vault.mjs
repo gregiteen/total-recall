@@ -3,7 +3,7 @@ import path from 'path';
 import matter from './frontmatter.mjs';
 import { logger } from './logger.mjs';
 export { atomicWrite, isSafeVaultName } from './vault-files.mjs';
-import { atomicWrite, isSafeVaultName } from './vault-files.mjs';
+import { atomicWrite, isSafeVaultName, bindObservedMemorySource } from './vault-files.mjs';
 
 // Re-export pure path/atomic-write helpers for existing callers. Local retrieval
 // imports vault-files directly so it never loads logger/configuration/auth.
@@ -65,12 +65,13 @@ export function loadNodes(vaultDir) {
   const files = walkMd(vaultDir);
   for (const file of files) {
     try {
-      const raw = fs.readFileSync(file, 'utf8');
+      const bytes = fs.readFileSync(file);
+      const raw = bytes.toString('utf8');
       const { data, content } = matter(raw);
       if (data.type === 'memory' || data.type === 'plugin_record') {
         const slug = data.slug || (data.plugin_id ? `plugin-${data.plugin_id}` : path.basename(file, '.md'));
         const category = data.category || (data.type === 'plugin_record' ? 'plugins' : undefined);
-        nodes.push({
+        nodes.push(bindObservedMemorySource({
           ...data,
           slug,
           category,
@@ -78,7 +79,7 @@ export function loadNodes(vaultDir) {
           body: content.trim(),
           _filePath: file,
           _filepath: file,
-        });
+        }, bytes));
       }
     } catch (err) {
       logger.warn('vault', `Failed to parse ${file}`, { err: err.message });

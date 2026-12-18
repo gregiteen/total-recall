@@ -8,7 +8,7 @@ import { createKernel } from '@ssss/cli/kernel';
 import { FileSystemVfs } from '@ssss/cli/vfs';
 import { JsonlEventStore } from '@ssss/cli/events';
 import * as eventCapabilities from '@ssss/cli/events';
-import { assertLegacySsssWriter, ssssEventSigningPolicy, resolveSsssEventSigning } from './ssss-event-signing.mjs';
+import { assertLegacySsssWriter, ssssNativeDocumentSigningPolicy, resolveSsssEventSigning } from './ssss-event-signing.mjs';
 import { FileIdempotencyStore } from '@ssss/cli/idempotency';
 import { FileLeaseStore } from '@ssss/cli/leases';
 import { loadRegistries, composeRegistryLayers } from '@ssss/cli/registry';
@@ -34,7 +34,7 @@ export async function executePluginDocument({ plugin, vaultRoot, extension, enve
   if (!path.isAbsolute(vaultRoot)) throw new Error('Explicit absolute plugin vault required');
   const stat = fs.lstatSync(vaultRoot, { throwIfNoEntry: false });
   if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('Unsafe plugin vault');
-  const policy = ssssEventSigningPolicy();
+  const policy = ssssNativeDocumentSigningPolicy(plugin);
   const signing = await resolveSsssEventSigning(policy, { pqSupported: Object.hasOwn(eventCapabilities, 'postQuantumEventResolver') });
   fs.mkdirSync(vaultRoot, { recursive: true, mode: 0o700 });
   const roots = ['.events', '.idempotency', '.leases'];
@@ -68,6 +68,7 @@ export async function executePluginDocument({ plugin, vaultRoot, extension, enve
 /** Synchronous compatibility transport; persistence itself uses the async kernel. */
 export function pluginDocumentOperation(envelope, { plugin, vaultRoot, extension }) {
   assertLegacySsssWriter('synchronous plugin document worker');
+  if (ssssNativeDocumentSigningPolicy(plugin)) throw new Error('SSSS strict post-quantum signing requires the asynchronous native document writer');
   const result = spawnSync(process.execPath, [worker, '--native-document-worker'], {
     input: JSON.stringify({ envelope, plugin, vaultRoot: path.resolve(vaultRoot), extension }),
     encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,
