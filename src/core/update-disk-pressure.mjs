@@ -6,15 +6,16 @@ import { dependencyStorageStatus } from './dependency-storage.mjs';
 const GiB = 1024 ** 3;
 const bulkMinimum = 40 * GiB;
 // The reserve protects a dependency staging exchange, which is bounded by the disk it runs on.
-// A flat 40 GiB requirement can never be met on a small or nearly full volume, so automatic
-// restoration stays refused even when the machine is healthy. Scale the default reserve with the
-// volume: 40 GiB when the volume can afford it, otherwise a quarter of the volume, never below 8 GiB.
+// A flat 40 GiB requirement can never be met on a volume that is nearly full, so automatic
+// restoration stays refused even when the machine is healthy and the install is small. Scale the
+// default reserve with the volume: 40 GiB when the volume can afford it, otherwise 10% of the
+// volume, never below 4 GiB. Synthetic /repo fixtures fall back to 40 GiB.
 const bulkReserve = directory => {
   try {
     const { blocks, bsize } = fs.statfsSync(directory);
     const total = blocks * bsize;
     if (!Number.isSafeInteger(total) || total <= 0 || !(bsize > 0)) return bulkMinimum;
-    return Math.max(8 * GiB, Math.min(bulkMinimum, Math.floor(total / 4)));
+    return Math.max(4 * GiB, Math.min(bulkMinimum, Math.floor(total / 10)));
   } catch { return bulkMinimum; }
 };
 const readFree = directory => {
