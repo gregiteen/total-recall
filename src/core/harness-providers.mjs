@@ -9,6 +9,8 @@
  *   - connectSurface    (Total Recall `connect` instruction & skills surface)
  *   - docSource         (Official documentation index/repo metadata)
  *   - preferencesSchema (Typed user preferences schema)
+ *   - hooksInstaller   (Per-harness preflight-hook installation/removal for this harness; core falls back to its built-in installer when absent)
+ *   - delivery         (Per-harness native acknowledgment delivery: plan/check/confirm/continue)
  *
  * Plugin-owned providers take precedence over built-in fallbacks.
  */
@@ -123,6 +125,11 @@ export function validateHarnessProvider(provider, fallbackMeta = {}) {
       throw new Error(`Harness provider "${id}" connectSurface requires a mode`);
     }
   }
+  if (provider.hooksInstaller) {
+    if (typeof provider.hooksInstaller.install !== 'function') {
+      throw new Error(`Harness provider "${id}" hooksInstaller requires an install function`);
+    }
+  }
 
   const gateAdapter = provider.gateAdapter
     ? (provider.gateAdapter.id ? provider.gateAdapter : { id, ...provider.gateAdapter })
@@ -137,6 +144,8 @@ export function validateHarnessProvider(provider, fallbackMeta = {}) {
     gateAdapter,
     executionAdapter: provider.executionAdapter ? { id, name: provider.name || fallbackMeta.name || id, ...provider.executionAdapter, fromPlugin: true } : null,
     connectSurface: provider.connectSurface || null,
+    hooksInstaller: provider.hooksInstaller || null,
+    delivery: provider.delivery || null,
     docSource: provider.docSource ? { id, ...provider.docSource } : null,
     preferencesSchema: provider.preferencesSchema || null,
     pluginDir: fallbackMeta.pluginDir || null,

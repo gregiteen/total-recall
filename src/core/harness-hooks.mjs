@@ -198,31 +198,42 @@ export async function loadGateAdapters(projectRoot = process.cwd(), { pluginDirs
   }
 
   let gateProviders = [];
+  let providers = [];
   try {
-    const { providers, errors } = await loadHarnessProviders({ pluginDirs, env, bustCache });
-    for (const err of errors) failures.push(`${err.pluginId}: ${err.error}`);
+    const loaded = await loadHarnessProviders({ pluginDirs, env, bustCache });
+    providers = loaded.providers;
+    for (const err of loaded.errors) failures.push(`${err.pluginId}: ${err.error}`);
     gateProviders = providers.filter((p) => p.gateAdapter);
   } catch (err) {
     failures.push(`harness-providers: ${err.message}`);
   }
 
   if (gateProviders.length === 0) {
-    return { adapters: baseAdapters, failures };
+    return { adapters: baseAdapters, providers, failures };
   }
-  return { adapters: composeGateAdapters(baseAdapters, gateProviders), failures };
+  return { adapters: composeGateAdapters(baseAdapters, gateProviders), providers, failures };
 }
 
-export function installPreflightAdapter(adapters, harness, { dryRun = false } = {}) {
+/** The plugin-provided hooks installer for a harness, when the harness plugin supplies one. */
+function providerHooksInstaller(providers, harnessId) {
+  const id = String(harnessId || '').toLowerCase();
+  return (providers || []).find(p => String(p.id).toLowerCase() === id && p.hooksInstaller)?.hooksInstaller || null;
+}
+
+export function installPreflightAdapter(adapters, harness, { dryRun = false, providers = [] } = {}) {
   const result = adapters.install(harness, { dryRun });
-  if (String(harness).toLowerCase() !== 'codex' || result.unsupported) return result;
-  const delivery = installCodexDeliveryHooks(result.settings, { dryRun });
-  return { ...result, added: [...(result.added || []), ...delivery] };
+  if (result.unsupported) return result;
+  // Harness-specific extra hooks come from the harness plugin's hooksInstaller; the built-in
+  // codex installer remains the fallback when the plugin does not provide one.
+  const own = providerHooksInstaller(providers, harness);
+  const extra = own ? own.install(result.settings, { dryRun }) : (String(harness).toLowerCase() === 'codex' ? installCodexDeliveryHooks(result.settings, { dryRun }) : []);
+  return { ...result, added: [...(result.added || []), ...(extra || [])] };
 }
 
 /** Never throws: an install must finish, and a failure must be reported. */
 export async function installHarnessHooks({ projectRoot, home, dryRun = false, log = (line) => console.error(line), pluginDirs, env, bustCache } = {}) {
   try {
-    const { adapters, failures } = await loadGateAdapters(projectRoot, { pluginDirs, env, bustCache });
+    const { adapters, providers, failures } = await loadGateAdapters(projectRoot, { pluginDirs, env, bustCache });
     if (!adapters?.installAll) {
       const cause = failures.join('; ') || 'the meta-harness plugin has no installAll';
       log(`  ✖ Harness hooks not installed: ${cause}`);
@@ -233,9 +244,12 @@ export async function installHarnessHooks({ projectRoot, home, dryRun = false, l
     for (const row of result.rows) {
       try { row.lessons = installLessonHooks(row, { dryRun }); }
       catch (error) { row.lessons = { status: 'failed', error: error.message }; result.ok = false; }
-      if (row.harness === 'codex' && ['installed', 'would-install'].includes(row.status)) {
-        try { row.delivery = installCodexDeliveryHooks(row.settings, { dryRun }); }
-        catch (error) { row.status = 'failed'; row.error = error.message; result.ok = false; }
+      if (['installed', 'would-install'].includes(row.status)) {
+        const own = providerHooksInstaller(providers, row.harness);
+        if (own || row.harness === 'codex') {
+          try { row.delivery = own ? own.install(row.settings, { dryRun }) : installCodexDeliveryHooks(row.settings, { dryRun }); }
+          catch (error) { row.status = 'failed'; row.error = error.message; result.ok = false; }
+        }
       }
     }
     const active = result.rows.filter((row) => row.status !== 'not-present');
@@ -259,7 +273,7 @@ export async function installHarnessHooks({ projectRoot, home, dryRun = false, l
  */
 export async function removeHarnessHooks({ projectRoot, dryRun = false, log = (line) => console.error(line), pluginDirs, env, bustCache } = {}) {
   try {
-    const { adapters, failures } = await loadGateAdapters(projectRoot, { pluginDirs, env, bustCache });
+    const { adapters, providers, failures } = await loadGateAdapters(projectRoot, { pluginDirs, env, bustCache });
     if (!adapters?.removeAll) {
       const cause = failures.join('; ') || 'the meta-harness plugin has no removeAll';
       log(`  ✖ Harness hooks not removed: ${cause}`);
@@ -271,7 +285,9 @@ export async function removeHarnessHooks({ projectRoot, dryRun = false, log = (l
       const existing = await adapter.install({ dryRun: true, remove: true });
       if (existing.settings) {
         installLessonHooks({ harness: adapter.id, settings: existing.settings, status: 'installed' }, { dryRun, remove: true });
-        if (adapter.id === 'codex') installCodexDeliveryHooks(existing.settings, { dryRun, remove: true });
+        const own = providerHooksInstaller(providers, adapter.id);
+        if (own) own.remove?.(existing.settings, { dryRun });
+        else if (adapter.id === 'codex') installCodexDeliveryHooks(existing.settings, { dryRun, remove: true });
       }
     }
     const result = await adapters.removeAll({ dryRun, ...(env ? { env } : {}) });
