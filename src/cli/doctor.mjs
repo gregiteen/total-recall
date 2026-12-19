@@ -115,8 +115,17 @@ export default async function doctor(args = [], { observe = observeRunningServer
     if (required.status !== 'ready') { logFail(`${brain}: ${required.errors.join('; ')}`); failures++; }
   }
   // Claude Code's auto memory is a second, Claude-only store that no other harness reads (R-RB3).
-  const { claudeAutoMemoryState } = await import('../core/claude-hooks.mjs');
-  const autoMemory = claudeAutoMemoryState();
+  let autoMemory;
+  try {
+    const { loadHarnessProviders } = await import('../core/harness-providers.mjs');
+    const { providers } = await loadHarnessProviders();
+    const own = providers.find(p => p.id === 'claude')?.hooksInstaller;
+    autoMemory = own?.autoMemoryState ? own.autoMemoryState() : null;
+  } catch { /* fall back to core */ }
+  if (!autoMemory) {
+    const { claudeAutoMemoryState } = await import('../core/claude-hooks.mjs');
+    autoMemory = claudeAutoMemoryState();
+  }
   if (autoMemory.enabled) { logWarn('Claude Code auto memory is on, so lessons can be saved outside Total Recall. Turn it off with: total-recall connect claude-code'); warnings++; }
   else if (autoMemory.installed) logOk('Claude Code auto memory is off; Total Recall is the memory.');
   if (autoMemory.files) logInfo(`${autoMemory.files} Claude auto-memory file(s) remain under ~/.claude/projects; save anything missing with total-recall remember.`);

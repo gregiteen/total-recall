@@ -987,8 +987,18 @@ export default async function connect(args) {
   // decision-making actions on a fresh recall (src/core/claude-hooks.mjs).
   if (preset.installHooks && !opts.dryRun) {
     try {
-      const { installClaudeCodeHooks } = await import('../core/claude-hooks.mjs');
-      const hooks = installClaudeCodeHooks();
+      // Prefer the claude plugin's own hooks installer; the core module is the fallback.
+      let hooks;
+      try {
+        const { loadHarnessProviders } = await import('../core/harness-providers.mjs');
+        const { providers } = await loadHarnessProviders();
+        const own = providers.find(p => p.id === 'claude')?.hooksInstaller;
+        if (own?.install) hooks = await own.install();
+      } catch { /* fall back to core */ }
+      if (!hooks) {
+        const { installClaudeCodeHooks } = await import('../core/claude-hooks.mjs');
+        hooks = installClaudeCodeHooks();
+      }
       result.claude_hooks = hooks;
       if (hooks.added.length > 0) result.notes.push(`  Claude Code hooks installed in ${hooks.settings}: ${hooks.added.join(', ')}`);
     } catch (err) {
