@@ -33,7 +33,7 @@ const run = async (...args) => {
 describe('complete context delivery', () => {
   it('delivers all 320 rule bodies without excerpts or slug-only entries', async () => {
     const output = await run('rule 7', '--budget', '2000');
-    expect(output).toMatch(/^ready:true tokens:\d+ budget:2000 rules:320 concise:0 full:320 referenced:0 /);
+    expect(output).toMatch(/^ready:true tokens:\d+ budget:2000 over-budget:required=\d+ rules:320 concise:0 full:320 referenced:0 /);
     expect(estimateTokens(output + '\n')).toBeGreaterThan(2000);
     expect(output).not.toMatch(/^Referenced:|…/m);
     for (let i = 0; i < 320; i++) expect(output).toContain(`Rule ${i} must hold. ${`filler${i} `.repeat(120).trimEnd()}`);

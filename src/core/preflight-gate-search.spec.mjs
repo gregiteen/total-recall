@@ -78,11 +78,11 @@ describe('tracked text search through the Git owner', () => {
     // Agents pick the repository with `cd <dir> && total-recall ...` (the same prefix
     // isPlainTotalRecall allows). The gate denied that shape on 2026-12-19 because the
     // owner-search guard demanded the command start with `total-recall`.
-    expect(decide(shell('cd /repo/festech.live && total-recall fs grep needle src'), consulted).decision).toBe('allow');
+    expect(decide(shell('cd /repo/example.test && total-recall fs grep needle src'), consulted).decision).toBe('allow');
     expect(decide(shell('cd "/repo with space" && total-recall fs grep "a b" src docs'), consulted).decision).toBe('allow');
     expect(decide(shell("cd '/repo' && total-recall fs grep needle src"), consulted).decision).toBe('allow');
-    expect(decide(shell('env -C /repo/festech.live total-recall fs grep needle src'), consulted).decision).toBe('allow');
-    expect(decide(shell('cd /repo/festech.live && total-recall fs grep -n needle src'), consulted).decision).toBe('allow');
+    expect(decide(shell('env -C /repo/example.test total-recall fs grep needle src'), consulted).decision).toBe('allow');
+    expect(decide(shell('cd /repo/example.test && total-recall fs grep -n needle src'), consulted).decision).toBe('allow');
     // Nothing else may be chained before or after the prefix.
     expect(decide(shell('cd /repo && total-recall fs grep x | head -3'), consulted).decision).toBe('deny');
     expect(decide(shell('cd /repo && total-recall fs grep x; ls'), consulted).decision).toBe('deny');

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import * as loader from './plugin-loader.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -109,11 +110,14 @@ describe('Plugin Evolving Context Injections', () => {
   });
 
   it('returns empty string when no plugins or matching nodes are found', async () => {
-    const context = await assemblePluginContexts({
-      projectRoot: '/nonexistent/directory/path',
-      nodes: []
-    });
-    expect(context).toBe('');
+    // Discovery includes the scaffold even when the project does not exist.
+    const installed = discoverPlugins(fixtureRoot).filter(p => p.id === 'scientific-frontiers');
+    const discovery = vi.spyOn(loader, 'discoverPlugins');
+    try {
+      discovery.mockReturnValueOnce([]).mockReturnValueOnce(installed);
+      expect(await assemblePluginContexts({ projectRoot: fixtureRoot, nodes: [] })).toBe('');
+      expect(await assemblePluginContexts({ projectRoot: fixtureRoot, nodes: [] })).toBe('');
+    } finally { discovery.mockRestore(); }
   });
 
   it('does not execute invalid, escaped or project-root replacement generators', async () => {

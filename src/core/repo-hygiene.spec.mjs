@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +61,11 @@ describe('open-source repo hygiene', () => {
     const leaks = files.filter((f) => {
       if (f.includes('/vendor/') || f.startsWith('frontend/dist/')) return false;
       if (!existsSync(path.join(ROOT, f))) return false;
-      return named.test(readFileSync(path.join(ROOT, f), 'utf8'));
+      const content = readFileSync(path.join(ROOT, f), 'utf8');
+      // Preserve the existing MIT copyright notice. Any byte change requires review.
+      if (f === 'scaffold/.agent/skills/total-recall/plugins/creative-search/LICENSE' &&
+          createHash('sha256').update(content).digest('hex') === '6b26d7b259cd38907cedeb0cd8e0c041b5e18dcdadfd6a00e0f28f703fc85238') return false;
+      return named.test(content);
     });
     expect(leaks).toEqual([]);
   });
