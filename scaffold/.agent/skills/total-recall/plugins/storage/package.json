@@ -19,7 +19,6 @@
     "backup.mjs",
     "cleanup.mjs",
     "pressure.mjs",
-    "settings.mjs",
     "placement.mjs",
     "source-file.mjs",
     "directory-plan.mjs",

@@ -9,15 +9,7 @@ export async function native(args) {
 export const temporaryMount = p => typeof p==='string' && ['/tmp','/private/tmp','/var/tmp','/private/var/tmp','/var/folders','/private/var/folders'].some(r=>p===r||p.startsWith(r+'/'));
 // macOS user paths are firmlinked onto Data. Do not treat other protected mount paths as eligible sources.
 export const sourceMountAllowed = (mount,sourcePath) => mount?.kind==='filesystem' && (mount.protection==='unclassified' || (mount.path==='/System/Volumes/Data' && mount.protection==='system-protected' && sourcePath.startsWith('/Users/')));
-/**
- * Volume protection classes are configuration, not code. The map is keyed by mount
- * path and gives the protection class ('music-only', 'backup-protected', ...).
- * The deployment's own volumes live in the operator's Storage settings (see
- * volumeProtectionConfig); no operator volume name is a literal in this module.
- */
-export const DEFAULT_VOLUME_PROTECTION = Object.freeze({});
-export function parseMounts(raw, options = {}) {
-  const volumeProtection = { ...DEFAULT_VOLUME_PROTECTION, ...(options.volumeProtection || {}) };
+export function parseMounts(raw) {
   const mounts=[]; let skipped=0;
   for(const line of raw.trimEnd().split('\n').slice(1)){
     const m=line.match(/^(.*?)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+\d+%\s+(\/.*)$/);
@@ -26,8 +18,7 @@ export function parseMounts(raw, options = {}) {
     const numbers=[total,used,available].map(v=>Number(v)*1024);
     if(!numbers.every(Number.isSafeInteger)){skipped++;continue;}
     const kind=/^(tmpfs|devfs|devtmpfs|map |proc|sysfs)/.test(source)?'transient':source==='overlay'?'alias':'filesystem';
-    const configured = volumeProtection[path];
-    const protection=temporaryMount(path)?'temporary-protected':configured||(path.startsWith('/System/')?'system-protected':'unclassified');
+    const protection=temporaryMount(path)?'temporary-protected':path==='/Volumes/Logic'?'music-only':path==='/Volumes/My Passport'?'backup-protected':path==='/Volumes/Backup Archives'?'backup-protected':path.startsWith('/System/')?'system-protected':'unclassified';
     mounts.push({source,path,totalBytes:numbers[0],usedBytes:numbers[1],availableBytes:numbers[2],kind,protection,capacityPoolId:null,additive:false});
   }
   return {mounts,skipped};
@@ -47,8 +38,7 @@ export function normalizeAPFS(data,mounts){
   return pools;
 }
 export async function localMounts(run=native,platform=process.platform){
-  const {readSettings} = await import('./settings.mjs');
-  const result=parseMounts(await run(['df','-kP']), {volumeProtection: readSettings().volumeProtection});
+  const result=parseMounts(await run(['df','-kP']));
   const observedAt=new Date().toISOString();
   let pools=[],poolState='not-applicable';
   if(platform==='darwin'){
@@ -63,8 +53,6 @@ export async function localMounts(run=native,platform=process.platform){
   return {...result,pools,poolState,observedAt};
 }
 export async function collectMounts(owner,local=localMounts){
-  const {readSettings} = await import('./settings.mjs');
-  const volumeProtection = readSettings().volumeProtection;
   let roster;
   try{roster=await owner(['mesh','nodes','--json']);}catch{return {coverage:'partial',nodes:[],rosterState:'unread'};}
   const nodes=[];
@@ -79,7 +67,7 @@ export async function collectMounts(owner,local=localMounts){
         if(node.access_state!=='configured'||!/^[a-z0-9][a-z0-9.-]*$/i.test(node.hostname))throw Error('unconfigured');
         const r=await owner(['mesh','exec',node.hostname,'--timeout','15','--json','df','-kP']);
         if(!r?.success||r.exitCode!==0)throw Error('remote failure');
-        result={...parseMounts(r.stdout,{volumeProtection}),pools:[],poolState:'not-probed'};
+        result={...parseMounts(r.stdout),pools:[],poolState:'not-probed'};
       }
       nodes.push({...row,...result,state:result.mounts.length?(result.skipped?'partial':'observed'):'unread',observedAt:new Date().toISOString()});
     }catch{nodes.push({...row,state:'unread'});}

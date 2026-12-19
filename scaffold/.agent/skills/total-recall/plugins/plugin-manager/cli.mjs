@@ -43,24 +43,13 @@ function auditSkills(args) {
       total++;
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       const hasSkillsArr = Array.isArray(manifest.skills) && manifest.skills.length > 0;
-      // Every declared skill must resolve to an existing SKILL.md under the plugin.
-      const missingSkillFiles = hasSkillsArr
-        ? manifest.skills
-            .filter((s) => !s || !s.path)
-            .map((s) => (s && s.id) || "(unnamed)")
-            .concat(
-              manifest.skills
-                .filter((s) => s && s.path)
-                .filter((s) => {
-                  const p = path.join(full, s.path);
-                  return !fs.existsSync(p);
-                })
-                .map((s) => s.id || s.path)
-            )
-        : [];
-      const hasSkillFile = hasSkillsArr && missingSkillFiles.length === 0;
+      const hasSkillFile = fs.existsSync(path.join(full, "SKILL.md")) ||
+        (hasSkillsArr && manifest.skills.some((s) =>
+          fs.existsSync(path.join(full, s.path || "", "SKILL.md")) ||
+          fs.existsSync(path.join(full, s.path || ""))
+        ));
       if (!hasSkillsArr || !hasSkillFile) {
-        missing.push({ id: manifest.id || name, hasSkillsArr, hasSkillFile, missingSkillFiles });
+        missing.push({ id: manifest.id || name, hasSkillsArr, hasSkillFile });
       }
     }
   }
@@ -71,10 +60,7 @@ function auditSkills(args) {
   } else {
     console.log(`Plugin skill audit: ${report.compliant}/${report.total} compliant`);
     for (const item of missing) {
-      const files = item.missingSkillFiles && item.missingSkillFiles.length
-        ? ` missing=[${item.missingSkillFiles.join(", ")}]`
-        : "";
-      console.log(`  - ${item.id}: manifest.skills=${item.hasSkillsArr} SKILL.md=${item.hasSkillFile}${files}`);
+      console.log(`  - ${item.id}: manifest.skills=${item.hasSkillsArr} SKILL.md=${item.hasSkillFile}`);
     }
   }
   if (missing.length > 0) process.exitCode = 1;

@@ -38,11 +38,6 @@ export const DEFAULT_WATCH_CONFIG = Object.freeze({
 });
 
 const ARCHIVED_LEGACY_DEAD_END = /Legacy internal reasoning has no replay request|original record is archived/i;
-// A plugin the operator intentionally turned off is a configured state, not a watch failure.
-// Its probes cannot observe anything, so the domain is reported as inactive and is left neither
-// alerting nor clearing; real probe failures still fail the run.
-const PLUGIN_INACTIVE = /Plugin [\w-]+ is inactive/i;
-export const isPluginInactiveError = message => typeof message === 'string' && PLUGIN_INACTIVE.test(message);
 const WATCH_CHANNELS = ['os', 'telegram'];
 
 const homeDir = () => process.env.TR_NOTIFY_HOME || path.join(os.homedir(), '.total-recall', 'notifications');
@@ -852,20 +847,11 @@ export async function runOperationalWatch({
       const probed = await probeDomain(domain, { exec, state, now, config: mergedConfig });
       return { domain, ok: true, probed };
     } catch (error) {
-      const message = error.message || String(error);
-      if (isPluginInactiveError(message)) {
-        // The domain's owning plugin is intentionally off: nothing to observe, nothing to clear.
-        return { domain, ok: true, inactive: true, error: safeAlertText(message, 240) };
-      }
-      return { domain, ok: false, error: safeAlertText(message, 240) };
+      return { domain, ok: false, error: safeAlertText(error.message || error, 240) };
     }
   }));
 
   for (const entry of probedEntries) {
-    if (entry.inactive) {
-      domainResults[entry.domain] = { ok: true, inactive: true, detected: 0, reason: 'owning-plugin-inactive' };
-      continue;
-    }
     if (entry.ok) {
       succeededDomains.add(entry.domain);
       if (entry.domain === 'project-manager' && entry.probed.campaignScope !== undefined) {

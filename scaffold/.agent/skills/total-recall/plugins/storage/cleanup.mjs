@@ -20,14 +20,7 @@ export async function cleanupPlan(owner,{home=homedir()}={}){
    return {...unread,state:'blocked',reason:'process-ownership-unavailable',observedAt:r.at};
   }catch{return unread;}
  }
- // Authoritative list: System Monitor cleanup.mjs CACHE_DIRS (darwin). Keep in
- // step with that owner so a valid preview is never rejected as unknown.
- const allowed=new Set([
-  'Library/Caches/pnpm','Library/Caches/Google','Library/Caches/ru.keepcoder.Telegram','Library/Caches/com.google.antigravity',
-  'Library/Caches/Codex','Library/Caches/pip','Library/Caches/Homebrew','Library/Caches/node-gyp',
-  'Library/Caches/typescript','Library/Caches/Yarn','Library/Caches/go-build','Library/Caches/electron',
-  'Library/Caches/electron-builder','Library/Caches/com.openai.codex','.cache/uv','Library/Caches/total-recall',
- ].map(p=>join(home,p)));
+ const allowed=new Set(['Library/Caches/pnpm','Library/Caches/Google','Library/Caches/Codex','Library/Caches/com.openai.codex','Library/Caches/Homebrew','.cache/uv'].map(p=>join(home,p)));
  const reject=()=>({...base,state:'invalid-owner-preview',estimatedReclaimableBytes:null,candidates:[]});
  if(data?.dry_run!==true||data.host_caches_only!==true||data.reclaimed_bytes!==0||!Array.isArray(data.steps)||!Array.isArray(data.node_modules)||data.node_modules.length||!Array.isArray(data.temp_directories)||data.temp_directories.length||!validBytes(data.estimated_reclaimable_bytes)||!validBytes(data.free_before)||!validBytes(data.free_after))return reject();
  const candidates=[],seen=new Set();

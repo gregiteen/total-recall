@@ -216,7 +216,7 @@ export function readTrEnvFilePassword(env = process.env) {
   }
 }
 
-function readTrKeychainPassword(env, { attempts = 4, onUnavailable } = {}) {
+function readTrKeychainPassword(env, { attempts = 2, onUnavailable } = {}) {
   if (process.platform !== 'darwin') return null;
   try {
     return readKeychainPassword({
