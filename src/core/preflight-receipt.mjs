@@ -404,7 +404,26 @@ const SIZE_WARNING = /^⚠ rules for \S+ use \d+ tokens/;
 const sizeNotePath = (root, home) => path.join(stateDir(home), scoped('sizenote', root));
 
 // Hash the complete argv so raw task arguments never enter the scratch store.
-const callerKey = (root, verb, args) => crypto.createHash('sha256').update(JSON.stringify([root, verb, args])).digest('hex');
+/**
+ * Canonical caller key. The gate records the caller from the shell words it saw and the CLI
+ * claims it from argv; those differ by presentation-only flags (`--json`, a `--part N` read,
+ * `--continue`). Key on the acknowledgment's meaning — verb, root, and the task/action words —
+ * so adding `--json` or reading a page never breaks the session binding.
+ */
+const CALLER_IGNORED = new Set(['--json', '--continue', '--part', '--quiet']);
+const CALLER_VALUE_FLAGS = new Set(['--task', '--action', '--repo', '--rules-only', '--skill', '--part', '--dependency-idle-timeout-ms']);
+function callerKeyWords(args) {
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (CALLER_IGNORED.has(a)) { if (CALLER_VALUE_FLAGS.has(a) && i + 1 < args.length && !String(args[i + 1]).startsWith('--')) i++; continue; }
+    if (CALLER_VALUE_FLAGS.has(a) || /^--(task|action|repo)=/.test(a)) { words.push(a); if (!a.includes('=') && i + 1 < args.length) { words.push(String(args[++i])); } continue; }
+    if (/^--(json|continue|part|quiet)=/.test(a)) continue;
+    words.push(a);
+  }
+  return words;
+}
+const callerKey = (root, verb, args) => crypto.createHash('sha256').update(JSON.stringify([root, verb, callerKeyWords(args)])).digest('hex');
 
 export function noteCaller(root, session, verb, args, { home = os.homedir(), now = Date.now(), codexCall, codexNative, agyNative } = {}) {
   if (!Array.isArray(args)) return null;

@@ -461,6 +461,12 @@ describe('skill rules are tracked per session', () => {
 
 describe('the gate tells a capsule command who is running it', () => {
   const command = ['--task', 'ship it'];
+  it('binds across presentation-only flags (--json, --part) so an ack variant still claims the note', () => {
+    noteCaller(root, 's1', 'ack', ['--task', 'ship it', '--action', 'read', '--json'], { home });
+    expect(takeCaller(root, 'ack', { args: ['--task', 'ship it', '--action', 'read'], home })).toBe('s1');
+    noteCaller(root, 's2', 'ack', ['--task', 'ship it', '--json'], { home });
+    expect(takeCaller(root, 'ack', { args: ['--task', 'ship it'], home })).toBe('s2');
+  });
   it('answers once', () => {
     noteCaller(root, 's1', 'ack', command, { home });
     expect(takeCaller(root, 'ack', { args: command, home })).toBe('s1');

@@ -1257,9 +1257,10 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
 });
 
 describe('Antigravity non-truncating paged tr-preflight delivery (real process)', () => {
-  it('pages a large capsule for every harness session, not only Antigravity', () => {
-    // Uniform paging: a generic session (no ANTIGRAVITY_CONVERSATION_ID) gets --part delivery too.
-    // Only the chunk size differs for Antigravity (its run_command truncates stdout above ~10KB).
+  it('delivers a large capsule inline for a generic harness session (no paging), never --part', () => {
+    // First principles: paging exists only because Antigravity's run_command truncates stdout
+    // above ~10KB. A generic session's tool output is intact, so a large capsule is delivered
+    // once — paging would add a gated round-trip per part and a chance to forget one.
     const isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-paged-uniform-')));
     try {
       const checkout = path.join(isolated, 'checkout');
@@ -1293,8 +1294,9 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
       });
       const res = spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', 'pages', '--action', 'read', '--rules-only'], { cwd: checkout, env, encoding: 'utf8' });
       expect(res.status, res.stderr).toBe(0);
-      expect(res.stdout).toContain('part 1 of');
-      expect(res.stdout).toContain('--part 2');
+      expect(res.stdout).not.toContain('part 1 of');
+      expect(res.stdout).not.toContain('--part 2');
+      expect(res.stdout).toMatch(/Invariant 1:\s/);
     } finally { fs.rmSync(isolated, { recursive: true, force: true }); }
   });
 

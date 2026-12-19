@@ -16,7 +16,7 @@ import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isProjectDocPath, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, readReceipt, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastDelegatedMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, pendingRoot, readSkillRuleIndex, recordDecision, recordPendingRoot, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck, sessionReadProjectDocs, sessionUsedProjectManager, touchProjectDocs, touchProjectManager } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
-import { AGY_MAX_CHUNK_BYTES, AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
+import { AGY_MAX_CHUNK_BYTES, AGY_MAX_INLINE_BYTES, INLINE_CAP_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--repo <name>] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -306,15 +306,15 @@ async function ack(args) {
       const inlinePayloadSize = wantsJson && !result.unchanged && result.capsule
         ? Buffer.byteLength(JSON.stringify({ ok, problems: [], receipt: null, capsule: result.capsule, unchanged: false, dependencies, commands }), 'utf8')
         : Buffer.byteLength(inlineBody, 'utf8');
-      // Uniform paging across harnesses. Antigravity keeps the smaller chunk because its
-      // run_command middle-truncates stdout above ~10KB; every other harness uses the shared
-      // 7000-byte chunk. The exception is a delivery-size limit, not a different paging policy.
+      // Paging exists only because Antigravity's run_command middle-truncates stdout above ~10KB.
+      // Every other harness receives the tool result intact, so the capsule is delivered once
+      // (paging would add one gated round-trip per part). A pathological capsule still pages.
       const isAntigravity = Boolean(agyEnvSession() || caller?.agyNative);
-      const inlineLimit = AGY_MAX_INLINE_BYTES;
+      const inlineLimit = isAntigravity ? AGY_MAX_INLINE_BYTES : INLINE_CAP_BYTES;
       if (!result.unchanged && result.capsule && inlinePayloadSize > inlineLimit) {
         const bodyBytes = Buffer.byteLength(inlineBody, 'utf8');
-        const maxChunkBytes = isAntigravity
-          ? (wantsJson ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2))) : undefined)
+        const maxChunkBytes = isAntigravity && wantsJson
+          ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2)))
           : AGY_MAX_CHUNK_BYTES;
         const staged = stageAgyAcknowledgment({ root, session: agySession, body: inlineBody, result, ...(maxChunkBytes && { maxChunkBytes }) });
         if (!staged.ok) {

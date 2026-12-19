@@ -14,6 +14,9 @@ import { fallbackFile, stateDir, writeBookkeeping } from './preflight-stamps.mjs
 // Keep each delivered part well under that threshold, leaving room for framing.
 export const AGY_MAX_CHUNK_BYTES = 7000;
 export const AGY_MAX_INLINE_BYTES = 8000;
+// Non-Antigravity harnesses receive tool output intact: the capsule is delivered inline up to
+// this guard (a pathological capsule pages instead). Paging costs one gated round-trip per part.
+export const INLINE_CAP_BYTES = 1024 * 1024;
 
 export const agyDeliveryPath = (session, home = os.homedir()) =>
   path.join(stateDir(home), `agy-delivery-${sessionKey(session)}.stamp`);
