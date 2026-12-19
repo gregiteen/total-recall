@@ -14,6 +14,7 @@ import { projectActivationOverride, readActivationRecord } from '../core/plugin-
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
 import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isProjectDocPath, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { readPreflightSwitch } from '../core/preflight-switch.mjs';
 import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, readReceipt, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastDelegatedMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, pendingRoot, readSkillRuleIndex, recordDecision, recordPendingRoot, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck, sessionReadProjectDocs, sessionUsedProjectManager, touchProjectDocs, touchProjectManager } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
 import { AGY_MAX_CHUNK_BYTES, AGY_MAX_INLINE_BYTES, INLINE_CAP_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
@@ -32,7 +33,8 @@ const USAGE = `Usage: total-recall preflight <command>
   remind [--json]                                           Prompt-hook entry: records the new instruction, so the next tool call needs a new ack; always exits 0
   session-start                                             Session-hook entry: compaction or clear voids the session's ack, and the next ack prints the capsule; always exits 0
   codex-ack-post                                            Native Codex result-hook entry: confirm the delivered acknowledgment part
-  install [--harness <id>|--all] [--dry-run]                Install the gate for a harness, or for every harness here. Install and update do this. No off switch.
+  install [--harness <id>|--all] [--dry-run]                Install the gate for a harness, or for every harness here. Install and update do this.
+  disable [--reason "..."] | enable | status              Operator pause for every harness while fixing the preflight system (hooks stay installed; every gate call announces it).
   mode [enforce] [--plugin <id>] [--repo] [--json]
                                                             Show gate enforcement status. Plugin gates are permanently
                                                             enforced; off, warn, and clear bypasses are disabled.
@@ -463,6 +465,19 @@ export function normalizeNativeCall(input) {
  */
 async function gate(args) {
   process.exitCode = 2;
+  // Operator switch: while the preflight system is being fixed, `preflight disable`
+  // pauses enforcement in every harness. The hooks stay installed; every call still
+  // announces the paused state on stderr so it is never silent.
+  try {
+    const { disabledNotice } = await import('../core/preflight-switch.mjs');
+    const state = readPreflightSwitch();
+    if (state.disabled) {
+      process.stderr.write(`${disabledNotice(state)}\n`);
+      process.stdout.write(JSON.stringify({ decision: 'allow', rule: 'operator-switch', reason: disabledNotice(state) }) + '\n');
+      process.exitCode = 0;
+      return;
+    }
+  } catch { /* an unreadable switch never disables the gate */ }
   const explain = (reason, fix = ACK_COMMAND) => process.stderr.write(`${reason}${/tr-preflight\s+--ack/.test(String(reason)) ? '' : ` Fix: ${fix}`}\n`);
   const deny = (rule, reason) => {
     process.stdout.write(`${JSON.stringify({ decision: 'deny', rule, reason, fix: ACK_COMMAND })}\n`);
@@ -1067,6 +1082,7 @@ export async function promptMemory(prompt, cwd, { loadNodes, retrieve, knowledge
 async function remind(args) {
   const isAgy = flag(args, '--harness') === 'agy';
   try {
+    if (readPreflightSwitch().disabled) { console.log('{}'); process.exitCode = 0; return; }
     let call = {};
     try { call = JSON.parse(readStdin() || '{}'); } catch { /* the payload is optional here */ }
     const agyMode = isAgy || call.hookEventName === 'PreInvocation';
@@ -1124,6 +1140,7 @@ async function remind(args) {
 function sessionStart(args = []) {
   const isAgy = flag(args, '--harness') === 'agy';
   try {
+    if (readPreflightSwitch().disabled) { console.log('{}'); process.exitCode = 0; return; }
     const call = JSON.parse(readStdin() || '{}');
     const session = sessionOf(call);
     // Managed workers inject a full capsule before this native session starts. Their
@@ -1226,6 +1243,34 @@ async function mode(args) {
   for (const row of report.harnesses) console.log(`  ${row.harness}: ${row.delivery}${row.via ? ` (${row.via})` : ''}`);
 }
 
+/**
+ * Operator switch for the preflight system while it is being fixed:
+ * `preflight disable [--reason "..."]` pauses enforcement in every harness (the hooks
+ * stay installed), `preflight enable` resumes, `preflight status` reports the state.
+ */
+async function switchControl(args) {
+  const { readPreflightSwitch, setPreflightSwitch } = await import('../core/preflight-switch.mjs');
+  const action = args[0];
+  if (action === 'status') {
+    const state = readPreflightSwitch();
+    console.log(JSON.stringify({ enabled: !state.disabled, ...(state.disabled ? state : {}) }, null, 2));
+    return;
+  }
+  if (action === 'disable') {
+    const reason = flag(args, '--reason') || null;
+    const state = setPreflightSwitch(true, { reason });
+    console.log(`Preflight gate disabled for every harness${state.reason ? ` (${state.reason})` : ''}. The hooks stay installed; re-enable with: total-recall preflight enable`);
+    return;
+  }
+  if (action === 'enable') {
+    setPreflightSwitch(false);
+    console.log('Preflight gate enabled for every harness.');
+    return;
+  }
+  console.error('Usage: total-recall preflight disable [--reason "..."] | enable | status');
+  process.exitCode = 1;
+}
+
 export default async function preflight(args = []) {
   const [first = '--help'] = args;
   if (first === '--help' || first === '-h' || first === 'help' || args.includes('--help') || args.includes('-h')) return console.log(USAGE);
@@ -1238,6 +1283,7 @@ export default async function preflight(args = []) {
   if (first === 'codex-ack-post') return codexAckPost();
   if (first === 'install') return install(args.slice(1));
   if (first === 'mode') return mode(args.slice(1));
+  if (first === 'disable' || first === 'enable' || first === 'status') return switchControl([first, ...args.slice(1)]);
   if (first === 'coverage') return coverage(args.slice(1));
   if (first === 'verify') return verify(args.slice(1));
   if (first === 'report') return report(args.slice(1));

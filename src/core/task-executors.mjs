@@ -320,12 +320,30 @@ async function runSkillGap(task, ctx) {
     (session ? `session://${session}` : null), { projectRoot: ctx.projectRoot || process.cwd(), lessonModels });
 }
 
+/** The 65KB admission window is Metaharness's request limit; the direct API model has
+ * room for the full CLI+rule context and a transcript window. */
+async function lessonReviewRequestLimit() {
+  try {
+    const { loadPluginModule } = await import('./plugin-runtime.mjs');
+    await loadPluginModule('meta-harness', 'reasoning-runtime', { activeRequired: true });
+    return 65_536;
+  } catch {
+    return 250_000;
+  }
+}
+
 function lessonReviewReason(runtimeConfig) {
   let approvedRuntime;
   return async (prompt, system) => {
+    // Metaharness owns the review while it is active. When it is paused the review still
+    // runs: call the configured model directly (ai-models profile total-recall/lessons) —
+    // a text-in/JSON-out job with fixed instructions, no harness, no orchestrator.
     const { callIncludedPlanRuntime } = await import('./runtime.mjs');
-    return callIncludedPlanRuntime(prompt, system, {
-      ...await (approvedRuntime ??= resolveLessonRuntime(runtimeConfig)), lessonReview: true,
+    const { reviewWithFallback } = await import('./review-model.mjs');
+    return reviewWithFallback(prompt, system, {
+      primary: async (p, s) => callIncludedPlanRuntime(p, s, {
+        ...await (approvedRuntime ??= resolveLessonRuntime(runtimeConfig)), lessonReview: true,
+      }),
     });
   };
 }
@@ -345,6 +363,7 @@ async function runLessonReview(task, ctx) {
     snapshotFromTurn: snapshot && hasRange ? fromTurn : undefined,
     sourceRef: sessionId && hasRange ? `${sessionId}/turns/${fromTurn}-${toTurn}` : task.slug,
     hold: hold === true,
+    reviewLimit: await lessonReviewRequestLimit(),
   });
   if (result.deferred) {
     // Nothing ran. Hold all reviews for a while so the loop does not ask again every tick.

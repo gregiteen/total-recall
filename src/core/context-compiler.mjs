@@ -7,7 +7,8 @@ import { brainDir as globalBrainDir } from './local-config.mjs';
 import crypto from 'node:crypto';
 import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash, ruleBody } from './context-policy.mjs';
 import { generationOf } from './rule-source.mjs';
-import { retrieveTaskKnowledge, summarizeRetrieval, taskTerms } from './task-context.mjs';
+import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
+import { orderRules } from './rule-order.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 import { taskSkillLayers } from './task-skills.mjs';
 import { collectEmergencyAttention } from './operational-attention.mjs';
@@ -94,18 +95,16 @@ export async function compileContext({
   const logicalSkills = skillSelection?.skills || [];
   const skills = taskSkillLayers(logicalSkills);
   const held = selectSkillRules(curated, [...logicalSkills.map(skill => skill.skillId), ...routedSkills], { projectRoot });
-  // R-31: semantic ranking sets the order; the full set is always delivered. Rank by task-term
-  // overlap (title + body) so the rules that matter for this task lead; ties keep selection order.
-  const orderTerms = taskTerms(query);
-  const rankRules = (list) => {
-    if (!orderTerms.length) return list;
-    const score = node => {
-      const text = `${node.title || ''} ${node.slug || ''} ${ruleBody(node)}`.toLowerCase();
-      return orderTerms.reduce((n, term) => n + (text.includes(term) ? 1 : 0), 0);
-    };
-    return list.map((node, i) => ({ node, i, score: score(node) })).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.node);
-  };
-  const rules = rankRules([...general, ...held]);
+  // R-31/R-34: the full set is always delivered; the order is Jev's verdict when the configured
+  // Decision model is confident, and task-term overlap otherwise (uncertain ⇒ load).
+  const selected = [...general, ...held];
+  const ordered = await orderRules(selected.map(node => ({
+    id: `${node._layer || 'project'}:${node.slug}`,
+    title: node.title || '',
+    text: ruleBody(node),
+  })), { query, actions });
+  const byId = new Map(selected.map(node => [`${node._layer || 'project'}:${node.slug}`, node]));
+  const rules = ordered.order.map(item => byId.get(item.id)).filter(Boolean);
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
     text: renderRule(n) }));
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
@@ -244,6 +243,7 @@ export async function compileContext({
     .update(JSON.stringify([...liveAlerts, ...localAttention, ...lessonAttention].map(({ id, text }) => [id, text.trim()])))
     .digest('hex');
   result.stats.retrieval = knowledge.summary;
+  result.stats.rule_order = { source: ordered.source, rules: rules.length };
   if (skillSelection) result.stats.task_skills = {
     status: skillSelection.status,
     skills: skills.map(({ skillId, scope, source }) => ({ skillId, scope, revision: source.revision })),
@@ -336,6 +336,7 @@ export function capsuleResponse(result, { total = 4000, debug = false, format = 
     token_measurement: 'estimated_chars_divided_by_four',
     required_count: result.stats.required_ids.length, body_tokens: estimateTokens(result.context),
     retrieval: summarizeRetrieval(result.stats.retrieval),
+    ...(result.stats.rule_order ? { rule_order: result.stats.rule_order } : {}),
   };
   const response = { ready: result.ready, compacted: result.counts.concise > 0, context: result.context, counts: result.counts, stats };
   if (result.stats.task_skills) stats.task_skills = result.stats.task_skills;

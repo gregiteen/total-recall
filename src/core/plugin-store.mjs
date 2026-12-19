@@ -873,10 +873,48 @@ export async function installPlugin(source, options = {}) {
     }
 
     // A batch of installs (automatic updates) compiles once after the batch.
+    // A plugin ships the skill that tells an agent how to use it: register every declared
+    // skill in the skill manager (registry) so it is discoverable and usable like any skill.
+    const skillScaffold = options.recompile === false ? { registered: [], skipped: true } : await scaffoldPluginSkills(plugin);
     const compilation = options.recompile === false ? { skipped: true } : await recompileAfterPluginMutation(projectRoot, true, options.compileDependencies || {});
-    return { plugin, source: sourceRecord, sha256, dependencies, previousDirectory: archive, compilation };
+    return { plugin, source: sourceRecord, sha256, dependencies, previousDirectory: archive, compilation, skills: skillScaffold };
   } finally {
     if (staging) fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+
+/**
+ * Register the skills a plugin declares (manifest.skills) in the skill registry, so the
+ * agent finds them where every other skill lives. The skill files stay in the plugin
+ * directory; the registry points at them as the source. Never fails the install.
+ */
+export async function scaffoldPluginSkills(plugin) {
+  const declared = Array.isArray(plugin?.manifest?.skills) ? plugin.manifest.skills : [];
+  if (!declared.length) return { registered: [] };
+  try {
+    const { registerSkill } = await import('./skills-registry.mjs');
+    const brainDir = path.join(globalPluginsDir(), '..');   // ~/.agent/skills/total-recall
+    const registered = [];
+    for (const skill of declared) {
+      const id = skill?.id || skill?.name;
+      if (!id) continue;
+      const rel = String(skill.path || '').replace(/^\.\//, '');
+      const dir = path.resolve(plugin.dir, path.dirname(rel));
+      if (!fs.existsSync(path.join(dir, 'SKILL.md'))) continue;
+      registerSkill(brainDir, dir, { source: dir, source_type: 'plugin', tags: ['plugin', plugin.id] });
+      // The agent reads skills from <agentDir>/skills/<id>/SKILL.md. Put the plugin's skill
+      // there (never overwrite an existing or user-edited copy).
+      const agentSkillsDir = path.dirname(brainDir);   // ~/.agent/skills
+      const dest = path.join(agentSkillsDir, id);
+      if (!fs.existsSync(dest)) {
+        try { fs.cpSync(dir, dest, { recursive: true }); } catch { /* best effort */ }
+      }
+      registered.push(id);
+    }
+    return { registered };
+  } catch (error) {
+    return { registered: [], error: error?.message || 'skill scaffold failed' };
   }
 }
 
@@ -886,7 +924,11 @@ export function findInstalled(id) {
 }
 
 export async function uninstallPlugin(id, options = {}) {
+  // Bundled plugins are the central place for capabilities and carry dependencies:
+  // removing one would break the system. Only explicitly added third-party plugins
+  // can be removed. `ssss` stays in the required set for its own stronger refusal.
   if (REQUIRED_INSTALLATION_PLUGIN_IDS.includes(id)) throw new Error('Required plugin ' + id + ' cannot be removed');
+  if (DEFAULT_PLUGIN_IDS.includes(id)) throw new Error(`Plugin '${id}' is bundled with Total Recall and cannot be removed (disable it for a repo instead).`);
   const plugin = findInstalled(id, options);
   if (!plugin) throw new Error(`Plugin '${id}' is not installed`);
   const unlock = await lockPluginInstall(plugin.dir);

@@ -76,6 +76,13 @@ describe('plugin-store', () => {
   });
 
   const noOpInstallDependencies = async () => ({ installed: false, reason: 'injected' });
+  // A non-bundled plugin for share/peer/public/uninstall flows: bundled plugins are
+  // protected from removal, so these mechanics use a fixture installed from a path.
+  const installFixture = async (id, projectRoot = projA) => {
+    const src = path.join(tmp, `fixture-${id}`);
+    if (!fs.existsSync(src)) { fs.mkdirSync(src, { recursive: true }); writeFixturePlugin(src, { id, name: `Fixture ${id}`, version: '1.0.0', description: 'Fixture' }, { fs, path }); }
+    return installPlugin(src, { projectRoot, installDependencies: noOpInstallDependencies });
+  };
 
   it('every bundled plugin installs on a clean project', async () => {
     const ids = listBundledPlugins().map(p => p.id);
@@ -224,12 +231,12 @@ describe('plugin-store', () => {
   });
 
   it('installs from a mesh peer, verifying the content hash', async () => {
-    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
-    await setPluginShared('git', true, { projectRoot: projA });
+    await installFixture('peer-fixture', projA);
+    await setPluginShared('peer-fixture', true, { projectRoot: projA });
     const listing = { plugins: listSharedPlugins(projA).map(({ _plugin, ...rest }) => rest) };
-    const bundle = packSharedPlugin('git', projA);
+    const bundle = packSharedPlugin('peer-fixture', projA);
     // One shared folder per machine: clear it so this machine receives the peer's copy.
-    await uninstallPlugin('git', { projectRoot: projA });
+    await uninstallPlugin('peer-fixture', { projectRoot: projA });
     const peerDeps = {
       peers: [{ hostname: 'node-a', ip: '100.64.0.5', online: true }],
       authorization: 'Bearer t',
@@ -241,21 +248,21 @@ describe('plugin-store', () => {
       })
     };
 
-    const res = await installPlugin('peer:node-a/git', { projectRoot: projB, peerDeps, installDependencies: noOpInstallDependencies });
-    expect(res.source).toEqual({ kind: 'peer', ref: 'peer:node-a/git', peer_hostname: 'node-a' });
+    const res = await installPlugin('peer:node-a/peer-fixture', { projectRoot: projB, peerDeps, installDependencies: noOpInstallDependencies });
+    expect(res.source).toEqual({ kind: 'peer', ref: 'peer:node-a/peer-fixture', peer_hostname: 'node-a' });
     expect(res.sha256).toBe(listing.plugins[0].sha256);
     expect(listInstalledPlugins(projB)[0].shared).toBe(false);
   });
 
   it('installs from a public share link only when its content hash matches', async () => {
-    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
-    await setPluginShared('git', true, { projectRoot: projA });
-    const bundle = packSharedPlugin('git', projA);
-    const source = `https://plugins.example.com/api/public/plugins/git/bundle#sha256=${bundle.sha256}`;
+    await installFixture('public-fixture', projA);
+    await setPluginShared('public-fixture', true, { projectRoot: projA });
+    const bundle = packSharedPlugin('public-fixture', projA);
+    const source = `https://plugins.example.com/api/public/plugins/public-fixture/bundle#sha256=${bundle.sha256}`;
     vi.stubEnv('TR_PUBLIC_BASE_URL', 'https://plugins.example.com');
-    expect(listInstalledPlugins(projA).find(plugin => plugin.id === 'git').share_url).toBe(source);
+    expect(listInstalledPlugins(projA).find(plugin => plugin.id === 'public-fixture').share_url).toBe(source);
     vi.unstubAllEnvs();
-    await uninstallPlugin('git', { projectRoot: projA });
+    await uninstallPlugin('public-fixture', { projectRoot: projA });
     const publicDeps = {
       lookup: async () => [{ address: '8.8.8.8' }],
       request: (_url, _options, callback) => {
@@ -272,11 +279,11 @@ describe('plugin-store', () => {
     const result = await installPlugin(source, { projectRoot: projB, publicDeps, installDependencies: noOpInstallDependencies });
     expect(result.source.kind).toBe('public');
     expect(result.sha256).toBe(bundle.sha256);
-    expect(listInstalledPlugins(projB).find(plugin => plugin.id === 'git').share_url).toBe(source);
-    await uninstallPlugin('git', { projectRoot: projB });
+    expect(listInstalledPlugins(projB).find(plugin => plugin.id === 'public-fixture').share_url).toBe(source);
+    await uninstallPlugin('public-fixture', { projectRoot: projB });
 
     await expect(installPlugin(source.replace(bundle.sha256, '0'.repeat(64)), { projectRoot: projB, publicDeps })).rejects.toThrow(/does not match the advertised/);
-    expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(false);
+    expect(fs.existsSync(path.join(globalPluginsDir(), 'public-fixture'))).toBe(false);
   }, 60000);
 
   it('admits only the verified portable peer inventory before and after dependency installation', async () => {
@@ -324,31 +331,31 @@ describe('plugin-store', () => {
   }, 30000);
 
   it('rejects a tampered peer bundle and writes nothing', async () => {
-    await installPlugin('git', { projectRoot: projA, installDependencies: noOpInstallDependencies });
-    await setPluginShared('git', true, { projectRoot: projA });
+    await installFixture('tamper-fixture', projA);
+    await setPluginShared('tamper-fixture', true, { projectRoot: projA });
     const listing = { plugins: listSharedPlugins(projA).map(({ _plugin, ...rest }) => rest) };
-    const bundle = packSharedPlugin('git', projA);
+    const bundle = packSharedPlugin('tamper-fixture', projA);
     bundle.files[0].data_b64 = Buffer.from('tampered').toString('base64');
-    await uninstallPlugin('git', { projectRoot: projA });
+    await uninstallPlugin('tamper-fixture', { projectRoot: projA });
     const peerDeps = {
       peers: [{ hostname: 'node-a', ip: '100.64.0.5', online: true }],
       authorization: 'Bearer t',
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => listing, text: async () => JSON.stringify(bundle) })
     };
 
-    await expect(installPlugin('peer:node-a/git', { projectRoot: projB, peerDeps })).rejects.toThrow(/hash mismatch/);
-    expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(false);
+    await expect(installPlugin('peer:node-a/tamper-fixture', { projectRoot: projB, peerDeps })).rejects.toThrow(/hash mismatch/);
+    expect(fs.existsSync(path.join(globalPluginsDir(), 'tamper-fixture'))).toBe(false);
     expect(fs.existsSync(projectPluginsDir(projB))).toBe(false);
   });
 
   it('installs globally and removes cleanly with its record', async () => {
-    await installPlugin('git', { projectRoot: projA, global: true, installDependencies: noOpInstallDependencies });
-    expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(true);
-    expect(listInstalledPlugins(projB).filter(p => p.id === 'git').map(p => [p.id, p.scope])).toEqual([['git', 'global']]);
+    await installFixture('global-fixture', projA);
+    expect(fs.existsSync(path.join(globalPluginsDir(), 'global-fixture'))).toBe(true);
+    expect(listInstalledPlugins(projB).filter(p => p.id === 'global-fixture').map(p => [p.id, p.scope])).toEqual([['global-fixture', 'global']]);
 
-    await uninstallPlugin('git', { projectRoot: projB, global: true });
-    expect(fs.existsSync(path.join(globalPluginsDir(), 'git'))).toBe(false);
-    const globalRecord = path.join(path.dirname(globalPluginsDir()), 'memory-vault', 'system', 'plugins', 'git.md');
+    await uninstallPlugin('global-fixture', { projectRoot: projB, global: true });
+    expect(fs.existsSync(path.join(globalPluginsDir(), 'global-fixture'))).toBe(false);
+    const globalRecord = path.join(path.dirname(globalPluginsDir()), 'memory-vault', 'system', 'plugins', 'global-fixture.md');
     expect(fs.existsSync(globalRecord)).toBe(false);
   });
 

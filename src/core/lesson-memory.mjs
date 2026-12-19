@@ -32,7 +32,10 @@ export async function rememberLessonRule(content, { brainDir, title, sourceRef, 
   const repository = projectRoot || path.dirname(agentDir);
   const now = new Date().toISOString();
   const candidate = { type: 'memory', slug, title: title || defaultTitleFromBody(content), category: 'invariants',
-    status: hold ? 'draft' : 'active', body: content, tags: routes.length ? ['lesson-review'] : ['lesson-review', 'context:universal'],
+    status: hold ? 'draft' : 'active', body: content, // A lesson rule is a directive scoped where it was reviewed: routes go to the skill and a
+    // repo review stays in that repo's brain. Never blanket every rule with context:universal —
+    // that is what leaks repo-specific lessons into every other repository's capsule.
+    tags: routes.length ? ['lesson-review'] : (isGlobal ? ['lesson-review', 'context:universal'] : ['lesson-review']),
     routes_to_skills: routes, modality: 'should', confidence: 1, importance: 3,
     source: { type: 'remember-cli', session_id: sourceRef, evidence_count: messages?.length || 1, capture: 'self' },
     ...(messages?.length && { x_citations: [lessonCitation(sourceRef, messages, 'equivalent', content)] }),

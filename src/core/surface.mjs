@@ -510,18 +510,20 @@ When a tool is denied, the reason names the cause and the exact command: run tha
 
 ## Use Total Recall and the owning plugins
 
-Total Recall is the working memory and the operation toolbox, not a lookup you do when stuck. Before acting:
+Total Recall is the working memory and the operation toolbox, not a lookup you do when stuck. Recall, remember and the owning CLIs are one loop, not three tools:
 
-- Consult memory before deciding: \`total-recall recall "<topic>" --local\`, and \`total-recall openwiki search "<question>"\` / \`hubs --json\` for documentation. A repository sweep or text search without consulting first is refused.
-- Find the plugin that owns the work and use its CLI: \`total-recall plugin library\`, \`total-recall <namespace> --help\`. Never hand-roll what a plugin owns.
+- **Recall before deciding:** \`total-recall recall "<topic>" --local\`, and \`total-recall openwiki search "<question>"\` / \`hubs --json\` for documentation. A repository sweep or text search without consulting first is refused.
+- **Remember what you learned:** when you learn a durable fact, a correction or a preference — about the repo, the machine, the user, or a tool — save it now with \`total-recall remember <category> "<content>"\` (fact, correction, preference, decision, pattern, anti-pattern, invariant, concept, lore) so the next session starts ahead. A correction to an existing rule goes through \`total-recall edit <slug>\`; supersede a replaced rule with \`--supersedes\`; delete what is wrong with \`total-recall forget\`. Never leave a lesson only in the transcript.
+- **Use the owner, never hand-roll:** first check the capability exists — \`total-recall --help\`, \`total-recall plugin library\`, \`total-recall <namespace> --help\`, \`total-recall help "<task>"\`. Then use it (git, mesh, auth secret, code-quality, project-manager, openwiki, csearch, composable-cli, automations). If the owner lacks the capability, add it there — do not write a script or raw command instead. Register a reusable sequence with \`total-recall composable-cli create\`.
+- **Trust verified facts over priors:** check \`total-recall verifiable-intelligence facts <query>\` (and the capsule's verified-facts block) before asserting a version, a configuration, or a behaviour — your training cutoff may be wrong, and the machine is not in it. A verified fact outranks a remembered prior; if the store contradicts your belief, use the store. Record what you verified with \`total-recall remember fact …\`.
 - Read the owning project's docs and tracker before editing (see the project-documents gate above), and record the change there as you work.
 - The capsule's "Commands for this task" and "Task knowledge" sections are partial hints, not the inventory: run \`--help\` and \`plugin library\` to discover.
 
 ${STARTUP_ROUTING}`;
 
-async function writeShim(shimPath, skillsDir, nodes = [], { vaultDir, derivedDir, force = false } = {}) {
+async function writeShim(shimPath, skillsDir, nodes = [], { vaultDir, derivedDir, force = false, pluginMap = '' } = {}) {
   const shimDir = path.dirname(shimPath);
-  const rulesBlock = ENTRY_BLOCK;
+  const rulesBlock = pluginMap ? `${ENTRY_BLOCK}\n\n${pluginMap}` : ENTRY_BLOCK;
   const mdcHeader = shimPath.endsWith('.mdc')
     ? '---\ndescription: "Total Recall — start here."\nglobs:\nalwaysApply: true\n---\n\n'
     : '';
@@ -726,7 +728,12 @@ async function compilePointers(instructionsFile, skillsDir, nodes = [], { vaultD
   // `instructionsFile`; this function must not re-derive or relocate it. Doing
   // so previously wrote every project shim into `<repo>/.agent/AGENTS.md`, where
   // no harness looks, while still reporting a successful compilation.
-  for (const file of files) await writeShim(file, skillsDir, nodes, { vaultDir, derivedDir, force });
+  // The plugin map is global: every agent reads the global surface whatever repo it is in.
+  // It is not repeated into each repository's entry files.
+  const isGlobalSurface = skillsDir && path.basename(path.dirname(skillsDir)) === '.agent' &&
+    path.resolve(skillsDir) === path.join(os.homedir(), '.agent', 'skills');
+  const pluginMap = isGlobalSurface ? buildInstalledPluginsSummary(path.dirname(path.dirname(path.resolve(skillsDir)))) : '';
+  for (const file of files) await writeShim(file, skillsDir, nodes, { vaultDir, derivedDir, force, pluginMap });
   
   return files.length;
 }

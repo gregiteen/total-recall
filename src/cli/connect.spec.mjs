@@ -345,7 +345,7 @@ describe('connect — Core skills seeding', () => {
 describe('connect — Client Enforcement Conformance (EN-08)', () => {
   it('declares a verified enforcement level and reason for every supported client', async () => {
     const { CLIENTS } = await import('./connect.mjs');
-    const validTiers = new Set(['enforced', 'enforced (unverified live)', 'dispatch-only', 'advisory']);
+    const validTiers = new Set(['enforced', 'enforced (unverified live)', 'dispatch-only', 'advisory', 'documented', 'not wired']);
 
     for (const [clientId, preset] of Object.entries(CLIENTS)) {
       expect(validTiers.has(preset.enforcement), `Client "${clientId}" must declare a valid enforcement tier`).toBe(true);
@@ -366,8 +366,8 @@ describe('connect — Client Enforcement Conformance (EN-08)', () => {
     const updated = JSON.parse(
       fs.readFileSync(path.join(tmpAgentDir, 'skills', 'total-recall', 'config', 'clients.json'), 'utf8')
     );
-    expect(updated.clients.aider.enforcement).toBe('dispatch-only');
-    expect(updated.clients.aider.enforcementReason).toContain('dispatch');
+    expect(updated.clients.aider.enforcement).toBe('advisory');
+    expect(updated.clients.aider.enforcementReason).toContain('advisory');
   });
 });
 

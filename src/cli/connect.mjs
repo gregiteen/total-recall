@@ -107,8 +107,8 @@ export const CLIENTS = {
   cline: {
     label: 'Cline',
     mode: 'file',
-    enforcement: 'enforced (unverified live)',
-    enforcementReason: 'beforeTool hook cancels unreceipted tool calls',
+    enforcement: 'not wired',
+    enforcementReason: 'No gate adapter is wired for Cline yet; instructions are provided via .clinerules/',
     // Cline uses a .clinerules/ directory (primary); plain markdown, no frontmatter.
     target: path.join('.clinerules', 'total-recall.md'),
     render: instructions => instructions,
@@ -148,8 +148,8 @@ export const CLIENTS = {
   muse: {
     label: 'Muse Code',
     mode: 'symlink',
-    enforcement: 'advisory',
-    enforcementReason: 'No tool hook mechanism; rules provided via context files',
+    enforcement: 'enforced',
+    enforcementReason: 'PreToolUse hook in ~/.muse/hooks.json denies unreceipted tool calls',
     target: 'AGENTS.md'
   },
   replit: {
@@ -163,8 +163,8 @@ export const CLIENTS = {
   lovable: {
     label: 'Lovable',
     mode: 'symlink',
-    enforcement: 'advisory',
-    enforcementReason: 'No tool hook mechanism; rules provided via context files',
+    enforcement: 'documented',
+    enforcementReason: 'No tool hook; instructions are documented and provided via context files',
     target: 'AGENTS.md'
   },
   windsurf: {
@@ -195,8 +195,8 @@ export const CLIENTS = {
   aider: {
     label: 'Aider',
     mode: 'file',
-    enforcement: 'dispatch-only',
-    enforcementReason: 'No pre-tool hooks; preflight enforced when invoked via Total Recall dispatch',
+    enforcement: 'advisory',
+    enforcementReason: 'No pre-tool hooks; instructions are advisory via .aider.conf.yml read:',
     target: '.aider.rules.md',
     render: instructions => instructions,
     after: [
