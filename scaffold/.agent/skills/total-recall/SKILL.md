@@ -23,6 +23,16 @@ Every supported harness runs the same gate: its hook calls `total-recall preflig
 
 A receipt lasts 30 minutes and is per session and per repository. When a tool is denied, the reason names the cause and the exact command to run: run that command, do not retry the blocked tool. A warning does not block; it states a fact about the call. The gate never locks you out of repair.
 
+### How the gate treats shell commands
+
+Many raw shell verbs are refused and steered to their owner: `grep`/`rg`/`ag`, `cat`, `ls`, `find`, `sed`, `awk`, `npx`/`npm`/`pnpm`, `git grep`, `ssh`/`scp`/`gh`, and inline interpreter scripts (`node -e`, `python3 -c`). Use the owning command the denial names.
+
+- **An exact search of tracked files** is `total-recall fs grep "<text>" [paths]`. Run it as its own command, with nothing piped, chained or redirected after it: no `| head`, no `2>&1`, no `;`, no `&&`, no `>`.
+- **The same rule applies to a `cd <dir> &&` prefix.** `cd <dir> && total-recall fs grep "<text>" [paths]` is allowed; add a pipe or a redirect after it and the whole line is refused.
+- **The `git` owner search** is `total-recall git -c grep.fallbackToNoIndex=false grep … -e '<text>' -- [paths]`, also standalone.
+- **Consult before sweeping.** A repository-wide search needs a recent consult first: `total-recall recall "<topic>" --local` or `total-recall openwiki hubs --json`.
+- **A refusal is not a retry loop.** When a denial says the line was composed, remove the composition and rerun the command alone — do not retry the piped form and do not reach for another search tool.
+
 Before designing, planning or briefing any build, including a Metaharness dispatch, run `total-recall plugin library` and `total-recall <plugin> --help` for every plugin that could own part of the work. Reuse the owning plugins and name them in the brief; never hand-roll what one owns. The `--help` plugin list and the preflight "Commands for this task" index are partial hints, not the inventory.
 
 For any fact about an agent harness (settings, hooks, CLI flags, memory, permissions), search the cached official documentation first: `total-recall meta-harness docs-search --agent <id> --query "<text>"`, then `docs-read`. `docs-status` shows freshness. Use the web only when the cache lacks the answer or is stale.

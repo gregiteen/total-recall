@@ -508,6 +508,15 @@ A harness hook runs \`total-recall preflight gate --harness <id>\` before your t
 
 When a tool is denied, the reason names the cause and the exact command: run that command, do not retry the blocked tool. A warning does not block; it states a fact about the call. A receipt lasts 30 minutes, per session and per repository. The gate never locks you out of repair.
 
+### Shell commands the gate owns
+
+The gate refuses raw shell verbs that an owner already covers and names the owning command instead: \`grep\`/\`rg\`/\`ag\`, \`cat\`, \`ls\`, \`find\`, \`sed\`, \`awk\`, \`npx\`/\`npm\`/\`pnpm\`, \`git grep\`, \`ssh\`/\`scp\`/\`gh\`, and inline interpreter scripts (\`node -e\`, \`python3 -c\`). Use the owner.
+
+- **Exact search of tracked files:** \`total-recall fs grep "<text>" [paths]\`. Run it as its own command. Do not pipe, chain or redirect it: no \`| head\`, no \`2>&1\`, no \`;\`, no \`&&\`, no \`>\`. An agent that pipes it is refused the whole line and must remove the pipe and rerun it alone.
+- **A \`cd <dir> &&\` prefix is allowed** on the owner search: \`cd <dir> && total-recall fs grep "<text>" [paths]\`. A pipe or redirect after it is still refused.
+- **The \`git\` owner search** is \`total-recall git -c grep.fallbackToNoIndex=false grep … -e '<text>' -- [paths]\`, also standalone.
+- **Consult before sweeping:** a repository-wide text search needs a recent \`total-recall recall "<topic>" --local\` or \`total-recall openwiki hubs --json\` first.
+
 ## Use Total Recall and the owning plugins
 
 Total Recall is the working memory and the operation toolbox, not a lookup you do when stuck. Recall, remember and the owning CLIs are one loop, not three tools:

@@ -186,6 +186,10 @@ export function isBlockedGrep(command, options = {}) {
 const TRACKED_SEARCH = 'total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e';
 const TRACKED_SEARCH_USAGE = `${TRACKED_SEARCH} '<text>' -- [paths]`;
 const FS_GREP_USAGE = 'total-recall fs grep "<text>" [paths]';
+// The printed form must name both the command and the shape it is refused in. An agent that pipes
+// the owner command (`| head`, `2>&1`, `; echo`) sees the grep denial and a recommendation that,
+// read literally, omits the one thing that would get it through: run it alone.
+const FS_GREP_STANDALONE_NOTE = `Run the owner search on its own line, with no \`|\`, \`;\`, \`&&\` or redirect after it: \`${FS_GREP_USAGE}\` (a \`cd <dir> &&\` prefix is allowed).`;
 
 /**
  * The owning file-search command: a standalone `total-recall fs grep` that searches tracked files.
@@ -197,8 +201,23 @@ function isOwnerSearch(command) {
   const prefix = /^(?:cd[ \t]+("[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]*&&[ \t]*|env[ \t]+-C[ \t]+("[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]+)/.exec(raw);
   const text = prefix ? raw.slice(prefix[0].length) : raw;
   if (!/^total-recall fs grep [^\n]+$/.test(text)) return false;
+  // A redirect (`>`, `>>`, `<`) is a shell operator, not a word; shellCommands keeps it
+  // inside a word, so check the raw text for any operator before trusting the parse.
+  if (/[|&;`$()<>]/.test(blankLiterals(text))) return false;
   const commands = shellCommands(text);
   return commands.length === 1 && commands[0].words[0] === 'total-recall' && commands[0].words[1] === 'fs' && commands[0].words[2] === 'grep' && !commands[0].words.some(w => /[|&;`$]/.test(w));
+}
+
+/**
+ * True when the line is an owner search (`total-recall fs grep ...`) composed with extra
+ * work — a pipe, redirect, `;`, `&&`, or a second command. `isOwnerSearch` refuses those on
+ * purpose, because the composition can carry other work; the denial must say so, because the
+ * printed usage reads as if the composition were fine.
+ */
+export function isComposedOwnerSearch(command) {
+  const raw = String(command || '').trim();
+  if (isOwnerSearch(raw)) return false;
+  return /^(?:cd[ \t]+(?:"[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]*&&[ \t]*|env[ \t]+-C[ \t]+(?:"[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]+)?total-recall fs grep[ \t]+\S/.test(raw);
 }
 
 // The usage the gate prints carries `<text>` and `[paths]` placeholders. They are literal text
@@ -967,7 +986,8 @@ export function decide(call, deps) {
       const reason = literal
         ? 'TR-PREFLIGHT gate: `grep`/`rg`/`ag` is blocked. Use Total Recall OpenWiki (`total-recall openwiki` / `openwiki/`) or `total-recall recall "<topic>" --local` instead.'
         : `TR-PREFLIGHT gate: this command searches text the way \`grep\` does (${equivalent}), and is blocked like \`grep\`. Read the file itself, or use Total Recall OpenWiki (\`total-recall openwiki context "<question>"\`) or \`total-recall recall "<topic>" --local\`.`;
-      return deny('grep', `${reason} For an exact search of tracked files, run \`${FS_GREP_USAGE}\` (or \`${TRACKED_SEARCH_USAGE}\`).`, FS_GREP_USAGE);
+      const standalone = isComposedOwnerSearch(call.command) ? ` ${FS_GREP_STANDALONE_NOTE}` : '';
+      return deny('grep', `${reason} For an exact search of tracked files, run \`${FS_GREP_USAGE}\` (or \`${TRACKED_SEARCH_USAGE}\`).${standalone}`, FS_GREP_USAGE);
     }
     if ((tool === 'search' || trackedSearch || ownerSearch || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {
       return deny('sweep', 'TR-PREFLIGHT gate: rule `sweep` (owning CLI: Total Recall) — do not sweep or search the repository before consulting Total Recall / OpenWiki. What satisfies this: run `total-recall openwiki hubs --json`, `total-recall recall "<topic>" --local`, or `total-recall help "<task>"` first.',

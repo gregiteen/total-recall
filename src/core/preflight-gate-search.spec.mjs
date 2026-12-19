@@ -70,6 +70,27 @@ describe('tracked text search through the Git owner', () => {
     expect(decide(shell('cd /repo && total-recall fs grep needle src'), fresh).rule).toBe('sweep');
   });
 
+  it('teaches the standalone form when an owner search is refused for being composed', () => {
+    // Greg's question 2026-12-19: "HOW IS ANOTHER AGENT GOING TO KNOW NOT TO PIPE IT FIRST" —
+    // the denial recommended `total-recall fs grep "<text>" [paths]` and said nothing about the
+    // pipe being the reason, so an agent read the recommendation as satisfied by its piped line.
+    for (const command of [
+      'total-recall fs grep x | head -3',
+      'cd /repo && total-recall fs grep x | head -3',
+      'total-recall fs grep x; ls',
+      'cd /repo && total-recall fs grep needle src && ls',
+      'total-recall fs grep needle src > out.txt',
+    ]) {
+      const answer = decide(shell(command), consulted);
+      expect(answer.decision, command).toBe('deny');
+      expect(answer.rule, command).toBe('grep');
+      expect(answer.reason, command).toContain('on its own line');
+      expect(answer.reason, command).toContain('no `|`, `;`, `&&` or redirect');
+    }
+    // A plain raw grep keeps the short recommendation: there is no composed owner call to explain.
+    expect(decide(shell('grep -n needle src'), consulted).reason).not.toContain('on its own line');
+  });
+
   it('names the admitted command in raw search denials', () => {
     expect(decide(shell('grep -in needle docs/file'), consulted).reason)
       .toContain(trackedSearch.replace("'Mixed Case' -- docs", "'<text>' -- [paths]"));
