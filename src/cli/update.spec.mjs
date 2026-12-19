@@ -2,6 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseArgs } from './update.mjs';
 
 describe('update CLI', () => {
+  it('isolates native repair from other update modes', () => {
+    expect(parseArgs(['--repair-native']).repairNative).toBe(true);
+    expect(parseArgs(['--repair-native', '--apply', '--json']).apply).toBe(true);
+    for (const flag of ['--global-packages', '--automatic', '--dry-run', '--force', '--unknown']) {
+      expect(() => parseArgs(['--repair-native', '--apply', flag])).toThrow(/repair-native/);
+    }
+  });
   it('parseArgs defaults', () => {
     expect(parseArgs([])).toEqual({
       apply: false,

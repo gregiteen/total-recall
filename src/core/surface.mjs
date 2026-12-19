@@ -516,6 +516,7 @@ The gate refuses raw shell verbs that an owner already covers and names the owni
 - **A \`cd <dir> &&\` prefix is allowed** on the owner search: \`cd <dir> && total-recall fs grep "<text>" [paths]\`. A pipe or redirect after it is still refused.
 - **The \`git\` owner search** is \`total-recall git -c grep.fallbackToNoIndex=false grep … -e '<text>' -- [paths]\`, also standalone.
 - **Consult before sweeping:** a repository-wide text search needs a recent \`total-recall recall "<topic>" --local\` or \`total-recall openwiki hubs --json\` first.
+- **Check enforcement** with \`total-recall preflight status\`. An operator pause leaves hooks installed and allows calls. Keep following these rules during a pause.
 
 ## Use Total Recall and the owning plugins
 

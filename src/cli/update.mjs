@@ -26,6 +26,10 @@ import { configureDependencyStorage, dependencyStorageStatus } from '../core/dep
 
 /** @param {string[]} args */
 export function parseArgs(args) {
+  if (args.includes('--repair-native') && !args.some(a => a === '--help' || a === '-h') &&
+      args.some(a => !['--repair-native', '--apply', '--json'].includes(a))) {
+    throw new Error('--repair-native accepts only --apply and --json');
+  }
   const opts = {
     apply: false,
     force: false,
@@ -61,6 +65,7 @@ export function parseArgs(args) {
     else if (a === '--local-only') opts.localOnly = true;
     else if (a === '--defaults') opts.defaults = true;
     else if (a === '--global-packages') opts.globalPackages = true;
+    else if (a === '--repair-native') opts.repairNative = true;
     else if (a === '--dependency-storage') opts.dependencyStorage = true;
     else if (a === '--fast-pnpm-dir') { if (!args[i+1] || args[i+1].startsWith('-')) throw new Error('--fast-pnpm-dir requires a path'); opts.fastPnpm = args[++i]; }
     else if (a === '--clear-fast-pnpm') opts.fastPnpm = null;
@@ -88,6 +93,9 @@ function printHelp() {
         Inspect or configure host-local package caches on a separate volume.
         With --apply, --fast-pnpm-dir <existing-local-store> selects an SSD cache for native workspace restoration.
         --fast-pnpm-mode frozen (default) uses the read-only offline cache; hydrate fetches missing locked content with capacity protection. --clear-fast-pnpm restores the default.
+    total-recall update --repair-native [--apply] [--json]
+        Check the installed Core native dependencies. With --apply, replace only
+        failed, approved dependencies at their installed versions.
     total-recall update --global-packages --apply
         Stage, verify and atomically exchange this node's installed CLI packages.
     total-recall update --all-brains    Plan SSSS + Total Recall updates, including plugins/nested packages
@@ -156,6 +164,12 @@ export default async function update(args = []) {
     status.server=await runningServerStatus({brainDir,latest:status.last?.versions?.['total-recall-brain']});
     console.log(JSON.stringify(status,null,2));
     return status;
+  }
+  if (opts.repairNative) {
+    const report = updateGlobalBrainPackages({ nativeOnly: true, apply: opts.apply, brainDir });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.failed || report.results.some(row => row.status === 'needs_repair')) process.exitCode = 1;
+    return report;
   }
   if (opts.globalPackages) {
     if (!opts.apply || opts.dryRun || opts.defaults || opts.automatic || opts.allBrains || opts.repos.length) {

@@ -1,5 +1,9 @@
 ## 3.52.41 — 2026-12-19
 
+- Rank owner commands by intent and show incomplete or inactive operations in the compact catalog. Validate generated command effects before replacement.
+- Report the operator pause separately from adapter checks. Reduce unrelated skill matches and repeated lookups. Size Antigravity pages for the encoded output.
+- Verify scaffold copies against the pinned inventory and support targeted native dependency repair.
+
 - Include the global Total Recall skill before task rules even when the task selects another skill. Use the packaged entrypoint when the global source is unavailable.
 - Pin Skill Manager 1.2.16 and verify the public scaffold against its manifest.
 - Reject redirected owner searches in the preflight gate.

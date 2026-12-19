@@ -15,7 +15,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { CLI_COMMANDS } from './cli-commands.mjs';
-import { buildPluginCatalog, buildPluginCatalogWithProviders } from './plugin-catalog.mjs';
+import { buildPluginCatalog, buildPluginCatalogWithProviders, missingComposedFields } from './plugin-catalog.mjs';
 import { getEmbedding, cosineSimilarity } from './embeddings.mjs';
 import { logger } from './logger.mjs';
 import { atomicWrite } from './vault.mjs';
@@ -374,6 +374,34 @@ const CORE_METADATA = {
   }
 };
 
+// Core namespaces dispatch these concrete read operations. Keep argument syntax
+// separate so an agent never treats a placeholder as an executable command.
+const readOperations = [
+  ['fs grep', '"<text>" [paths]', 'Search tracked files for literal text or a string in the repository'],
+  ['fs read', '<path> [--lines A-B]', 'Read a file or display a line range from a path'],
+  ['fs find', '<glob> [dir]', 'Find files by name, path or glob pattern'],
+  ['fs list', '[dir]', 'List directory contents and file sizes'],
+  ['lessons status', '[--global]', 'Check the lesson review queue, pending reviews and failures'],
+  ['lessons curate --global', '', 'Show global CLI curator status and enabled curation targets'],
+];
+
+// Vocabulary for operations whose owners use a different term in their synopsis.
+const vocabulary = new Map([
+  ['total-recall automations schedule', 'recurring task cron periodic timer repeat daily weekly monthly'],
+  ['total-recall openwiki search', 'find topic topics project documentation docs wiki evidence'],
+  ['total-recall git status', 'working tree edits pending changes repository status unstaged staged modified changed files current branch unsaved uncommitted'],
+  ['total-recall git where', 'commit checked out checkout checkouts containing machines'],
+  ['total-recall mesh nodes', 'list machines devices members hosts peers'],
+  ['total-recall fs read', 'print selected lines line numbers number source file contents excerpt'],
+  ['total-recall fs find', 'filenames wildcard glob locate filename matching'],
+  ['total-recall fs grep', 'find phrase tracked source literal exact text string lookup'],
+  ['total-recall lessons status', 'waiting pending queue backlog'],
+  ['total-recall lessons curate --global', 'curator cli curation targets'],
+  ['total-recall automations list', 'automation schedules scheduled tasks timers recurring jobs'],
+  ['total-recall plugin-manager list', 'registered plugin plugins inventory installed installation locally'],
+  ['total-recall composable-cli list', 'find available composed command commands inventory'],
+]);
+
 /** Compute a deterministic content hash for a harvested CLI verb. */
 export function hashVerb(verb) {
   const { embedding, hash, ...metadata } = verb;
@@ -391,7 +419,7 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), catalog = buil
     const meta = CORE_METADATA[name] || {
       description: `Built-in command ${name}.`,
       usage: `total-recall ${name} [options]`,
-      effect: 'read'
+      effect: null
     };
     const id = `core:${name}`;
     seenIds.add(id);
@@ -401,7 +429,7 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), catalog = buil
       verb: `total-recall ${name}`,
       category: 'core',
       plugin: null, kind: 'core', schema: null, callable: true,
-      activation: { state: 'active', enabled: true }, declarationComplete: true,
+      activation: { state: 'active', enabled: true }, declarationComplete: Boolean(meta.effect),
       provenance: { source: 'cli-commands.mjs' }, sourceIdentity: `core:${name}`,
       namespace: null,
       description: meta.description,
@@ -410,12 +438,35 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), catalog = buil
     });
   }
 
+  for (const [name, args, description] of readOperations) {
+    const namespace = name.split(' ')[0];
+    if (!CLI_COMMANDS[namespace]) continue;
+    const verb = 'total-recall ' + name;
+    const id = 'core:' + name;
+    verbs.push({ id, name, namespace, verb, usage: [verb, args].filter(Boolean).join(' '),
+      category: 'core', kind: 'core', plugin: null, schema: null, effect: 'read',
+      callable: true, activation: { state: 'active', enabled: true }, description,
+      provenance: { source: CLI_COMMANDS[namespace] }, sourceIdentity: id });
+  }
+
+  // Git forwards native commands. Only expose status when that owner is present.
+  const git = catalog.capabilities.find(c => c.plugin === 'git' && c.kind === 'cli' && c.usage === 'total-recall git auth');
+  if (git && !catalog.capabilities.some(c => c.usage === 'total-recall git status')) {
+    verbs.push({ id: 'plugin:git:cli:status', plugin: 'git', kind: 'cli', name: 'status',
+      category: 'plugin', namespace: 'git', verb: 'total-recall git status', usage: 'total-recall git status [--short]',
+      description: 'Check Git status of staged, unstaged and untracked files', effect: 'read',
+      callable: git.callable, activation: git.activation, provenance: git.provenance });
+  }
+
   // Unified passive declarations, with the same identity and host activation as the catalog.
+  const cliAliases = new Map((catalog.plugins || []).filter(p => typeof p.declaration?.cli?.alias === 'string')
+    .map(p => [p.id, p.declaration.cli.alias]));
   for (const capability of catalog.capabilities) {
     const category = capability.kind === 'composed' ? 'composed' : 'plugin';
     const verb = capability.usage || capability.id;
     const usage = verb + (capability.kind === 'cli' ? formatSubcommandArgs(capability.args) : '');
-    verbs.push({ ...capability, category, verb, usage, namespace: capability.kind === 'cli' ? verb.split(' ')[1] : null });
+    const alias = capability.kind === 'cli' && cliAliases.get(capability.plugin);
+    verbs.push({ ...capability, ...(alias && { cliAlias: alias }), category, verb, usage, namespace: capability.kind === 'cli' ? verb.split(' ')[1] : null });
   }
 
   return verbs.map(v => ({
@@ -622,6 +673,8 @@ export async function queryCliSemanticIndex(query, {
   queryEmbeddingIdentity,
   localQueryProvider,
   actionableOnly = false,
+  onUnavailable,
+  onClarification,
   embed = getEmbedding,
   harvest = harvestAllCliVerbsWithProviders,
 } = {}) {
@@ -630,10 +683,45 @@ export async function queryCliSemanticIndex(query, {
   const cached = new Map((Array.isArray(indexData?.verbs) ? indexData.verbs : []).map(verb => [verb.id, verb]));
   let verbs = (await harvest({ projectRoot })).map(verb => {
     const indexed = cached.get(verb.id);
-    return indexed?.hash === verb.hash ? { ...verb, embedding: indexed.embedding, embeddingIdentity: indexed.embeddingIdentity } : verb;
+    return indexed?.hash && indexed.hash === verb.hash ? { ...verb, embedding: indexed.embedding, embeddingIdentity: indexed.embeddingIdentity } : verb;
   });
 
-  if (actionableOnly) verbs = verbs.filter(v => v.callable !== false);
+  const readIntent = /^(?:(?:please|can you|could you|would you)\s+)*(?:show|list|enumerate|check|inspect|read|find|search|print|display|locate|look (?:up|for)|which|what|where|view|how (?:is|are)|(?:is|are) there|verify|validate)(?=\s|[?.!]|$)/.test(cleanQuery);
+  if (actionableOnly) {
+    // Resolve explicit owners before filtering. Otherwise an inactive operation
+    // can turn into a plausible but unrelated command from the remaining rows.
+    const request = cleanQuery.replace(/^(?:(?:please|can you|could you|would you)\s+)*/, '')
+      .replace(/[?.!]+$/, '').trim();
+    const target = request.replace(/^(?:show|check|inspect|display)(?: me)? (?:the )?/, '')
+      .replace(/^total-recall\s+/, '');
+    const [owner, operation] = target.split(/\s+/);
+    const owners = verbs.filter(v => v.kind === 'cli' && (v.namespace === owner || v.cliAlias === owner));
+    const exact = owners.filter(v => v.name === operation);
+    const candidates = exact.length ? exact : owners;
+    if (candidates.length && candidates.every(v => !v.callable || v.activation?.enabled === false)) {
+      const row = candidates[0];
+      onUnavailable?.({ name: exact.length ? row.verb : owner,
+        state: row.activation?.enabled === false ? 'inactive' : row.state || 'unavailable', missing: [] });
+      return [];
+    }
+    if (/^(?:show|check|inspect|display)(?: me)? (?:the )?status$/.test(request)
+        || /^(?:list|search|find|show|check|inspect|display)(?: me)?$/.test(request)) {
+      onClarification?.(request.endsWith('status')
+        ? 'Which system or plugin should I check?' : 'What should I ' + request.split(' ')[0] + '?');
+      return [];
+    }
+    const named = verbs.find(v => v.kind === 'composed' &&
+      (v.name === owner || v.verb === cleanQuery));
+    if (named && (!named.callable || named.activation?.enabled === false || missingComposedFields(named).length)) {
+      onUnavailable?.({ name: named.name, state: named.callable && named.activation?.enabled !== false ? 'incomplete' : 'inactive',
+        missing: missingComposedFields(named) });
+      return [];
+    }
+    verbs = verbs.filter(v => v.callable === true && v.activation?.enabled !== false
+      && ['core', 'cli', 'composed'].includes(v.kind)
+      && (v.kind !== 'composed' || !missingComposedFields(v).length)
+      && (!readIntent || v.effect === 'read'));
+  }
 
   if (category) {
     verbs = verbs.filter(v => v.category === category);
@@ -663,6 +751,18 @@ export async function queryCliSemanticIndex(query, {
   const rawTerms = cleanQuery.match(/[\p{L}\p{N}_-]+/gu) || [];
   const filteredTerms = rawTerms.filter(t => t.length >= 2 && !CLI_STOP.has(t));
   const terms = filteredTerms.length ? filteredTerms : rawTerms;
+  const intentFillers = new Set(['look', 'locate', 'matching', 'please', 'show', 'check', 'inspect', 'display', 'me', 'what', 'which', 'where', 'up', 'my', 'doing']);
+  // Range bounds and prepositions describe arguments, not the operation.
+  // Preserve the original terms for explicit commands and references to a commit.
+  // In working-tree questions the last commit is the baseline, not the target.
+  const coverageQuery = cleanQuery
+    .replace(/^(?:how (?:is|are)|(?:is|are) there|enumerate)\s+/, '')
+    .replace(/\b(edits|changes) (?:are )?waiting\b/g, 'pending $1')
+    .replace(/\bsince (?:my |the )?last commit\b/g, 'uncommitted')
+    .replace(/\bpart of (?:the )?mesh\b/g, 'mesh');
+  const content = [...new Set((coverageQuery.match(/[\p{L}\p{N}_-]+/gu) || []).filter(term =>
+    term.length >= 2 && !CLI_STOP.has(term) && !intentFillers.has(term)
+    && !/^(?:any|have|through|across|\d+)$/.test(term)))];
 
   // Generate query vector if available. There is no kill switch: when a vector
   // is absent the index is lexical-only by construction, and when the provider
@@ -710,16 +810,18 @@ export async function queryCliSemanticIndex(query, {
     const nsText = (verb.namespace || '').toLowerCase();
     const descText = (verb.description || '').toLowerCase();
     const usageText = (verb.usage || '').toLowerCase();
+    const aliases = [vocabulary.get(verb.verb), verb.cliAlias].filter(Boolean).join(' ').toLowerCase();
 
     // Check exact matches
-    const exactVerb = verbText === cleanQuery || `total-recall ${cleanQuery}` === verbText;
+    const aliasVerb = verb.cliAlias && verbText.replace(/^total-recall \S+/, 'total-recall ' + verb.cliAlias.toLowerCase());
+    const exactVerb = [verbText, aliasVerb].some(v => v === cleanQuery || v === `total-recall ${cleanQuery}`);
     const exactName = nameText === cleanQuery;
     const exactNamespace = nsText === cleanQuery;
 
     // Token overlap
     let termMatches = 0;
     for (const term of terms) {
-      if (verbText.includes(term) || descText.includes(term) || usageText.includes(term)) {
+      if (verbText.includes(term) || descText.includes(term) || usageText.includes(term) || aliases.includes(term)) {
         termMatches++;
       }
     }
@@ -729,12 +831,14 @@ export async function queryCliSemanticIndex(query, {
     // to the actual owning CLI commands instead of drowning in semantic noise.
     const nsSegments = nsText ? nsText.split(/[-_\s]+/).filter(s => s.length >= 2) : [];
     const cmdSegments = verbText.replace(/^total-recall\s+/, '').split(/[-_\s]+/).filter(s => s.length >= 2);
-    let nsHit = false;
+    // Preserve short namespaces only as part of an explicit command pair.
+    let nsHit = Boolean(nsText && rawTerms.some((term, i) =>
+      (term === nsText || term === verb.cliAlias) && rawTerms[i + 1] === nameText));
     let cmdHit = false;
     for (const term of terms) {
       if (term.length < 3) continue;
       if (nsText && (nsText === term || nsSegments.includes(term))) nsHit = true;
-      if (nameText === term || cmdSegments.includes(term)) cmdHit = true;
+      if (nameText === term || (cmdSegments.includes(term) && !nsSegments.includes(term))) cmdHit = true;
     }
 
     let textScore = overlapRatio * 0.5;
@@ -745,6 +849,21 @@ export async function queryCliSemanticIndex(query, {
     else if (nsHit) textScore += 0.3;
     else if (cmdHit) textScore += 0.25;
 
+    // Prefer complete word coverage over namespace-only hits such as "git auth"
+    // for status requests. Do not promote fragments or a single generic term.
+    const words = new Set((verbText + ' ' + descText + ' ' + aliases).match(/[\p{L}\p{N}]+/gu));
+    // Ignore conversational prefixes for coverage, but retain them above for
+    // exact command matching and effect checks. Require multiple distinct words.
+    let ownerMatch = false;
+    if (content.length > 1 && content.every(term => words.has(term))) {
+      // Prefer the named namespace over another client's local inventory.
+      const vocabularyWords = new Set(vocabulary.get(verb.verb)?.split(' '));
+      ownerMatch = nsHit || content.every(term => vocabularyWords.has(term));
+      textScore = Math.max(textScore, (ownerMatch ? 0.93 : 0.82) + Math.min(0.12, content.length * 0.03));
+    }
+    if (terms.length > 1 && !exactVerb && !exactName && verb.category === 'core' && !nsText) textScore *= 0.9;
+    if (/^(?:show|list|check|inspect|read|find|search)\b/.test(cleanQuery)
+        && ['write', 'destructive'].includes(verb.effect) && !exactVerb) textScore *= 0.35;
     textScore = Math.min(1.0, textScore);
 
     // Vector cosine similarity
@@ -755,8 +874,9 @@ export async function queryCliSemanticIndex(query, {
       vecSim = Math.max(0, cosineSimilarity(queryVec, verb.embedding));
     }
 
-    // Hybrid combination: 0.65 vector + 0.35 keyword
-    const hybridScore = usesVector ? (0.65 * vecSim + 0.35 * textScore) : textScore;
+    // Give complete owner matches equal lexical and semantic weight.
+    const vectorWeight = ownerMatch ? 0.5 : 0.65;
+    const hybridScore = usesVector ? vectorWeight * vecSim + (1 - vectorWeight) * textScore : textScore;
 
     if (hybridScore >= minScore) {
       scored.push({
@@ -770,6 +890,8 @@ export async function queryCliSemanticIndex(query, {
         description: verb.description,
         usage: verb.usage,
         effect: verb.effect,
+        matchReason: exactVerb ? 'exact command' : exactName ? 'exact name'
+          : nsHit && cmdHit ? 'namespace and operation' : usesVector && vecSim > textScore ? 'semantic similarity' : 'keyword overlap',
         score: Number(hybridScore.toFixed(3)),
         vectorScore: usesVector ? Number(vecSim.toFixed(3)) : null,
         textScore: Number(textScore.toFixed(3))

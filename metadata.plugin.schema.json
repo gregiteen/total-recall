@@ -407,10 +407,19 @@
           "description": {
             "type": "string"
           },
+          "effect": {
+            "type": "string",
+            "enum": ["read", "write", "destructive"],
+            "description": "Maximum effect of the generated command, including background report writes."
+          },
           "background": {
             "type": "boolean",
             "description": "Allow --background and write a private report log."
           }
+        },
+        "not": {
+          "required": ["background", "effect"],
+          "properties": { "background": { "const": true }, "effect": { "const": "read" } }
         }
       }
     },

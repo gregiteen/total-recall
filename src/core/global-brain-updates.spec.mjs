@@ -62,6 +62,20 @@ describe('production systemd package guard', () => {
 });
 
 describe('updateGlobalBrainPackages', () => {
+  it('rejects ambiguous registry approvals before installing', () => {
+    const { base, root } = fakeGlobalRoot();
+    const calls = [];
+    try {
+      const exec = (cmd, args) => {
+        if (args[0] !== 'view') return execFor(root, calls)(cmd, args);
+        const record = fakeRegistryMetadata(args[1]).stdout;
+        return { status: 0, stdout: '[' + record + ',' + record + ']' };
+      };
+      const result = updateGlobalBrainPackages({ versions: { 'total-recall-brain': '3.52.33' }, exec });
+      expect(result.results[0].error).toMatch(/identity mismatch/);
+      expect(calls.some(call => call.startsWith('npm install'))).toBe(false);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
   it('refuses to install a competing global runtime when npm selects a different prefix', () => {
     const { base, root } = fakeGlobalRoot();
     try {
@@ -145,7 +159,7 @@ describe('updateGlobalBrainPackages', () => {
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 
-  it.each(['repair', 'unapproved', 'still-broken', 'promotion-fails', 'install-native', 'metadata-mismatch'])('handles same-version native runtime %s before promotion', (outcome) => {
+  it.each(['repair', 'unapproved', 'still-broken', 'promotion-fails', 'install-native', 'metadata-mismatch', 'native-only', 'native-rollback', 'native-drift'])('handles same-version native runtime %s before promotion', (outcome) => {
     const { base, root } = fakeGlobalRoot();
     const live = path.join(root, 'total-recall-brain');
     const versions = { 'total-recall-brain': '3.52.33', '@gregiteen/ssss-cli': '0.18.0' };
@@ -177,6 +191,9 @@ describe('updateGlobalBrainPackages', () => {
       fs.writeFileSync(path.join(ssss, 'package.json'), JSON.stringify({ name: '@gregiteen/ssss-cli', version: versions['@gregiteen/ssss-cli'] }));
       const exec = (cmd, args, opts) => {
         if (cmd !== 'npm') {
+          if (outcome === 'native-rollback' && args.at(-1) === modulePath(live)) {
+            return { status: 1, stderr: 'live probe failed' };
+          }
           if (outcome === 'promotion-fails' && args[0] === '--eval' &&
               args.at(-1) === modulePath(live) && fs.readFileSync(path.join(live, 'marker'), 'utf8') === 'new') {
             return { status: 1, stderr: 'post-promotion probe failed' };
@@ -185,14 +202,20 @@ describe('updateGlobalBrainPackages', () => {
         }
         calls.push(args);
         if (args[0] === 'root') return { status: 0, stdout: root };
-        if (args[0] === 'view') return fakeRegistryMetadata(args[1], { [nativeSpec]: outcome !== 'unapproved' });
+        if (args[0] === 'view') {
+          const reply = fakeRegistryMetadata(args[1], { [nativeSpec]: outcome !== 'unapproved' });
+          if (outcome === 'native-only') reply.stdout = '[' + reply.stdout + ']';
+          return reply;
+        }
         if (args[0] === '--version') return { status: 0, stdout: '12.2.3' };
         const stage = path.join(args[args.indexOf('--prefix') + 1], 'lib/node_modules/total-recall-brain');
         if (args[0] === 'install') {
           expect(args.includes('--allow-scripts')).toBe(outcome !== 'unapproved');
           if (outcome !== 'unapproved') expect(args[args.indexOf('--allow-scripts') + 1]).toBe(nativeSpec);
           writeCore(stage, !['unapproved', 'metadata-mismatch'].includes(outcome), 'new');
-          if (outcome === 'install-native') fs.writeFileSync(path.join(modulePath(stage), 'index.js'),
+          if (outcome === 'native-drift') fs.writeFileSync(path.join(modulePath(stage), 'package.json'),
+            JSON.stringify({ name: 'better-sqlite3', version: '12.11.2' }));
+          if (outcome === 'install-native' || outcome.startsWith('native-')) fs.writeFileSync(path.join(modulePath(stage), 'index.js'),
             'module.exports = class DB { prepare() { return { get: () => ({ ok: 1 }) }; } close() {} };');
         }
         if (args[0] === 'rebuild') {
@@ -205,6 +228,22 @@ describe('updateGlobalBrainPackages', () => {
         }
         return { status: 0 };
       };
+      if (outcome.startsWith('native-')) {
+        const check = updateGlobalBrainPackages({ nativeOnly: true, exec });
+        expect(check.results[0].status).toBe('needs_repair');
+        expect(calls.map(a => a[0])).toEqual(['root']);
+        const repair = updateGlobalBrainPackages({ nativeOnly: true, apply: true, exec });
+        expect(repair.results).toHaveLength(1);
+        expect(calls.find(a => a[0] === 'install').at(-1)).toBe('total-recall-brain@3.52.33');
+        expect(repair.failed).toBe(outcome === 'native-only' ? 0 : 1);
+        expect(fs.readFileSync(path.join(live, 'marker'), 'utf8')).toBe('old');
+        expect(fs.readFileSync(path.join(modulePath(live), 'index.js'), 'utf8').includes('missing native binding')).toBe(outcome !== 'native-only');
+        if (!repair.failed) {
+          expect(repair.results[0].dependencies).toEqual([{ name: 'better-sqlite3', version: '12.11.1', status: 'repaired' }]);
+          expect(updateGlobalBrainPackages({ nativeOnly: true, exec }).results[0].status).toBe('up_to_date');
+        }
+        return;
+      }
       const result = updateGlobalBrainPackages({ versions, exec });
       expect(calls.some(args => args[0] === 'install')).toBe(true);
       expect(calls.some(args => args[0] === 'rebuild')).toBe(!['unapproved', 'metadata-mismatch', 'install-native'].includes(outcome));

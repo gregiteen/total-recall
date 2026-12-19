@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { resolveBrainLayer } from '../core/local-config.mjs';
@@ -19,6 +20,16 @@ function safeCommandName(name) {
 /** Generate a composable command from one validated plugin manifest entry. */
 export function generatePluginCommand(pluginDir, name, commandsDir) {
   safeCommandName(name);
+  const { root, manifest } = readCommandManifest(pluginDir);
+  const content = renderPluginCommand(root, manifest, name);
+  fs.mkdirSync(commandsDir, { recursive: true });
+  const commandPath = path.join(commandsDir, `${name}.mjs`);
+  if (fs.existsSync(commandPath)) throw new Error(`Command '${name}' already exists`);
+  fs.writeFileSync(commandPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o644 });
+  return commandPath;
+}
+
+function readCommandManifest(pluginDir) {
   const root = fs.realpathSync(pluginDir);
   const manifestPath = path.join(root, 'plugin.json');
   if (!fs.statSync(manifestPath).isFile() || fs.lstatSync(manifestPath).isSymbolicLink()) {
@@ -27,6 +38,11 @@ export function generatePluginCommand(pluginDir, name, commandsDir) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const validation = validatePluginManifest(manifest);
   if (!validation.valid) throw new Error(`Invalid plugin manifest: ${validation.errors.join('; ')}`);
+  return { root, manifest };
+}
+
+function renderPluginCommand(root, manifest, name) {
+  safeCommandName(name);
   const spec = (manifest.commands || []).find((entry) => entry.name === name);
   if (!spec) throw new Error(`Plugin '${manifest.id}' has no command '${name}'`);
   if (!isSafeRelativePath(spec.handler) || spec.handler.includes('\\') || !spec.handler.endsWith('.mjs')) {
@@ -38,11 +54,9 @@ export function generatePluginCommand(pluginDir, name, commandsDir) {
       || !fs.statSync(handlerPath).isFile() || fs.realpathSync(handlerPath) !== handlerPath) {
     throw new Error(`Command '${name}' handler must be a regular file inside the plugin`);
   }
-  fs.mkdirSync(commandsDir, { recursive: true });
-  const commandPath = path.join(commandsDir, `${name}.mjs`);
-  if (fs.existsSync(commandPath)) throw new Error(`Command '${name}' already exists`);
   const handlerUrl = pathToFileURL(handlerPath).href;
-  const content = `// Generated from plugin ${manifest.id}; edit the plugin manifest/handler, then regenerate.
+  const riskTag = spec.effect ? `\n// @risk ${spec.effect}` : '';
+  const content = `// Generated from plugin ${manifest.id}; edit the plugin manifest/handler, then regenerate.${riskTag}
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -99,8 +113,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   await run(process.argv, true);
 }
 `;
-  fs.writeFileSync(commandPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o644 });
-  return commandPath;
+  return content;
 }
 
 /**
@@ -313,10 +326,15 @@ export function reportFailedCompile(isGlobal, out = console.warn) {
  * one that exists from anywhere else is left alone and reported.
  */
 export function syncPluginCommands(pluginDir, { global: isGlobal = false } = {}) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(fs.realpathSync(pluginDir), 'plugin.json'), 'utf8'));
+  const { root, manifest } = readCommandManifest(pluginDir);
   const commandsDir = resolveTargetDir(isGlobal);
   const result = { created: [], skipped: [] };
-  for (const entry of manifest.commands || []) {
+  // Resolve all handlers against one validated manifest before installing any changes.
+  const plan = (manifest.commands || []).map(entry => ({
+    entry, content: renderPluginCommand(root, manifest, entry.name),
+  }));
+  if (plan.length) fs.mkdirSync(commandsDir, { recursive: true });
+  for (const { entry, content } of plan) {
     const file = path.join(commandsDir, `${entry.name}.mjs`);
     let before = null;
     if (fs.existsSync(file)) {
@@ -326,9 +344,18 @@ export function syncPluginCommands(pluginDir, { global: isGlobal = false } = {})
         continue;
       }
       before = current;
-      fs.rmSync(file);
+      const temp = `${file}.${randomUUID()}.tmp`;
+      const fd = fs.openSync(temp, 'wx', 0o644);
+      try {
+        try { fs.writeFileSync(fd, content); } finally { fs.closeSync(fd); }
+        fs.renameSync(temp, file);
+      } catch (error) {
+        fs.rmSync(temp, { force: true });
+        throw error;
+      }
+    } else {
+      fs.writeFileSync(file, content, { flag: 'wx', mode: 0o644 });
     }
-    const generated = generatePluginCommand(pluginDir, entry.name, commandsDir);
     try {
       recordCliChange({
         historyDir: prepareCliHistoryDir({ projectRoot: process.cwd(), isGlobal }),
@@ -336,7 +363,7 @@ export function syncPluginCommands(pluginDir, { global: isGlobal = false } = {})
         action: before ? 'update' : 'create',
         scope: isGlobal ? 'global' : 'project',
         before,
-        after: fs.readFileSync(generated, 'utf8'),
+        after: content,
         targetPlugin: manifest.id,
       });
     } catch { /* non-fatal history bookkeeping */ }

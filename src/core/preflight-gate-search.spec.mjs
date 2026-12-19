@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { ENTRY_BLOCK } from './surface.mjs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { decide, isBlockedGrep, searchEquivalent, shellCommands } from './preflight-gate.mjs';
@@ -11,6 +12,13 @@ const tmp = (name) => path.join(os.tmpdir(), name);
 const trackedSearch = "total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e 'Mixed Case' -- docs";
 
 describe('tracked text search through the Git owner', () => {
+  it('publishes the same standalone rule for both owners', () => {
+    expect(ENTRY_BLOCK).toContain('Do not pipe, chain or redirect');
+    expect(ENTRY_BLOCK).toContain('also standalone');
+    expect(ENTRY_BLOCK).toContain('preflight status');
+    expect(ENTRY_BLOCK).not.toContain('display filter');
+    expect(decide(shell(trackedSearch + ' | head -3'), consulted).decision).toBe('deny');
+  });
   const fresh = { check: () => ({ ok: true, problems: [] }) };
   const consulted = { ...fresh, recentConsult: () => true };
   const shell = (command) => ({ tool: 'shell', command });
@@ -45,11 +53,24 @@ describe('tracked text search through the Git owner', () => {
     expect(decide(shell(`${trackedSearch.replace("'Mixed Case'", "'one' -e 'two'")}`), consulted).decision).toBe('allow');
   });
 
-  it('admits the owning fs grep form and refuses it when composed', () => {
+  it('admits the owning fs grep form, and refuses all composition', () => {
     expect(decide(shell('total-recall fs grep needle src'), consulted).decision).toBe('allow');
     expect(decide(shell('total-recall fs grep "a b" src docs'), consulted).decision).toBe('allow');
-    expect(decide(shell('total-recall fs grep x | head -3'), consulted).decision).toBe('deny');
+    for (const piped of [
+      'total-recall fs grep x | head -3',
+      'total-recall fs grep x | wc -l',
+      'total-recall fs grep x | sort',
+      'total-recall fs grep x | uniq -c',
+      'total-recall fs grep x | tail -5',
+      'cd /repo && total-recall fs grep x | head -3',
+    ]) expect(decide(shell(piped), consulted).decision, piped).toBe('deny');
+    // Chaining, redirects and non-filter pipes are still refused.
     expect(decide(shell('total-recall fs grep x; ls'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x && ls'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x > out.txt'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x | sh'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x | head -3 | cat'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x | xargs rm'), consulted).decision).toBe('deny');
     expect(decide(shell('total-recall fs grep needle src'), fresh).rule).toBe('sweep');
   });
 
@@ -76,7 +97,8 @@ describe('tracked text search through the Git owner', () => {
     // pipe being the reason, so an agent read the recommendation as satisfied by its piped line.
     for (const command of [
       'total-recall fs grep x | head -3',
-      'cd /repo && total-recall fs grep x | head -3',
+      'total-recall fs grep x | sh',
+      'cd /repo && total-recall fs grep x | head -3 | cat',
       'total-recall fs grep x; ls',
       'cd /repo && total-recall fs grep needle src && ls',
       'total-recall fs grep needle src > out.txt',

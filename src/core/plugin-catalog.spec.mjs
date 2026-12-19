@@ -16,7 +16,7 @@ vi.mock('./cli-semantic-index.mjs', async importOriginal => ({
   buildCliSemanticIndex: vi.fn(async () => ({ total: 0, built: 0, skipped: 0, failed: 0 })),
 }));
 
-import { buildPluginCatalog, refreshPluginCatalog } from './plugin-catalog.mjs';
+import { buildPluginCatalog, refreshPluginCatalog, compactPluginCatalog } from './plugin-catalog.mjs';
 import { compileSurface } from './surface.mjs';
 import { installPlugin, uninstallPlugin, describePlugin } from './plugin-distribution.mjs';
 import { getPlugin } from './plugin-loader.mjs';
@@ -90,6 +90,42 @@ describe('plugin inventory and CLI library lifecycle', () => {
     const fake = [{ id: 'invalid-example', dir, scope: 'project', valid: false, errors: ['invalid manifest'], manifest: { cli: { command: 'invalid', handler: 'cli.mjs', subcommands: [{ name: 'send', effect: 'send' }] } } }];
     const library = buildPluginCatalog(root, { discover: () => fake });
     expect(library.plugins[0].valid).toBe(false); expect(library.commands).toEqual([]);
+  });
+
+  it('keeps overrides, empty ownership and incomplete commands visible without exposing full declarations', () => {
+    const plugin = { id: 'example', namespace: 'eg', valid: true, callable: true, scope: 'global',
+      activation: { enabled: false, overridden: true, source: 'project' },
+      declaration: { cli: { alias: 'sample' }, gate: { tasks: ['inspect'], owned_commands: [] } } };
+    const catalog = { fingerprint: 'rev', plugins: [plugin, { ...plugin, id: 'bad', valid: false }],
+      capabilities: [{ kind: 'composed', name: 'mine', scope: 'project', shadows: ['global'], callable: true }] };
+    const view = compactPluginCatalog(catalog);
+    expect(view.plugins[0]).toMatchObject({ state: 'inactive', override: 'project', owned: 0, alias: 'sample' });
+    expect(view.plugins[0]).not.toHaveProperty('declaration');
+    expect(view.plugins[1].state).toBe('invalid');
+    expect(view.composed[0]).toMatchObject({ state: 'incomplete', shadows: ['global'], missing: ['description', 'effect'] });
+    expect(compactPluginCatalog(catalog, 'example').composed).toEqual([]);
+  });
+
+  it.each([
+    ['import', 'import("file://TARGET")'],
+    ['script', 'spawnSync(process.execPath, ["TARGET", ...args])'],
+    ['script', 'spawnSync(args[0], ["-I", "TARGET", args[1]])'],
+  ])('detects a stale worktree %s without executing %s', (reason, expression) => {
+    const dir = path.join(root, 'commands');
+    const target = path.join(root, 'worktrees', 'pilot.mjs');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(path.dirname(target));
+    fs.writeFileSync(path.join(dir, 'pilot.mjs'), '// @description Run pilot\n// @risk write\nexport function run(){ return ' + expression.replace('TARGET', target) + '; }');
+    const snapshot = () => compactPluginCatalog(buildPluginCatalog(root, {
+      discover: () => [], commandDirs: [{ scope: 'project', dir }],
+    }));
+    const missing = snapshot();
+    expect(missing.composed[0]).toMatchObject({ state: 'incomplete', missing: [reason] });
+    expect(JSON.stringify(missing)).not.toContain(target);
+    fs.writeFileSync(target, 'throw Error("must never load")');
+    const present = snapshot();
+    expect(present.fingerprint).not.toBe(missing.fingerprint);
+    expect(present.composed[0].state).toBe('callable');
   });
 
   it('empty catalogs overwrite stale derived entries without importing code', () => {

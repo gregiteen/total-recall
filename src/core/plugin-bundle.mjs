@@ -14,6 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isBrainState } from './brain-state.mjs';
 import { isPrivateReleasePath, releaseFiles } from './npm-pack-inventory.mjs';
 
@@ -150,9 +151,38 @@ function hashEntries(entries) {
   return h.digest('hex');
 }
 
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const scaffold = path.join(packageRoot, 'scaffold/.agent/skills/total-recall/plugins');
+const inventory = path.join(packageRoot, 'scripts/scaffold-plugins.json');
+
+// Only Core's built-in scaffold was already packed and pinned at build time.
+// Never use this shortcut for installed plugins, editable sources or exports.
+function pinnedEntries(root) {
+  const prefix = path.basename(root) + '/';
+  const pins = JSON.parse(fs.readFileSync(inventory, 'utf8'));
+  const files = Object.keys(pins).filter(key => key.startsWith(prefix)).sort().map(key => {
+    const rel = key.slice(prefix.length);
+    assertSafeRelativePath(rel);
+    if (isPrivateReleasePath(rel) || rel.split('/').includes('node_modules')) throw new Error('Unsafe scaffold file: ' + rel);
+    const abs = path.join(root, rel);
+    const stat = fs.lstatSync(abs);
+    if (!stat.isFile() || fs.realpathSync(abs) !== abs) throw new Error('Invalid scaffold file: ' + rel);
+    return { abs, path: rel, mode: stat.mode & 0o777 };
+  });
+  if (!files.some(file => file.path === 'plugin.json')) throw new Error('Missing scaffold inventory for ' + prefix);
+  const entries = readEntries(root, files);
+  for (const entry of entries) {
+    if (crypto.createHash('sha256').update(entry.data).digest('hex') !== pins[prefix + entry.path]) {
+      throw new Error('Scaffold hash mismatch: ' + prefix + entry.path);
+    }
+  }
+  return entries;
+}
+
 /** Snapshot public source bytes before any recipient directory is written. */
 export function readPluginEntries(pluginDir) {
   const root = fs.realpathSync(pluginDir);
+  if (path.dirname(root) === scaffold && fs.existsSync(inventory)) return pinnedEntries(root);
   return readEntries(root, listPluginFiles(root));
 }
 

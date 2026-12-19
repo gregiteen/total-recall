@@ -12,8 +12,8 @@ import { fallbackFile, stateDir, writeBookkeeping } from './preflight-stamps.mjs
 
 // Antigravity run_command middle-truncates stdout above ~10KB.
 // Keep each delivered part well under that threshold, leaving room for framing.
-export const AGY_MAX_CHUNK_BYTES = 7000;
 export const AGY_MAX_INLINE_BYTES = 8000;
+export const AGY_MAX_CHUNK_BYTES = AGY_MAX_INLINE_BYTES;
 // Non-Antigravity harnesses receive tool output intact: the capsule is delivered inline up to
 // this guard (a pathological capsule pages instead). Paging costs one gated round-trip per part.
 export const INLINE_CAP_BYTES = 1024 * 1024;
@@ -26,7 +26,23 @@ export function agyEnvSession(env = process.env) {
   return id || null;
 }
 
-export function splitAgyBody(body, maxBytes = AGY_MAX_CHUNK_BYTES) {
+export function splitAgyBody(body, maxBytes = AGY_MAX_CHUNK_BYTES, json = false) {
+  if (json) {
+    // Account for escaping on the wire. Iterating code points keeps surrogate pairs intact.
+    const parts = [];
+    let part = '', bytes = 0;
+    for (const char of body) {
+      const cost = Buffer.byteLength(JSON.stringify(char)) - 2;
+      if (bytes + cost > maxBytes) {
+        parts.push(part);
+        part = '';
+        bytes = 0;
+      }
+      part += char;
+      bytes += cost;
+    }
+    return [...parts, part];
+  }
   const remaining = Buffer.from(String(body || ''), 'utf8');
   if (remaining.length <= maxBytes) return [remaining.toString('utf8')];
   const chunks = [];
@@ -87,7 +103,7 @@ export function formatAgyPart(chunk, part, totalParts, complete) {
   const footer = complete
     ? `--- END PART ${part} OF ${totalParts} ---\n✔ tr-preflight complete — all ${totalParts} parts delivered; preflight standing is now active.`
     : `--- END PART ${part} OF ${totalParts} ---\nDo not run other tools yet (parts ${part + 1}..${totalParts} unread). Read the next part with:\n  total-recall tr-preflight --ack --part ${part + 1}`;
-  return `${header}\n\n${chunk.trimEnd()}\n\n${footer}`;
+  return `${header}\n\n${chunk}\n\n${footer}`;
 }
 
 /**
@@ -95,10 +111,10 @@ export function formatAgyPart(chunk, part, totalParts, complete) {
  * standing and the repository receipt stay withheld until the final part is delivered.
  */
 export function stageAgyAcknowledgment({
-  root, session, body, result, home = os.homedir(), now = Date.now(), maxChunkBytes = AGY_MAX_CHUNK_BYTES,
+  root, session, body, result, home = os.homedir(), now = Date.now(), maxChunkBytes = AGY_MAX_CHUNK_BYTES, json = false,
 }) {
   if (!session) return { ok: false, problems: ['Antigravity paged preflight delivery requires a session id.'] };
-  const chunks = splitAgyBody(body, maxChunkBytes);
+  const chunks = splitAgyBody(body, maxChunkBytes, json);
   if (chunks.length < 2) {
     return { ok: false, problems: ['Capsule fits in a single part; no staging needed.'] };
   }

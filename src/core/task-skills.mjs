@@ -92,6 +92,7 @@ export async function previewOwnerSkillEdit(target, patch) {
 }
 
 const GENERIC_TASK_SKILL_WORDS = new Set((
+  'across all also and any are before can each every for from has have how into its more now only other our should that the their then these this through when where which will without your ' +
   'about action actions add agent agents api apply audit build capsule change changes channel channels chat check cli client code ' +
   'command commands component config configuration context create current daemon dashboard data debug delete delivery deploy diff ' +
   'doc docs document documentation edit entry entries error errors event events example export file files filter find fix fixing ' +

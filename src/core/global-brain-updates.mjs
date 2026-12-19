@@ -103,8 +103,11 @@ function registryNativeScripts(row, exec) {
     encoding: 'utf8', timeout: 30_000, maxBuffer: 128 * 1024, env: dependencyStorageEnv(),
   });
   if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Cannot read Core release script approvals');
-  const metadata = JSON.parse(result.stdout);
-  if (metadata.name !== row.package || metadata.version !== row.latest) throw new Error('Registry script approval identity mismatch');
+  const response = JSON.parse(result.stdout);
+  const metadata = Array.isArray(response) && response.length === 1 ? response[0] : response;
+  if (metadata?.name !== row.package || metadata.version !== row.latest) {
+    throw new Error(`Registry script approval identity mismatch for ${row.package}@${row.latest}`);
+  }
   return approvedNativeScripts(metadata);
 }
 
@@ -228,6 +231,44 @@ function publishStagedPackage({ row, root, directory, bins, exchange, guard, exe
   }
 }
 
+function nativePackage(directory, name, version) {
+  const target = path.join(directory, 'node_modules', name);
+  const pkg = manifest(target);
+  if (!fs.lstatSync(target).isDirectory() || fs.realpathSync(target) !== path.join(fs.realpathSync(directory), 'node_modules', name) ||
+      pkg.name !== name || pkg.version !== version || !approvedNativeScripts(manifest(directory)).includes(name + '@' + version)) {
+    throw new Error('Native dependency must be local, approved and unchanged: ' + name + '@' + version);
+  }
+  return target;
+}
+
+function publishNativeRepair({ row, directory, root, exec, exchange, guard }) {
+  const live = path.join(root, row.package);
+  const reason = guard(live, { exec });
+  if (reason) throw new Error(reason);
+  const pkg = manifest(live);
+  if (!fs.lstatSync(live).isDirectory() || fs.existsSync(path.join(live, '.git')) ||
+      pkg.name !== row.package || pkg.version !== row.installed) throw new Error('Core changed during native repair');
+  const pairs = row.dependencies.map(({ name, version }) =>
+    [nativePackage(directory, name, version), nativePackage(live, name, version)]);
+  const swapped = [];
+  try {
+    for (const pair of pairs) {
+      exchange(...pair);
+      swapped.push(pair);
+    }
+    requireNativeRuntime(live, exec);
+  } catch (error) {
+    const failures = [];
+    for (const pair of swapped.reverse()) {
+      try { exchange(...pair); } catch (rollback) { failures.push(rollback.message); }
+    }
+    if (failures.length) throw Object.assign(new Error(
+      error.message + '. Rollback failed: ' + failures.join('; ') + '. Previous dependencies: ' + directory
+    ), { keepStage: true });
+    throw error;
+  }
+}
+
 function stageGlobalPackages(rows, root, exec, exchange, brainDir, guard) {
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, '.total-recall-global-update.lock');
@@ -261,7 +302,10 @@ function stageGlobalPackages(rows, root, exec, exchange, brainDir, guard) {
     for (const item of staged) {
       try {
         if(item.row.package==='total-recall-brain')verifyRestrictedRelease(item.directory,{brainDir});
-        publishStagedPackage({ ...item, root, exchange, guard, exec });
+        if (item.row.dependencies) {
+          publishNativeRepair({ ...item, root, exchange, guard, exec });
+          item.row.dependencies = item.row.dependencies.map(({ name, version }) => ({ name, version, status: 'repaired' }));
+        } else publishStagedPackage({ ...item, root, exchange, guard, exec });
         item.row.installed = item.row.latest;
         item.row.status = 'updated';
       } catch (error) {
@@ -287,7 +331,7 @@ export function managedGlobalRoot(runtimeRoot) {
   return parent;
 }
 
-export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages,
+export function updateGlobalBrainPackages({versions={},nativeOnly=false,apply=false,exec=spawnSync,sourceUpdate=updateSourceBrainPackage,exchange=exchangeGlobalPackages,
   guard=globalProductionServerGuard,brainDir,runtimeRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')}={}) {
   const prefix=exec('npm',['root','--global'],{encoding:'utf8',timeout:15000});
   if(prefix.status!==0)return {failed:1,results:[{status:'failed',error:'Cannot resolve global npm root'}]};
@@ -301,7 +345,35 @@ export function updateGlobalBrainPackages({versions={},exec=spawnSync,sourceUpda
   const results=[];
   const install=[];
   for(const name of BRAIN_PACKAGES){
+    if (nativeOnly && name !== 'total-recall-brain') continue;
     let directory=path.join(root,name);
+    if (nativeOnly) {
+      const row = { package: name, status: 'up_to_date' };
+      results.push(row);
+      try {
+        if (!fs.lstatSync(directory).isDirectory() || fs.existsSync(path.join(directory, '.git'))) {
+          throw new Error('Native repair requires a managed Core installation');
+        }
+        const pkg = manifest(directory);
+        if (pkg.name !== name || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(pkg.version) || !pkg.dependencies?.['better-sqlite3']) {
+          throw new Error('Unexpected managed Core manifest');
+        }
+        row.installed = pkg.version;
+        row.dependencies = nativeRuntimeProblems(directory, exec);
+        if (!row.dependencies.length) continue;
+        row.status = 'needs_repair';
+        if (!apply) continue;
+        const reason = guard(directory, { exec });
+        if (reason) throw new Error(reason);
+        for (const dep of row.dependencies) nativePackage(directory, dep.name, dep.version);
+        row.latest = row.installed;
+        row.status = 'pending';
+        install.push(row);
+      } catch (error) {
+        Object.assign(row, { status: 'failed', error: error.message });
+      }
+      continue;
+    }
     if(!fs.existsSync(directory))directory=findLinkedSourceCheckout(root,name)||directory;
     const file=path.join(directory,'package.json');
     let installed;try{installed=JSON.parse(fs.readFileSync(file,'utf8')).version;}catch{}

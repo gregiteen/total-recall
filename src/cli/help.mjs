@@ -29,7 +29,7 @@ export default async function run(argv) {
     }
     return;
   }
-  const requestedTopic = args.find(arg => !arg.startsWith('-'))?.toLowerCase() || null;
+  const requestedTopic = args.filter(arg => !arg.startsWith('-')).join(' ').trim().toLowerCase() || null;
   const topic = ({ 'startup-check': 'startup' })[requestedTopic] || requestedTopic;
   const isJson = args.includes('--json') || args.includes('-j');
 
@@ -136,7 +136,21 @@ export default async function run(argv) {
     // Semantic CLI search fallback across all core, plugin, and composed verbs
     try {
       const { queryCliSemanticIndex } = await import('../core/cli-semantic-index.mjs');
-      const matches = await queryCliSemanticIndex(requestedTopic || topic, { limit: 6, minScore: 0.25 });
+      let unavailable, clarification;
+      const matches = await queryCliSemanticIndex(requestedTopic || topic, {
+        limit: 6, minScore: 0.25, actionableOnly: true, onUnavailable: value => { unavailable = value; },
+        onClarification: value => { clarification = value; },
+      });
+      if (clarification) {
+        if (isJson) console.log(JSON.stringify({ topic: requestedTopic || topic, matches, clarification }, null, 2));
+        else console.log(clarification);
+        return;
+      }
+      if (unavailable) {
+        if (isJson) console.log(JSON.stringify({ topic: requestedTopic || topic, matches, unavailable }, null, 2));
+        else console.log([unavailable.name, unavailable.state, ...unavailable.missing].join(' · '));
+        return;
+      }
       if (matches.length > 0) {
         if (isJson) {
           console.log(JSON.stringify({ topic: requestedTopic || topic, matches }, null, 2));
@@ -150,7 +164,7 @@ export default async function run(argv) {
             : (m.category === 'composed' ? `\x1b[36m[composed]\x1b[0m` : `\x1b[32m[core]\x1b[0m`);
           console.log(`  • \x1b[1m${m.verb}\x1b[0m ${badge}`);
           console.log(`    ${m.description}`);
-          console.log(`    \x1b[2mUsage: ${m.usage}\x1b[0m\n`);
+          console.log(`    \x1b[2mUsage: ${m.usage} · ${m.effect || 'effect unknown'} · ${m.matchReason || 'catalog match'}\x1b[0m\n`);
         }
         console.log('─'.repeat(60) + '\n');
         return;

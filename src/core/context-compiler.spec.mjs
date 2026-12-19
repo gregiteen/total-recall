@@ -188,6 +188,17 @@ describe('context compiler required coverage', () => {
     expect(result.context).not.toContain('publish only');
   });
   it('exports a local preview', () => expect(typeof previewContext).toBe('function'));
+  it('keeps required instructions and one sourced result when rules exhaust the budget', async () => {
+    const nodes = [{ slug: 'policy', category: 'invariants', status: 'active', body: 'Keep all rules.' },
+      ...['alpha', 'beta', 'gamma'].map(slug => ({ slug, category: 'facts', status: 'active', body: 'deploy ' + slug }))];
+    const compile = total => compileContext({ nodes, semantic: false, query: 'deploy', budget: { total } });
+    const small = await compile(1);
+    const large = await compile(7000);
+    expect(small.stats.rules_hash).toBe(large.stats.rules_hash);
+    expect(small.context).toContain('Keep all rules.');
+    expect(small.stats.retrieval.selected).toBe(1);
+    expect(large.stats.retrieval.selected).toBeGreaterThan(1);
+  });
   it('adds bounded supporting task knowledge by default and preserves explicit rules-only consumers', async () => {
     const nodes = [{ slug: 'rule', category: 'invariants', status: 'active', body: 'Keep data.' },
       { slug: 'manual', category: 'facts', status: 'active', body: 'deployment '.repeat(500) }];

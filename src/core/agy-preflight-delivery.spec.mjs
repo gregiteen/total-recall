@@ -60,6 +60,13 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
     expect(chunks.join('')).toBe(body);
   });
 
+  it('fits 15KB of plain text in two framed parts without crossing the transport limit', () => {
+    const body = 'x'.repeat(15000);
+    const staged = stageAgyAcknowledgment({ root, session, body, result: makeResult(), ...opts });
+    expect(staged.totalParts).toBe(2);
+    expect(Buffer.byteLength(staged.text)).toBeLessThan(9000);
+  });
+
   it('withholds receipt and standing until all parts are read in order, and refuses skipping', () => {
     const body = Array.from({ length: 300 }, (_, i) => `Rule line ${i + 1}: ${'x'.repeat(55)}\n`).join('');
     const staged = stageAgyAcknowledgment({ root, session, body, result: makeResult(), ...opts });
@@ -112,7 +119,7 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
   });
 
   it('supports --continue as an alias for the next sequential part', () => {
-    const body = 'A'.repeat(16000);
+    const body = 'A'.repeat(AGY_MAX_CHUNK_BYTES * 2 + 1);
     const staged = stageAgyAcknowledgment({ root, session, body, result: makeResult(), ...opts });
     expect(staged.totalParts).toBe(3);
     const p2 = deliverAgyPart({ root, session, continueNext: true, ...opts });
@@ -120,6 +127,13 @@ describe('Antigravity fail-closed paged preflight delivery', () => {
     const p3 = deliverAgyPart({ root, session, continueNext: true, ...opts });
     expect(p3).toMatchObject({ ok: true, complete: true, part: 3, nextPart: null });
     expect(sessionHasStanding(root, session, opts)).toBe(true);
+  });
+
+  it('budgets escaped JSON and preserves spaces, quotes and Unicode across boundaries', () => {
+    const body = ' "🌈\t\\\n'.repeat(1700);
+    const chunks = splitAgyBody(body, 6000, true);
+    expect(chunks.join('')).toBe(body);
+    for (const chunk of chunks) expect(Buffer.byteLength(JSON.stringify(chunk)) - 2).toBeLessThanOrEqual(6000);
   });
 
   it.each(['prompt', 'rule change', 'skill change'])('invalidates pending delivery on %s', reason => {

@@ -5,6 +5,13 @@ import { fileURLToPath } from 'node:url';
 import run from './help.mjs';
 afterEach(() => vi.restoreAllMocks());
 describe('offline CLI help', () => {
+  it('keeps the whole unquoted request when a target is missing', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await run(['show', 'me', 'the', 'status', '--json']);
+    expect(JSON.parse(log.mock.calls.at(-1)[0])).toMatchObject({
+      topic: 'show me the status', matches: [], clarification: expect.stringMatching(/\?$/),
+    });
+  });
   it('ships the reference required by installed help', () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../package.json')));
     expect(manifest.files).toContain('docs/reference/cli-reference.md');

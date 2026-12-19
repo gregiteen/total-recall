@@ -107,7 +107,11 @@ export async function compileContext({
   const rules = ordered.order.map(item => byId.get(item.id)).filter(Boolean);
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
     text: renderRule(n) }));
+  // Under pressure retain one sourced passage and leave the rest available via recall.
+  // Never trim rules, skill text, project state or live operational attention.
+  const underPressure = estimateTokens(required.map(rule => rule.text).join('\n\n---\n\n')) >= b.total;
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
+    ...(underPressure ? { limit: 1 } : {}),
     projectRoot, actions, semantic, ...knowledgeOptions }) : { contributions: [], summary: { mode: 'disabled', selected: 0 }, queryVector: null };
 
   // CLI Semantic Index recommendations: top task-matched runnable CLI verbs
@@ -115,14 +119,21 @@ export async function compileContext({
   if (includeKnowledge && query && String(query).trim()) {
     try {
       const { queryCliSemanticIndex } = await import('./cli-semantic-index.mjs');
+      let guidance;
       const matchedVerbs = await queryCliSemanticIndex(query, {
+        onClarification: question => { guidance = question; },
+        onUnavailable: ({ name, state }) => { guidance = `${name} is ${state}.`; },
         derivedDir,
         projectRoot,
         limit: 3,
-        minScore: 0.35,
+        minScore: 0.25,
+        actionableOnly: true,
         queryEmbedding: knowledge.queryVector,
       });
-      if (matchedVerbs.length > 0) {
+      if (guidance) {
+        cliVerbContribution = { id: 'cli:guidance', required: false, text: '### CLI guidance\n' + guidance };
+        knowledge.summary.commandReferences = { count: 0, mode: 'guidance' };
+      } else if (matchedVerbs.length > 0) {
         const verbLines = matchedVerbs.map(verb => {
           const description = String(verb.description || '').replace(/\s+/g, ' ').trim();
           const brief = description.length <= 120 ? description : description.slice(0, 120).replace(/\s+\S*$/, '…');
@@ -189,7 +200,7 @@ export async function compileContext({
       id: 'metaharness:status', retain: true,
       text: '## Metaharness: ' + (paused ? 'paused' : 'enabled') + ' — ' + (paused
         ? 'dispatch is refused by the gate; work directly with Total Recall and the owning plugins (project-manager log, code-quality run, git, mesh).'
-        : 'dispatch via total-recall project-manager run or total-recall meta-harness orchestrate "<task>" --execute --json.'),
+        : 'submit project jobs via total-recall project-manager run. Assigned workers execute directly.'),
     });
   }
   // A one-line status of the background review and how to use it, so the agent knows a review

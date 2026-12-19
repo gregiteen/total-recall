@@ -271,6 +271,11 @@ export function validatePluginManifest(manifest) {
         if (!c.handler || !isSafeRelativePath(c.handler)) {
           errors.push(`Command '${c.name || 'unknown'}' has invalid or unsafe 'handler': must be safe relative path`);
         }
+        if (c.effect !== undefined && !['read', 'write', 'destructive'].includes(c.effect)) {
+          errors.push(`Command '${c.name || 'unknown'}' effect must be read, write or destructive`);
+        } else if (c.effect === 'read' && c.background === true) {
+          errors.push(`Command '${c.name || 'unknown'}' cannot declare a read effect because background execution writes reports`);
+        }
         if (c.background !== undefined && typeof c.background !== 'boolean') {
           errors.push(`Command '${c.name || 'unknown'}' background must be boolean`);
         }

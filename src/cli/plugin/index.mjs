@@ -8,7 +8,7 @@ import { manageProjectPluginCopies } from './copies.mjs';
 import { managePluginLicense, monetizePlugin, publishPluginToStore } from './monetization.mjs';
 import { getPlugin, getPluginMonetization, globalPluginsDir, projectPluginsDir } from '../../core/plugin-loader.mjs';
 import { describePlugin, pruneReplacementArchives, replacementArchiveDir } from '../../core/plugin-store.mjs';
-import { buildPluginCatalogWithProviders } from '../../core/plugin-catalog.mjs';
+import { buildPluginCatalogWithProviders, compactPluginCatalog } from '../../core/plugin-catalog.mjs';
 import { setPluginActive } from '../../core/plugin-activation.mjs';
 import { detectProjectBrain } from '../../core/brain-locate.mjs';
 
@@ -29,7 +29,7 @@ Commands:
                             Passively import plugin formats into validated SSSS. Use
                             import --help for inspect, export, compose and invoke.
   list                      Installed plugins with source, sharing and shared default gaps
-  library [--plugin ID]      Installed CLI operation library (--json for agents)
+  library [--plugin ID]      Installed CLI operations (--compact for inventory JSON, --json for full metadata)
   chunks [query]            Search installed SSSS UI chunks and validate owner files
   connection <id>           Owner-reported provider connection from cached evidence only
                             (--brain global|project:ID, --json); never probes or reads credentials
@@ -268,7 +268,8 @@ export async function run(argv = []) {
         catalog.capabilities = catalog.capabilities.filter(entry => entry.plugin === id);
       }
     }
-    if (rest.includes('--json')) console.log(JSON.stringify(catalog));
+    if (rest.includes('--compact')) console.log(JSON.stringify(compactPluginCatalog(catalog, index >= 0 ? rest[index + 1] : undefined)));
+    else if (rest.includes('--json')) console.log(JSON.stringify(catalog));
     else for (const entry of catalog.commands) console.log(`${entry.command} [${entry.effect || 'undeclared effect'}] — ${entry.description}`);
     return;
   }

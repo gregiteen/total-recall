@@ -29,6 +29,7 @@
     "extension/",
     "templates/",
     "scaffold/",
+    "scripts/scaffold-plugins.json",
     "docs/ARCHITECTURE.md",
     "docs/IDE_INTEGRATION.md",
     "docs/reference/cli-reference.md",

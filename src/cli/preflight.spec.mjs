@@ -153,6 +153,34 @@ describe('the gate survives a broken owner plugin (it can never lock out its own
   });
   afterAll(() => { for (const d of [pluginHome, receiptRepo]) fs.rmSync(d, { recursive: true, force: true }); });
 
+  it('distinguishes a paused gate from adapter checks and historical decisions', () => {
+    install(INVALID, ADAPTER + `
+      export const list = () => [{ id: 'claude', level: 'enforced' }, { id: 'missing', level: 'advisory' }];
+      export const verify = id => ({ installed: id === 'claude', exercised: true, level: 'enforced' });
+    `);
+    const cli = (...args) => run(['preflight', ...args], { cwd: receiptRepo,
+      env: { HOME: pluginHome, AGENT_DIR: path.join(pluginHome, '.agent'), _TR_TEST_AGENT_DIR: '' } });
+    const json = command => JSON.parse(cli(command, '--json').out);
+    const raw = { tool_name: 'Bash', tool_input: { command: 'ls' } };
+    expect(hook(raw, receiptRepo).code).toBe(2);
+    expect(json('report').adapters.map(a => a.effective)).toEqual(['live-unverified', 'not-installed']);
+    try {
+      expect(cli('disable', '--reason', 'fixture').code).toBe(0);
+      expect(JSON.parse(hook(raw, receiptRepo).out)).toMatchObject({ decision: 'allow', rule: 'operator-switch' });
+      const report = json('report');
+      expect(report.operator).toMatchObject({ disabled: true, reason: 'fixture' });
+      expect(report.complianceScope).toBe('historical-decisions');
+      expect(report.adapters.map(a => a.effective)).toEqual(['paused', 'paused']);
+      expect(json('verify')).toMatchObject({ ok: true, effective: 'paused' });
+      expect(json('mode').harnesses.map(a => a.effective)).toEqual(['paused', 'paused']);
+      for (const cmd of ['verify', 'mode', 'report']) expect(cli(cmd).out).toContain('paused by operator');
+    } finally {
+      expect(cli('enable').code).toBe(0);
+    }
+    expect(hook(raw, receiptRepo).code).toBe(2);
+    expect(hook({ tool_name: 'Bash', tool_input: { command: 'total-recall preflight status' } }, bare).code).toBe(0);
+  }, 20000);
+
   it('still uses the adapter when the manifest fails schema validation', () => {
     install(INVALID);
     expect(hook(EDIT, receiptRepo).code).toBe(0);
@@ -343,7 +371,7 @@ describe('gate modes through the real command', () => {
     for (const bypass of ['off', 'warn', 'clear']) {
       const res = cli(['preflight', 'mode', bypass, '--plugin', 'fx']);
       expect(res.status).toBe(1);
-      expect(res.stderr).toContain('permanently enforced');
+      expect(res.stderr).toContain('configured to enforce');
     }
     expect(rawCall().code).toBe(2);
   });
@@ -1102,7 +1130,8 @@ describe('preflight coverage', () => {
     expect(r.status).toBe(0);
     const report = JSON.parse(r.stdout);
     expect(report).toMatchObject({ ok: true, declared: 2, missing: 0 });
-    expect(report.plugins.find((row) => row.plugin === 'owner').owned).toBe(1);
+    expect(report.plugins.find(row => row.plugin === 'owner')).toMatchObject({ owned: 1, ownership: 'declared' });
+    expect(report.plugins.find(row => row.plugin === 'complete').ownership).toBe('empty');
   });
   it('names what each plugin is missing and exits 1', () => {
     write('no-gate', { id: 'no-gate' }, DOC);
@@ -1120,10 +1149,14 @@ describe('preflight coverage', () => {
     expect(missing['no-readme']).toEqual(['docs']);
     expect(missing.complete).toEqual([]);
   });
-  it('skips a folder with no readable manifest', () => {
+  it('reports malformed manifests and skips directories without a manifest', () => {
     write('broken', '{ not json');
     fs.mkdirSync(path.join(dir, 'empty-folder'), { recursive: true });
-    expect(JSON.parse(covered().stdout).plugins.map((row) => row.plugin)).not.toContain('broken');
+    const result = covered();
+    expect(result.status).toBe(1);
+    const rows = JSON.parse(result.stdout).plugins;
+    expect(rows.find(row => row.plugin === 'broken').missing).toEqual(['valid manifest']);
+    expect(rows.some(row => row.plugin === 'empty-folder')).toBe(false);
   });
 });
 

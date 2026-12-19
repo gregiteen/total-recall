@@ -134,6 +134,11 @@ it('does not match unrelated global skills like hermes on generic messaging word
   );
   expect(matchesTaskSkillQuery(invoice, 'Reconcile quarterly invoices using double entry')).toBe(true);
   expect(matchesTaskSkillQuery(invoice, 'Fix messaging delivery in plugin')).toBe(false);
+  const remote = makeSkill('vibebrain-remote', 'global',
+    '"Touch-first remote for a mesh node: prompt, upload, settings and every plugin Home."');
+  expect(matchesTaskSkillQuery(remote, 'Improve the first capsule for every task and session')).toBe(false);
+  expect(matchesTaskSkillQuery(remote, 'Inspect VibeBrain Remote')).toBe(true);
+  expect(matchesTaskSkillQuery(remote, 'Touch upload on the mesh')).toBe(true);
 
   // Repository-scoped skill matches on >=2 specific domain terms, but not on generic words alone.
   const repoSkill = makeSkill(

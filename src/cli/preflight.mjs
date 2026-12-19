@@ -36,8 +36,8 @@ const USAGE = `Usage: total-recall preflight <command>
   install [--harness <id>|--all] [--dry-run]                Install the gate for a harness, or for every harness here. Install and update do this.
   disable [--reason "..."] | enable | status              Operator pause for every harness while fixing the preflight system (hooks stay installed; every gate call announces it).
   mode [enforce] [--plugin <id>] [--repo] [--json]
-                                                            Show gate enforcement status. Plugin gates are permanently
-                                                            enforced; off, warn, and clear bypasses are disabled.
+                                                            Show operator state and configured plugin modes.
+                                                            Individual plugins have no off, warn or clear bypass.
                                                             The session the user is talking to is never asked to route its own work.
   coverage [--dir <folder>] [--json]                        List plugins as declared or missing; exit 1 on a gap. Default: the shared plugin folder
   verify | report                                           Harness adapters, owned by the cli-agents plugin
@@ -291,7 +291,11 @@ async function ack(args) {
     onProgress: ({elapsedMs, outputBytes, lastOutputAgeMs}) => console.error(`  dependencies: restoring — ${Math.round(elapsedMs/1000)}s elapsed; ${outputBytes} output bytes; ${lastOutputAgeMs === null ? 'no output yet' : Math.round(lastOutputAgeMs/1000)+'s since output'}`),
   }) : null;
   const ok = result.ok && dependencies?.ok !== false;
-  const commands = result.ok && !rulesOnly ? await taskCommands(task, { projectRoot: root }) : [];
+  // JSON callers need structured command metadata. Text callers already receive
+  // ranked operations inside a fresh capsule. Avoid a second catalog lookup.
+  const hasHints = /^### (?:Recommended task commands \((?:hybrid|lexical)\)|CLI guidance)$/m.test(result.capsule || '');
+  const commands = result.ok && !rulesOnly && (wantsJson || !hasHints)
+    ? await taskCommands(task, { projectRoot: root, limit: wantsJson ? 6 : 3 }) : [];
   if (codexCall && ok) {
     const block = stageCodexAcknowledgment({ ...codexCall, session: caller.session, result });
     if (!block) return printFailure(['Codex could not stage the acknowledgment in the current context. Run it again.']);
@@ -314,11 +318,18 @@ async function ack(args) {
       const isAntigravity = Boolean(agyEnvSession() || caller?.agyNative);
       const inlineLimit = isAntigravity ? AGY_MAX_INLINE_BYTES : INLINE_CAP_BYTES;
       if (!result.unchanged && result.capsule && inlinePayloadSize > inlineLimit) {
-        const bodyBytes = Buffer.byteLength(inlineBody, 'utf8');
-        const maxChunkBytes = isAntigravity && wantsJson
-          ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2)))
+        // Reserve framing space separately. Command descriptions and dependencies
+        // can take more space than the old fixed JSON allowance.
+        const json = isAntigravity && wantsJson;
+        const maxChunkBytes = json
+          ? AGY_MAX_INLINE_BYTES - Buffer.byteLength(JSON.stringify({ dependencies, commands }))
           : AGY_MAX_CHUNK_BYTES;
-        const staged = stageAgyAcknowledgment({ root, session: agySession, body: inlineBody, result, ...(maxChunkBytes && { maxChunkBytes }) });
+        if (maxChunkBytes < 512) {
+          console.log(JSON.stringify({ ok: false, problems: ['Command metadata exceeds the delivery budget. Retry --ack without --json.'] }));
+          process.exitCode = 1;
+          return;
+        }
+        const staged = stageAgyAcknowledgment({ root, session: agySession, body: inlineBody, result, maxChunkBytes, json });
         if (!staged.ok) {
           if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: staged.problems })); process.exitCode = 1; }
           else printFailure(staged.problems);
@@ -586,6 +597,20 @@ async function install(args) {
   }
 }
 
+// A synthetic deny proves adapter wiring only. No probe here observes a live host decision.
+function adapterState(state, verification) {
+  if (state.disabled) return 'paused';
+  if (!verification.installed) return 'not-installed';
+  if (!verification.exercised) return 'exercise-failed';
+  return 'live-unverified';
+}
+
+function switchSummary(state) {
+  return state.disabled
+    ? 'Preflight paused by operator. Gate calls are allowed across all harnesses.'
+    : 'Preflight enabled. Adapter checks do not establish live enforcement.';
+}
+
 async function verify(args) {
   const harness = flag(args, '--harness') || 'claude';
   const { adapters } = await loadGateAdapters();
@@ -596,12 +621,15 @@ async function verify(args) {
   }
   try {
     const res = adapters.verify(harness);
+    const operator = readPreflightSwitch();
+    const effective = adapterState(operator, res);
     const ok = Boolean(res.installed && res.exercised);
     if (args.includes('--json')) {
-      console.log(JSON.stringify({ ok, harness, ...res }));
+      console.log(JSON.stringify({ ok, harness, ...res, operator, effective }));
     } else {
+      console.log(switchSummary(operator));
       if (ok) {
-        console.log(`✔ Preflight gate for ${harness} is verified (${res.level || 'enforced'})`);
+        console.log(`✔ ${harness} adapter installation and synthetic deny verified (${effective})`);
       } else {
         console.error(`✖ Preflight gate for ${harness} verification failed`);
         if (!res.installed) console.error('  hook is not installed in harness configuration');
@@ -623,11 +651,11 @@ async function report(args) {
     return;
   }
   const all = adapters.list();
-  const results = all.map(a => ({
-    id: a.id,
-    level: a.level,
-    verification: adapters.verify(a.id)
-  }));
+  const operator = readPreflightSwitch();
+  const results = all.map(a => {
+    const verification = adapters.verify(a.id);
+    return { id: a.id, level: a.level, verification, effective: adapterState(operator, verification) };
+  });
 
   const decisions = readDecisions();
   // A real tool the adapter did not recognize counts as work, so a read or subagent can be gated by mistake.
@@ -658,13 +686,14 @@ async function report(args) {
   }
 
   if (args.includes('--json')) {
-    console.log(JSON.stringify({ adapters: results, compliance: summary }, null, 2));
+    console.log(JSON.stringify({ operator, adapters: results, compliance: summary, complianceScope: 'historical-decisions' }, null, 2));
   } else {
+    console.log(switchSummary(operator));
     for (const r of results) {
-      console.log(`- ${r.id}: ${r.level} (installed: ${r.verification.installed}, exercised: ${r.verification.exercised})`);
+      console.log(`- ${r.id}: ${r.effective} (declared: ${r.level}, installed: ${r.verification.installed}, synthetic deny: ${r.verification.exercised})`);
     }
     if (summary.total > 0) {
-      console.log(`\nCompliance summary (${summary.total} real gate decisions observed):`);
+      console.log(`\nHistorical decisions (${summary.total} observed):`);
       const pct = ((summary.allowed / summary.total) * 100).toFixed(1);
       console.log(`  Allowed: ${summary.allowed} | Denied: ${summary.denied} | Rate: ${pct}%`);
       console.log('  By harness:');
@@ -678,7 +707,7 @@ async function report(args) {
         for (const [hId, tools] of gaps) console.log(`    ${hId.padEnd(14)}: ${Object.entries(tools).map(([name, count]) => `${name} (${count})`).join(', ')}`);
       }
     } else {
-      console.log('\nCompliance summary:');
+      console.log('\nHistorical decisions:');
       console.log('  No gate decisions recorded yet (live gate traffic has not been observed).');
     }
   }
@@ -1188,7 +1217,14 @@ function coverage(args) {
   for (const name of names.sort()) {
     const folder = path.join(dir, name);
     let manifest;
-    try { manifest = JSON.parse(fs.readFileSync(path.join(folder, 'plugin.json'), 'utf8')); } catch { continue; }
+    try { manifest = JSON.parse(fs.readFileSync(path.join(folder, 'plugin.json'), 'utf8')); }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) continue;
+    }
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      rows.push({ plugin: name, tasks: 0, owned: 0, ownership: 'unknown', missing: ['valid manifest'] });
+      continue;
+    }
     let readme = '';
     try { readme = fs.readFileSync(path.join(folder, 'README.md'), 'utf8'); } catch { /* counted as missing */ }
     const tasks = Array.isArray(manifest.gate?.tasks) ? manifest.gate.tasks.filter((task) => typeof task === 'string' && task.trim()) : [];
@@ -1197,14 +1233,15 @@ function coverage(args) {
     if (!tasks.length) missing.push('tasks');
     if (!Array.isArray(owned)) missing.push('owned commands');
     if (!readme.includes(AGENT_DOC_HEADING)) missing.push('docs');
-    rows.push({ plugin: manifest.id || name, tasks: tasks.length, owned: Array.isArray(owned) ? owned.length : 0, missing });
+    const ownership = !Array.isArray(owned) ? 'missing' : owned.length ? 'declared' : 'empty';
+    rows.push({ plugin: manifest.id || name, tasks: tasks.length, owned: Array.isArray(owned) ? owned.length : 0, ownership, missing });
   }
   const gaps = rows.filter((row) => row.missing.length);
   if (!rows.length || gaps.length) process.exitCode = 1;
   if (args.includes('--json')) return console.log(JSON.stringify({ ok: rows.length > 0 && !gaps.length, dir, declared: rows.length - gaps.length, missing: gaps.length, plugins: rows }, null, 2));
   if (!rows.length) return console.error(`No plugins found in ${dir}.`);
   for (const row of rows) {
-    const detail = row.missing.length ? `missing ${row.missing.join(', ')}` : `${row.tasks} tasks, ${row.owned ? `${row.owned} raw commands` : 'no raw commands'}`;
+    const detail = row.missing.length ? `missing ${row.missing.join(', ')}` : `${row.tasks} tasks, ${row.owned ? `${row.owned} raw commands` : 'empty ownership declaration'}`;
     console.log(`${row.missing.length ? '✖' : '✔'} ${row.plugin}: ${detail}`);
   }
   console.log(`${rows.length - gaps.length} of ${rows.length} plugins declared.`);
@@ -1220,7 +1257,7 @@ async function mode(args) {
   const repo = args.includes('--repo');
   const brain = repo ? projectBrainDir(root) : globalBrainDirFor();
   if (value !== undefined) {
-    if (value !== 'enforce') return fail(`✖ Plugin gates are permanently enforced and have no "${value}" bypass.`);
+    if (value !== 'enforce') return fail(`✖ Plugin gates are configured to enforce and have no "${value}" bypass.`);
     const plugin = flag(args, '--plugin');
     if (plugin && !plugins.includes(plugin)) return fail(`No plugin here declares raw commands under "${plugin}". Declared: ${plugins.join(', ') || 'none'}.`);
     if (repo && !fs.existsSync(brain)) return fail(`${root} has no project brain to hold this setting. Run total-recall init there, or leave off --repo.`);
@@ -1228,19 +1265,22 @@ async function mode(args) {
   }
   const layers = readGateLayers({ globalBrainDir: globalBrainDirFor(), root });
   const { adapters } = await loadGateAdapters(root);
+  const operator = readPreflightSwitch();
   const report = {
+    operator,
     settings: { machine: gateConfigPath(globalBrainDirFor()), repo: gateConfigPath(projectBrainDir(root)) },
     plugins: plugins.map((plugin) => ({ plugin, mode: resolveGateMode(layers, 'owned', plugin) })),
-    harnesses: adapters ? adapters.list().map((adapter) => ({ harness: adapter.id, ...(adapter.warnings || { delivery: 'none', via: null }) })) : null,
+    harnesses: adapters ? adapters.list().map((adapter) => ({ harness: adapter.id, ...(adapter.warnings || { delivery: 'none', via: null }), effective: operator.disabled ? 'paused' : 'live-unverified' })) : null,
   };
   if (args.includes('--json')) return console.log(JSON.stringify(report, null, 2));
-  console.log('Gate modes. The preflight receipt is always required and has no mode.');
+  console.log(switchSummary(operator));
+  console.log('Configured gate modes when enabled.');
   console.log(`  machine settings: ${report.settings.machine}`);
   console.log(`  repo settings:    ${report.settings.repo}`);
   for (const row of report.plugins) console.log(`  ${row.plugin}: ${row.mode}`);
   console.log('Whether a warning can reach the agent:');
   if (!report.harnesses) return console.log('  unknown: the harness adapters could not load.');
-  for (const row of report.harnesses) console.log(`  ${row.harness}: ${row.delivery}${row.via ? ` (${row.via})` : ''}`);
+  for (const row of report.harnesses) console.log(`  ${row.harness}: ${row.effective}, warning delivery ${row.delivery}${row.via ? ` (${row.via})` : ''}`);
 }
 
 /**

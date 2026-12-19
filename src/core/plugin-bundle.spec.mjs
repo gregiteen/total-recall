@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   listPluginFiles,
+  readPluginEntries,
   hashPluginDir,
   matchesInstalledPluginHash,
   packPlugin,
@@ -15,6 +17,20 @@ import {
 } from './plugin-bundle.mjs';
 
 const manifest = { id: 'demo', name: 'Demo', version: '1.0.0', description: 'Demo plugin' };
+
+it('copies each pinned scaffold with the same file set as npm and rejects changed bytes', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scaffold/.agent/skills/total-recall/plugins');
+  for (const id of fs.readdirSync(root).filter(name => !name.startsWith('.'))) {
+    const dir = path.join(root, id);
+    expect(readPluginEntries(dir).map(entry => entry.path), id).toEqual(listPluginFiles(dir).map(file => file.path));
+  }
+  const original = fs.readFileSync;
+  const reader = vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...args) =>
+    typeof file === 'number' ? Buffer.from('changed') : original(file, ...args));
+  try {
+    expect(() => readPluginEntries(path.join(root, 'git'))).toThrow(/hash mismatch/);
+  } finally { reader.mockRestore(); }
+}, 60000);
 
 function snapshot(dir) {
   const files = {};

@@ -2,12 +2,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { discoverPlugins, resolvePluginFile } from './plugin-loader.mjs';
 import { globalAgentDir } from './local-config.mjs';
 import { listSurfaceCommands, commandScopeDirectories } from './command-surface.mjs';
 import { composedCommandDirectoriesWithProviders, resolveComposedCommand } from './composed-command-resolution.mjs';
 import { pluginActivation } from './plugin-state.mjs';
 import { pluginCapabilities, sanitizeDeclaration, fingerprint } from './plugin-capabilities.mjs';
+
+// Generated wrappers can outlive temporary worktrees. Inspect literal local
+// targets without loading the module or exposing its path in the inventory.
+const localImport = /\bimport\s*\(\s*(['"])((?:file:\/\/)?\/[^'"\n]+)\1\s*\)/g;
+// Only inspect the script slot of generated Node and isolated Python calls.
+// Later arguments may be output paths that do not exist yet.
+const localScript = /\bspawnSync\s*\(\s*(?:process\.execPath\s*,\s*\[|args\[0\]\s*,\s*\[\s*["']-I["']\s*,)\s*(['"])(\/[^'"\n]+)\1\s*[,\]]/g;
+function missingWorktreeTarget(code, pattern) {
+  for (const [, , spec] of code.matchAll(pattern)) {
+    if (!spec.includes('/worktrees/')) continue;
+    try {
+      const file = spec.startsWith('file:') ? fileURLToPath(spec) : spec;
+      if (file.startsWith('//')) continue;
+      if (!fs.statSync(file).isFile()) return true;
+    } catch { return true; }
+  }
+  return false;
+}
 
 export function buildPluginCatalog(projectRoot = process.cwd(), {
   discover = discoverPlugins, commandDirs = commandScopeDirectories(projectRoot, globalAgentDir),
@@ -44,7 +63,10 @@ export function buildPluginCatalog(projectRoot = process.cwd(), {
   for (const command of composedCommands) {
     const file = resolveComposedCommand(command.name, commandDirs);
     const source = file && resolvePluginFile(path.dirname(file), path.basename(file));
-    const provenance = { scope: command.scope, ...(source && { source, fingerprint: fingerprint(fs.readFileSync(source, 'utf8')) }) };
+    const code = source ? fs.readFileSync(source, 'utf8') : '';
+    const provenance = { scope: command.scope, ...(source && { source, fingerprint: fingerprint(code) }),
+      ...(missingWorktreeTarget(code, localImport) && { missingImport: true }),
+      ...(missingWorktreeTarget(code, localScript) && { missingScript: true }) };
     const owners = plugins.filter(plugin => plugin.composedCommands.some(c => c.name === command.name));
     if (owners.length > 1) throw new Error('Composed capability ownership collision');
     const owner = owners[0];
@@ -60,6 +82,35 @@ export function buildPluginCatalog(projectRoot = process.cwd(), {
   if (new Set(namespaces).size !== namespaces.length) throw new Error('Plugin CLI namespace collision');
   const content = { schemaVersion: 1, plugins, commands, composedCommands, capabilities };
   return { ...content, fingerprint: crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex') };
+}
+
+export function missingComposedFields(command) {
+  const missing = ['description', 'effect'].filter(key => typeof command[key] !== 'string' || !command[key].trim());
+  if (command.provenance?.missingImport) missing.push('import');
+  if (command.provenance?.missingScript) missing.push('script');
+  return missing;
+}
+
+/** Passive inventory only. A handler on disk does not establish runtime permissions. */
+export function compactPluginCatalog(catalog, pluginId) {
+  const plugins = catalog.plugins.filter(p => !pluginId || p.id === pluginId).map(p => {
+    const gate = p.declaration?.gate;
+    const owned = gate?.owned_commands;
+    const tasks = Array.isArray(gate?.tasks) && gate.tasks.some(t => typeof t === 'string' && t.trim());
+    const state = !p.valid ? 'invalid' : !p.activation.enabled ? 'inactive'
+      : p.callable && p.namespace ? 'callable' : 'incomplete';
+    return { id: p.id, scope: p.scope, namespace: p.namespace, state,
+      ...(p.declaration?.cli?.alias && { alias: p.declaration.cli.alias }),
+      ...(p.activation.overridden && { override: p.activation.source }),
+      tasks: Boolean(tasks), owned: Array.isArray(owned) ? owned.length : null };
+  });
+  const composed = catalog.capabilities.filter(c => c.kind === 'composed' && (!pluginId || c.plugin === pluginId))
+    .map(c => {
+      const missing = missingComposedFields(c);
+      return { name: c.name, scope: c.scope, owner: c.plugin, shadows: c.shadows, effect: c.effect,
+        state: !c.callable ? c.state : missing.length ? 'incomplete' : 'callable', missing };
+    });
+  return { fingerprint: catalog.fingerprint, readiness: 'not-probed', plugins, composed };
 }
 
 export async function buildPluginCatalogWithProviders(projectRoot = process.cwd(), {

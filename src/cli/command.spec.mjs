@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as localConfig from '../core/local-config.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import commandCmd, { generatePluginCommand } from './command.mjs';
+import commandCmd, { generatePluginCommand, resolveTargetDir, syncPluginCommands } from './command.mjs';
+import { describeCommandFile } from '../core/command-surface.mjs';
 
 describe('plugin command generation', () => {
   let root;
@@ -29,6 +31,44 @@ describe('plugin command generation', () => {
     // The fixture command runs in the background, so its child can still be
     // writing into root when cleanup starts (ENOTEMPTY); retry briefly.
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  it.each(['read', 'write', 'destructive', undefined])('projects effect %s without guessing', effect => {
+    const file = path.join(plugin, 'plugin.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(manifest.commands[0], { effect, background: effect === 'write' });
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const wrapper = generatePluginCommand(plugin, 'sample-run', commands);
+    expect(describeCommandFile(fs.readFileSync(wrapper, 'utf8'), 'sample-run').risk).toBe(effect ?? null);
+  });
+
+  it.each(['read', 'unknown', 'write\n// @risk read'])('rejects invalid background effect %s', effect => {
+    const file = path.join(plugin, 'plugin.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.commands[0].effect = effect;
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    expect(() => generatePluginCommand(plugin, 'sample-run', commands)).toThrow(/effect/);
+  });
+
+  it.each(['effect', 'handler'])('keeps the installed wrapper on invalid refresh: %s', problem => {
+    const layer = vi.spyOn(localConfig, 'resolveBrainLayer').mockReturnValue({ agentDir: root });
+    try {
+      expect(resolveTargetDir(true)).toBe(commands);
+      const wrapper = generatePluginCommand(plugin, 'sample-run', commands);
+      const before = fs.readFileSync(wrapper, 'utf8');
+      const file = path.join(plugin, 'plugin.json');
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (problem === 'effect') manifest.commands[0].effect = 'read';
+      else {
+        manifest.commands[0].effect = 'write';
+        manifest.commands.push({ name: 'second', handler: './missing.mjs' });
+      }
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      expect(() => syncPluginCommands(plugin, { global: true })).toThrow(problem === 'effect' ? /effect/ : /missing/);
+      expect(fs.readFileSync(wrapper, 'utf8')).toBe(before);
+    } finally {
+      layer.mockRestore();
+    }
   });
 
   it('generates a runnable command with help and structured JSON output', () => {
@@ -82,6 +122,16 @@ describe('plugin command generation', () => {
     expect(installed.stdout).toContain('Commands: total-recall sample-run');
     const file = path.join(root, '.agent', 'commands', 'sample-run.mjs');
     expect(fs.existsSync(file)).toBe(true);
+
+    // A real reinstall must publish the new effect to static discovery.
+    const manifestPath = path.join(plugin, 'plugin.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.commands[0].effect = 'write';
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.rmSync(path.join(brain, 'plugins'), { recursive: true, force: true });
+    const refreshed = spawnSync(process.execPath, [cli, 'plugin', 'install', plugin], { cwd: root, encoding: 'utf8', env });
+    expect(refreshed.status, refreshed.stderr).toBe(0);
+    expect(describeCommandFile(fs.readFileSync(file, 'utf8'), 'sample-run').risk).toBe('write');
 
     // a hand-written command with the same name is never overwritten
     fs.writeFileSync(file, '// mine\n');
