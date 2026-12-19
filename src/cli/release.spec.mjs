@@ -636,3 +636,27 @@ describe('defaultResolveNpmToken', () => {
     expect(token).toBe('npm_upper_456');
   });
 });
+
+describe('npm staged-publish auto approve', () => {
+  it('matches the RFC 6238 TOTP vector', async () => {
+    const { totpCode } = await import('./release.mjs');
+    expect(totpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000)).toBe('287082');
+  });
+
+  it('approves a staged publish with the TOTP code from Auth', async () => {
+    const { doPublish } = await import('./release.mjs');
+    const calls = [];
+    const exec = (cmd, args) => {
+      calls.push([cmd, ...args].join(' '));
+      if (args[0] === 'publish') return { status: 0, stdout: '+ total-recall-brain@9.9.9 (staged with id stg-123)\n', stderr: '' };
+      return { status: 0, stdout: 'Staged package stg-123 approved and published successfully.', stderr: '' };
+    };
+    const result = await doPublish(process.cwd(), {
+      exec, env: { PATH: process.env.PATH }, resolveNpmToken: async () => 'npm_test_token',
+      resolveNpmTotp: async () => 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+    });
+    expect(result.ok).toBe(true);
+    expect(calls.some(c => c.startsWith('npm stage approve stg-123 --otp '))).toBe(true);
+    expect(result.output).toContain('staged with id stg-123');
+  });
+});

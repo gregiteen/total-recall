@@ -18,6 +18,7 @@
  * installation independently.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -328,6 +329,46 @@ export async function verifyRunningServer(pkg, version, { check, explicitRoot = 
   return { checked: true, ok: !['stale', 'down'].includes(server.status), server };
 }
 
+/**
+ * RFC 6238 TOTP (30s step, 6 digits, SHA1) from a base32 seed. Used to approve a staged npm
+ * publish without a human prompt: `npm stage approve <id> --otp <code>` honors --otp headless.
+ */
+export function totpCode(secret, at = Date.now()) {
+  const clean = String(secret || '').replace(/[^A-Z2-7]/gi, '').toUpperCase();
+  if (!clean) return null;
+  // RFC 4648 base32 -> bytes (not base64: Buffer.from(x, 'base64') would silently misdecode).
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, value = 0; const bytes = [];
+  for (const ch of clean) { const idx = alphabet.indexOf(ch); if (idx < 0) continue; value = (value << 5) | idx; bits += 5; if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; } }
+  const key = Buffer.from(bytes);
+  const counter = Math.floor(at / 1000 / 30);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
+  buf.writeUInt32BE(counter >>> 0, 4);
+  const h = crypto.createHmac('sha1', key).update(buf).digest();
+  const o = h[h.length - 1] & 15;
+  const code = ((h.readUInt32BE(o) & 0x7fffffff) % 1000000).toString().padStart(6, '0');
+  return code;
+}
+
+/** The npm 2FA TOTP seed from Auth (`npm_totp_secret`), for headless stage approval. */
+export async function defaultResolveNpmTotp({ loadSecrets, brainDir, storePath } = {}) {
+  try {
+    const secretsBrainDir = brainDir || process.env.TR_SECRETS_BRAIN || globalBrainDir;
+    let loader = loadSecrets;
+    if (!loader) {
+      const authPluginStore = storePath || path.join(globalPluginsDir(), 'auth', 'src', 'secrets-store.mjs');
+      if (!fs.existsSync(authPluginStore)) return null;
+      ({ loadSecrets: loader } = await import(pathToFileURL(authPluginStore).href));
+    }
+    const secrets = await loader(secretsBrainDir);
+    const entry = secrets?.npm_totp_secret || secrets?.NPM_TOTP_SECRET;
+    const val = typeof entry === 'string' ? entry : entry?.value;
+    if (val && String(val).trim()) return String(val).trim();
+  } catch { /* no TOTP seed */ }
+  return null;
+}
+
 export async function defaultResolveNpmToken({ loadSecrets, brainDir, storePath } = {}) {
   try {
     const secretsBrainDir = brainDir || process.env.TR_SECRETS_BRAIN || globalBrainDir;
@@ -357,6 +398,7 @@ export async function doPublish(dir, {
   exec = spawnSync,
   timeoutMs,
   resolveNpmToken = defaultResolveNpmToken,
+  resolveNpmTotp = defaultResolveNpmTotp,
   env = process.env,
 } = {}) {
   const args = ['publish', '--ignore-scripts=false'];
@@ -384,6 +426,19 @@ export async function doPublish(dir, {
     let output = `${res.stdout || ''}${res.stderr || ''}`.trim();
     output = redactSecret(output, token);
     output = redactSecret(output, envToken);
+    // Staged publish (npm 12 with a 2FA-restricted/bypass-2FA token): approve it headless with a
+    // TOTP code from Auth so a release needs no human click. Without a seed the stage stays for
+    // the operator to approve (the caller reports the staged line).
+    const stageId = /staged with id ([\w-]+)/.exec(output || '')?.[1];
+    if (ok && stageId && !env.TR_NPM_NO_AUTO_APPROVE) {
+      const seed = await resolveNpmTotp();
+      const code = otp || (seed ? totpCode(seed) : null);
+      if (code) {
+        const approve = exec('npm', ['stage', 'approve', stageId, '--otp', code], execOpts);
+        const approveOutput = `${approve.stdout || ''}${approve.stderr || ''}`.trim();
+        output = `${output}\n[stage approve ${stageId}] ${approveOutput || (approve.status === 0 ? 'approved' : 'failed')}`;
+      }
+    }
     if (!ok && !hasAuthToken && /\b(E401|E404|ENEEDAUTH)\b/i.test(output)) {
       output = `${output}\nHint: npm publish failed without an npm_token in Total Recall Auth or environment (NODE_AUTH_TOKEN/NPM_TOKEN). Store one with: total-recall auth secret set npm_token`;
     }
@@ -524,6 +579,7 @@ export async function run(argv = process.argv, deps = {}) {
           otp: opts.otp,
           timeoutMs: opts.timeoutMs,
           ...(deps.resolveNpmToken ? { resolveNpmToken: deps.resolveNpmToken } : {}),
+          ...(deps.resolveNpmTotp ? { resolveNpmTotp: deps.resolveNpmTotp } : {}),
           ...(deps.env ? { env: deps.env } : {}),
         });
         entry.gate = pub.ok ? 'passed' : 'unverified';
