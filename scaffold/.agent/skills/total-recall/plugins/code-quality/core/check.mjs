@@ -842,7 +842,13 @@ async function main() {
     console.error(`ℹ  [code-quality] tier=${TIER}: skipping ${skippedChecks.length} higher-tier check(s): ${names}`);
   }
 
-  if (config.globalLock !== false && !NO_GLOBAL_LOCK) {
+  // The machine-wide lock is for a single shared host where concurrent gates
+  // would contend for the same CPU and disk. That assumption does not hold when
+  // work is distributed across several machines and Cloudroom workers, so the
+  // lock is opt-in: set `"globalLock": true` in the repo config only when this
+  // checkout really is the one shared runner. `--no-global-lock` still forces it
+  // off for a one-shot run. The per-repo lock below always applies.
+  if (config.globalLock === true && !NO_GLOBAL_LOCK) {
     acquireLock(GLOBAL_LOCK_PATH, 'machine-wide');
     heldLocks.push(GLOBAL_LOCK_PATH);
   }

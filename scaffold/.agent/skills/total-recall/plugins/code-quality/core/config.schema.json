@@ -14,14 +14,26 @@
     "remoteNode": { "type": "string", "minLength": 1, "description": "Sanctioned host for full gates and Mesh destination for the pre-push hook" },
     "remoteRepo": { "type": "string", "minLength": 1, "description": "Absolute path of the source snapshot on that node (see `code-quality snapshot`)" },
     "remotePath": { "type": "string", "description": "PATH prefix to use on that node, e.g. /opt/homebrew/bin" },
-    "globalLock": { "type": "boolean", "default": true, "description": "Take the machine-wide lock for direct shared-host execution" },
+    "globalLock": { "type": "boolean", "default": false, "description": "Opt in to the machine-wide lock for direct shared-host execution. Off by default so gates can run concurrently across machines and Cloudroom workers; the per-repo lock always applies." },
+    "route": {
+      "type": "object",
+      "description": "Route this repository's gate runs as jobs to an open mesh machine or Cloudroom instead of running only on the local host.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["auto", "mesh", "cloudroom", "local"], "default": "auto", "description": "auto: Cloudroom when a prepared image is configured, else any open mesh machine with recorded access; mesh: any open machine; cloudroom: any node whose Cloudroom Core is ready; local: this host." },
+        "localFallback": { "type": "boolean", "default": false, "description": "Run locally when no remote target is available. Off by default so a routed run never silently claims a local result." },
+        "includePaths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Source scope for Cloudroom routes (defaults to the cloudroom policy)." },
+        "excludePaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "waitSeconds": { "type": "integer", "minimum": 1, "maximum": 5400, "description": "How long to wait for a routed mesh job." }
+      }
+    },
     "cloudroom": {
       "type": "object",
       "description": "Explicit opt-in to isolated Cloudroom execution for the normal run command. Review source scope and image first.",
       "additionalProperties": false,
-      "required": ["node", "image", "includePaths"],
+      "required": ["image", "includePaths"],
       "properties": {
-        "node": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$" },
+        "node": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$", "description": "Approved Cloudroom node. Omit with a route policy to select any node whose Cloudroom Core is ready." },
         "image": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
         "includePaths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
         "excludePaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }

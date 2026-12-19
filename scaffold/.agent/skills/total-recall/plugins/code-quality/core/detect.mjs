@@ -133,7 +133,7 @@ export function detect({ repoRoot }) {
   return {
     version: 3,
     toolchain,
-    globalLock: true,
+    globalLock: false,
     lock: { staleAfterMinutes: 45 },
     sourceExtensions,
     checks,
