@@ -187,9 +187,15 @@ const TRACKED_SEARCH = 'total-recall git -c grep.fallbackToNoIndex=false grep --
 const TRACKED_SEARCH_USAGE = `${TRACKED_SEARCH} '<text>' -- [paths]`;
 const FS_GREP_USAGE = 'total-recall fs grep "<text>" [paths]';
 
-/** The owning file-search command: a standalone `total-recall fs grep` that searches tracked files. */
+/**
+ * The owning file-search command: a standalone `total-recall fs grep` that searches tracked files.
+ * The `cd <dir> &&` or `env -C <dir>` prefix that agents use to pick the repository is allowed,
+ * exactly as `isPlainTotalRecall` allows it; nothing else may be chained before or after.
+ */
 function isOwnerSearch(command) {
-  const text = String(command || '').trim();
+  const raw = String(command || '').trim();
+  const prefix = /^(?:cd[ \t]+("[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]*&&[ \t]*|env[ \t]+-C[ \t]+("[^"]*"|'[^']*'|[^\s;&|`<>$()]+)[ \t]+)/.exec(raw);
+  const text = prefix ? raw.slice(prefix[0].length) : raw;
   if (!/^total-recall fs grep [^\n]+$/.test(text)) return false;
   const commands = shellCommands(text);
   return commands.length === 1 && commands[0].words[0] === 'total-recall' && commands[0].words[1] === 'fs' && commands[0].words[2] === 'grep' && !commands[0].words.some(w => /[|&;`$]/.test(w));
