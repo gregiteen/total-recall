@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "registry": "decision",
+  "extends": "core",
+  "version": "0.2.0",
+  "description": "SSSS extension registry for the Decision plugin: typed decisions, question sets, events, and layout composition.",
+  "document_primitives": {
+    "decision_questions": {
+      "family": "config",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "id",
+        "questions",
+        "gates",
+        "fallback",
+        "owner"
+      ],
+      "optional_fields": [
+        "record_state",
+        "questions_sha256"
+      ],
+      "description": "A typed decision question set: Jev-shaped questions (choice with options, noul, score), per-outcome confidence gates, a fallback string, and plugin/app owner. Body describes when this set should be used."
+    },
+    "layout_blueprint": {
+      "family": "config",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "id",
+        "target",
+        "components",
+        "owner"
+      ],
+      "description": "A validated layout blueprint produced by the composer: source SSSS document ids, component selections and placement, target format, and catalog digest."
+    },
+    "decision_eval": {
+      "family": "config",
+      "append_only": false,
+      "portability": "structural",
+      "required_fields": [
+        "type",
+        "id",
+        "questions_ref",
+        "cases"
+      ],
+      "description": "An eval suite for a decision question set: references a set id, provides test cases with expected labels, and supports scoring agreement."
+    },
+    "decision_eval_run": {
+      "family": "event",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "eval_id",
+        "results"
+      ],
+      "description": "Record of one eval run: eval_id, per-case agreement/disagreement, model version, cost, latency, and gate changes flagged."
+    },
+    "layout_composed": {
+      "family": "event",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "blueprint_id",
+        "model"
+      ],
+      "description": "Record of one layout composition event: blueprint id, source documents, catalog digest, model version, latency."
+    }
+  },
+  "event_primitives": {
+    "decision_made": {
+      "family": "event",
+      "append_only": true,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "decision_id",
+        "model",
+        "act",
+        "timestamp"
+      ],
+      "optional_fields": [
+        "cost_usd",
+        "latency_ms",
+        "input_tokens",
+        "state_hash",
+        "endpoint_used",
+        "evaluations"
+      ],
+      "description": "One decision made event: which question set (decision_id), model version, whether gates passed (act), cost, latency, state hash. Raw state is NOT recorded unless the set opts in."
+    }
+  },
+  "config_properties": {
+    "model": {
+      "type": "string",
+      "description": "OpenRouter model identifier for typed decisions (e.g., deepseek/deepseek-v4.1-flash or typesafe/jev-1.13). Required to enable decisions."
+    },
+    "endpoint": {
+      "type": "string",
+      "format": "uri",
+      "default": "https://openrouter.ai/api/alpha/decisions",
+      "description": "Primary Decisions API endpoint URL."
+    },
+    "fallback_endpoint": {
+      "type": "string",
+      "format": "uri",
+      "default": "https://openrouter.ai/api/v1/systemone",
+      "description": "Fallback System One API endpoint URL."
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000,
+      "default": 10000,
+      "description": "Request timeout in milliseconds."
+    },
+    "cost_ceiling_usd": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0.01,
+      "description": "Maximum allowed cost per decision invocation in USD."
+    }
+  }
+}

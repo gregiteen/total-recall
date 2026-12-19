@@ -2,7 +2,7 @@
 export const DEFAULT_PLUGIN_IDS = Object.freeze([
   'auth', 'ssss', 'mesh', 'openwiki', 'composable-cli', 'meta-harness',
   'code-quality', 'security', 'embeddings', 'git', 'automations', 'operator-alerts', 'skill-manager', 'storage',
-  'project-manager', 'plugin-manager', 'wifi',
+  'project-manager', 'plugin-manager', 'wifi', 'creative-search', 'decision',
 ]);
 
 /** Defaults supplied by installed npm packages, keyed by plugin ID. */

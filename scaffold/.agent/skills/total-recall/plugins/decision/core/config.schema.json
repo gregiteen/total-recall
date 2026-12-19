@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "Decision Plugin Configuration",
+  "description": "Saved Decision plugin settings. The default model and provider come from the AI Models decision/default profile.",
+  "properties": {
+    "provider": {
+      "type": "string",
+      "enum": ["openai", "openrouter"],
+      "description": "Provider for an explicit model override."
+    },
+    "model": {
+      "type": "string",
+      "description": "Optional model override selected through AI Models."
+    },
+    "credentialSource": {
+      "type": "string",
+      "enum": ["dedicated", "openrouter"],
+      "description": "Select DECISION_MODEL_API_KEY or OPENROUTER_API_KEY for OpenRouter. If omitted, try the dedicated key when present, followed by OPENROUTER_API_KEY on official endpoints."
+    },
+    "credential": {
+      "type": "string",
+      "pattern": "^([A-Z][A-Z0-9_]*)?$",
+      "description": "Optional explicit Auth key name for either provider. OpenAI defaults to OPENAI_API_KEY."
+    }
+  }
+}

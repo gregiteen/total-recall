@@ -1,0 +1,30 @@
+{
+  "name": "tr-plugin-creative-search",
+  "version": "2.2.0",
+  "type": "module",
+  "description": "SearXNG-powered creative metasearch with categories, deep research, TR memory integration, engine stats, and health monitoring.",
+  "scripts": {
+    "test": "vitest run --exclude '**/.*/**'",
+    "ssss": "ssss"
+  },
+  "license": "MIT",
+  "files": [
+    "cli.mjs",
+    "plugin.json",
+    "DESIGN.md",
+    "README.md",
+    "LICENSE",
+    "docs/QUICKSTART.md",
+    "docs/evidence/quickstart-cli.png",
+    "skills/creative-search/SKILL.md",
+    "ui/",
+    "config.mjs",
+    "generator.mjs"
+  ],
+  "dependencies": {
+    "@gregiteen/ssss-cli": "0.18.0"
+  },
+  "overrides": {
+    "@ssss/cli": "npm:@gregiteen/ssss-cli@0.18.0"
+  }
+}

@@ -1,0 +1,200 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "creative-search",
+  "name": "Creative Search",
+  "version": "2.2.0",
+  "description": "SearXNG-powered creative metasearch with categories, deep research, and memory integration.",
+  "reuse": {
+    "commands": [],
+    "owned": "Metasearch requests, category and engine discovery, and curated search receipts."
+  },
+  "author": "Total Recall",
+  "license": "MIT",
+  "use_cases": [
+    "research",
+    "search",
+    "self-hosting",
+    "knowledge-management"
+  ],
+  "gate": {
+    "tasks": [
+      "Search the web through your own metasearch instance",
+      "Run deep research across search engines",
+      "Save search findings to memory"
+    ],
+    "owned_commands": []
+  },
+  "cli": {
+    "command": "csearch",
+    "handler": "./cli.mjs",
+    "subcommands": [
+      {
+        "name": "config",
+        "description": "Validated instance settings in SSSS",
+        "effect": "write",
+        "timeoutMs": 65000
+      },
+      {
+        "name": "query",
+        "description": "Search for terms",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "health",
+        "description": "Check SearXNG health",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "engines",
+        "description": "List active engines",
+        "effect": "read",
+        "timeoutMs": 600000
+      },
+      {
+        "name": "categories",
+        "description": "Search with category filter",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "deep",
+        "description": "Multi-step deep research",
+        "effect": "read",
+        "timeoutMs": 600000
+      },
+      {
+        "name": "remember",
+        "description": "Search and save to TR memory",
+        "effect": "write",
+        "sensitive_output": true,
+        "timeoutMs": 180000
+      },
+      {
+        "name": "stats",
+        "description": "Engine health stats",
+        "effect": "read",
+        "timeoutMs": 600000
+      },
+      {
+        "name": "answers",
+        "description": "Instant answers, corrections and suggestions",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "suggest",
+        "description": "Instance autocomplete suggestions",
+        "effect": "read",
+        "timeoutMs": 30000
+      },
+      {
+        "name": "fetch",
+        "description": "Read a result page and extract its text",
+        "effect": "read",
+        "timeoutMs": 30000
+      },
+      {
+        "name": "news",
+        "description": "Search the news category",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "images",
+        "description": "Search the images category",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "videos",
+        "description": "Search the videos category",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "sources",
+        "description": "List free search sources and their categories",
+        "effect": "read",
+        "timeoutMs": 30000
+      },
+      {
+        "name": "source",
+        "description": "Search one named free source",
+        "effect": "read",
+        "timeoutMs": 125000
+      },
+      {
+        "name": "search",
+        "description": "Fan out across free sources and merge results",
+        "effect": "read",
+        "timeoutMs": 180000
+      }
+    ]
+  },
+  "compile": {
+    "generator": "./generator.mjs",
+    "auto": true
+  },
+  "tasks": [
+    {
+      "intent": "Creative Search health check",
+      "schedule": "*/30 * * * *",
+      "command": "health"
+    }
+  ],
+  "ui": {
+    "home": "home",
+    "design_tokens": "DESIGN.md",
+    "elements": [
+      {
+        "id": "home",
+        "kind": "panel",
+        "tag": "tr-creative-search-home",
+        "module": "ui/home.js",
+        "description": "Source Desk"
+      }
+    ]
+  },
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "deploy": {
+    "targets": [
+      "ssss-app",
+      "nextjs",
+      "react",
+      "flask"
+    ],
+    "required_ssss_version": ">=0.9.3",
+    "access_grants": [
+      "auth:session:verify",
+      "ssss:vault:read",
+      "ssss:vault:write",
+      "ssss:events:append"
+    ]
+  },
+  "branding": {
+    "name": "Creative Search",
+    "color": "#14b8a6",
+    "badge": "Creative Search",
+    "font": "space-grotesk"
+  },
+  "status": {
+    "command": "health",
+    "refresh_seconds": 60
+  },
+  "skills": [
+    {
+      "id": "creative-search",
+      "path": "./skills/creative-search/SKILL.md",
+      "description": "SearXNG-powered creative metasearch with categories, deep research, and memory integration."
+    }
+  ]
+}

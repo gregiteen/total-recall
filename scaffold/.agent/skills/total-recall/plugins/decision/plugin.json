@@ -1,0 +1,220 @@
+{
+  "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
+  "id": "decision",
+  "name": "Decisions",
+  "version": "0.4.5",
+  "description": "Typed decisions (choice, yes/no, score) on the OpenAI Decisions API or OpenRouter, with confidence gates, fallbacks and SSSS decision records.",
+  "author": "Total Recall contributors",
+  "license": "MIT",
+  "reuse": {
+    "commands": [
+      "total-recall auth secret",
+      "total-recall ai-models profile"
+    ],
+    "owned": "Evaluates typed decisions, applies confidence gates, records outcomes, and composes dashboard pages."
+  },
+  "branding": {
+    "name": "Decisions",
+    "color": "#7c3aed",
+    "badge": "Evaluation Gates",
+    "font": "outfit"
+  },
+  "secrets": [
+    {
+      "key": "OPENROUTER_API_KEY",
+      "description": "Shared OpenRouter key for official Decisions and System One endpoints",
+      "required": false
+    },
+    {
+      "key": "DECISION_MODEL_API_KEY",
+      "description": "Optional dedicated OpenRouter key; takes precedence over the shared key when present unless the shared source is selected",
+      "required": false
+    },
+    {
+      "key": "OPENAI_API_KEY",
+      "description": "OpenAI key for the OpenAI Decisions provider; an app may name its own key with --credential",
+      "required": false
+    }
+  ],
+  "configuration": {
+    "fields": [
+      {
+        "name": "provider",
+        "type": "string",
+        "label": "Decision provider",
+        "options": [
+          "openai",
+          "openrouter"
+        ],
+        "default": "openrouter"
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "label": "Model override from AI Models (leave blank to use decision/default)"
+      },
+      {
+        "name": "credentialSource",
+        "type": "string",
+        "label": "OpenRouter credential source (leave blank to use a dedicated key when present, then the shared key)",
+        "options": [
+          "dedicated",
+          "openrouter"
+        ]
+      },
+      {
+        "name": "credential",
+        "type": "string",
+        "label": "Explicit Auth credential name for the selected provider"
+      }
+    ]
+  },
+  "gate": {
+    "tasks": [
+      "Choose, classify or rank with a typed decision",
+      "Read the decision log"
+    ],
+    "owned_commands": []
+  },
+  "cli": {
+    "command": "decision",
+    "handler": "./cli.mjs",
+    "subcommands": [
+      {
+        "name": "status",
+        "description": "Show plugin configuration, ordered profile targets and status",
+        "effect": "read"
+      },
+      {
+        "name": "run",
+        "description": "Run a typed decision with --questions <json|file> or --set <set-id>; defaults to the decision/default profile chain",
+        "effect": "write"
+      },
+      {
+        "name": "sets",
+        "description": "Manage question sets: list, show <id>, validate [file|id]",
+        "effect": "read"
+      },
+      {
+        "name": "compose",
+        "description": "Use Jev to choose SSSS blocks for a plugin Home or a named saved page. For a saved page, pass --page and --title with an explicit --brain.",
+        "effect": "write",
+        "args": [
+          {
+            "name": "plugin",
+            "flag": "--plugin",
+            "label": "Plugin ID",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "intent",
+            "flag": "--intent",
+            "label": "Page intent",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "brain",
+            "flag": "--brain",
+            "label": "Destination brain",
+            "type": "string"
+          },
+          {
+            "name": "page",
+            "flag": "--page",
+            "label": "Saved page ID",
+            "type": "string"
+          },
+          {
+            "name": "title",
+            "flag": "--title",
+            "label": "Saved page title",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "log",
+        "description": "View decision event log with --set, --since, --limit",
+        "effect": "read"
+      },
+      {
+        "name": "test",
+        "description": "Live smoke test against an explicit model or the configured profile chain",
+        "effect": "write"
+      }
+    ]
+  },
+  "deploy": {
+    "targets": [
+      "ssss-app",
+      "nextjs",
+      "react",
+      "flask"
+    ],
+    "required_ssss_version": ">=0.9.3",
+    "access_grants": [
+      "auth:session:verify",
+      "ssss:vault:read",
+      "ssss:vault:write",
+      "ssss:events:append"
+    ]
+  },
+  "skills": [
+    {
+      "id": "decision",
+      "path": "./skills/decision/SKILL.md",
+      "description": "White-label Total Recall decision plugin: typed decisions (choice, yes/no, score) from a System One decision model with confidence gates, fallbacks and SSSS decision records; the layout engine for composing UI from SSSS documents."
+    }
+  ],
+  "ui": {
+    "home": "home",
+    "design_tokens": "DESIGN.md",
+    "elements": [
+      {
+        "id": "home",
+        "kind": "panel",
+        "tag": "tr-decision-home",
+        "module": "ui/home.js",
+        "description": "Decisions page: readiness, question sets with gates and runs, the recorded decision log, smoke test and page composition"
+      }
+    ]
+  },
+  "ssss_schemas": {
+    "categories": [
+      {
+        "name": "decision-records",
+        "description": "Typed architectural, product, and routing decisions",
+        "node_type": "memory"
+      },
+      {
+        "name": "decision-choices",
+        "description": "Evaluated alternatives and scorecards",
+        "node_type": "memory"
+      }
+    ]
+  },
+  "auth": {
+    "plugin": "auth",
+    "methods": [
+      "passkey",
+      "google-oauth2"
+    ],
+    "session_verification": true
+  },
+  "status": {
+    "command": "status",
+    "refresh_seconds": 60
+  },
+  "distribution": {
+    "tier": "official",
+    "license": "open"
+  },
+  "runtime": {
+    "modules": {
+      "client": "./src/client.mjs",
+      "connections": "./src/connections.mjs"
+    }
+  }
+}
