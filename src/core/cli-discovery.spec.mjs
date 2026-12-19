@@ -3,6 +3,8 @@ import { harvestAllCliVerbs, queryCliSemanticIndex } from './cli-semantic-index.
 
 // Operator intents frozen before changing ranking. No provider or installed plugins required.
 const cases = [
+  ['Which paths have uncommitted edits?', 'git status'],
+  ['Locate a phrase inside tracked files', 'fs grep'],
   ['list mesh peers', 'mesh nodes'],
   ['show staged and unstaged changes', 'git status'],
   ['look for a string inside versioned files', 'fs grep'],

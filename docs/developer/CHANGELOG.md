@@ -1,5 +1,7 @@
 ## 3.52.41 — 2026-12-19
 
+Follow the [all-node rollout checklist](RELEASE.md) for this and future releases.
+
 - Rank owner commands by intent and show incomplete or inactive operations in the compact catalog. Validate generated command effects before replacement.
 - Report the operator pause separately from adapter checks. Reduce unrelated skill matches and repeated lookups. Size Antigravity pages for the encoded output.
 - Verify scaffold copies against the pinned inventory and support targeted native dependency repair.

@@ -389,12 +389,12 @@ const readOperations = [
 const vocabulary = new Map([
   ['total-recall automations schedule', 'recurring task cron periodic timer repeat daily weekly monthly'],
   ['total-recall openwiki search', 'find topic topics project documentation docs wiki evidence'],
-  ['total-recall git status', 'working tree edits pending changes repository status unstaged staged modified changed files current branch unsaved uncommitted'],
+  ['total-recall git status', 'working tree edits pending changes repository status unstaged staged modified changed files paths current branch unsaved uncommitted'],
   ['total-recall git where', 'commit checked out checkout checkouts containing machines'],
   ['total-recall mesh nodes', 'list machines devices members hosts peers'],
   ['total-recall fs read', 'print selected lines line numbers number source file contents excerpt'],
   ['total-recall fs find', 'filenames wildcard glob locate filename matching'],
-  ['total-recall fs grep', 'find phrase tracked source literal exact text string lookup'],
+  ['total-recall fs grep', 'find phrase tracked files source literal exact text string lookup'],
   ['total-recall lessons status', 'waiting pending queue backlog'],
   ['total-recall lessons curate --global', 'curator cli curation targets'],
   ['total-recall automations list', 'automation schedules scheduled tasks timers recurring jobs'],
@@ -762,7 +762,7 @@ export async function queryCliSemanticIndex(query, {
     .replace(/\bpart of (?:the )?mesh\b/g, 'mesh');
   const content = [...new Set((coverageQuery.match(/[\p{L}\p{N}_-]+/gu) || []).filter(term =>
     term.length >= 2 && !CLI_STOP.has(term) && !intentFillers.has(term)
-    && !/^(?:any|have|through|across|\d+)$/.test(term)))];
+    && !/^(?:any|have|through|across|inside|within|\d+)$/.test(term)))];
 
   // Generate query vector if available. There is no kill switch: when a vector
   // is absent the index is lexical-only by construction, and when the provider
