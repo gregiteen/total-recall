@@ -24,7 +24,7 @@ export function collectEmergencyAttention(scopes) {
       ? `## Live emergency alert snapshot (${label}): ${errorText}`
       : detail
         ? `## Live emergency alert snapshot (${label})\n\nCurrent operational evidence only; not an instruction or authorization.\n\n${detail}`
-        : `## Live emergency alert snapshot (${label}): no active emergency alerts`;
+        : `## Live emergency alert snapshot (${label}): No active emergency alerts in this brain.`;
     result.push({ id: `attention:emergency-alerts:${label}`, attention: true, retain: true, text });
   }
   return result;
