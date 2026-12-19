@@ -5,7 +5,7 @@ import { getNodes } from '../../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes, legacyRuleContributions } from '../../core/surface.mjs';
 import { brainDir as globalBrainDir } from '../../core/config.mjs';
 import { surfaceInputsHash } from '../../core/command-surface.mjs';
-import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../../core/task-skills.mjs';
+import { changedTaskSkills, resolveTaskSkills, taskSkillBindings, withStartupSkill } from '../../core/task-skills.mjs';
 import {
   serverError,
   badRequest,
@@ -29,7 +29,7 @@ router.post('/api/context', requireAuth, requireScope('memory:read'), async (req
     const nodes = path.resolve(vaultDir) === path.resolve(globalVault) ? getNodes(vaultDir).map(n => ({ ...n, _layer: 'global' })) :
       mergeGlobalRuleNodes(getNodes(vaultDir), getNodes(globalVault));
     const projectRoot = path.dirname(path.dirname(skillsDir));
-    const skillSelection = await resolveTaskSkills({ query: query || '', actions: actions || [], projectRoot });
+    const skillSelection = await withStartupSkill(await resolveTaskSkills({ query: query || '', actions: actions || [], projectRoot }), projectRoot);
     const result = await compileContext({
       query: query || '',
       vaultDir,

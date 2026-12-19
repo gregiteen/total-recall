@@ -94,7 +94,9 @@ export async function compileContext({
   const general = selectRules(curated, { actions, projectRoot, globalScope });
   const logicalSkills = skillSelection?.skills || [];
   const skills = taskSkillLayers(logicalSkills);
-  const held = selectSkillRules(curated, [...logicalSkills.map(skill => skill.skillId), ...routedSkills], { projectRoot });
+  const activated = new Set([...logicalSkills.map(skill => skill.skillId), ...routedSkills]);
+  if (skillSelection?.installedMain) activated.add('total-recall');
+  const held = selectSkillRules(curated, [...activated], { projectRoot });
   // R-31/R-34: the full set is always delivered; the order is Jev's verdict when the configured
   // Decision model is confident, and task-term overlap otherwise (uncertain ⇒ load).
   const selected = [...general, ...held];

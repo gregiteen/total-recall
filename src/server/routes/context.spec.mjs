@@ -35,7 +35,7 @@ describe('context response contract (auth exercised by separate auth suites)', (
   it('adds debug inventories only when explicitly requested', async () => {
     const res = await request(app).post('/api/context').send({ query: 'deployment', include_knowledge: true, debug: true });
     expect(res.body.context).toContain('manual');
-    expect(res.body.stats.required_ids).toEqual(['project:r']);
+    expect(res.body.stats.required_ids).toEqual(['skill:installed:total-recall', 'project:r']);
     expect(res.body.stats.budget_used).toBe(res.body.stats.total_tokens);
   });
   it('keeps an explicit rules-only consumer available', async () => {
@@ -48,6 +48,8 @@ describe('context response contract (auth exercised by separate auth suites)', (
     expect(res.body.ready).toBe(true);
     expect(res.body.context).toContain('Keep records.');
     expect(res.body.stats.overflow_tokens).toBeGreaterThan(0);
+    expect(res.body.context).toContain('Use Total Recall for every task in every session.');
+    expect(res.body.context.indexOf('## Skill: total-recall')).toBeLessThan(res.body.context.indexOf('Keep records.'));
   });
   it.each([{ debug: 'true' }, { include_knowledge: 'true' }, { actions: 'read' }])('rejects malformed flags %j', async body => {
     expect((await request(app).post('/api/context').send(body)).status).toBe(400);

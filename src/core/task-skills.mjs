@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { discoverPlugins, resolvePluginFile } from './plugin-loader.mjs';
 import { loadPluginModule } from './plugin-runtime.mjs';
 import { runPluginCommand } from './plugin-runner.mjs';
@@ -202,6 +202,16 @@ export async function resolveTaskSkills({ query, actions, projectRoot }, {
 // Passive routing selects specialists. The global startup skill is independent
 // of the query and shares the same revision checks as every other owner skill.
 export async function withStartupSkill(selection, projectRoot, read = readOwnerSkill) {
+  const resolved = await selectStartupOwner(selection, projectRoot, read);
+  if (taskSkillLayers(resolved.skills).some(s => s.skillId === 'total-recall' && s.scope === 'global')) return resolved;
+  // A project wrapper can predate the installed package. Preserve its repository layer.
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scaffold/.agent/skills/total-recall/SKILL.md');
+  const installedMain = fs.readFileSync(file, 'utf8').trim();
+  if (!installedMain) throw new Error('The bundled Total Recall skill is empty');
+  return { ...resolved, installedMain };
+}
+
+async function selectStartupOwner(selection, projectRoot, read) {
   const id = 'total-recall';
   const existing = selection.skills.find(skill => skill.skillId === id);
   const others = selection.skills.filter(skill => skill.skillId !== id);
