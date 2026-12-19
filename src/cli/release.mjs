@@ -530,6 +530,14 @@ export async function run(argv = process.argv, deps = {}) {
         report.steps.push({ step: 'prepublish', pkg, ok: pub.ok, skipped: !source.pkgJson.scripts?.prepublishOnly });
         entry.publish_output = pub.output;
         if (!pub.ok && !alreadyPublishedRefusal(pub.output)) return fail(`${pkg}: npm publish failed.\n${pub.output}`);
+        // npm 12 staged publishing: a 2FA-restricted token stages the version and returns ok; the
+        // version appears on the registry only after the maintainer approves the stage (2FA).
+        // Say so, with the exact command, instead of looking hung in the registry wait.
+        const stage = /staged with id ([\w-]+)/.exec(pub.output || '');
+        if (stage || /\(staged\)/.test(pub.output || '')) {
+          log(`  ⏳ ${pkg}@${version} is STAGED on npm${stage ? ` (stage id ${stage[1]})` : ''}.`);
+          log(`     Approve it with: npm stage approve ${stage ? stage[1] : '<stage-id>'}   (needs the maintainer 2FA; then the registry wait continues here)`);
+        }
         const confirmed = await (deps.awaitPublished || awaitPublished)(pkg, version, deps);
         entry.registry_after = confirmed;
         if (!confirmed.ok) return fail(`${pkg}@${version} published but the registry still reports ${confirmed.version}. Treat as NOT released.`);

@@ -160,6 +160,9 @@ describe('the gate survives a broken owner plugin (it can never lock out its own
     expect(denied.code).toBe(2);
     expect(denied.out).toContain('ADAPTER-DENY');
     expect(denied.err).toContain('tr-preflight --ack');
+    // Machine-readable verdict on stderr even though the adapter printed its own stdout.
+    expect(denied.err).toContain('TR-PREFLIGHT-GATE-JSON:');
+    expect(denied.err).toMatch(/TR-PREFLIGHT-GATE-JSON: \{[^\n]*"decision":"deny"/);
   });
   for (const [label, setUp, ownerFailed] of [
     ['an unparseable manifest', () => install('{ not json'), true],

@@ -33,10 +33,25 @@ export function resolveScratchDir({
 export function brainDir(env = process.env) {
   const dir = env.TR_SECRETS_BRAIN || path.join(env.AGENT_DIR || path.join(env.HOME || os.homedir(), '.agent'), 'skills/total-recall');
   // The node test runner marks its children. A run without test/isolate.mjs must fail, not write fake runs into the live ledger.
-  if (env.NODE_TEST_CONTEXT && !path.resolve(dir).startsWith(path.resolve(os.tmpdir()))) {
+  // Compare canonical paths: on macOS os.tmpdir() is /var/folders/... while a realpath'd test root is
+  // /private/var/folders/..., and a plain string prefix would reject the legitimate isolated store.
+  if (env.NODE_TEST_CONTEXT && !isWithinTmp(dir)) {
     throw new Error(`Refusing to reach the live store ${dir} from a test: run the suite with npm test.`);
   }
   return dir;
+}
+
+function isWithinTmp(dir) {
+  const resolved = path.resolve(dir);
+  const tmp = path.resolve(os.tmpdir());
+  if (resolved.startsWith(tmp + path.sep) || resolved === tmp) return true;
+  try {
+    const canonical = fs.realpathSync(resolved);
+    const canonicalTmp = fs.realpathSync(tmp);
+    return canonical.startsWith(canonicalTmp + path.sep) || canonical === canonicalTmp;
+  } catch {
+    return false;
+  }
 }
 export const configDir = (env = process.env) => path.join(brainDir(env), 'config', 'meta-harness');
 export const derivedDir = (env = process.env) => path.join(brainDir(env), 'memory-derived', 'meta-harness');

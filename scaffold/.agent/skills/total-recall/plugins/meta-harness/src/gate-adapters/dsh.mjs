@@ -51,7 +51,15 @@ function dshHomes(home, env, { scanProcesses = true } = {}) {
  * home, and the command-line install carries the package inside its own folder.
  */
 function findBridge(dshHome, env) {
+  // An explicit override, then the dev checkout: a development build carries the bridge only as a
+  // dev dependency of its checkout (node_modules or packages/experimental/hooks-claude-code), not
+  // inside the globally installed CLI, so the checkout root is a candidate too.
+  if (env.TR_DSH_HOOK_BRIDGE && fs.existsSync(env.TR_DSH_HOOK_BRIDGE)) { try { return fs.realpathSync(env.TR_DSH_HOOK_BRIDGE); } catch { /* keep looking */ } }
   const roots = [path.join(path.dirname(dshHome), 'project', 'node_modules')];
+  for (const base of [path.join(os.homedir(), 'github'), path.join(os.homedir(), 'projects')]) {
+    roots.push(path.join(base, 'deepseek-harness', 'node_modules'));
+    roots.push(path.join(base, 'deepseek-harness', 'packages', 'experimental', 'hooks-claude-code'));
+  }
   for (const dir of String(env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     try {
@@ -64,6 +72,13 @@ function findBridge(dshHome, env) {
     const entry = path.join(root, '@deepseek-ai', 'dsh-hooks-claude-code', 'lib', 'index.js');
     if (fs.existsSync(entry)) return fs.realpathSync(entry);
   }
+  // A home whose patch already mounts a working bridge names it by absolute path. Keep that
+  // mount: the package can live in another checkout, and re-mounting would drop it.
+  try {
+    const patch = fs.readFileSync(path.join(dshHome, 'cordis.patch.yml'), 'utf8');
+    const match = patch.match(/id: hooks-claude-code\n\s+name: '([^']+)'/);
+    if (match && fs.existsSync(match[1])) return match[1];
+  } catch { /* no patch yet */ }
   return null;
 }
 
@@ -84,6 +99,47 @@ function mountBridge(dshHome, hooksPath, entry, dryRun) {
     fs.writeFileSync(file, rest ? `${rest}\n\n${row}` : row);
   }
   return [`hook bridge in ${file}`];
+}
+
+/**
+ * DSH's prompt and session hooks, matching the Claude Code adapter. Without them a DSH agent is
+ * never told that a new prompt voids its acknowledgement, and a compacted or cleared session
+ * never learns that its capsule must be requested again. The bridge runs both events.
+ */
+const LIFECYCLE = {
+  UserPromptSubmit: { command: 'total-recall preflight remind --harness dsh --json' },
+  SessionStart: { command: 'total-recall preflight session-start --harness dsh', matcher: 'compact|clear' },
+};
+
+/** Merge one lifecycle entry into the event's groups, and remove it when asked. */
+function mergeLifecycle(groups, { command, matcher }, remove) {
+  const entries = Array.isArray(groups) ? groups : [];
+  // Match an earlier form of the same command too, so an upgrade replaces it instead of adding
+  // a second copy. The verb is stable; the flags after it changed for the DSH bridge.
+  const verb = command.split(' ').slice(0, 3).join(' ');
+  const owned = (hook) => hook?.type === 'command' && String(hook.command || '').startsWith(verb);
+  if (!remove) {
+    const present = entries.find((group) => (group?.matcher ?? '*') === (matcher ?? '*') && Array.isArray(group?.hooks) && group.hooks.some(owned));
+    if (present && present.hooks.some((hook) => hook?.command === command)) {
+      return { entries, changed: false };
+    }
+    if (present) {
+      const replaced = entries.map((group) => group === present
+        ? { ...group, hooks: group.hooks.map((hook) => (owned(hook) ? { ...hook, command } : hook)) }
+        : group);
+      return { entries: replaced, changed: true };
+    }
+    const group = { ...(matcher && { matcher }), hooks: [{ type: 'command', command, timeout: 10 }] };
+    return { entries: [...entries, group], changed: true };
+  }
+  let changed = false;
+  const kept = entries.flatMap((group) => {
+    if (!Array.isArray(group?.hooks) || !group.hooks.some(owned)) return [group];
+    changed = true;
+    const hooks = group.hooks.filter((hook) => !owned(hook));
+    return hooks.length ? [{ ...group, hooks }] : [];
+  });
+  return { entries: kept, changed };
 }
 
 /** A mount an earlier release put in a profile's patch would mount the bridge twice. */
@@ -236,9 +292,18 @@ export const dshAdapter = {
       const after = mergeGate(config.hooks.PostToolUse, 'dsh', options);
       config.hooks.PreToolUse = before.groups;
       config.hooks.PostToolUse = after.groups;
-      if (!dryRun && (before.added.length || before.removed.length || after.added.length || after.removed.length)) writeJsonFile(hooksPath, config);
-      added.push(...before.added, ...after.added.map(() => 'managed PostToolUse note delivery'));
-      removed.push(...before.removed, ...after.removed);
+      const lifecycleAdded = [];
+      const lifecycleRemoved = [];
+      for (const [event, entry] of Object.entries(LIFECYCLE)) {
+        const merged = mergeLifecycle(config.hooks[event], entry, remove || off);
+        if (!merged.changed) continue;
+        if (merged.entries.length) config.hooks[event] = merged.entries;
+        else delete config.hooks[event];
+        (remove || off ? lifecycleRemoved : lifecycleAdded).push(`managed ${event} lifecycle hook`);
+      }
+      if (!dryRun && (before.added.length || before.removed.length || after.added.length || after.removed.length || lifecycleAdded.length || lifecycleRemoved.length)) writeJsonFile(hooksPath, config);
+      added.push(...before.added, ...after.added.map(() => 'managed PostToolUse note delivery'), ...lifecycleAdded);
+      removed.push(...before.removed, ...after.removed, ...lifecycleRemoved);
       removed.push(...removeProfileMount(dshHome, dryRun));
       if (remove || off) {
         const patch = path.join(dshHome, 'cordis.patch.yml');
@@ -270,7 +335,9 @@ export const dshAdapter = {
     // denies calls, which reads as "the gate is not enforced" (PSM-052).
     const installed = dshHomes(home, env).all.every((dshHome) => {
       const hooks = readJsonQuietly(path.join(dshHome, 'hooks', 'hooks.json')).hooks;
-      return hasGate(hooks?.PreToolUse, 'dsh') && hasGate(hooks?.PostToolUse, 'dsh');
+      const hasLifecycle = Object.entries(LIFECYCLE).every(([event, { command }]) =>
+        Array.isArray(hooks?.[event]) && hooks[event].some((group) => (group?.hooks || []).some((hook) => hook?.command === command)));
+      return hasGate(hooks?.PreToolUse, 'dsh') && hasGate(hooks?.PostToolUse, 'dsh') && hasLifecycle;
     });
     const out = this.emit({ decision: 'deny', reason: 'receipt missing', fix: ACK_COMMAND }, 'PreToolUse', '/nonexistent-directory-without-receipt');
     return {

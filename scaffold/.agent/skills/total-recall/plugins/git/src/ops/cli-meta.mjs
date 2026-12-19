@@ -115,7 +115,7 @@ async function allNodes(ctx) {
   return { ok: nodes.every(node => node.ok), nodes };
 }
 
-async function update(ctx) {
+async function update(ctx, { scheduled = false } = {}) {
   const brewGit = executable('git', ctx) === '/usr/bin/git' ? homebrewGit(ctx) : null;
   const before = await collectCli(ctx, { force: true, binary: brewGit ?? undefined });
   if (before.error) throw new Error(before.error);
@@ -127,7 +127,13 @@ async function update(ctx) {
     case 'apple-clt':
       if (!executable('brew', ctx)) throw new Error('Apple Command Line Tools Git needs Homebrew; no installer is available');
       result = tool('brew', ['install', 'git'], ctx, 15 * 60 * 1000); break;
-    default: throw new Error('Git install source is other; no supported updater is available');
+    default:
+      // An unmanaged installation (for example a host shim or a distro build the plugin
+      // cannot own) reports its actionable status in the report. The scheduled run does not
+      // fail every day for an installation it has no supported way to update; an interactive
+      // `cli update` still refuses loudly.
+      if (scheduled) return { ok: true, updated: false, skipped: 'unsupported-install-source', cli: before };
+      throw new Error('Git install source is other; no supported updater is available');
   }
   if (result.status !== 0 || result.error || result.signal) throw new Error('The Git installer failed; check installer permissions and configured sources');
   const replacedAppleGit = before.install_source === 'apple-clt';
@@ -152,7 +158,7 @@ export const operations = {
         let report;
         if (!rest.length) report = await collectCli(ctx);
         else if (rest.length === 1 && rest[0] === '--all-nodes') report = await allNodes(ctx);
-        else if (isUpdate && (rest.length === 1 || scheduled)) report = await update(ctx);
+        else if (isUpdate && (rest.length === 1 || scheduled)) report = await update(ctx, { scheduled });
         else throw new Error('Use cli [--all-nodes] or cli update [--scheduled]');
         emit(ctx, report, JSON.stringify(report, null, 2));
         return report.error || report.ok === false ? 1 : 0;

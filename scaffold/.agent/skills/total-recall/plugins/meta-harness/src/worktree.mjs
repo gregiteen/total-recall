@@ -329,6 +329,13 @@ export function pruneAbandonedWorktrees({ scratchDir = resolveScratchDir(), dryR
         }
       }
     } catch { /* best-effort owner detection */ }
+    // Only a git worktree is ours to remove. Other `meta-harness-*` temp dirs (test roots, prompt
+    // dirs, index/release/doc trees, SSSS gate scratch) share the prefix and may belong to a live
+    // process; never delete them here.
+    if (!ownerRepo) {
+      skipped.push({ path: directory, reason: 'not-a-worktree' });
+      continue;
+    }
     if (dryRun) {
       removed.push({ path: directory, repo: ownerRepo, dryRun: true });
       continue;

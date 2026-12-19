@@ -18,6 +18,7 @@ export function placementOptions({ value, has, controls }) {
   const node = value('--node');
   const workspaces = value('--peer-workspaces');
   const sandbox = value('--sandbox-workspace');
+  if (node === 'local' && !workspaces && !sandbox) return null;
   if ((!node || node === 'local') && !workspaces && !sandbox && !has('--read-only')) return null;
   if (!has('--read-only') || !has('--execute')) throw new Error('Offloaded jobs require --execute --read-only.');
   if (unsupported.some(key => controls[key] || controls[key] === 0)) {

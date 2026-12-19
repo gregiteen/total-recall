@@ -1,7 +1,7 @@
 ---
 name: storage
 description: "Unified mesh and cloud filestore inventory, capacity, backup, restore and safe storage lifecycle management"
-version: 0.1.0
+version: 0.1.1
 repo_scoped: false
 ---
 

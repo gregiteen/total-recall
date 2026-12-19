@@ -511,6 +511,9 @@ async function gate(args) {
       if (out?.stdout) process.stdout.write(out.stdout);
       process.exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 2;
       if (process.exitCode !== 0) explain(last?.reason || `TR-PREFLIGHT gate: the ${harness} adapter denied this call.`, last?.fix || ACK_COMMAND);
+      // Machine-readable verdict on stderr: a harness that reads only the exit code (or an
+      // adapter that printed nothing on stdout) still gets the decision, rule, reason and fix.
+      if (last) process.stderr.write(`TR-PREFLIGHT-GATE-JSON: ${JSON.stringify({ decision: last.decision, rule: last.rule, reason: last.reason ?? null, fix: last.fix ?? null })}\n`);
       return;
     }
     const skillWrite = await skillWriteDecision(skillWritePaths(call, call), typeof call.cwd === 'string' ? call.cwd : undefined);

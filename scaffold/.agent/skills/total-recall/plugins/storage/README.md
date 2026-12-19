@@ -1,6 +1,8 @@
 # Storage
 
-Total Recall's unified storage observation and recovery-evidence plugin. Version 0.1.0 is an observation-only release candidate; it does not authorize production cleanup, transfer, deletion or backup changes.
+Total Recall's unified storage observation and recovery-evidence plugin. Version 0.1.1 is an observation-only release candidate; it does not authorize production cleanup, transfer, deletion or backup changes.
+
+Operator volume policy is configuration, not source: `settings.json` in the plugin state directory (or an explicit `TR_STORAGE_SETTINGS` path) carries `volumeProtection` — a map from mount path to protection class such as `music-only` or `backup-protected` — and `pressureTargetVolume`, the external candidate volume. Commands resolve the shared operator state, never a repository-local copy.
 
 ## Start here
 

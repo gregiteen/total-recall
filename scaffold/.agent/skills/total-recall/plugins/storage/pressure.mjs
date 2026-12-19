@@ -1,6 +1,7 @@
 import {owner} from './inventory.mjs';
 import {cleanupPlan} from './cleanup.mjs';
 import {localMounts} from './mounts.mjs';
+import {readSettings} from './settings.mjs';
 const bytes=n=>Number.isSafeInteger(n)&&n>=0;
 const GB=1e9, GiB=2**30;
 export function parseTarget(value='40GB'){
@@ -10,7 +11,7 @@ export function parseTarget(value='40GB'){
   if(!Number.isSafeInteger(n))throw Error('Target exceeds safe byte range');
   return n;
 }
-export function pressureReport({sample,history,cleanup,mounts,now=Date.now(),targetBytes=40*GB}){
+export function pressureReport({sample,history,cleanup,mounts,now=Date.now(),targetBytes=40*GB,pressureTargetVolume=null}){
   if(!bytes(targetBytes)||targetBytes===0)throw Error('Invalid free-space target');
   const root=mounts?.mounts?.find(m=>m.path==='/');
   const usable=(d,t)=>bytes(d?.total)&&d.total>0&&bytes(d.free)&&d.free<=d.total&&Number.isFinite(t)&&now-t<=120000&&t-now<=10000;
@@ -31,7 +32,8 @@ export function pressureReport({sample,history,cleanup,mounts,now=Date.now(),tar
   const peakSwap=comparable.reduce((a,b)=>bytes(b.swapUsed)&&(a===null||b.swapUsed>a.swapUsed)?b:a,null);
   const estimate=cleanup?.state==='observed'&&bytes(cleanup.estimatedReclaimableBytes)&&cleanup.effect==='preview-only'&&cleanup.actualReclaimedBytes===0?cleanup.estimatedReclaimableBytes:null;
   const pool=mounts?.pools?.find(p=>p.id===root?.capacityPoolId);
-  const candidates=(mounts?.mounts??[]).filter(m=>m.path==='/Volumes/AI Models'&&m.kind==='filesystem'&&m.protection==='unclassified'&&m.capacityPoolId&&pool&&m.capacityPoolId!==pool.id).map(m=>{
+  const targetVolume = pressureTargetVolume || readSettings().pressureTargetVolume;
+  const candidates=(mounts?.mounts??[]).filter(m=>targetVolume&&m.path===targetVolume&&m.kind==='filesystem'&&m.protection==='unclassified'&&m.capacityPoolId&&pool&&m.capacityPoolId!==pool.id).map(m=>{
     const p=mounts.pools.find(p=>p.id===m.capacityPoolId);
     return {path:m.path,poolId:m.capacityPoolId,sharedAvailableBytes:bytes(p?.availableBytes)?p.availableBytes:null,state:'capacity-observed-access-unverified',requires:['destination write authorization','copy and restore verification','separate source removal approval']};
   });
