@@ -12,6 +12,16 @@ describe('verified native instruction delivery', () => {
   const rule = { slug: 'stable', category: 'invariants', status: 'active', body: 'Keep the stable rule.' };
   const editRule = { ...rule, slug: 'z-edit', body: 'Keep the edit rule.', tags: ['context:action:edit'] };
   const host = { session: 'native-session', generation: 'native-generation' };
+  it('delivers startup text before a rule larger than the first page', async () => {
+    const result = await compileContext({
+      nodes: [{ ...rule, body: 'Large rule. '.repeat(1200) }], actions: ['read'],
+      includeKnowledge: false, includeInstructionDelivery: true,
+      skillSelection: { skills: [], installedMain: 'Complete startup instructions.' },
+    });
+    expect(result.context).toContain('Large rule.');
+    expect(result.context.slice(0, 4000)).toContain('Complete startup instructions.');
+    expect(result.instructionDelivery.instructions[0].id).toBe('skill:installed:total-recall');
+  });
   const compile = (nodes, actions = ['read'], projectRoot = '/project') => compileContext({
     nodes, actions, projectRoot, includeKnowledge: false, includeInstructionDelivery: true,
   });

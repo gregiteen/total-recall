@@ -161,6 +161,10 @@ export async function compileContext({
     id: `skill:${scope}:${skillId}`, required: true,
     text: `## Skill: ${skillId} (${scope}, revision ${source.revision})\n\n${content}`,
   }));
+  if (skillSelection?.installedMain) {
+    instructions.unshift({ id: 'skill:installed:total-recall', required: true,
+      text: `## Skill: total-recall (installed)\n\n${skillSelection.installedMain}` });
+  }
   if (skillSelection?.status === 'unavailable') {
     supporting.push({ id: 'skill-manager:unavailable', text: `Skill Manager could not resolve task skills. ${skillSelection.detail}` });
   }
@@ -200,7 +204,10 @@ export async function compileContext({
     });
   }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
-  const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...liveAlerts, ...localAttention, ...lessonAttention, ...contributions], {
+  // Keep the startup skill ahead of long rule lists, including in paged acknowledgments.
+  const startup = instructions.filter(item => item.id.endsWith(':total-recall'));
+  const specialists = instructions.filter(item => !item.id.endsWith(':total-recall'));
+  const result = assembleContext([...startup, ...required, ...specialists, ...supporting.map(item => ({ ...item, retain: true })), ...liveAlerts, ...localAttention, ...lessonAttention, ...contributions], {
     total: b.total, allowRequiredOverflow: true, includeSections: includeInstructionDelivery,
   });
   if (includeInstructionDelivery) {

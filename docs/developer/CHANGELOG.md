@@ -1,3 +1,9 @@
+## 3.52.41 — 2026-12-19
+
+- Include the global Total Recall skill before task rules even when the task selects another skill. Use the packaged entrypoint when the global source is unavailable.
+- Pin Skill Manager 1.2.16 and verify the public scaffold against its manifest.
+- Reject redirected owner searches in the preflight gate.
+
 ## 3.52.27 — 2026-12-15
 
 - Fix context-capsule & CLI-discovery gaps: surface `total-recall plugin list` / `total-recall help "<topic>"` pointers in preflight without bloating capsules, auto-include `git`/`code-quality` skills for matching actions, exclude `SUPERSEDED:` rules from capsules, filter archived/snapshot docs in task context while boosting `in-progress` plans, and improve semantic CLI index ranking.

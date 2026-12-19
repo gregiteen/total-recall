@@ -198,6 +198,27 @@ export async function resolveTaskSkills({ query, actions, projectRoot }, {
   }
 }
 
+// Passive routing selects specialists. The global startup skill is independent
+// of the query and shares the same revision checks as every other owner skill.
+export async function withStartupSkill(selection, projectRoot, read = readOwnerSkill) {
+  const id = 'total-recall';
+  const existing = selection.skills.find(skill => skill.skillId === id);
+  const others = selection.skills.filter(skill => skill.skillId !== id);
+  const layers = existing ? taskSkillLayers([existing]) : [];
+  if (layers.some(layer => layer.scope === 'global')) {
+    return { ...selection, skills: [existing, ...others] };
+  }
+  if (selection.status === 'unavailable') return selection;
+  try {
+    const global = await read(id, 'global', projectRoot);
+    const main = existing ? { skillId: id, layers: [global, ...layers] } : global;
+    return { ...selection, skills: [main, ...others] };
+  } catch (error) {
+    if (error.code === 'SOURCE_NOT_REGISTERED') return selection;
+    return { ...selection, status: 'unavailable', detail: error.message };
+  }
+}
+
 export function taskSkillBindings(skills) {
   return taskSkillLayers(skills).map(({ skillId, scope, source }) => ({
     skillId, scope, path: source.path, revision: source.revision, ...(source.view && { view: source.view }),

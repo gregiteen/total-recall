@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { matchesTaskSkillQuery, readOwnerSkill, resolveTaskSkills, taskSkillBindings } from './task-skills.mjs';
+import { matchesTaskSkillQuery, readOwnerSkill, resolveTaskSkills, withStartupSkill, taskSkillBindings } from './task-skills.mjs';
 import { capsuleResponse, compileContext } from './context-compiler.mjs';
 import { ensureRequiredPlugins } from './required-plugins.mjs';
 
@@ -18,6 +18,26 @@ const projectRoot = process.cwd();
 const plugin = { id: 'skill-manager', valid: true, manifest: { cli: { subcommands: [{ name: 'export', effect: 'read' }] } } };
 const runtimePlugin = { ...plugin, manifest: { ...plugin.manifest, runtime: { modules: { 'task-skills': 'task-skills.mjs' } } } };
 const request = { query: 'Use the guide', actions: ['read'], projectRoot };
+
+it('loads Total Recall once even for unrelated tasks and keeps specialist skills', async () => {
+  const main = { ...example('Always use Total Recall'), skillId: 'total-recall' };
+  const read = vi.fn().mockResolvedValue(main);
+  const guide = example('Specialist');
+  for (const skills of [[], [guide], [guide, main]]) {
+    const result = await withStartupSkill({ status: 'ready', skills }, projectRoot, read);
+    expect(result.skills).toEqual(skills.length ? [main, guide] : [main]);
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledWith('total-recall', 'global', projectRoot);
+});
+
+it('keeps installed startup instructions when routing is unavailable and budget is small', async () => {
+  const skillSelection = { status: 'unavailable', detail: 'offline', skills: [], installedMain: 'Use the installed guide.' };
+  const result = await compileContext({ query: 'Add two numbers', nodes: [], actions: ['read'],
+    includeKnowledge: false, includeLocalAttention: false, budget: { total: 1 }, skillSelection });
+  expect(result.context).toContain('## Skill: total-recall (installed)');
+  expect(result.context).toContain('Use the installed guide.');
+});
 
 it('verifies both owner layers and renders and binds their exact revisions in order', async () => {
   const shared = example('Shared instructions');
@@ -142,15 +162,17 @@ it.runIf(process.env.TR_RRB10_VERIFY_OWNER === '1')('verifies real CLI skill del
   };
   const selected = context(projectRoot, 'Use skill-manager to export a canonical skill and preview a revision-checked update');
   expect(selected.stats.task_skills).toMatchObject({ status: 'ready', skills: [
+    { skillId: 'total-recall', scope: 'global' },
     { skillId: 'skill-manager', scope: 'global', revision: expect.stringMatching(/^[a-f0-9]{64}$/) },
   ] });
   expect(selected.context).toContain('## Skill: skill-manager');
   const unrelated = context(projectRoot, 'Calculate the sum of 17 and 24');
-  expect(unrelated.stats.task_skills).toEqual({ status: 'ready', skills: [] });
-  expect(unrelated.context).not.toContain('## Skill:');
+  expect(unrelated.stats.task_skills.skills.map(s => s.skillId)).toEqual(['total-recall']);
+  expect(unrelated.context.match(/## Skill: total-recall /g)).toHaveLength(1);
   if (process.env.TR_RRB10_PLUGIN_PROJECT) {
     const repository = context(process.env.TR_RRB10_PLUGIN_PROJECT, 'Use plugin-manager to inspect plugin inventory and manage plugin lifecycle');
     expect(repository.stats.task_skills).toMatchObject({ status: 'ready', skills: [
+      { skillId: 'total-recall', scope: 'global' },
       { skillId: 'plugin-manager', scope: 'repository', revision: expect.stringMatching(/^[a-f0-9]{64}$/) },
     ] });
     expect(repository.context).toContain('## Skill: plugin-manager');
@@ -158,7 +180,7 @@ it.runIf(process.env.TR_RRB10_VERIFY_OWNER === '1')('verifies real CLI skill del
   const layeredSkill = process.env.TR_RRB10_LAYERED_SKILL;
   if (layeredSkill) {
     const layered = context(process.env.TR_RRB10_LAYERED_PROJECT || projectRoot, `Use the ${layeredSkill} skill`);
-    const bindings = layered.stats.task_skills.skills;
+    const bindings = layered.stats.task_skills.skills.filter(s => s.skillId === layeredSkill);
     expect(bindings.map(({ skillId, scope }) => [skillId, scope])).toEqual([[layeredSkill, 'global'], [layeredSkill, 'repository']]);
     expect(bindings[0].revision).toMatch(/^[a-f0-9]{64}$/);
     expect(bindings[1].revision).toMatch(/^[a-f0-9]{64}$/);

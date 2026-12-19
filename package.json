@@ -50,7 +50,7 @@
   "scripts": {
     "dev": "node src/server/index.mjs",
     "start": "node src/server/index.mjs",
-    "test": "vitest run",
+    "test": "vitest run --reporter=verbose",
     "routes:manifest": "node scripts/generate-route-manifest.mjs",
     "sync:scaffold": "node scripts/sync-scaffold.mjs",
     "sync:scaffold-plugins": "node scripts/sync-scaffold-plugins.mjs",
@@ -99,7 +99,7 @@
     "openwiki": "^0.7.3",
     "preact": "^10.29.7",
     "sqlite-vss": "^0.1.2",
-    "tr-plugin-skill-manager": "1.2.15",
+    "tr-plugin-skill-manager": "1.2.16",
     "web-push": "4.0.0",
     "ws": "^8.23.1",
     "yaml": "^2.9.0",

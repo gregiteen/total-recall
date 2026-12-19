@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -12,7 +12,7 @@ import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
 import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
-import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../core/task-skills.mjs';
+import { changedTaskSkills, resolveTaskSkills, taskSkillBindings, taskSkillLayers, withStartupSkill } from '../core/task-skills.mjs';
 import { isLessonsPaused, lessonsHeldUntil } from '../core/internal-sessions.mjs';
 import { globalBrainDirFor } from '../core/brain-registry.mjs';
 import { readActivationRecord, projectActivationOverride } from '../core/plugin-state.mjs';
@@ -235,7 +235,14 @@ Delivers each applicable rule as verified concise wording or its full original, 
     skillIndex = routedRuleIndex(curatedRules(nodes), { projectRoot });
   } catch { /* no routed skill index */ }
   const routedSkills = matchRoutedSkills(query, projectRoot, skillIndex, actions);
-  const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
+  const skillSelection = await withStartupSkill(await resolveTaskSkills({ query, actions, projectRoot }), projectRoot);
+  // A project wrapper can predate the installed package. Before global registration
+  // use the verified release projection and preserve any repository layer.
+  if (!taskSkillLayers(skillSelection.skills).some(s => s.skillId === 'total-recall' && s.scope === 'global')) {
+    const file = new URL('../../scaffold/.agent/skills/total-recall/SKILL.md', import.meta.url);
+    skillSelection.installedMain = readFileSync(file, 'utf8').trim();
+    if (!skillSelection.installedMain) throw new Error('The bundled Total Recall skill is empty');
+  }
   // Lesson Review is a background process on the brain this capsule is for. Say whether it is
   // running so the agent knows to flag problems in this repository checkout (never leave the repo).
   const lessonBrain = own || global;
