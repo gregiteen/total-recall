@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs, { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { hostCore } from './host.mjs';
 import { discoverPortfolio, projectIdentity } from './portfolio.mjs';
-import { eligibleProjects, holdWorkspace, initialState, isBlockedWorkspace, portfolioReport, runPortfolio, setAutoAdvance, stopPortfolio } from './coordinator.mjs';
+import { eligibleProjects, holdWorkspace, excludeWorkspace, softwareRegistrations, initialState, isBlockedWorkspace, isExcludedWorkspace, portfolioReport, currentPortfolioReport, runPortfolio, setAutoAdvance, setRepositoryAutoAdvance, autoAdvanceRepositoryKey, stopPortfolio } from './coordinator.mjs';
 import { metaharnessClient } from './metaharness.mjs';
 import { attachPortfolioTelemetry } from './telemetry.mjs';
 import { verifyProject } from './verify.mjs';
-import { planLegacyArchive } from './legacy-archive.mjs';
-import { mutateTracker } from './tracker-mutation.mjs';
-import { observePortfolio } from './observation.mjs';
-import { observeFleet } from './fleet-observation.mjs';
+import { eligibleLegacy, planLegacyArchive } from './legacy-archive.mjs';
+import { mutateTracker, mutateDoc } from './tracker-mutation.mjs';
+import { observePortfolio, softwareObservation } from './observation.mjs';
+import { observeFleet, softwareFleetObservation } from './fleet-observation.mjs';
 import { readChangeFeed } from './change-feed.mjs';
 
 const [{ globalBrainDirFor, readBrainToggles, readRegisteredProjects }, { PluginStateStore }] =
@@ -21,12 +22,15 @@ const [{ globalBrainDirFor, readBrainToggles, readRegisteredProjects }, { Plugin
 const scope = { repo: { type: 'string' }, project: { type: 'string' }, json: { type: 'boolean' } };
 const readScope = { ...scope, checkout: { type: 'string' } };
 const commands = {
-  status: { ...readScope, 'no-telemetry': { type: 'boolean' } },
+  status: { ...readScope, 'no-telemetry': { type: 'boolean' }, 'include-archive': { type: 'boolean' } },
   'workspace-hold': { name: { type: 'string' }, json: { type: 'boolean' } },
+  'workspace-exclude': { name: { type: 'string' }, json: { type: 'boolean' } },
   plan: readScope,
-  'archive-legacy': { ...scope, before: { type: 'string' }, apply: { type: 'boolean' } },
+  'archive-legacy': { ...scope, before: { type: 'string' }, apply: { type: 'boolean' }, 'retire-unverified': { type: 'boolean' } },
   'auto-advance': { ...readScope, on: { type: 'boolean' }, off: { type: 'boolean' } },
   log: { ...readScope, action: { type: 'string' }, outcome: { type: 'string' }, verification: { type: 'string' }, actor: { type: 'string' }, tick: { type: 'string' } },
+  summary: { ...readScope, fresh: { type: 'boolean' } },
+  doc: { ...readScope, kind: { type: 'string' }, append: { type: 'string' }, section: { type: 'string' }, body: { type: 'string' } },
   verify: { ...scope, node: { type: 'string' }, 'release-receipt': { type: 'string' } },
   run: { ...scope, execute: { type: 'boolean' }, once: { type: 'boolean' }, background: { type: 'boolean' },
     'retry-blocked': { type: 'boolean' }, objective: { type: 'string' } },
@@ -93,7 +97,7 @@ export async function run(argv = []) {
   const json = args.includes('--json');
   try {
     if (args.includes('--help') || subcommand === 'help' || subcommand === '--help') {
-      console.log('Usage: total-recall project-manager <status|plan|observe|observation|changes|fleet-observe|fleet-observation|archive-legacy|auto-advance|workspace-hold|log|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates, or add --release-receipt ID to verify recorded committed Cloudroom evidence without running gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
+      console.log('Usage: total-recall project-manager <status|plan|observe|observation|changes|fleet-observe|fleet-observation|archive-legacy|auto-advance|workspace-hold|log|summary|doc|verify|run|reconcile|stop> [--json]\nStatus, plan, auto-advance, and log accept --checkout PATH or --repo NAME for local project documents.\nAuto-advance: toggle automatic campaign advancement for one project (--repo NAME --project NAME --on|--off).\nLog: append a timestamped Action Log entry (and optionally tick tasks with --tick "ID") directly to the owning project tracker (--action "..." [--outcome "..."] [--verification "..."] [--actor "..."] [--tick "..."]) without Metaharness.\nVerify: supply --repo, --project and the sanctioned --node for focused Code Quality gates, or add --release-receipt ID to verify recorded committed Cloudroom evidence without running gates.\nRun: add --execute to submit one orchestration brief when Metaharness is explicitly enabled; direct in-session execution uses status, plan, log, and verify.');
       return;
     }
     if (!Object.hasOwn(commands, subcommand)) throw new Error(`Unknown Project Manager command ${subcommand}`);
@@ -109,6 +113,12 @@ export async function run(argv = []) {
       console.log(JSON.stringify({ ok: true, blockedWorkspaces: result.state.blockedWorkspaces }));
       return;
     }
+    if (subcommand === 'workspace-exclude') {
+      const result = excludeWorkspace(store, values.name);
+      if (result.busy) throw new Error('Project Manager is reconciling now; scope unchanged.');
+      console.log(JSON.stringify({ ok: true, excludedWorkspaces: result.state.excludedWorkspaces }));
+      return;
+    }
     if (subcommand === 'stop') {
       await requireLocalTaskPlacement();
       if (stopPortfolio(store).busy) throw new Error('Project Manager is reconciling now. Retry after the current pass.');
@@ -122,7 +132,11 @@ export async function run(argv = []) {
     let identity;
     const registry = () => registrations ??= registered();
     const identify = id => (identity ??= projectIdentity(registry()))(id);
-    const discover = scope => discoverPortfolio(checkout ? [{ path: checkout, enabled: true }] : registry(), scope);
+    const discover = scope => {
+      const state = store.read(initialState());
+      if (scope?.repo && isExcludedWorkspace(scope.repo, state)) throw new Error('Workspace is outside software Project Manager scope.');
+      return discoverPortfolio(softwareRegistrations(checkout ? [{ path: checkout, enabled: true }] : registry(), state), scope);
+    };
     const assertNotHeld = repo => {
       if (isBlockedWorkspace(repo, store.read(initialState()))) throw new Error('Workspace is held by operator policy.');
     };
@@ -130,16 +144,17 @@ export async function run(argv = []) {
     if (['observe', 'observation', 'changes', 'fleet-observe', 'fleet-observation'].includes(subcommand)) {
       const observation = new PluginStateStore(path.join(globalBrainDirFor(), 'config', 'project-manager', 'observation'), 'project-manager');
       const fleet = new PluginStateStore(path.join(globalBrainDirFor(), 'config', 'project-manager', 'fleet-observation'), 'project-manager');
+      const filterSnapshot = snapshot => softwareObservation(snapshot, store.read(initialState()));
       if (subcommand === 'changes') {
         const after = values.after;
         if (after !== undefined && !/^\d+$/.test(after)) throw new Error('--after must be a nonnegative integer.');
-        const result = readChangeFeed(observation.read(null), { epoch: values.epoch, after: after === undefined ? undefined : Number(after) });
+        const result = readChangeFeed(filterSnapshot(observation.read(null)), { epoch: values.epoch, after: after === undefined ? undefined : Number(after) });
         console.log(JSON.stringify(result));
         if (!result.ok) process.exitCode = 2;
         return;
       }
       if (subcommand === 'observation' || subcommand === 'fleet-observation') {
-        const saved = (subcommand === 'observation' ? observation : fleet).read(null);
+        const saved = subcommand === 'observation' ? filterSnapshot(observation.read(null)) : softwareFleetObservation(fleet.read(null), filterSnapshot);
         console.log(JSON.stringify({ ok: true, observation: saved }));
         return;
       }
@@ -147,7 +162,7 @@ export async function run(argv = []) {
       const observeLocal = node => observePortfolio({ store: observation, node, identify, discover: () => discover(),
         projectReport: repositories => portfolioReport(repositories, snapshot, { identify, execution: { state: 'not-requested' } }) });
       if (subcommand === 'fleet-observe') {
-        const result = await observeFleet({ store: fleet,
+        const result = await observeFleet({ store: fleet, filterSnapshot,
           localObservation: async node => { await observeLocal(node.hostname); return observation.read(null); } });
         console.log(JSON.stringify(result));
         if (!result.ok) process.exitCode = 2;
@@ -157,17 +172,17 @@ export async function run(argv = []) {
       const mesh = await loadPluginModule('mesh', 'mesh');
       if (typeof mesh.ensureMeshStatus === 'function') await mesh.ensureMeshStatus();
       const result = await observeLocal(mesh.getMeshSelf()?.hostname);
-      console.log(JSON.stringify(values.snapshot ? { ...result, snapshot: observation.read(null) } : result));
+      console.log(JSON.stringify(values.snapshot ? { ...result, snapshot: filterSnapshot(observation.read(null)), changes: result.changes.filter(change => !isExcludedWorkspace(change.key, snapshot)) } : { ...result, changes: result.changes.filter(change => !isExcludedWorkspace(change.key, snapshot)) }));
       return;
     }
     if (subcommand === 'archive-legacy') {
       const state = store.read(initialState());
       if (values.apply && (state.owner || state.campaign)) throw new Error('Stop or reconcile the existing portfolio owner/campaign before archival.');
       const report = portfolioReport(discover(selected), state, { identify });
-      const plan = await planLegacyArchive(report, { before: values.before, identify });
+      const plan = await planLegacyArchive(report, { before: values.before, identify, retireUnverified: Boolean(values['retire-unverified']) });
       if (values.apply && plan.candidates.length) {
         const current = portfolioReport(discover(selected), state, { identify });
-        const digests = new Map(current.repositories.flatMap(repo => repo.projects.map(p => [identify(p.id), p.documentDigest])));
+        const digests = new Map(current.repositories.flatMap(repo => repo.projects.filter(eligibleLegacy).map(p => [identify(p.id), p.documentDigest])));
         if (plan.candidates.some(row => digests.get(row.key) !== row.documentDigest)) throw new Error('Project documents changed during archival; retry preview.');
         state.legacyArchive ??= {};
         for (const row of plan.candidates) state.legacyArchive[row.key] = { ...row, archivedAt: new Date().toISOString() };
@@ -180,22 +195,134 @@ export async function run(argv = []) {
       if (values.on && values.off) throw new Error('Choose either --on or --off for auto-advance.');
       if (!values.on && !values.off) throw new Error('auto-advance requires --on or --off.');
       const found = discover(selected);
-      const candidates = found.flatMap(r => (r.projects || []).map(p => ({ repo: r, project: p })));
+      const enabled = Boolean(values.on);
+      const matchedRepos = found.filter(r => (r.projects || []).length || values.repo);
+      if (!matchedRepos.length) throw new Error('No repository matched the selected scope.');
+      if (values.project === undefined) {
+        // Repository scope: every project in the selected repository follows the
+        // repository setting; an explicit per-project opt-out still wins.
+        if (matchedRepos.length > 1) throw new Error(`Multiple repositories matched (${matchedRepos.map(r => r.name).join(', ')}); pass --repo and --project, or --repo with --on/--off to set the repository.`);
+        const repo = matchedRepos[0];
+        assertNotHeld(repo.path);
+        const repositoryKeys = [autoAdvanceRepositoryKey(repo, identify)];
+        const updated = setRepositoryAutoAdvance(store, repositoryKeys, enabled);
+        if (updated.busy) throw new Error('Project Manager is reconciling now. Retry after the current pass.');
+        const projects = (repo.projects || []).map(project => ({
+          name: project.name,
+          autoAdvance: Boolean(store.read(initialState()).autoAdvance?.[identify(project.id)] ?? enabled),
+        }));
+        const out = { ok: true, repo: repo.name, path: repo.path, project: null, autoAdvance: enabled, projects };
+        console.log(json ? JSON.stringify(out) : `Auto-advance for repository ${repo.name}: ${enabled ? 'ON' : 'OFF'} (${projects.filter(p => p.autoAdvance).length} of ${projects.length} project(s) advancing).`);
+        return;
+      }
+      const candidates = matchedRepos.flatMap(r => (r.projects || []).filter(p => p.name === values.project).map(p => ({ repo: r, project: p })));
       if (!candidates.length) throw new Error('No project matched the selected scope.');
       if (candidates.length > 1) throw new Error(`Multiple projects matched (${candidates.map(c => `${c.repo.name}/${c.project.name}`).join(', ')}); pass --repo and --project.`);
       const { repo, project } = candidates[0];
       assertNotHeld(repo.path);
       const key = identify(project.id);
-      const enabled = Boolean(values.on);
       const updated = setAutoAdvance(store, key, enabled);
       if (updated.busy) throw new Error('Project Manager is reconciling now. Retry after the current pass.');
       const out = { ok: true, repo: repo.name, path: repo.path, project: project.name, autoAdvance: enabled };
       console.log(json ? JSON.stringify(out) : `Auto-advance for ${repo.name}/${project.name}: ${enabled ? 'ON' : 'OFF'}.`);
       return;
     }
+    if (subcommand === 'summary') {
+      // One-line project brief core renders as `## Project` in the capsule: name/state, a
+      // one-line summary per document (with the digest so a rewrite is visible), tasks.next and
+      // the docs folder. Reads only; never writes.
+      const found = discover(selected);
+      const candidates = found.flatMap(r => (r.projects || []).filter(p => p.lane === 'in-progress' || p.lane === 'backlog').map(p => ({ repo: r, project: p })));
+      if (!candidates.length) throw new Error('No project matched the selected scope.');
+      if (candidates.length > 1) throw new Error(`Multiple projects matched (${candidates.map(c => `${c.repo.name}/${c.project.name}`).join(', ')}); pass --repo and --project.`);
+      const { repo, project } = candidates[0];
+      const documents = ['AUDIT', 'PRD', 'ARCHITECTURE', 'DEVELOPMENT_PLAN', 'PROJECT_TRACKER'];
+      const docs = {};
+      const digest = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
+      for (const kind of documents) {
+        const file = project.suite?.[kind] || null;
+        let text = '';
+        try { if (file) text = fs.readFileSync(file, 'utf8'); } catch { /* missing is reported below */ }
+        const firstLine = (text.split(/\r?\n/).find(line => /^\s*(?:#|>|\*\*|\|)/.test(line) && !/^\s*\|?\s*[-: ]+\|/.test(line)) || '').replace(/^[#>*\s|]+/, '').replace(/\s*\|\s*$/, '').trim();
+        const firstSentence = (text.replace(/^---[\s\S]*?---\s*/, '').split(/\r?\n/).map(l => l.trim()).find(l => l && !/^[#|>-]/.test(l)) || '').slice(0, 200);
+        docs[kind.toLowerCase()] = { present: Boolean(file && text), file: file || null, line: firstLine || firstSentence || null, digest: text ? digest(text) : null };
+      }
+      const out = {
+        ok: true,
+        repo: repo.name,
+        project: project.name,
+        state: project.state,
+        status: project.status,
+        statusReason: project.reason ?? null,
+        docsFolder: project.folder,
+        docs,
+        tasks: project.tasks,
+        documentDigest: project.documentDigest,
+        summary: `${project.name} — ${project.state}${project.reason ? ` (${project.reason})` : ''}. ` +
+          documents.filter(k => docs[k.toLowerCase()]?.line).map(k => `${k}: ${docs[k.toLowerCase()].line}`).join(' | ') +
+          (project.tasks?.next ? ` Next: ${project.tasks.next}` : ''),
+      };
+      console.log(json ? JSON.stringify(out) : out.summary);
+      return;
+    }
+    if (subcommand === 'doc') {
+      // The sanctioned plan-document write: append a block to one of the five docs, or replace a
+      // named '## Section' with --section + --body. CAS write through the SSSS VFS; never a rival copy.
+      const kind = String(values.kind || '').toUpperCase();
+      const kinds = { AUDIT: 'AUDIT', PRD: 'PRD', ARCHITECTURE: 'ARCHITECTURE', DEVELOPMENT_PLAN: 'DEVELOPMENT_PLAN', 'DEV-PLAN': 'DEVELOPMENT_PLAN', PROJECT_TRACKER: 'PROJECT_TRACKER', TRACKER: 'PROJECT_TRACKER' };
+      if (!kinds[kind]) throw new Error('doc requires --kind AUDIT|PRD|ARCHITECTURE|DEVELOPMENT_PLAN|PROJECT_TRACKER');
+      const found = discover(selected);
+      const candidates = found.flatMap(r => (r.projects || []).filter(p => p.lane === 'in-progress').map(p => ({ repo: r, project: p })));
+      if (!candidates.length) throw new Error('No active in-progress project matched the selected scope.');
+      if (candidates.length > 1) throw new Error('Multiple projects matched (' + candidates.map(c => c.repo.name + '/' + c.project.name).join(', ') + '); pass --repo and --project.');
+      const { repo, project } = candidates[0];
+      const file = project.suite?.[kinds[kind]];
+      if (!file) throw new Error('Document ' + kinds[kind] + ' not found for ' + project.name);
+      const append = String(values.append ?? '').trim();
+      const section = String(values.section ?? '').trim();
+      const body = String(values.body ?? '').trim();
+      if (!append && !section) throw new Error('doc requires --append "<text>" or --section "<name>" --body "<text>"');
+      const out = await mutateDoc(repo.path, file, current => {
+        let next = current;
+        if (section) {
+          const escaped = section.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+          const marker = new RegExp('^## ' + escaped + '\\b', 'm');
+          const m = marker.exec(current);
+          if (m) {
+            const start = m.index;
+            const rest = current.slice(start + m[0].length);
+            const nextHeading = /\n## /.exec(rest);
+            const end = nextHeading ? start + m[0].length + nextHeading.index + 1 : current.length;
+            next = current.slice(0, start) + '## ' + section + '\n\n' + body + '\n\n' + current.slice(end).replace(/^\n+/, '');
+          } else {
+            next = current.trimEnd() + '\n\n## ' + section + '\n\n' + body + '\n';
+          }
+        } else {
+          next = current.trimEnd() + '\n\n' + append + '\n';
+        }
+        return { next, result: { file, changed: next !== current } };
+      });
+      const summary = { ok: true, repo: repo.name, project: project.name, kind: kinds[kind], file, changed: out.changed };
+      console.log(json ? JSON.stringify(summary) : 'Updated ' + kinds[kind] + ' for ' + repo.name + '/' + project.name + ' (' + (out.changed ? 'written' : 'unchanged') + '): ' + file);
+      return;
+    }
     if (subcommand === 'log') {
       const action = String(values.action || '').trim();
       if (!action) throw new Error('log requires --action "<what was done>".');
+      // An implicit target may only be the repository this shell is in. Logging into "any
+      // in-progress project" is how a session editing one repo wrote into another repo's tracker.
+      if (selected.repo == null) {
+        let cwd;
+        try { cwd = realpathSync(process.cwd()); } catch { cwd = process.cwd(); }
+        const here = registry().filter(r => typeof r.path === 'string' && path.isAbsolute(r.path))
+          .map(r => { try { return { ...r, real: realpathSync(r.path) }; } catch { return null; } })
+          .filter(Boolean)
+          .find(r => cwd === r.real || cwd.startsWith(r.real + path.sep));
+        if (!here) {
+          throw new Error(`Refusing to log without an explicit target: ${cwd} is not inside a registered repository checkout. Pass --repo <name> (or --checkout <path>) and --project <name>.`);
+        }
+        selected.repo = here.name || path.basename(here.path);
+      }
       const actor = String(values.actor || process.env.TR_ACTOR || 'Antigravity').trim();
       const verification = String(values.verification || 'Pending verification').trim();
       const outcome = String(values.outcome || verification).trim();
@@ -315,6 +442,7 @@ export async function run(argv = []) {
           .map(({ project, repository }) => ({ repository: repository.name, project: project.name, next: project.tasks.next }));
       }
     }
+    if (['status', 'plan'].includes(subcommand) && !values['include-archive']) result = currentPortfolioReport(result);
     const detailScope = subcommand === 'reconcile' ? result.campaign?.scope : selected;
     if (json) console.log(JSON.stringify(outputReport(result, Boolean(detailScope?.repo || detailScope?.project))));
     else {

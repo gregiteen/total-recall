@@ -15,11 +15,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectProjectBrain } from './brain-locate.mjs';
 import { changedTaskSkills } from './task-skills.mjs';
-import { currentRuleRevision } from './rule-source.mjs';
+import { currentRuleRevision, currentRuleSet } from './rule-source.mjs';
 import { withCallerStore, readCaller, writeCaller, pruneCallers } from './preflight-caller-store.mjs';
 import { fallbackFile, readStamp, rootKey, stateDir, writeBookkeeping, writeStamp } from './preflight-stamps.mjs';
 
-export { consultPath, findRoot, lastConsultMs, sessionUsedProjectManager, touchConsult, touchProjectManager } from './preflight-stamps.mjs';
+export { consultPath, findRoot, lastConsultMs, sessionReadProjectDocs, sessionUsedProjectManager, touchConsult, touchProjectDocs, touchProjectManager } from './preflight-stamps.mjs';
 
 export const SKILLS = ['.agent/skills/total-recall/SKILL.md', '.agent/skills/ssss/SKILL.md'];
 export const DEFAULT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -131,7 +131,36 @@ export function readReceipt(root, home = os.homedir()) {
  * @returns {{ ok: boolean, problems: string[], receipt: object|null, ageMs: number|null }}
  * `problems` read the same as the original command so existing guidance still fits.
  */
-export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir(), receipt = readReceipt(root, home), revision = currentRuleRevision } = {}) {
+/**
+ * Rules the session actually received that later changed. Compares the receipt's per-rule map
+ * (`rules`) with the current rule set for the current task's actions. A rule added, removed, or
+ * reordered without changing text is not a change; only a rule the session received whose text,
+ * routing, or applicability changed is reported. Returns null when the receipts carry no per-rule
+ * map (the aggregate `source_revision` check still applies to those).
+ */
+export function changedDeliveredRules(receipt, root, { actions = [], revision = currentRuleSet, now = Date.now() } = {}) {
+  if (!receipt || !receipt.rules || typeof receipt.rules !== 'object') return null;
+  // Compare against every active rule in scope: selection (actions, sharing, routing) can change
+  // without the rule's text changing, so a rule missing from the selected set is not "removed".
+  const full = revision(root, { now });
+  if (!full?.rules) return { unknown: true, changed: [], removed: [] };
+  const current = full.all || full.rules;
+  const currentGenerations = full.generations || {};
+  const received = receipt.rules;
+  const receivedGenerations = receipt.rule_generations || {};
+  const changed = [], removed = [];
+  for (const [id, hash] of Object.entries(received)) {
+    if (!(id in current)) { removed.push({ id, hash }); continue; }
+    // Same text, new file identity (an atomic replace) is still a new source generation.
+    const was = receivedGenerations[id], is = currentGenerations[id];
+    if (current[id] !== hash || (Array.isArray(was) && Array.isArray(is) && was.join('\n') !== is.join('\n'))) {
+      changed.push({ id, before: hash, after: current[id] });
+    }
+  }
+  return { unknown: false, changed, removed };
+}
+
+export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homedir(), receipt = readReceipt(root, home), revision = currentRuleRevision, ruleSet = currentRuleSet } = {}) {
   const { hashes, missing } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`), receipt: null, ageMs: null };
   if (!receipt) return { ok: false, problems: ['no preflight receipt for this repository'], receipt: null, ageMs: null };
@@ -146,7 +175,15 @@ export function checkReceipt(root, { now = Date.now(), maxAgeMs, home = os.homed
   for (const skill of changedTaskSkills(receipt.task_skills || [])) {
     problems.push(`Skill ${skill.skillId} (${skill.scope}) changed since the receipt; re-read and re-run --ack`);
   }
-  if (receipt.source_revision && revision(root) !== receipt.source_revision) problems.push('rule sources changed since the receipt; re-run --ack');
+  // Per-rule binding: a rule edit that does not touch a rule this session received must not
+  // invalidate its receipt. Legacy receipts without a per-rule map fall back to the aggregate hash.
+  const delivered = changedDeliveredRules(receipt, root, { actions: receipt.actions, revision: ruleSet, now });
+  if (delivered && !delivered.unknown) {
+    for (const item of delivered.changed) problems.push(`rule ${item.id} changed since the receipt; re-run --ack`);
+    for (const item of delivered.removed) problems.push(`rule ${item.id} is no longer applicable since the receipt; re-run --ack`);
+  } else if (receipt.source_revision && revision(root) !== receipt.source_revision) {
+    problems.push('rule sources changed since the receipt; re-run --ack');
+  }
   if (receipt.ready !== true) problems.push('receipt does not record ready:true');
   return { ok: problems.length === 0, problems, receipt, ageMs: Number.isFinite(ageMs) ? ageMs : null, limitMs: limit };
 }
@@ -274,10 +311,10 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
       `context exit=${context.code ?? '?'}`] };
   }
   const marker = /^ready:true[^\n]*\nTASK-SKILL-RECEIPT: ([\w-]+)\n/.exec(context.out);
-  let taskSkills = [], heldSkills = {}, instructionDelivery, sourceRevision, attentionHash;
+  let taskSkills = [], heldSkills = {}, instructionDelivery, sourceRevision, attentionHash, rulesMap, ruleGenerations;
   if (marker) {
     try {
-      ({ taskSkills, heldSkills, instructionDelivery, sourceRevision, attentionHash } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
+      ({ taskSkills, heldSkills, instructionDelivery, sourceRevision, attentionHash, rulesMap, ruleGenerations } = JSON.parse(Buffer.from(marker[1], 'base64url').toString('utf8')));
       if (attentionHash !== undefined && !/^[a-f0-9]{64}$/.test(attentionHash)) throw new Error('Invalid attention revision');
       if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while issuing the receipt');
     } catch (error) {
@@ -308,6 +345,8 @@ export function acknowledge({ root, task = '', actions = 'read,edit,test', rules
   const unchanged = Boolean(last && (!sourceRevision || last.source_revision === sourceRevision) && last.rules_hash === rulesHash && last.attention_hash === attentionHash && JSON.stringify(last.skills) === JSON.stringify(hashes) &&
     JSON.stringify(last.task_skills || []) === JSON.stringify(taskSkills) && sameTask(last.task, task) && now - last.at < SAME_TASK_MS);
   const receipt = { at: new Date(now).toISOString(), repo: root, task, actions, ready: true, capsule_version: version, rules_hash: rulesHash, capsule: unchanged ? 'unchanged' : 'printed', skills: hashes, rules_verify: 'ok',
+    ...(rulesMap && typeof rulesMap === 'object' && { rules: rulesMap }),
+    ...(ruleGenerations && typeof ruleGenerations === 'object' && { rule_generations: ruleGenerations }),
     ...(cwd && { cwd: normalizeScopePath(cwd) }),
     ...(projectRoot && { projectRoot: normalizeScopePath(projectRoot) }),
     ...(brainDir && { brainDir: normalizeScopePath(brainDir) }),
@@ -380,6 +419,23 @@ export function noteCaller(root, session, verb, args, { home = os.homedir(), now
       ...(codexCall && { codexCall }), ...(codexNative && { codexNative }), ...(agyNative && { agyNative }) });
     return true;
   });
+}
+
+/**
+ * The root a pending command asked to acknowledge, when the gate recorded a caller under a
+ * different root than the shell's starting directory (e.g. `cd <repo> && total-recall tr-preflight --ack`).
+ * The CLI cannot see the `cd` itself, so the gate leaves this small record for it to read.
+ */
+const pendingRootPath = (verb, args, home) => path.join(stateDir(home), `pending-root-${verb}-${crypto.createHash('sha256').update(JSON.stringify(args)).digest('hex').slice(0, 16)}.json`);
+
+export function recordPendingRoot(root, verb, args, { home = os.homedir(), now = Date.now() } = {}) {
+  if (!Array.isArray(args)) return false;
+  return Boolean(writeBookkeeping(pendingRootPath(verb, args, home), (target) => fs.writeFileSync(target, JSON.stringify({ root, at: now }), { mode: 0o600 })));
+}
+
+export function pendingRoot(verb, args, { home = os.homedir(), now = Date.now() } = {}) {
+  const record = newestRecord(pendingRootPath(verb, args, home));
+  return record && record.root && now - record.at <= 120000 ? record.root : null;
 }
 
 export function takeCaller(root, verb, { args = [], home = os.homedir(), now = Date.now(), details = false } = {}) {
@@ -492,8 +548,8 @@ const sessionAckPath = (session, home) => path.join(stateDir(home), `session-ack
 const delegatedPath = (root, home) => path.join(stateDir(home), scoped('delegated', root));
 
 /** The gate saw this session run the acknowledgement in this repository. */
-export function markSessionAck(root, session, { home = os.homedir(), now = Date.now(), sourceRevision } = {}) {
-  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root, ...(sourceRevision && { source_revision: sourceRevision }) }), { mode: 0o600 }));
+export function markSessionAck(root, session, { home = os.homedir(), now = Date.now(), sourceRevision, rules, ruleGenerations, task, actions } = {}) {
+  writeBookkeeping(sessionAckPath(session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, root, ...(sourceRevision && { source_revision: sourceRevision }), ...(rules && typeof rules === 'object' && { rules }), ...(ruleGenerations && typeof ruleGenerations === 'object' && { rule_generations: ruleGenerations }), ...(task && { task }), ...(actions && { actions }) }), { mode: 0o600 }));
 }
 
 /** Admission is not acknowledgment. A pending session cannot borrow another
@@ -522,7 +578,7 @@ export function completeSessionAcknowledgment(root, caller, result, { home = os.
       task: receipt.task, taskSkills: receipt.task_skills || [], sourceRevision, attentionHash: receipt.attention_hash }, { home, now });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills, { home, now });
   }
-  markSessionAck(root, session, { home, now, sourceRevision });
+  markSessionAck(root, session, { home, now, sourceRevision, rules: result.receipt.rules, ruleGenerations: result.receipt.rule_generations, task: result.receipt.task, actions: result.receipt.actions });
   return lastSessionAck(session, { home })?.at === now;
 }
 
@@ -595,12 +651,22 @@ export function canKeepStamps({ home = os.homedir(), now = Date.now() } = {}) {
  * - A session whose acknowledgement was voided by compaction or clear has no standing until it acknowledges again.
  * - If no stamp can be kept, the acknowledgement could never be recorded, so it is not required.
  */
-export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now(), revision = currentRuleRevision } = {}) {
+export function sessionHasStanding(root, session, { limitMs = DEFAULT_MAX_AGE_MS, home = os.homedir(), now = Date.now(), revision = currentRuleRevision, ruleSet = currentRuleSet } = {}) {
   if (!session) return true;
   const record = lastSessionAck(session, { home });
   // A voided acknowledgement is this session's own loss, so a subagent window cannot cover it.
   if (record?.voided) return !canKeepStamps({ home, now });
-  if (record?.source_revision && revision(record.root) !== record.source_revision) return false;
+  // With a per-rule map, a rule edit that did not touch a delivered rule keeps the session standing.
+  // Sessions that acknowledged before per-rule receipts fall back to the aggregate revision.
+  const standingAfterRules = () => {
+    if (record?.rules) {
+      const delivered = changedDeliveredRules({ rules: record.rules, rule_generations: record.rule_generations, actions: record.actions || [] }, record.root || root, { revision: ruleSet, now });
+      if (delivered && !delivered.unknown) return delivered.changed.length === 0 && delivered.removed.length === 0;
+      return true;
+    }
+    return !record?.source_revision || revision(record.root) === record.source_revision;
+  };
+  if (!standingAfterRules()) return false;
   const own = record?.at;
   if (own) { if (now - own < limitMs) return true; } else if (now - lastDelegatedMs(root, { home, revision }) < limitMs) return true;
   return !canKeepStamps({ home, now });
@@ -623,10 +689,30 @@ function pruneSessionStamps(home, now, keepMs = 7 * 24 * 60 * 60 * 1000) {
 export const decisionsLogPath = (home = os.homedir()) => path.join(stateDir(home), 'decisions.jsonl');
 
 /** Append a real gate decision to the persistent decisions log (ENFORCE-R5). */
+const DECISIONS_ROTATE_BYTES = 20 * 1024 * 1024;
+const DECISIONS_KEEP_ROTATED = 3;
+/** Rename the log when it grows past the cap, keeping the newest few rotated files. Bookkeeping
+ *  only: a failure here never decides anything (the append still runs on the current file). */
+function rotateDecisionsLog(target) {
+  try {
+    const stat = fs.statSync(target);
+    if (stat.size < DECISIONS_ROTATE_BYTES) return;
+    const dir = path.dirname(target);
+    const rotated = fs.readdirSync(dir).filter(name => /^decisions\.\d+\.jsonl$/.test(name)).sort();
+    for (const old of rotated.slice(0, Math.max(0, rotated.length - (DECISIONS_KEEP_ROTATED - 1)))) {
+      try { fs.rmSync(path.join(dir, old)); } catch { /* keep going */ }
+    }
+    fs.renameSync(target, path.join(dir, `decisions.${Date.now()}.jsonl`));
+  } catch { /* rotate is best-effort */ }
+}
+
 export function recordDecision(entry, { home = os.homedir(), now = Date.now() } = {}) {
   const record = { at: new Date(now).toISOString(), ...entry };
   const line = `${JSON.stringify(record)}\n`;
-  return writeBookkeeping(decisionsLogPath(home), (target) => fs.appendFileSync(target, line, { mode: 0o600 })) ? record : null;
+  return writeBookkeeping(decisionsLogPath(home), (target) => {
+    rotateDecisionsLog(target);
+    fs.appendFileSync(target, line, { mode: 0o600 });
+  }) ? record : null;
 }
 
 /** Read recent gate decisions for compliance reporting. */

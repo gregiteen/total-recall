@@ -202,10 +202,17 @@ describe('ensureDependencies', () => {
     expect(await check()).toBe(false);
     expect(failure).toHaveBeenLastCalledWith({reason:'missing-or-invalid-package-link',phase:'importer',importer:'apps/web',field:'dependencies',package:'lib'});
     fs.symlinkSync(file('packages/lib'),file('apps/web/node_modules/lib'),'dir');
-    write('node_modules/.modules.yaml',{...metadata,pendingBuilds:['dep']});
+    // A pending build the workspace policy explicitly allows counts as stale.
+    write('pnpm-workspace.yaml','packages:\n  - apps/*\n  - packages/*\nvirtualStoreType: project\noverrides:\n  dep: 1.2.3\nallowBuilds:\n  dep: true\n');
+    write('node_modules/.modules.yaml',{...metadata,pendingBuilds:['dep'],allowBuilds:{dep:true}});
     expect(await check()).toBe(false);
     expect(failure).toHaveBeenLastCalledWith({reason:'pending-builds',phase:'installed-metadata',count:1});
     expect(await pnpmProjectTreeMatchesLock(root,manifest,()=>({configured:false}),()=>{throw new Error('diagnostic callback');})).toBe(false);
+    // A pending build the workspace policy does not allow (unlisted) is expected to stay unbuilt;
+    // pnpm lists it under pendingBuilds too and it must not mark the tree stale.
+    write('pnpm-workspace.yaml','packages:\n  - apps/*\n  - packages/*\nvirtualStoreType: project\noverrides:\n  dep: 1.2.3\n');
+    write('node_modules/.modules.yaml',{...metadata,pendingBuilds:['dep']});
+    expect(await check()).toBe(true);
     write('node_modules/.modules.yaml',metadata);
     write('node_modules/.pnpm/lock.yaml',lock+'\nsettings:\n  changed: true\n');
     expect(await check()).toBe(false);

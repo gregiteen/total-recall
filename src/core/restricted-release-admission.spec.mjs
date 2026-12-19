@@ -41,6 +41,8 @@ describe('restricted daemon release admission',()=>{
    const result=updateGlobalBrainPackages({brainDir:brain,versions:{'total-recall-brain':'3.52.26'},runtimeRoot:actual,
      exec:(binary,args)=>{
        if(binary==='npm'&&args[0]==='root')return {status:0,stdout:root};
+       if(binary==='npm'&&args[0]==='view')return {status:0,stdout:JSON.stringify({name:'total-recall-brain',version:'3.52.26',allowScripts:{}})};
+       if(binary==='npm'&&args[0]==='--version')return {status:0,stdout:'12.2.3'};
        if(binary==='npm'&&args[0]==='install'){
          const staged=path.join(args[args.indexOf('--prefix')+1],'lib/node_modules/total-recall-brain');
          fs.mkdirSync(path.join(staged,'src/core'),{recursive:true});

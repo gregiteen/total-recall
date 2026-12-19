@@ -1,7 +1,7 @@
 ---
 name: project-manager
 description: "Coordinate Metaharness to complete documented projects across registered repositories."
-version: 0.2.7
+version: 0.2.8
 repo_scoped: false
 ---
 
@@ -13,17 +13,18 @@ repo_scoped: false
 
 Read registered checkouts and follow the five-document project-management workflow. Project Manager is the sanctioned front door for **both direct in-session work and (when explicitly enabled) Metaharness work**:
 - **Direct execution (default while Metaharness is paused, and for all focused/in-context tasks):** run `status` / `plan` to resolve the owning project, read its five docs (`AUDIT`, `PRD`, `ARCHITECTURE`, `DEVELOPMENT_PLAN`, `PROJECT_TRACKER`), execute the work directly in the repository, run `verify` (or `code-quality run`), and append every change, decision, failure, and verification receipt (plus `--tick "<task>"` to check off completed tracker boxes) using `total-recall project-manager log --repo <repo> --project <name> --action "..." --outcome "..." --verification "..." --tick "<task>"`.
-- **Metaharness orchestration (only when explicitly enabled by the operator, strictly 1 repo / 1 bounded objective per job, honor persisted operator workspace holds, 30m recent-completion dedup):** use `run --execute`, or toggle per-project opt-in with `total-recall project-manager auto-advance --repo <repo> --project <name> --on|--off`. Project Manager never routes, dispatches, resumes or forks a worker itself. Keep completed, archived, and explicitly deferred work closed unless the operator reopens it.
+- **Metaharness orchestration (only when explicitly enabled by the operator, strictly 1 repo / 1 bounded objective per job, honor persisted operator workspace holds, 30m recent-completion dedup):** use `run --execute`, or toggle opt-in with `total-recall project-manager auto-advance --repo <repo> --on|--off` for a whole repository or `--repo <repo> --project <name> --on|--off` for one project. A repository setting applies to every project in it; an explicit per-project setting always wins, so `--project <name> --off` exempts that project from a repository left on. Project Manager never routes, dispatches, resumes or forks a worker itself. Keep completed, archived, and explicitly deferred work closed unless the operator reopens it.
 
 ```bash
 total-recall project-manager status --json
 total-recall project-manager plan --repo <registered-repo> --json
-total-recall project-manager auto-advance --repo <registered-repo> --project <name> --on --json
+total-recall project-manager auto-advance --repo <registered-repo> --on --json
+total-recall project-manager auto-advance --repo <registered-repo> --project <name> --off --json
 total-recall project-manager log --repo <registered-repo> --project <name> --action "<change>" --outcome "<result>" --verification "<evidence>" --tick "<task-id>" --json
 total-recall project-manager verify --repo <registered-repo> --project <name> --node <sanctioned-node> --json
 ```
 
-A submission closes only when the orchestrator result is `ok` and `executed`, the configured full gate passed with evidence, review completed and the landing is authorized and completed, the project's AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER (including the Action Log) match the shipped reality, and deployment is evidenced or explicitly held. Until then the project reports a specific non-terminal state — `awaiting-orchestration`, `gate-pending`, `awaiting-landing`, `held-for-authorization`, `docs-pending` or `awaiting-deploy` — with the reason. A job that vanishes reports `lost` and keeps its claim.
+Before recording a project as complete, verify that no operator-specific stack or personal information is hardcoded in code, manifests, skills or documents; required values come from configuration, Auth, the project registry or the host's resolvers. Report every remaining hardcoded value in the owning tracker. A submission closes only when the orchestrator result is `ok` and `executed`, the configured full gate passed with evidence, review completed and the landing is authorized and completed, the project's AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER (including the Action Log) match the shipped reality, and deployment is evidenced or explicitly held. Until then the project reports a specific non-terminal state — `awaiting-orchestration`, `gate-pending`, `awaiting-landing`, `held-for-authorization`, `docs-pending` or `awaiting-deploy` — with the reason. A job that vanishes reports `lost` and keeps its claim.
 
 Use `verify` for focused gates on work already assigned directly. Run it on the sanctioned node and join each invocation before starting the next. It returns the Code Quality receipt for the configured fast tier. For a previously recorded committed Cloudroom full gate, use `verify --repo <registered-repo> --project <name> --node <receipt-worker-node> --release-receipt <cq-uuid> --json` from the node holding the exact clean owner checkout and ledger. This delegates to Code Quality's read-only receipt verifier; it starts no gates, changes no project state, and refuses stale, missing, mismatched or unrecorded evidence.
 
@@ -40,3 +41,7 @@ On Core versions supporting native local attention, fresh project task capsules 
 Use `statusCounts` and project `status` for the visible status, or `job` for the last recorded execution state. A project can require verification or be complete independently of its last job. The `execution` field reports whether host policy permits Metaharness to run.
 
 Use `total-recall project-manager observe --json` for a manual node-local portfolio observation and `observation --json` to read its persisted SSSS snapshot. This is independent of Metaharness and never changes claims or source. The separate five-minute observation manifest task requires verified cloud placement; a local observation is not mesh-wide coverage. Unknown or absent sources are not deletion evidence. Git state and document digests are observed, not arbitrary uncommitted source contents.
+
+## Current portfolio and one canonical suite
+
+Use default `status` and `plan` for forward analysis; never include retired/archive records unless the operator explicitly requests historical review (`status --include-archive`). Use `archive-legacy --before <UTC> --retire-unverified --apply` only on explicit operator authorization, with exact digest, original gaps and failed Git evidence preserved. This is not verified completion. Maintain one canonical active five-document suite per repository; reconcile source/test and deployed evidence before merging tasks, preserve every open requirement and prior evidence, and archive originals without deletion. Do not resume archived products. When provider credits or harness quota is unavailable, execute directly without paid inference or Metaharness.

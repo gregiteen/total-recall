@@ -1,5 +1,18 @@
 import { attachPortfolioTelemetry } from './telemetry.mjs';
 import { advanceFeed } from './change-feed.mjs';
+import { isExcludedWorkspace } from './coordinator.mjs';
+
+// Filter historical observation projections without altering the authoritative ledger or cursor.
+export function softwareObservation(snapshot, state) {
+  if (!snapshot) return snapshot;
+  const keep = row => !isExcludedWorkspace(row.key, state);
+  const filter = rows => (rows ?? []).filter(keep);
+  return {
+    ...snapshot, rows: filter(snapshot.rows), changes: filter(snapshot.changes),
+    lastChanges: filter(snapshot.lastChanges),
+    ...(snapshot.feed ? { feed: { ...snapshot.feed, batches: snapshot.feed.batches.map(batch => ({ ...batch, changes: filter(batch.changes) })) } } : {}),
+  };
+}
 
 const ordered = rows => rows.sort((a, b) => a.key.localeCompare(b.key));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);

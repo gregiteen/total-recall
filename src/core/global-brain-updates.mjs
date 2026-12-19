@@ -91,6 +91,23 @@ function requireNativeRuntime(directory, exec) {
   if (problems.length) throw new Error(`Core native runtime verification failed: ${problems.map(p => `${p.name}: ${p.error}`).join('; ')}`);
 }
 
+function approvedNativeScripts(pkg) {
+  return Object.entries(pkg.allowScripts || {}).filter(([spec, allowed]) =>
+    allowed === true && Object.keys(NATIVE_PROBES).some(name =>
+      spec.startsWith(name + '@') && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(spec.slice(name.length + 1))
+    )).map(([spec]) => spec).sort();
+}
+
+function registryNativeScripts(row, exec) {
+  const result = exec('npm', ['view', `${row.package}@${row.latest}`, 'name', 'version', 'allowScripts', '--json'], {
+    encoding: 'utf8', timeout: 30_000, maxBuffer: 128 * 1024, env: dependencyStorageEnv(),
+  });
+  if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Cannot read Core release script approvals');
+  const metadata = JSON.parse(result.stdout);
+  if (metadata.name !== row.package || metadata.version !== row.latest) throw new Error('Registry script approval identity mismatch');
+  return approvedNativeScripts(metadata);
+}
+
 function repairStagedNativeRuntime(directory, stage, exec) {
   const problems = nativeRuntimeProblems(directory, exec);
   if (!problems.length) return;
@@ -220,13 +237,23 @@ function stageGlobalPackages(rows, root, exec, exchange, brainDir, guard) {
   try {
     stage = fs.mkdtempSync(path.join(root, '.total-recall-stage-'));
     const specs = rows.map(row => `${row.package}@${row.latest}`);
-    const result = exec('npm', ['install', '--global', '--prefix', stage, '--install-strategy=nested', '--no-audit', '--no-fund', ...specs],
+    const core = rows.find(row => row.package === 'total-recall-brain');
+    const approved = core ? registryNativeScripts(core, exec) : [];
+    const npmVersion = core && exec('npm', ['--version'], { encoding: 'utf8', timeout: 15_000 });
+    // npm 12's global policy uses trusted registry-resolution identity during
+    // install. A later global rebuild may no longer have that provenance.
+    // Older npm releases do not enforce --allow-scripts; stage without scripts
+    // and use the targeted, approved rebuild instead.
+    const policy = core ? (npmVersion.status === 0 && Number.parseInt(npmVersion.stdout, 10) >= 12 && approved.length ?
+      ['--ignore-scripts=false', '--allow-scripts', approved.join(',')] : ['--ignore-scripts']) : [];
+    const result = exec('npm', ['install', '--global', '--prefix', stage, '--install-strategy=nested', '--no-audit', '--no-fund', ...policy, ...specs],
       { encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024, env: dependencyStorageEnv() });
     if (result.status !== 0) throw new Error(result.error?.message || result.stderr?.slice(-1000) || 'Global package staging failed');
     const staged = rows.map(row => {
       const directory = path.join(stage, 'lib', 'node_modules', row.package);
       if(row.package==='total-recall-brain') {
         verifyRestrictedRelease(directory,{brainDir});
+        if (JSON.stringify(approvedNativeScripts(manifest(directory))) !== JSON.stringify(approved)) throw new Error('Staged Core native script approvals differ from registry release metadata');
         repairStagedNativeRuntime(directory, stage, exec);
       }
       return { row, directory, bins: inspectStage(directory, row, exec) };

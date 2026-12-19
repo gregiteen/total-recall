@@ -37,12 +37,15 @@ export async function provisionProject({ projectRoot, dryRun = false }) {
       const complete = DOCUMENTS.every(doc => fileExists(path.join(suite, entry.name + '_' + doc + '.md')) || fileExists(path.join(suite, doc + '.md')));
       const tracker = [path.join(suite, entry.name + '_PROJECT_TRACKER.md'), path.join(suite, 'PROJECT_TRACKER.md')].find(fileExists);
       const logged = tracker && /^##\s+(?:\d+\.\s+)?Action Log\s*$/im.test(fs.readFileSync(tracker, 'utf8'));
-      existing.push({ name: entry.name, complete: complete && logged });
+      existing.push({ name: entry.name, lane, complete: complete && logged });
     }
   }
   if (existing.length) {
-    if (existing.some(x => !x.complete)) throw new Error('Existing project documentation is incomplete; reconcile it without overwriting.');
-    return { ok: true, summary: 'Preserved existing complete project document suite(s).' };
+    const active = existing.filter(x => !['completed', 'archived'].includes(x.lane));
+    if (active.length > 1) throw new Error('Multiple active project document suites; consolidate into one canonical suite without deleting source evidence.');
+    const canonical = active.length ? active : existing.filter(x => x.lane === 'completed');
+    if (canonical.some(x => !x.complete)) throw new Error('Existing project documentation is incomplete; reconcile it without overwriting.');
+    return { ok: true, summary: 'Preserved existing project documentation and historical records.' };
   }
   if (dryRun) return { ok: true, summary: 'Would create five Project Manager documents for ' + prefix };
   directory(root, 'docs', true);

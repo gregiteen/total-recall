@@ -54,6 +54,8 @@ function help() {
   Usage: total-recall rules <command> [options]
 
     audit   [--budget N] [--top N] [--json]   Capsule size per action, largest rules, curation health
+    show    <slug> [--global|--project|--brain NAME] [--json]  Print one rule's full text (the capsule's rule ids are expandable this way)
+    history <slug> [--global|--project|--brain NAME] [--json]  A rule's change history (timestamp, action, before/after revision)
     check   "<draft>" [--json]                Compare a draft with visible active rules using local text
     draft   [--all] [--actions a,b] [--out F]  Write an applicability policy scaffold
     draft   --propose [--out F] [--json]       Queue an included-plan review and write its proposed policy; applies nothing
@@ -491,6 +493,69 @@ async function sort(args) {
   if (!report.ok) process.exitCode = 1;
 }
 
+/** Print one rule's full text by slug (e.g. `all-rules-always-loaded`, or `global:slug`). */
+async function show(args) {
+  const { flags, rest } = parseFlags(args, ['brain']);
+  if (flags.help || rest.length !== 1) { console.log('Usage: total-recall rules show <slug> [--global|--project|--brain NAME] [--json]'); return; }
+  const brains = getBothBrains();
+  const named = (name) => findLocalBrain(listLocalBrains({ activeProject: brains.project }), name);
+  const selected = flags.brain ? named(flags.brain) : flags.global ? brains.global : flags.project ? brains.project : brains.project || brains.global;
+  if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) throw new Error('No enabled brain in selected scope');
+  const wanted = String(rest[0]).trim();
+  const [wantLayer, wantSlug] = wanted.includes(':') ? wanted.split(/:(.+)/) : [null, wanted];
+  const vaults = [{ layer: 'project', dir: selected.brainDir }, ...(brains.global && brains.global.brainDir !== selected.brainDir ? [{ layer: 'global', dir: brains.global.brainDir }] : [])];
+  let found = null;
+  for (const { layer, dir } of vaults) {
+    if (wantLayer && wantLayer !== layer) continue;
+    const node = curatedRules(getNodes(path.join(dir, 'memory-vault'))).find(n => n.slug === wantSlug);
+    if (node) { found = { ...node, _layer: layer }; break; }
+  }
+  if (!found) { console.error(`No rule named ${wanted} in the current brain scope.`); process.exitCode = 1; return; }
+  const text = renderRule(found);
+  if (flags.json) { console.log(JSON.stringify({ id: `${found._layer}:${found.slug}`, slug: found.slug, layer: found._layer, category: found.category, title: found.title, status: found.status, priority: found.priority, tags: found.tags, body: text, file: found._filePath || null })); return; }
+  console.log(`# ${found.title || found.slug} [${found._layer}:${found.slug}]`);
+  console.log(`category: ${found.category} | status: ${found.status} | priority: ${found.priority || 'normal'}${found.tags?.length ? ` | tags: ${found.tags.join(', ')}` : ''}`);
+  if (found._filePath) console.log(`source: ${found._filePath}`);
+  console.log('');
+  console.log(text);
+}
+
+/*** Per-rule changelog: the canonical SSSS mutation events for one rule, oldest first. */
+async function history(args) {
+  const { flags, rest } = parseFlags(args, ['brain']);
+  if (flags.help || rest.length !== 1) { console.log('Usage: total-recall rules history <slug> [--global|--project|--brain NAME] [--json]'); return; }
+  const brains = getBothBrains();
+  const named = (name) => findLocalBrain(listLocalBrains({ activeProject: brains.project }), name);
+  const selected = flags.brain ? named(flags.brain) : flags.global ? brains.global : flags.project ? brains.project : brains.project || brains.global;
+  if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) throw new Error('No enabled brain in selected scope');
+  const wanted = String(rest[0]).trim();
+  const slug = wanted.includes(':') ? wanted.split(/:(.+)/)[1] : wanted;
+  // A rule may live in the project brain or the shared global brain; search both unless scoped.
+  const vaultDirs = flags.project || flags.brain ? [selected.brainDir] : [...new Set([selected.brainDir, brains.global?.brainDir].filter(Boolean))];
+  const rows = [];
+  for (const vaultDir of vaultDirs) {
+  const eventsDir = path.join(vaultDir, 'memory-vault', '.events');
+  try {
+    for (const name of fs.readdirSync(eventsDir).filter(f => f.endsWith('.jsonl')).sort()) {
+      for (const line of fs.readFileSync(path.join(eventsDir, name), 'utf8').split('\n')) {
+        if (!line || !line.includes(slug)) continue;
+        try {
+          const d = JSON.parse(line);
+          if (d.event_type !== 'ssss.mutation') continue;
+          const subject = String(d.subject || '');
+          if (!subject.endsWith('/' + slug + '.md') && subject !== slug + '.md') continue;
+          rows.push({ at: d.timestamp, action: d.action, subject, before: (d.before_hash || '').replace(/^sha256:/, '').slice(0, 12), after: (d.after_hash || '').replace(/^sha256:/, '').slice(0, 12), event: d.event_id });
+        } catch { /* skip malformed line */ }
+      }
+    }
+  } catch { /* no events directory */ }
+  }
+  rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (flags.json) { console.log(JSON.stringify({ slug, events: rows })); return; }
+  if (!rows.length) { console.log('No recorded changes for ' + slug + '.'); return; }
+  for (const row of rows) console.log(row.at + ' ' + row.action + ' ' + row.subject + ' ' + row.before + ' -> ' + row.after);
+}
+
 export default async function rules(args = []) {
   const [cmd, ...rest] = args;
   if (!cmd || cmd === '--help' || cmd === 'help') return help();
@@ -502,5 +567,7 @@ export default async function rules(args = []) {
   if (cmd === 'verify') return verify(rest);
   if (cmd === 'prune') return prune(rest);
   if (cmd === 'sort') return sort(rest);
+  if (cmd === 'show') return show(rest);
+  if (cmd === 'history') return history(rest);
   throw new Error(`Unknown rules command: ${cmd}. Run total-recall rules --help`);
 }

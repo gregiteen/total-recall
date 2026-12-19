@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setBrainEnabled } from '../core/brain-registry.mjs';
-import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, lastSessionAck, markSessionAck, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { SKILLS, acknowledge, findRoot, lastCapsuleDelivery, lastSessionAck, markSessionAck, pendingRoot, recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillRuleState, takeCaller, touchProjectDocs, touchProjectManager, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 import { callDirectory, normalizeNativeCall } from './preflight.mjs';
 import { callerStorePath } from '../core/preflight-caller-store.mjs';
 
@@ -435,6 +435,12 @@ describe('receipts count per session', () => {
   };
   const WORK = { tool: 'write', path: 'a' };
   const ACK = 'total-recall tr-preflight --ack --task "spec" --action read';
+  // A session has standing once it acknowledged AND read the project docs for its repository.
+  const standing = (session, { root = repo } = {}) => {
+    markSessionAck(root, session, { home });
+    touchProjectDocs(root, session, { home });
+    touchProjectManager(root, session, { home });
+  };
 
   beforeAll(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-home-'));
@@ -468,7 +474,7 @@ describe('receipts count per session', () => {
   });
   it('lets the session pass once it has run the acknowledgement, and no other session', () => {
     expect(gate({ tool: 'shell', command: ACK, session_id: 'A' }).code).toBe(0);
-    markSessionAck(repo, 'A', { home });
+    standing('A');
     expect(gate({ tool: 'shell', command: 'total-recall fx route "x"', session_id: 'A' }).code).toBe(0);
     expect(gate({ ...WORK, session_id: 'A' }).code).toBe(0);
     expect(gate({ ...WORK, session_id: 'B' }).answer.rule).toBe('receipt:session');
@@ -511,7 +517,7 @@ describe('receipts count per session', () => {
     const fresh = () => gate({ ...WORK, session_id: `child-${Math.random()}` });
     expect(fresh().code).toBe(2);
     expect(gate({ tool: 'shell', command: ACK, session_id: 'parent' }).code).toBe(0);
-    markSessionAck(repo, 'parent', { home });
+    standing('parent');
     expect(gate({ tool: 'agent', session_id: 'parent' }).code).toBe(0);
     const child = fresh();
     expect(child.code).toBe(0);
@@ -557,6 +563,9 @@ describe('receipts count per session', () => {
       expect(gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "' + sandboxTask + '" --action read', session_id: 'sandboxed' }).code).toBe(0);
       const acknowledged = spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', sandboxTask, '--action', 'read'], { cwd: repo, env: env(), encoding: 'utf8' });
       expect(acknowledged.status, acknowledged.stderr).toBe(0);
+      const priorTmp = process.env.TMPDIR;
+      process.env.TMPDIR = tmp;
+      try { touchProjectDocs(repo, 'sandboxed', { home }); } finally { process.env.TMPDIR = priorTmp; }
       expect(gate({ tool: 'shell', command: ROUTE, session_id: 'sandboxed' }).code).toBe(0);
       expect(gate({ ...WORK, session_id: 'sandboxed' }).code).toBe(0);
     } finally { fs.chmodSync(state(), 0o700); }
@@ -564,7 +573,7 @@ describe('receipts count per session', () => {
   it('asks again once the session has passed the receipt window', () => {
     const stamped = gate({ tool: 'shell', command: ACK, session_id: 'old-session' });
     expect(stamped.code).toBe(0);
-    markSessionAck(repo, 'old-session', { home });
+    standing('old-session');
     expect(gate({ tool: 'shell', command: ROUTE, session_id: 'old-session' }).code).toBe(0);
     const expired = () => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], { cwd: repo, input: JSON.stringify({ cwd: repo, ...WORK, session_id: 'old-session' }), encoding: 'utf8', env: env({ TR_PREFLIGHT_MAX_AGE_MIN: '60' }) });
     expect(expired().status).toBe(0);
@@ -577,7 +586,7 @@ describe('receipts count per session', () => {
   });
   it('tells a prompt hook the acknowledgement lapsed, not that it never happened', () => {
     expect(gate({ tool: 'shell', command: ACK, session_id: 'lapsed-prompt' }).code).toBe(0);
-    markSessionAck(repo, 'lapsed-prompt', { home });
+    standing('lapsed-prompt');
     for (const name of fs.readdirSync(state()).filter((entry) => entry.startsWith('session-ack-'))) fs.writeFileSync(path.join(state(), name), JSON.stringify({ at: Date.now() - 3 * 60 * 60 * 1000, root: repo }));
     const r = spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd: repo, input: JSON.stringify({ cwd: repo, session_id: 'lapsed-prompt' }), encoding: 'utf8', env: env() });
     const { reminder } = JSON.parse(r.stdout.trim().split('\n').pop());
@@ -611,7 +620,7 @@ describe('receipts count per session', () => {
   it('leaves no note for a cut command, a subagent or a harness with no session id', () => {
     const task = 'note nothing';
     expect(gate({ tool: 'shell', command: ACK, session_id: 'cut' }).code).toBe(0);
-    markSessionAck(repo, 'cut', { home });
+    standing('cut');
     expect(gate({ tool: 'shell', command: ROUTE, session_id: 'cut' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}" > /dev/null`, session_id: 'cut' }).code).toBe(0);
     expect(gate({ tool: 'shell', command: `total-recall context "${task}"`, session_id: 'parent', agent_id: 'child' }).code).toBe(0);
@@ -634,9 +643,9 @@ describe('receipts count per session', () => {
   });
   it('lets an acknowledged session work without routing its own task, even where a plugin declares a router', () => {
     expect(gate({ tool: 'shell', command: ACK, session_id: 'unrouted' }).code).toBe(0);
-    markSessionAck(repo, 'unrouted', { home });
+    standing('unrouted');
     expect(gate({ ...WORK, session_id: 'unrouted' }).answer).toEqual({ decision: 'allow', rule: 'receipt:fresh' });
-    expect(gate({ tool: 'shell', command: 'npm test', session_id: 'unrouted' }).code).toBe(0);
+    expect(gate({ tool: 'shell', command: 'total-recall code-quality run', session_id: 'unrouted' }).code).toBe(0);
   });
   it('tells a prompt hook when only this session is missing, and never blocks', () => {
     const r = spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd: repo, input: JSON.stringify({ cwd: repo, session_id: 'prompt-only' }), encoding: 'utf8', env: env() });
@@ -675,11 +684,22 @@ describe('an agent is not bound to one repo', () => {
   const remind = (cwd, payload) => JSON.parse(spawnSync(process.execPath, [BIN, 'preflight', 'remind', '--json'], { cwd, input: JSON.stringify({ cwd, ...payload }), encoding: 'utf8', env: env() }).stdout.trim().split('\n').pop()).reminder;
   const ACK = 'total-recall tr-preflight --ack --task "spec" --action read';
   const ready = (args) => (args[0] === 'context' ? { ok: true, out: 'ready:true tokens:1 version:aa rules_hash:bb', err: '', code: 0 } : { ok: true, out: '', err: '', code: 0 });
+  // A session has standing once it acknowledged AND read the project docs for its repository.
+  const standing = (cwd, session) => {
+    markSessionAck(cwd, session, { home });
+    touchProjectDocs(cwd, session, { home });
+    touchProjectManager(cwd, session, { home });
+  };
   const ackIn = (cwd, session) => {
     expect(gate(cwd, { tool: 'shell', command: ACK, session_id: session }).code).toBe(0);
     expect(acknowledge({ root: cwd, task: 'spec', home, session, run: ready }).ok).toBe(true);
-    markSessionAck(cwd, session, { home });
+    standing(cwd, session);
   };
+  it('acknowledges the repository a cd-prefixed command runs in, not the shell starting directory', () => {
+    // The gate records the caller under the cd target; the CLI resolves the same root.
+    expect(gate(first, { tool: 'shell', command: `cd ${other} && total-recall tr-preflight --ack --task "spec" --action read`, session_id: 'cd-ack' }).code).toBe(0);
+    expect(pendingRoot('ack', ['--task', 'spec', '--action', 'read'], { home })).toBe(findRoot(other));
+  });
   const folder = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); made.push(dir); return dir; };
   const withSkills = (prefix = 'tr-pf-repo-') => {
     const dir = folder(prefix);
@@ -702,6 +722,8 @@ describe('an agent is not bound to one repo', () => {
   it('keeps working in another repository after acknowledging in one', () => {
     ackIn(first, 'mover');
     receive(other, 'mover');
+    touchProjectDocs(other, 'mover', { home });
+    touchProjectDocs(noSkills, 'mover', { home });
     for (const repo of [other, noSkills, first]) {
       const answer = gate(repo, { ...WORK, session_id: 'mover' });
       expect(answer.code, repo).toBe(0);
@@ -785,6 +807,7 @@ describe('an agent is not bound to one repo', () => {
       const brainDir = path.join(off, '.agent', 'skills', 'total-recall');
       const globalBrainDir = path.join(home, '.agent', 'skills', 'total-recall');
       ackIn(first, 'switched');
+      touchProjectDocs(off, 'switched', { home });
       setBrainEnabled(brainDir, false, { globalBrainDir });
       const open = gate(off, { ...WORK, session_id: 'switched' });
       expect(open.code).toBe(0);
@@ -824,6 +847,7 @@ describe('an agent is not bound to one repo', () => {
       expect(gate(other, { tool: 'shell', command: 'total-recall recall "spec" --local', session_id: 'worker' }).code).toBe(0);
       expect(gate(other, { ...READ, session_id: 'worker' }).code).toBe(0);
       receive(other, 'worker');
+      touchProjectDocs(other, 'worker', { home });
       expect(gate(other, { ...WORK, session_id: 'worker' }).code).toBe(0);
       expect(gate(first, { ...WORK, session_id: 'worker' }).code).toBe(0);
     });
@@ -876,7 +900,7 @@ describe('an agent is not bound to one repo', () => {
       expect(answer.status).toBe(0);
       expect(lastSessionAck(session, { home })).toMatchObject({ root: where, voided: 'ack-pending' });
       expect(acknowledge({ root: where, task: 'spec', home, session, run: ready }).ok).toBe(true);
-    markSessionAck(where, session, { home });
+    standing(where, session);
       expect(gate(where, { ...WORK, session_id: session }).code).toBe(0);
     });
     it('reads a relative working directory against the directory the payload reports', () => {
@@ -904,6 +928,9 @@ describe('an agent is not bound to one repo', () => {
       const receipt = path.join(inside, 'receipt.json');
       fs.writeFileSync(receipt, '{}');
       ackIn(first, 'state-dir');
+      const resolved = findRoot(inside);
+      touchProjectDocs(resolved, 'state-dir', { home });
+      touchProjectManager(resolved, 'state-dir', { home });
       const read = gate(inside, { tool: 'read', path: receipt, session_id: 'state-dir' });
       expect(read.code).toBe(0);
       expect(read.answer.warned).toBeUndefined();
@@ -925,6 +952,25 @@ describe('an agent is not bound to one repo', () => {
       }
       ackIn(first, 'prompted');
       expect(gate(first, { ...WORK, session_id: 'prompted' }).code).toBe(0);
+    });
+    it('keeps the commands that satisfy it, and a session can acknowledge in the repository it is working in', () => {
+      ackIn(first, 'prompted-repo');
+      remind(first, { session_id: 'prompted-repo' });
+      // A new instruction denies until the session acknowledges; it is not bound to the workspace repo.
+      const denied = gate(other, { ...WORK, session_id: 'prompted-repo' });
+      expect(denied.answer.rule).toBe('receipt:prompt');
+      ackIn(other, 'prompted-repo');
+      expect(gate(other, { ...WORK, session_id: 'prompted-repo' }).code).toBe(0);
+    });
+    it('does not force a same-session re-ack after this session edits a rule', () => {
+      ackIn(first, 'self-rule-edit');
+      // The session edits a rule through the gate; the source revision changes but the session
+      // delivered the change itself, so the next working tool stays standing without a re-ack.
+      const ruleFile = path.join(home, '.agent', 'skills', 'total-recall', 'memory-vault', 'invariants', 'test-self-edit.md');
+      fs.mkdirSync(path.dirname(ruleFile), { recursive: true });
+      fs.writeFileSync(ruleFile, '---\ntype: memory\nslug: test-self-edit\ncategory: invariants\nstatus: active\n---\nSelf edit.\n');
+      expect(gate(first, { tool: 'shell', command: 'total-recall remember invariant "self edit test"', session_id: 'self-rule-edit' }).answer.rule).toBe('receipt:fresh');
+      expect(gate(first, { ...WORK, session_id: 'self-rule-edit' }).code).toBe(0);
     });
     it('keeps the commands that satisfy it, skill files and subagents open after a new instruction', () => {
       ackIn(first, 'prompted-open');
@@ -979,7 +1025,7 @@ describe('an agent is not bound to one repo', () => {
         remind(first, { session_id: 'prompt-sandboxed' });
         expect(gate(first, { ...WORK, session_id: 'prompt-sandboxed' }).answer.rule).toBe('receipt:prompt');
         expect(gate(first, { tool: 'shell', command: ACK, session_id: 'prompt-sandboxed' }).code).toBe(0);
-        markSessionAck(first, 'prompt-sandboxed', { home });
+        standing(first, 'prompt-sandboxed');
         expect(gate(first, { ...WORK, session_id: 'prompt-sandboxed' }).code).toBe(0);
       } finally { fs.chmodSync(stateDir, 0o700); }
     });
@@ -1141,6 +1187,8 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
     expect(gate({ tool: 'shell', command: 'total-recall tr-preflight --ack --task "spec" --action read', session_id: session }).code).toBe(0);
     expect(acknowledge({ root: repo, task: 'spec', home, session, run: ready }).ok).toBe(true);
     markSessionAck(repo, session, { home });
+    touchProjectDocs(repo, session, { home });
+    touchProjectManager(repo, session, { home });
   };
   const MESH = { tool: 'shell', command: 'total-recall mesh nodes' };
   const WORK = { tool: 'write', path: 'a' };
@@ -1206,6 +1254,47 @@ describe('the gate holds a skill until its rules were delivered (R-RB10)', () =>
 });
 
 describe('Antigravity non-truncating paged tr-preflight delivery (real process)', () => {
+  it('pages a large capsule for every harness session, not only Antigravity', () => {
+    // Uniform paging: a generic session (no ANTIGRAVITY_CONVERSATION_ID) gets --part delivery too.
+    // Only the chunk size differs for Antigravity (its run_command truncates stdout above ~10KB).
+    const isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-paged-uniform-')));
+    try {
+      const checkout = path.join(isolated, 'checkout');
+      fs.mkdirSync(checkout);
+      const agent = path.join(checkout, '.agent');
+      const vault = path.join(agent, 'skills', 'total-recall', 'memory-vault', 'invariants');
+      fs.cpSync(path.join(repo, '.agent'), agent, { recursive: true });
+      fs.mkdirSync(vault, { recursive: true });
+      for (let i = 1; i <= 40; i++) {
+        const slug = `unif-rule-${String(i).padStart(2, '0')}`;
+        const now = '2026-12-01T00:00:00.000Z';
+        fs.writeFileSync(path.join(vault, `${slug}.md`), [
+          '---', 'type: memory', 'category: invariants', 'status: active',
+          `slug: ${slug}`, `title: Invariant ${i}`, `created: ${now}`, `updated: ${now}`,
+          `last_accessed: ${now}`, 'source: test', 'decay:', '  half_life_days: 60', '  access_count: 1',
+          '---', '', `Invariant ${i}: ${'Detail '.repeat(45)}Marker-${slug}-END.`,
+        ].join('\n'));
+      }
+      const env = {
+        ...process.env,
+        HOME: isolated,
+        TMPDIR: isolated,
+        AGENT_DIR: '',
+        _TR_TEST_AGENT_DIR: '',
+        TR_META_HARNESS_RUN: '',
+        TR_PREFLIGHT_MAX_AGE_MIN: '',
+      };
+      // Gate records the caller under the checkout; the generic session has no ANTIGRAVITY_CONVERSATION_ID.
+      spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
+        cwd: checkout, input: JSON.stringify({ cwd: checkout, tool: 'shell', session_id: 'generic-paged-session', command: 'total-recall tr-preflight --ack --task "pages" --action read --rules-only' }), encoding: 'utf8', env,
+      });
+      const res = spawnSync(process.execPath, [BIN, 'tr-preflight', '--ack', '--task', 'pages', '--action', 'read', '--rules-only'], { cwd: checkout, env, encoding: 'utf8' });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('part 1 of');
+      expect(res.stdout).toContain('--part 2');
+    } finally { fs.rmSync(isolated, { recursive: true, force: true }); }
+  });
+
   it('pages >10KB capsules fail-closed under ANTIGRAVITY_CONVERSATION_ID until all parts are read in order', () => {
     const isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-agy-paged-')));
     const session = 'agy-conv-real-cli-01';
@@ -1316,6 +1405,8 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
       const checkDone = cli(['tr-preflight', '--check', '--json']);
       expect(checkDone.status, checkDone.stderr || checkDone.stdout).toBe(0);
       expect(JSON.parse(checkDone.stdout).ok).toBe(true);
+      touchProjectDocs(fs.realpathSync(checkout), session, { home: isolated });
+      touchProjectManager(fs.realpathSync(checkout), session, { home: isolated });
       expect(agyGate({ tool: 'write', path: path.join(checkout, 'app.mjs') }).code).toBe(0);
 
       // Exercise the real PreInvocation entrypoint with isolated operational evidence.

@@ -17,10 +17,17 @@ function fakeGlobalRoot() {
   return { base, root, checkout };
 }
 
+function fakeRegistryMetadata(spec, allowScripts = {}) {
+  const split = spec.lastIndexOf('@');
+  return { status: 0, stdout: JSON.stringify({ name: spec.slice(0, split), version: spec.slice(split + 1), allowScripts }) };
+}
+
 function execFor(root, calls) {
   return (cmd, args) => {
     calls.push([cmd, ...args].join(' '));
     if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+    if (args[0] === 'view') return fakeRegistryMetadata(args[1]);
+    if (args[0] === '--version') return { status: 0, stdout: '12.2.3' };
     return { status: 0, stdout: '' };
   };
 }
@@ -138,7 +145,7 @@ describe('updateGlobalBrainPackages', () => {
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 
-  it.each(['repair', 'unapproved', 'still-broken', 'promotion-fails'])('handles same-version native runtime %s before promotion', (outcome) => {
+  it.each(['repair', 'unapproved', 'still-broken', 'promotion-fails', 'install-native', 'metadata-mismatch'])('handles same-version native runtime %s before promotion', (outcome) => {
     const { base, root } = fakeGlobalRoot();
     const live = path.join(root, 'total-recall-brain');
     const versions = { 'total-recall-brain': '3.52.33', '@gregiteen/ssss-cli': '0.18.0' };
@@ -178,8 +185,16 @@ describe('updateGlobalBrainPackages', () => {
         }
         calls.push(args);
         if (args[0] === 'root') return { status: 0, stdout: root };
+        if (args[0] === 'view') return fakeRegistryMetadata(args[1], { [nativeSpec]: outcome !== 'unapproved' });
+        if (args[0] === '--version') return { status: 0, stdout: '12.2.3' };
         const stage = path.join(args[args.indexOf('--prefix') + 1], 'lib/node_modules/total-recall-brain');
-        if (args[0] === 'install') writeCore(stage, outcome !== 'unapproved', 'new');
+        if (args[0] === 'install') {
+          expect(args.includes('--allow-scripts')).toBe(outcome !== 'unapproved');
+          if (outcome !== 'unapproved') expect(args[args.indexOf('--allow-scripts') + 1]).toBe(nativeSpec);
+          writeCore(stage, !['unapproved', 'metadata-mismatch'].includes(outcome), 'new');
+          if (outcome === 'install-native') fs.writeFileSync(path.join(modulePath(stage), 'index.js'),
+            'module.exports = class DB { prepare() { return { get: () => ({ ok: 1 }) }; } close() {} };');
+        }
         if (args[0] === 'rebuild') {
           expect(args).toContain('--allow-scripts');
           expect(args[args.indexOf('--allow-scripts') + 1]).toBe(nativeSpec);
@@ -192,8 +207,8 @@ describe('updateGlobalBrainPackages', () => {
       };
       const result = updateGlobalBrainPackages({ versions, exec });
       expect(calls.some(args => args[0] === 'install')).toBe(true);
-      expect(calls.some(args => args[0] === 'rebuild')).toBe(outcome !== 'unapproved');
-      const repaired = outcome === 'repair';
+      expect(calls.some(args => args[0] === 'rebuild')).toBe(!['unapproved', 'metadata-mismatch', 'install-native'].includes(outcome));
+      const repaired = ['repair', 'install-native'].includes(outcome);
       expect(result.results[0].status).toBe(repaired ? 'updated' : 'failed');
       expect(fs.readFileSync(path.join(live, 'marker'), 'utf8')).toBe(repaired ? 'new' : 'old');
       if (repaired) {
@@ -233,6 +248,8 @@ describe('updateGlobalBrainPackages', () => {
       const exec = (cmd, args, opts) => {
         if (cmd !== 'npm') return spawnSync(cmd, args, opts);
         if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+        if (args[0] === 'view') return fakeRegistryMetadata(args[1]);
+        if (args[0] === '--version') return { status: 0, stdout: '12.2.3' };
         expect(version(bin)).toBe('3.52.16');
         expect(args).toContain('--prefix');
         const stage = args[args.indexOf('--prefix') + 1];
@@ -264,6 +281,8 @@ describe('updateGlobalBrainPackages', () => {
       const stageWith = (change) => (cmd, args, opts) => {
         if (cmd !== 'npm') return spawnSync(cmd, args, opts);
         if (args[0] === 'root') return { status: 0, stdout: `${root}\n` };
+        if (args[0] === 'view') return fakeRegistryMetadata(args[1]);
+        if (args[0] === '--version') return { status: 0, stdout: '12.2.3' };
         const prefix = args[args.indexOf('--prefix') + 1];
         const staged = path.join(prefix, 'lib/node_modules/total-recall-brain');
         write(staged, 'total-recall-brain', next['total-recall-brain'], 'total-recall');

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { SKILLS, noteCaller, markSessionAckPending, lastSessionAck, lastCapsuleDelivery } from '../core/preflight-receipt.mjs';
+import { SKILLS, noteCaller, markSessionAckPending, lastSessionAck, lastCapsuleDelivery, touchProjectDocs } from '../core/preflight-receipt.mjs';
 
 const BIN = fileURLToPath(new URL('../../bin/total-recall.mjs', import.meta.url));
 describe('preflight dependency restoration through the real CLI', () => {
@@ -144,10 +144,12 @@ fs.statfsSync = function (target, ...args) {
     fs.rmSync(path.join(repo, 'fail-install'));
     expect(admit().status).toBe(0);
     expect(parsed(ack())).toMatchObject({ ok: true, unchanged: false });
+    touchProjectDocs(root, session, { home });
     expect(work().status).toBe(0);
   });
 
   it('does not give either overlapping identical caller standing, but binds distinct invocations', () => {
+    const root = fs.realpathSync(repo);
     const gate = (session, call) => spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
       cwd: repo, env, input: JSON.stringify({ cwd: repo, session_id: session, ...call }), encoding: 'utf8',
     });
@@ -162,9 +164,11 @@ fs.statfsSync = function (target, ...args) {
     expect(admit('third', 'test').status).toBe(0);
     expect(admit('fourth', 'edit').status).toBe(0);
     expect(parsed(ack('edit')).ok).toBe(true);
+    touchProjectDocs(root, 'fourth', { home });
     expect(work('fourth').status).toBe(0);
     expect(work('third').status).toBe(2);
     expect(parsed(ack('test')).ok).toBe(true);
+    touchProjectDocs(root, 'third', { home });
     expect(work('third').status).toBe(0);
   });
 
@@ -177,6 +181,7 @@ fs.statfsSync = function (target, ...args) {
       expect(gate(session, { tool: 'shell', command: 'total-recall tr-preflight --ack --task "dependency fixture" --action read --json' }).status).toBe(0);
       const result = ack('read');
       expect(result.status, result.stderr).toBe(0);
+      touchProjectDocs(root, session, { home });
       return parsed(result);
     };
     const work = session => gate(session, { tool: 'write', path: 'a' });

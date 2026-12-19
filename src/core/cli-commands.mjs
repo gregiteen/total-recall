@@ -27,6 +27,7 @@ export const CLI_COMMANDS = {
   edit:     'edit.mjs',
   recall:   'recall.mjs',
   context:  'context.mjs',
+  fs:       'fs.mjs',
   compact:  'compact.mjs',
   preflight: 'preflight.mjs',
   'tr-preflight': 'preflight.mjs',

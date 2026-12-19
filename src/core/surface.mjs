@@ -493,13 +493,29 @@ function prependDirectives(authored, rulesBlock) {
  */
 export const ENTRY_BLOCK = `# Total Recall: start here
 
-**CLI-first execution.** Use the Total Recall CLI for operations. Register new scripts and reusable command sequences with \`total-recall composable-cli create\` before running them. Use \`total-recall automations\` to schedule and run recurring work.
+**CLI-first execution.** Use the Total Recall CLI for operations. Register new scripts and reusable command sequences with \`total-recall composable-cli create\`; schedule recurring work with \`total-recall automations\`.
 
-This repository uses Total Recall. Its rules are not copied into this file: they are compiled for your task when you acknowledge preflight.
+This repository uses Total Recall. Its rules are compiled for your task when you acknowledge preflight.
 
-1. Read \`.agent/skills/total-recall/SKILL.md\`.
-2. Run \`total-recall tr-preflight --ack --task "<task>" --action read,edit,test\` and read everything it prints. Those are the rules for this task. Re-run \`tr-preflight --ack\` whenever the task, action, or repository changes. Until it passes, working tools are denied.
-3. Look commands and architecture up when needed with \`total-recall --help\`, \`total-recall <namespace> --help\`, \`total-recall plugin library\`, and \`total-recall openwiki hubs --json\`.
+## The preflight hook
+
+A harness hook runs \`total-recall preflight gate --harness <id>\` before your tool calls and may **block** a tool. A block enforces a rule; it is never a broken tool. It gates:
+
+1. **The receipt.** Run \`total-recall tr-preflight --ack --task "<task>" --action read,edit,test\` and read everything it prints — the capsule is the rules for this task. Until the session has acknowledged, working tools are denied; reads, plain Total Recall commands and the preflight/context/rules commands stay open so you can repair it.
+2. **The named task.** An acknowledgment is for the task you named. A new user instruction, a changed action or repository, or compaction voids it — acknowledge again for the new task.
+3. **The rules and skills.** The capsule is this task's rules; read all of it. A skill whose rules this session has not received blocks its command until you run \`total-recall context --skill <id>\`.
+4. **The project documents.** Editing a file is denied until the session has read the owning project's documents — \`docs/projects/<state>/<PROJECT>/\` AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER. Reading one of them satisfies it. A commit is refused when code changes but those documents do not.
+
+When a tool is denied, the reason names the cause and the exact command: run that command, do not retry the blocked tool. A warning does not block; it states a fact about the call. A receipt lasts 30 minutes, per session and per repository. The gate never locks you out of repair.
+
+## Use Total Recall and the owning plugins
+
+Total Recall is the working memory and the operation toolbox, not a lookup you do when stuck. Before acting:
+
+- Consult memory before deciding: \`total-recall recall "<topic>" --local\`, and \`total-recall openwiki search "<question>"\` / \`hubs --json\` for documentation. A repository sweep or text search without consulting first is refused.
+- Find the plugin that owns the work and use its CLI: \`total-recall plugin library\`, \`total-recall <namespace> --help\`. Never hand-roll what a plugin owns.
+- Read the owning project's docs and tracker before editing (see the project-documents gate above), and record the change there as you work.
+- The capsule's "Commands for this task" and "Task knowledge" sections are partial hints, not the inventory: run \`--help\` and \`plugin library\` to discover.
 
 ${STARTUP_ROUTING}`;
 

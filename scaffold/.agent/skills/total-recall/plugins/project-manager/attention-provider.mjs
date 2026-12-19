@@ -1,7 +1,7 @@
 /** Read-only, exact-checkout projection for the native local attention contract. */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isBlockedWorkspace, initialState } from './coordinator.mjs';
+import { isBlockedWorkspace, isExcludedWorkspace, initialState } from './coordinator.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const freshnessMs = 15 * 60 * 1000;
@@ -69,7 +69,7 @@ export async function readAttention({projectRoot, packageRoot, signal}) {
     if (registrations.length!==1 || registrations[0].enabled!==true) return notObserved();
     const directory = path.join(brain,'config','project-manager');
     const state = new PluginStateStore(path.join(directory,'portfolio'),'project-manager').read(initialState());
-    if (isBlockedWorkspace(projectRoot,state)) return notObserved();
+    if (isBlockedWorkspace(projectRoot,state) || isExcludedWorkspace(projectRoot,state)) return notObserved();
     const snapshot = new PluginStateStore(path.join(directory,'observation'),'project-manager').read(null);
     return projectAttention({projectRoot,registrations,snapshot});
   } catch {return unavailable();}

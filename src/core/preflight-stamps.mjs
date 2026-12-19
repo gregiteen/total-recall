@@ -90,3 +90,17 @@ export function sessionUsedProjectManager(root, session, { home = os.homedir() }
   if (!session) return false;
   return readStamp(projectManagerPath(root, session, home)) > 0;
 }
+
+const projectDocsPath = (root, session, home) => path.join(stateDir(home), `project-docs-${rootKey(root)}-${crypto.createHash('sha256').update(String(session)).digest('hex').slice(0, 16)}.stamp`);
+
+/** The session has read one of this repository's Project Manager documents. */
+export function touchProjectDocs(root, session, { now = Date.now(), home = os.homedir() } = {}) {
+  if (!session) return;
+  writeStamp(projectDocsPath(root, session, home), now);
+}
+
+/** True when this session has read at least one Project Manager document for `root`. */
+export function sessionReadProjectDocs(root, session, { home = os.homedir() } = {}) {
+  if (!session) return false;
+  return readStamp(projectDocsPath(root, session, home)) > 0;
+}

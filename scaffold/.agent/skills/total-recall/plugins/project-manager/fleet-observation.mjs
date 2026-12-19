@@ -104,7 +104,17 @@ function issuesFor(nodes) {
   return issues;
 }
 
-export async function observeFleet({ store, inventory = meshInventory, localObservation, remote = remoteObservation, now = () => new Date().toISOString() }) {
+export function softwareFleetObservation(report, filterSnapshot) {
+  if (!report) return report;
+  const nodes = report.nodes.map(node => ({
+    ...node,
+    snapshot: filterSnapshot(node.snapshot),
+    staleSnapshot: filterSnapshot(node.staleSnapshot),
+  }));
+  return { ...report, nodes, issues: issuesFor(nodes) };
+}
+
+export async function observeFleet({ store, inventory = meshInventory, localObservation, remote = remoteObservation, filterSnapshot = value => value, now = () => new Date().toISOString() }) {
   const previous = store.read(null);
   const registered = await inventory();
   const active = registered.filter(n => n.id != null && !n.vault_only);
@@ -121,13 +131,14 @@ export async function observeFleet({ store, inventory = meshInventory, localObse
       const id = nodeKey(node);
       const base = { id, node: node.hostname, observedAt: now() };
       const old = prior.get(id);
-      const staleSnapshot = old?.node === node.hostname ? (old.snapshot ?? old.staleSnapshot ?? null) : null;
+      const staleSnapshot = old?.node === node.hostname ? filterSnapshot(old.snapshot ?? old.staleSnapshot ?? null) : null;
       const unavailable = (status, reason) => ({ ...base, status, reason, snapshot: null, staleSnapshot });
       if (!node.self && (node.online === false || node.network_state === 'offline')) return unavailable('offline', 'Mesh node is offline.');
       if (!node.self && node.access_state === 'not-configured') return unavailable('access-unavailable', 'Mesh execution access is not configured.');
       try {
-        const snapshot = await (node.self ? localObservation(node) : remote(node));
-        if (!validSnapshot(snapshot, node)) throw new Error('Invalid or mismatched node observation.');
+        const rawSnapshot = await (node.self ? localObservation(node) : remote(node));
+        if (!validSnapshot(rawSnapshot, node)) throw new Error('Invalid or mismatched node observation.');
+        const snapshot = filterSnapshot(rawSnapshot);
         const partial = snapshot.rows.some(row => row.availability !== 'observed' || row.git?.state === 'unavailable');
         return { ...base, status: partial ? 'partial' : 'observed', snapshot, staleSnapshot: null };
       } catch (error) {

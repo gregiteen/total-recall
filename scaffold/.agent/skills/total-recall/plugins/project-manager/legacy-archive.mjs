@@ -45,7 +45,7 @@ export async function legacyEvidence(repo, project, cutoff, readGit = git) {
   } catch (error) { return { reason: 'git-evidence-unavailable', detail: error.message }; }
 }
 
-export async function planLegacyArchive(report, { before, identify = id => id, readEvidence = legacyEvidence } = {}) {
+export async function planLegacyArchive(report, { before, identify = id => id, readEvidence = legacyEvidence, retireUnverified = false } = {}) {
   const cutoff = parseCutoff(before);
   const candidates = [], skipped = [];
   const rows = report.repositories.flatMap(repo => repo.projects.filter(eligibleLegacy).map(project => ({ repo, project })));
@@ -54,6 +54,13 @@ export async function planLegacyArchive(report, { before, identify = id => id, r
       const evidence = await readEvidence(repo, project, cutoff);
       const row = { key: identify(project.id), repository: repo.name, project: project.name, folder: project.folder,
         documentDigest: project.documentDigest, gaps: project.verificationGaps, cutoff: new Date(cutoff).toISOString() };
+      // Explicit operator retirement is classification, not proof of a clean historical revision.
+      // Keep the original evidence failure and exact observed digest for posterity.
+      if (retireUnverified) {
+        const { reason, detail, ...verifiedHistory } = evidence;
+        return { ...row, ...verifiedHistory, retirement: 'operator-unverified',
+          sourceEvidence: reason ? { status: 'unverified', reason, ...(detail ? { detail } : {}) } : { status: 'committed' } };
+      }
       return { ...row, ...evidence };
     }));
     for (const row of batch) (row.reason ? skipped : candidates).push(row);

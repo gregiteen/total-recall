@@ -116,7 +116,16 @@ describe('instruction artifact integrity', () => {
       expectStartupRouting(entry);
       expect(entry).toContain('tr-preflight --ack');
       for (const copied of ['PROBE-RULE-BODY', 'Built-in commands', 'Mandatory Plugin Enforcement', 'Composable Commands']) expect(entry).not.toContain(copied);
-      expect(Buffer.byteLength(entry)).toBeLessThan(2048);
+      // Structural invariant: the entry file orients the agent and explains the preflight hook, but it
+      // never carries the compiled rule bodies, a CLI catalog, a plugin table or a command inventory
+      // (those come from the task capsule and `--help`). The old 2048-byte ceiling blocked the
+      // instruction needed to tell agents how preflight works, so the guard is now structural: a
+      // generous sanity ceiling plus explicit checks for the prohibited bulk.
+      expect(entry).toMatch(/## The preflight hook/);
+      expect(entry).not.toMatch(/^## Rule\b/m);
+      expect(entry).not.toMatch(/^### Rule\b/m);
+      expect(entry).not.toMatch(/^\|\s*Plugin\s*\|\s*ID\s*\|/m);
+      expect(Buffer.byteLength(entry)).toBeLessThan(12288);
     }));
 
     it(`${layer}: a vault change rebuilds indexes and rewrites no entry file (ODC-R2, ODC-R5)`, () => withBrain(layer, async ({ surface, options }) => {

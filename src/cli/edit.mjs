@@ -82,6 +82,7 @@ export function parseEditArgs(args) {
       return value;
     };
     if (arg === '--no-compile') result.noCompile = true;
+    else if (arg === '--force') result.force = true;
     else if (arg === '--review-request') result.reviewRequest = true;
     else if (arg === '--review-file') result.reviewFile = next();
     else if (arg === '--title') result.changes.title = next();
@@ -252,6 +253,18 @@ async function editInBrain(args) {
 
   const raw = fs.readFileSync(found.filePath, 'utf8');
   const { data, content } = matter(raw);
+  // An immutable/absolute rule is operator policy: a change to its meaning needs an explicit
+  // --force (or the supersede path), never a silent rewrite. Priority demotion is allowed.
+  if ((data.immutable === true || data.priority === 'absolute') && !parsed.force) {
+    const before = { ...data };
+    const { changed: wouldChange } = applyEdit({ ...before, body: content.trim() }, parsed);
+    const demotionOnly = wouldChange.length > 0 && wouldChange.every(field => ['priority', 'importance'].includes(field));
+    if (wouldChange.length && !demotionOnly) {
+      console.error('  ❌ This rule is immutable (priority absolute). Editing it requires --force, or supersede it with `total-recall remember ... --supersedes ' + parsed.slug + '`.');
+      process.exitCode = 1;
+      return;
+    }
+  }
   const { node, changed } = applyEdit({ ...data, body: content.trim() }, parsed);
   const layerLabel = `[${found.layer}]`;
   const relPath = path.relative(path.dirname(found.vaultDir), found.filePath);

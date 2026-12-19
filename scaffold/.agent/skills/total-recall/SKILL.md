@@ -12,6 +12,17 @@ metadata:
 
 Run `total-recall --help` first (source checkout: `node bin/total-recall.mjs --help`). Run `total-recall context "task description" --action read,edit,test` before action; read the complete capsule and require `ready:true`. Each applicable rule is delivered as independently verified concise wording or its full original. Capsule size targets never limit rule delivery. Use `total-recall rules concise --status` for coverage. Refresh when the task, action, project, rules or skills change.
 
+## The preflight hook
+
+Every supported harness runs the same gate: its hook calls `total-recall preflight gate --harness <id>` before a tool call and can **block** the tool. A blocked tool means the gate is enforcing a rule, not that the tool is broken. The gate enforces:
+
+- **The receipt.** Run `total-recall tr-preflight --ack --task "<task>" --action read,edit,test` as a standalone command and read everything it prints. Until the session has acknowledged for this repository, working tools are denied. Reads, search, plain Total Recall commands and the preflight/context/rules repair commands stay open.
+- **The named task.** An acknowledgment is for the task you named. When the user sends a new instruction, or the action or repository changes, acknowledge again for the new task. Compaction or a cleared session voids it.
+- **The rules and skills.** The capsule is the rules for this task. Read all of it. A skill whose rules the session has not received blocks its command until you run `total-recall context --skill <id>`.
+- **The project documents.** Editing a file is denied until the session has read the owning project's documents — `docs/projects/<state>/<PROJECT>/` AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER. Reading one of them satisfies it. At commit time the git plugin also refuses a commit that changes code but leaves the project documents untouched.
+
+A receipt lasts 30 minutes and is per session and per repository. When a tool is denied, the reason names the cause and the exact command to run: run that command, do not retry the blocked tool. A warning does not block; it states a fact about the call. The gate never locks you out of repair.
+
 Before designing, planning or briefing any build, including a Metaharness dispatch, run `total-recall plugin library` and `total-recall <plugin> --help` for every plugin that could own part of the work. Reuse the owning plugins and name them in the brief; never hand-roll what one owns. The `--help` plugin list and the preflight "Commands for this task" index are partial hints, not the inventory.
 
 For any fact about an agent harness (settings, hooks, CLI flags, memory, permissions), search the cached official documentation first: `total-recall meta-harness docs-search --agent <id> --query "<text>"`, then `docs-read`. `docs-status` shows freshness. Use the web only when the cache lacks the answer or is stale.

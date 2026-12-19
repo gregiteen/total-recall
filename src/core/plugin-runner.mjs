@@ -102,7 +102,13 @@ export function runPluginCommand(plugin, options = {}) {
   // A plugin that answers its own help skips manifest help above; its help call reads nothing and
   // runs no work, so it must not be refused as an inactive operation.
   const ownHelp = plugin?.manifest?.cli?.answers_help === true && helpRequested;
-  const passive = ['status', 'health', 'jobs', '--help', '-h', 'help'].includes(operation) || ownHelp;
+  // Held Metaharness must remain observable without activating its executor.
+  // Match the exact command and permitted arguments, not a generic read effect.
+  const heldInspection = plugin.id === 'meta-harness' && declaration &&
+    subcommand === operation && stdinPayload === undefined &&
+    ((operation === 'active-sessions' && args.every(arg => arg === '--json')) ||
+     (operation === 'usage-queue' && args.every(arg => ['--json', '--summary'].includes(arg))));
+  const passive = ['status', 'health', 'jobs', '--help', '-h', 'help'].includes(operation) || ownHelp || heldInspection;
   // Manifests declare this as `timeoutMs`; the runner only read `timeout_ms`, so every declared
   // timeout was ignored and each command fell back to DEFAULT_TIMEOUT_MS (30s). That killed work
   // that legitimately takes longer — `mesh nodes` and `tr-transcribe transcribe` (model load) both

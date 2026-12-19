@@ -68,6 +68,7 @@ async function printHelp() {
     remember / forget / edit   Write-path memory (SSSS vault); --brain <name> targets another brain
     recall              Read-path search; --brain <name> / --all-brains pick the brains
     context "<task>"    Required-rule capsule to read before acting (require ready:true)
+    fs <cmd>            read | list | find | grep: the owning CLI for reading and finding files
     preflight <cmd>     ack | check | gate: the receipt every harness hook enforces (alias: tr-preflight)
     auth secret <cmd>   Credentials (the only secrets path): list|get|set|rotate|remote deploy|diff-env|export-env
     compile             Rebuild instruction surfaces
@@ -143,7 +144,7 @@ async function main() {
 
   // Core built-in memory and rules commands that always run from core
   const CORE_BUILTINS = new Set([
-    'remember', 'forget', 'edit', 'recall', 'context', 'compact', 'rules',
+    'remember', 'forget', 'edit', 'recall', 'context', 'compact', 'rules', 'fs',
     'compile', 'rebuild', 'dream', 'lessons', 'proposals', 'proposal', 'task',
     'daemon', 'skill', 'plugin', 'plugins',
     'harness', 'agent', 'agents', 'brain', 'status',

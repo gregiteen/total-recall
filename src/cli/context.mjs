@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
@@ -11,6 +13,9 @@ import { recordCapsule } from '../core/context-telemetry.mjs';
 import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
 import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 import { changedTaskSkills, resolveTaskSkills, taskSkillBindings } from '../core/task-skills.mjs';
+import { isLessonsPaused, lessonsHeldUntil } from '../core/internal-sessions.mjs';
+import { globalBrainDirFor } from '../core/brain-registry.mjs';
+import { readActivationRecord, projectActivationOverride } from '../core/plugin-state.mjs';
 
 /** The merged rule nodes a capsule draws from, for the selected layer. */
 export function promptBrainScope(brains, repositoryRoot) {
@@ -35,6 +40,42 @@ export function loadContextNodes(layer, targetPath = process.cwd(), { strictRepo
     derivedDirs: [own, global].filter(Boolean).map(dir => path.join(dir, 'memory-derived')),
     indexScopes: [own && { layer: 'project', derivedDir: path.join(own, 'memory-derived') },
       global && { layer: 'global', derivedDir: path.join(global, 'memory-derived') }].filter(Boolean) };
+}
+
+/**
+ * One-line project brief for the repository the capsule is for, from the Project Manager owner
+ * (`project-manager summary --json`). Best-effort: a missing or failing Project Manager must not
+ * fail the capsule; the section is a pointer, not an authority.
+ */
+/**
+ * The Metaharness on/off state for this repository, read exactly as the gate reads it (shared
+ * activation record + repository override). Shown in the capsule so the agent knows whether
+ * dispatch is possible without being denied first.
+ */
+function metaharnessState(projectRoot) {
+  try {
+    let enabled = true;
+    try {
+      const record = readActivationRecord(path.join(globalBrainDirFor(), 'memory-vault', 'system', 'plugins', 'meta-harness.md'), 'meta-harness');
+      enabled = record?.runtime_enabled !== false;
+    } catch { /* no shared record: default enabled */ }
+    try {
+      const override = projectActivationOverride('meta-harness', projectRoot).record;
+      if (typeof override?.runtime_enabled === 'boolean') enabled = override.runtime_enabled;
+    } catch { /* no repository override */ }
+    return enabled ? { state: 'enabled' } : { state: 'paused' };
+  } catch { return null; }
+}
+
+function projectSummary(projectRoot) {
+  try {
+    const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'total-recall.mjs');
+    const out = spawnSync(process.execPath, [bin, 'project-manager', 'summary', '--checkout', projectRoot, '--json'],
+      { encoding: 'utf8', timeout: 8000, cwd: projectRoot, env: process.env });
+    if (out.status !== 0) return null;
+    const parsed = JSON.parse(String(out.stdout || '').trim().split('\n').pop());
+    return parsed?.ok ? parsed : null;
+  } catch { return null; }
 }
 
 /**
@@ -185,7 +226,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
     else throw new Error(`Unknown context option: ${flag}`);
   }
   const scope = loadContextNodes(layer, targetPath);
-  const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes } = scope;
+  const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes, own, global } = scope;
   const derivedDir = derivedDirs[0];
   const contributions = legacyRuleContributions(legacySkillsDir);
   const sourceRevision = receiptMetadata || (caller && layer === 'auto') ? ruleSourceRevision(scope, nodes, contributions) : null;
@@ -195,9 +236,21 @@ Delivers each applicable rule as verified concise wording or its full original, 
   } catch { /* no routed skill index */ }
   const routedSkills = matchRoutedSkills(query, projectRoot, skillIndex, actions);
   const skillSelection = await resolveTaskSkills({ query, actions, projectRoot });
+  // Lesson Review is a background process on the brain this capsule is for. Say whether it is
+  // running so the agent knows to flag problems in this repository checkout (never leave the repo).
+  const lessonBrain = own || global;
+  let lessonReview = null;
+  try {
+    if (lessonBrain) {
+      const heldUntil = lessonsHeldUntil(lessonBrain);
+      lessonReview = { state: isLessonsPaused(lessonBrain) ? 'paused' : heldUntil ? 'held' : 'running', ...(heldUntil ? { heldUntil: new Date(heldUntil).toISOString() } : {}) };
+    }
+  } catch { /* unknown state is not a reason to fail the capsule */ }
+  const project = projectRoot && layer !== 'global' ? projectSummary(projectRoot) : null;
+  const metaharness = metaharnessState(projectRoot);
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
     derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,
-    includeInstructionDelivery, includeLocalAttention: true });
+    includeInstructionDelivery, includeLocalAttention: true, lessonReview, project, metaharness });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
@@ -213,6 +266,8 @@ Delivers each applicable rule as verified concise wording or its full original, 
   if (format === 'text' && receiptMetadata) {
     // Acknowledgement verifies these local source bindings and removes the private line before printing.
     const encoded = Buffer.from(JSON.stringify({ taskSkills, heldSkills, sourceRevision, attentionHash: result.stats.attention_hash,
+      ...(result.stats.rules_map && { rulesMap: result.stats.rules_map }),
+      ...(result.stats.rule_generations && { ruleGenerations: result.stats.rule_generations }),
       ...(includeInstructionDelivery && { instructionDelivery: result.instructionDelivery }) })).toString('base64url');
     output = output.replace('\n', `\nTASK-SKILL-RECEIPT: ${encoded}\n`);
   }

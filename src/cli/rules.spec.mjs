@@ -59,6 +59,37 @@ describe('rules CLI', () => {
     expect(writes).toEqual([]);
   });
 
+  it('shows a rule change history from the SSSS events', async () => {
+    const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-history-'));
+    const events = path.join(brainDir, 'memory-vault', '.events');
+    fs.mkdirSync(events, { recursive: true });
+    fs.writeFileSync(path.join(events, 'default.jsonl'), [
+      JSON.stringify({ event_type: 'ssss.mutation', timestamp: '2026-12-01T00:00:00.000Z', action: 'create', subject: 'invariants/long-rule.md', before_hash: '', after_hash: 'sha256:aaaaaaaa', event_id: 'e1' }),
+      JSON.stringify({ event_type: 'ssss.mutation', timestamp: '2026-12-02T00:00:00.000Z', action: 'replace', subject: 'invariants/long-rule.md', before_hash: 'sha256:aaaaaaaa', after_hash: 'sha256:bbbbbbbb', event_id: 'e2' }),
+    ].join('\n'));
+    brains = { project: { brainDir } };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await rules(['history', 'long-rule', '--json']);
+    const out = JSON.parse(log.mock.calls.at(-1)[0]);
+    expect(out.events.map(e => e.action)).toEqual(['create', 'replace']);
+    expect(out.events[1]).toMatchObject({ before: 'aaaaaaaa', after: 'bbbbbbbb' });
+  });
+
+  it('shows one rule by slug, and fails for an unknown slug', async () => {
+    const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-show-'));
+    fs.mkdirSync(path.join(brainDir, 'memory-vault'));
+    brains = { project: { brainDir, projectRoot: '/fixture/repository' } };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await rules(['show', 'long-rule']);
+    const text = log.mock.calls.map(c => c.join(' ')).join('\n');
+    expect(text).toContain('long-rule');
+    expect(text).toContain('Never deploy on Fridays.');
+    log.mockClear();
+    await rules(['show', 'no-such-rule']);
+    expect(process.exitCode).toBe(1);
+  });
+
   it('drafts a scaffold with every rule, largest first, without a hand-written directive', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const out = tmp();

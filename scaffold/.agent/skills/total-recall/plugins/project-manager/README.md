@@ -113,3 +113,9 @@ Each repository is worked through one open master project. When a repository hol
 ## Focused verification deadline
 
 Project Manager verify admits a bounded 600-second wrapper, with up to 480 seconds for the focused Code Quality gate run and 30 seconds for each receipt read. A unique fresh matching receipt is still required. This does not change gate definitions or enable orchestration.
+
+## Current portfolio and document ownership
+
+`status` and `plan` exclude archived records and counts by default. `status --include-archive` is reserved for explicit historical review. With operator authorization, `archive-legacy --before <UTC> --retire-unverified --apply` retires completed-lane records with verification gaps even if committed source evidence is unavailable; it preserves exact document digests, original gap lists and source-evidence failures. It is not verification. Preserve the source documents, existing holds, active claims and strict default archive mode.
+
+Maintain one canonical active five-document suite per repository. Consolidate overlapping open suites only after reading the owning code, tests, and documentation, mapping each existing requirement and unchecked task to the canonical tracker, and preserving original documents in the historical archive. Completed historical suites are evidence, not a second active plan. No paid inference is required for direct Project Manager operations.

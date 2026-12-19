@@ -26,6 +26,19 @@ export function isBlockedWorkspace(repoPath, state = initialState()) {
   return names.includes(base);
 }
 
+export function isExcludedWorkspace(repoPath, state = initialState()) {
+  if (!repoPath) return false;
+  const names = state.excludedWorkspaces ?? [];
+  if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(name))) {
+    throw new Error('Invalid workspace exclusion policy');
+  }
+  return names.includes(path.basename(path.resolve(String(repoPath))).toLowerCase());
+}
+
+export function softwareRegistrations(registrations, state) {
+  return registrations.filter(row => !isExcludedWorkspace(row.path, state));
+}
+
 export function assertSingleRepoScope(brief) {
   const mentioned = new Set((String(brief || '').match(/\btr-plugin-[a-z0-9-]+\b/gi) || []).map(s => s.toLowerCase()));
   if (mentioned.size >= 3) {
@@ -97,6 +110,23 @@ export function objectiveTarget(report, identify = unchanged) {
 const active = job => !job.settledAt && job.state !== 'finished';
 const unchanged = id => id;
 const repositoryKey = projectKey => JSON.parse(projectKey)[0];
+// Auto-advance is recorded per project ("[identity, projectName]") and, for a
+// whole repository, under "[identity, '']" — the same repository key a claim uses.
+// Effective value: an explicit per-project entry always wins over the repository
+// entry, so `--off` on one project exempts it while the repository stays on.
+const autoAdvanceKey = (repository, identify) => repositoryKey(identify(JSON.stringify([repository.path, ''])));
+function effectiveAutoAdvance(state, repository, projectKey, identify) {
+  const autoMap = state.autoAdvance ?? {};
+  const projectValue = autoMap[projectKey];
+  if (projectValue !== undefined) return Boolean(projectValue);
+  return Boolean(autoMap[autoAdvanceKey(repository, identify)]);
+}
+function hasAutoAdvanceFor(report, state, identify) {
+  const autoMap = state.autoAdvance ?? {};
+  if (Object.keys(autoMap).length) return true;
+  return flatten(report).some(({ repository, project }) => autoMap[identify(project.id)] !== undefined
+    || autoMap[autoAdvanceKey(repository, identify)] !== undefined);
+}
 const receiptReadConcurrency = 4;
 const statusLabels = Object.freeze({
   complete: 'Complete',
@@ -148,7 +178,7 @@ export function portfolioReport(repositories, state, options = {}) {
     const projects = repository.projects.map(project => {
       const key = identify(project.id);
       const blockedWorkspace = isBlockedWorkspace(repository.path, state);
-      const autoAdvance = Boolean(state.autoAdvance?.[key]);
+      const autoAdvance = effectiveAutoAdvance(state, repository, key, identify);
       const jobs = state.jobs.filter(item => belongsTo(item, key, identify));
       const claims = jobs.filter(active);
       for (const claim of claims) seenClaims.add(claim);
@@ -164,7 +194,7 @@ export function portfolioReport(repositories, state, options = {}) {
       const historical = !blockedWorkspace && archiveMatches(project, archive, { claims, closure });
       const effectiveProject = blockedWorkspace
         ? { ...project, state: 'blocked', issue: 'on-hold', reason: `Workspace is blocked by orchestrator policy (${path.basename(repository.path)}).` }
-        : historical ? { ...project, state: 'archived', issue: 'archived', archive, reason: 'Pre-verification historical record; not verified completion.' } : project;
+        : historical ? { ...project, state: 'archived', issue: 'archived', archive, reason: archive.retirement === 'operator-unverified' ? 'Operator-retired historical record; not verified completion.' : 'Pre-verification historical record; not verified completion.' } : project;
       const current = claims.length ? 'running'
         : effectiveProject.state === 'ready' && blocker ? 'blocked' : effectiveProject.state;
       const status = displayStatus(effectiveProject, claims[0], blocker, job, options.execution, closure);
@@ -196,6 +226,16 @@ export function portfolioReport(repositories, state, options = {}) {
     coordinator: state.owner ? { ...state.owner, alive: (options.isAlive ?? alive)(state.owner.pid) } : null };
 }
 
+// Presentation projection only. The complete ledger remains available for explicit historical review.
+export function currentPortfolioReport(report) {
+  return {
+    ...report,
+    totals: { ...report.totals, projects: report.totals.projects - report.totals.archived, archived: 0 },
+    statusCounts: report.statusCounts.filter(row => row.status !== 'archived'),
+    repositories: report.repositories.map(repo => ({ ...repo, projects: repo.projects.filter(p => p.status !== 'archived') })),
+  };
+}
+
 function flatten(report) {
   return report.repositories.flatMap(repository => repository.projects.map(project => ({ repository, project })));
 }
@@ -221,8 +261,7 @@ function attemptsInScope(jobs, repositories, scope, identify) {
 // One job per repository. In-progress projects anchor their repository first.
 export function eligibleProjects(report, state, identify = unchanged, { requireAutoAdvance = false, now = Date.now() } = {}) {
   const held = claimedRepositories(state.jobs.filter(active), identify);
-  const autoMap = state.autoAdvance ?? {};
-  const hasExplicitAutoConfig = Object.keys(autoMap).length > 0;
+  const hasExplicitAutoConfig = hasAutoAdvanceFor(report, state, identify);
   const recentlyCompleted = (key, revision) => state.jobs.some(job =>
     belongsTo(job, key, identify)
     && job.state === 'finished'
@@ -236,8 +275,12 @@ export function eligibleProjects(report, state, identify = unchanged, { requireA
     if (project.state !== 'ready') return false;
     const key = identify(project.id);
     if (held.has(repositoryKey(key))) return false;
-    if (requireAutoAdvance && autoMap[key] !== true) return false;
-    if (!requireAutoAdvance && hasExplicitAutoConfig && autoMap[key] === false) return false;
+    const explicitProject = state.autoAdvance?.[key];
+    const auto = explicitProject === undefined
+      ? Boolean(state.autoAdvance?.[autoAdvanceKey(repository, identify)])
+      : Boolean(explicitProject);
+    if (requireAutoAdvance && !auto) return false;
+    if (!requireAutoAdvance && hasExplicitAutoConfig && !auto) return false;
     if (recentlyCompleted(key, project.revision)) return false;
     return true;
   });
@@ -297,6 +340,17 @@ export function holdWorkspace(store, input, isAlive = alive) {
   });
 }
 
+export function excludeWorkspace(store, input, isAlive = alive) {
+  const name = String(input ?? '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) throw new Error('Supply a workspace basename, not a path or pattern');
+  return changeIdleState(store, isAlive, state => {
+    if (state.campaign) throw new Error('Stop the portfolio campaign before changing workspace scope.');
+    if (isExcludedWorkspace(name, state)) return false;
+    state.excludedWorkspaces = [...(state.excludedWorkspaces ?? []), name].sort();
+    return true;
+  });
+}
+
 export function stopPortfolio(store, isAlive = alive) {
   return changeIdleState(store, isAlive, state => {
     if (!state.campaign) return false;
@@ -312,6 +366,27 @@ export function setAutoAdvance(store, projectKey, enabled, isAlive = alive) {
     if (state.autoAdvance[projectKey] === next) return false;
     state.autoAdvance[projectKey] = next;
     return true;
+  });
+}
+
+// Repository-wide auto-advance: every project in the repository follows the
+// repository value unless it has its own explicit project-level setting.
+// Per-project entries always win over the repository entry, so `--off` on a
+// project exempts it from a repository left on, and a repository left on can
+// still carry project exemptions.
+export function autoAdvanceRepositoryKey(repository, identify = unchanged) {
+  return repositoryKey(identify(JSON.stringify([repository.path, ''])));
+}
+
+export function setRepositoryAutoAdvance(store, repositoryKeys, enabled, isAlive = alive) {
+  return changeIdleState(store, isAlive, state => {
+    state.autoAdvance ??= {};
+    const next = Boolean(enabled);
+    let changed = false;
+    for (const key of repositoryKeys) {
+      if (state.autoAdvance[key] !== next) { state.autoAdvance[key] = next; changed = true; }
+    }
+    return changed;
   });
 }
 

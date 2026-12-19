@@ -6,17 +6,17 @@ import tty from 'node:tty';
 import { readStdinSync } from '../core/stdin-sync.mjs';
 import { skillWritePaths, skillWriteDecision } from '../core/skill-write-gate.mjs';
 import { ensureDependencies, MAX_INSTALL_TIMEOUT_MS } from '../core/ensure-dependencies.mjs';
-import { currentRuleRevision } from '../core/rule-source.mjs';
+import { currentRuleRevision, currentRuleSet } from '../core/rule-source.mjs';
 import { isHumanPrompt } from '../core/lesson-sessions.mjs';
 import { detectProjectBrain } from '../core/brain-locate.mjs';
 import { globalBrainDirFor, isBrainEnabled, resolveRegisteredRepoRoot } from '../core/brain-registry.mjs';
 import { projectActivationOverride, readActivationRecord } from '../core/plugin-state.mjs';
 import { GATE_MODES, gateConfigPath, projectBrainDir, readGateLayers, resolveGateMode, writeGateMode } from '../core/gate-mode.mjs';
 import { installHarnessHooks, installPreflightAdapter, loadGateAdapters } from '../core/harness-hooks.mjs';
-import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
-import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, readSkillRuleIndex, recordDecision, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck, sessionUsedProjectManager, touchProjectManager } from '../core/preflight-receipt.mjs';
+import { ackDirectory, callerArguments, capsuleVerb, decide, gatePackageBroken, OPEN_COMMANDS, isAckCommand, isAckContinuation, isCheckCommand, isProjectDocPath, isSubagentPayload, nativeToolOf, sessionOf, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, whenGateFails } from '../core/preflight-gate.mjs';
+import { ACK_COMMAND, CAPSULE_REFRESH_MS, acknowledge, readReceipt, canKeepStamps, checkAgentReceipt, checkAnyReceipt, commitDeferredReceipt, findRoot, forgetCapsuleDeliveries, lastArrivalMs, lastCapsuleDelivery, lastConsultMs, lastDelegatedMs, lastSessionAck, lastPromptMs, markArrival, markDelegated, markPrompt, markSessionAck, markSessionAckPending, completeSessionAcknowledgment, markSkillLoaded, noteCaller, pendingRoot, readSkillRuleIndex, recordDecision, recordPendingRoot, sessionHasStanding, sessionKey, readDecisions, skillRuleState, takeCaller, voidSessionAck, sessionReadProjectDocs, sessionUsedProjectManager, touchProjectDocs, touchProjectManager } from '../core/preflight-receipt.mjs';
 import { beginCodexAcknowledgment, checkCodexReceipt, confirmCodexAcknowledgment, continueCodexAcknowledgment, planCodexAcknowledgment, readCodexDelivery, stageCodexAcknowledgment, startCodexDelivery } from '../core/codex-preflight-delivery.mjs';
-import { AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
+import { AGY_MAX_CHUNK_BYTES, AGY_MAX_INLINE_BYTES, agyEnvSession, clearAgyDelivery, deliverAgyPart, readAgyPending, stageAgyAcknowledgment } from '../core/agy-preflight-delivery.mjs';
 
 const USAGE = `Usage: total-recall preflight <command>
   ack --task "<task>" [--action read,edit,test] [--repo <name>] [--rules-only] [--json]   Record a receipt after context ready:true and rules verify, and print the capsule.
@@ -79,9 +79,15 @@ function flag(args, name) {
   return eq ? eq.slice(prefix.length) : undefined;
 }
 
-function resolveRepoFlagRoot(args) {
+function resolveRepoFlagRoot(args, verb = 'ack') {
   const repoName = flag(args, '--repo');
-  if (repoName === undefined) return { ok: true, root: findRoot() };
+  if (repoName === undefined) {
+    // A session is not bound to the shell's starting directory: when the gate recorded a caller
+    // for this command under a root other than the shell cwd (a `cd <repo> && ...` command),
+    // resolve the acknowledgement to that same repository.
+    const pending = pendingRoot(verb, args.slice(1));
+    return { ok: true, root: findRoot(pending || process.cwd()) };
+  }
   const resolved = resolveRegisteredRepoRoot(repoName);
   if (!resolved) {
     return {
@@ -102,7 +108,7 @@ function printFailure(problems) {
 }
 
 function check(args) {
-  const target = resolveRepoFlagRoot(args);
+  const target = resolveRepoFlagRoot(args, 'check');
   if (!target.ok) {
     if (args.includes('--json')) {
       console.log(JSON.stringify({ ok: false, problems: target.problems, root: null, task: null, ageMs: null, fix: ACK_COMMAND }));
@@ -226,15 +232,18 @@ async function ack(args) {
   const codexCall = caller?.codexCall;
   const codexState = codexCall ? readCodexDelivery(caller.session) : null;
   const agySession = caller?.session || agyEnvSession();
-  const agyPagedMode = Boolean((agyEnvSession() || caller?.agyNative) && agySession && !codexCall);
-  if (partArg !== undefined || (args[1] === '--continue' && !codexCall && agySession && readAgyPending(agySession))) {
-    if (!agySession) {
-      const problems = ['No Antigravity session id is active for paged preflight delivery. Run --ack again.'];
+  // Paged capsule delivery is uniform across harnesses: any session with a large capsule gets
+  // ordered parts. Antigravity's env session is the one that arrives without a caller record.
+  const pagedSession = agySession;
+  const pagedMode = Boolean(pagedSession && !codexCall);
+  if (partArg !== undefined || ((args[1] === '--continue' || args[1] === '--part') && !codexCall && pagedSession && readAgyPending(pagedSession))) {
+    if (!pagedSession) {
+      const problems = ['No session id is active for paged preflight delivery. Run --ack again.'];
       if (wantsJson) { console.log(JSON.stringify({ ok: false, problems })); process.exitCode = 1; }
       else printFailure(problems);
       return;
     }
-    const delivery = deliverAgyPart({ root, session: agySession, requestedPart: partArg, continueNext: partArg === undefined });
+    const delivery = deliverAgyPart({ root, session: pagedSession, requestedPart: partArg, continueNext: partArg === undefined });
     if (!delivery.ok) {
       if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: delivery.problems })); process.exitCode = 1; }
       else printFailure(delivery.problems);
@@ -268,9 +277,9 @@ async function ack(args) {
   }
   if (caller?.codexNative && !codexCall) return printFailure(['Codex has no verified acknowledgment call in the current session.']);
   const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session || (agyPagedMode ? agySession : null),
+  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session || (pagedMode ? agySession : null),
     deferSessionDelivery: Boolean(caller?.session && !codexState),
-    deferReceipt: agyPagedMode,
+    deferReceipt: pagedMode,
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
       planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
   const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
@@ -291,15 +300,22 @@ async function ack(args) {
     }
     return;
   }
-  if (agyPagedMode && result.ok) {
+  if (pagedMode && result.ok) {
     if (ok) {
       const inlineBody = !result.unchanged && result.capsule ? formatInlineAckBody({ root, task, result, commands }) : '';
       const inlinePayloadSize = wantsJson && !result.unchanged && result.capsule
         ? Buffer.byteLength(JSON.stringify({ ok, problems: [], receipt: null, capsule: result.capsule, unchanged: false, dependencies, commands }), 'utf8')
         : Buffer.byteLength(inlineBody, 'utf8');
-      if (!result.unchanged && result.capsule && inlinePayloadSize > AGY_MAX_INLINE_BYTES) {
+      // Uniform paging across harnesses. Antigravity keeps the smaller chunk because its
+      // run_command middle-truncates stdout above ~10KB; every other harness uses the shared
+      // 7000-byte chunk. The exception is a delivery-size limit, not a different paging policy.
+      const isAntigravity = Boolean(agyEnvSession() || caller?.agyNative);
+      const inlineLimit = AGY_MAX_INLINE_BYTES;
+      if (!result.unchanged && result.capsule && inlinePayloadSize > inlineLimit) {
         const bodyBytes = Buffer.byteLength(inlineBody, 'utf8');
-        const maxChunkBytes = wantsJson ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2))) : undefined;
+        const maxChunkBytes = isAntigravity
+          ? (wantsJson ? Math.min(5500, Math.max(1000, Math.floor(bodyBytes / 2))) : undefined)
+          : AGY_MAX_CHUNK_BYTES;
         const staged = stageAgyAcknowledgment({ root, session: agySession, body: inlineBody, result, ...(maxChunkBytes && { maxChunkBytes }) });
         if (!staged.ok) {
           if (wantsJson) { console.log(JSON.stringify({ ok: false, problems: staged.problems })); process.exitCode = 1; }
@@ -343,6 +359,13 @@ async function ack(args) {
     result.file = committed.file;
   }
   const finishSession = () => {
+    // The acknowledgement capsule now delivers the project brief (`## Project`: state, one-line
+    // document summaries, tasks.next). Receiving it is what the docs-first rule asks for, per
+    // Greg's decision to gate on delivered summaries rather than a project-doc file read.
+    if (ok && caller?.session && !rulesOnly) {
+      const anchor = lastSessionAck(caller.session)?.root || root;
+      if (result.capsule || result.unchanged) touchProjectDocs(anchor, caller.session);
+    }
     if (ok && caller?.session && !codexCall && !rulesOnly &&
         !completeSessionAcknowledgment(root, caller, result)) {
       const problems = ['Acknowledgment was superseded or could not record standing. Run it again.'];
@@ -440,7 +463,7 @@ export function normalizeNativeCall(input) {
  */
 async function gate(args) {
   process.exitCode = 2;
-  const explain = (reason, fix = ACK_COMMAND) => process.stderr.write(`${reason}${String(reason).includes(fix) ? '' : ` Fix: ${fix}`}\n`);
+  const explain = (reason, fix = ACK_COMMAND) => process.stderr.write(`${reason}${/tr-preflight\s+--ack/.test(String(reason)) ? '' : ` Fix: ${fix}`}\n`);
   const deny = (rule, reason) => {
     process.stdout.write(`${JSON.stringify({ decision: 'deny', rule, reason, fix: ACK_COMMAND })}\n`);
     explain(reason);
@@ -690,6 +713,12 @@ function ownerRuns(plugin, use, cwd, pluginsDir = path.join(globalBrainDirFor(),
 }
 
 /** The repository this call works in. An agent can edit another repository without changing folder. */
+/** A write to a rule source file (invariants/preferences/corrections in a brain's memory-vault). */
+function isRuleSourcePath(target) {
+  const norm = String(target || '').replace(/\\/g, '/');
+  return /\/memory-vault\/(?:invariants|preferences|corrections)\/[^/]+\.md$/i.test(norm);
+}
+
 function rootOfWork(call, root) {
   const from = call.cwd || process.cwd();
   if (typeof call.path === 'string' && call.path) return findRoot(path.dirname(path.resolve(from, call.path)));
@@ -795,6 +824,8 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
   // Delegated work answers to whoever started it, and nothing here can say who that was.
   const delegated = runByRouter || subagent;
   const own = session ? lastSessionAck(session) : null;
+  // The repository this session is working in: where it acknowledged, not the shell's cwd.
+  const anchor = own?.root || root;
   const ownAck = own?.voided ? 0 : (own?.at || 0);
   const codexNative = Boolean(harness === 'codex' && session && !delegated &&
     (nativeToolUseId || readCodexDelivery(session)));
@@ -822,12 +853,33 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
     skillWrite,
     ownedCommands: () => declared.owned,
     pendingDelivery: () => agyPending ? { nextPart: agyPending.nextPart, totalParts: agyPending.totalParts, use: `total-recall tr-preflight --ack --part ${agyPending.nextPart}` } : null,
+    // The concrete ack command for this session (its own task and actions), so a denial names a
+    // command that will pass instead of the `"<task>"` placeholder. The receipt is the record.
+    ackHint: () => {
+      if (!session || delegated) return null;
+      const record = lastSessionAck(session);
+      const receipt = (() => { try { return readReceipt(root); } catch { return null; } })();
+      const task = record?.task || receipt?.task || '';
+      const actions = record?.actions || receipt?.actions || '';
+      return task && actions ? { task, actions } : null;
+    },
     sessionAcknowledged: (result) => runByRouter || subagent || sessionHasStanding(root, session, { limitMs: limit ?? result.limitMs, revision }),
     // Asked only once standing has failed, so an acknowledgement on record means it has expired.
     sessionLapsed: (result) => own?.voided && !['codex-ack-pending', 'ack-pending', 'agy-ack-pending'].includes(own.voided) ? 'compacted' : own?.voided ? false : ownAck && Date.now() - ownAck >= (limit ?? result.limitMs) ? true : own?.source_revision ? 'sources-changed' : Boolean(ownAck),
     // The user's new instruction is newer than what this session acknowledged for.
-    // If no stamp can be kept, a new acknowledgement could never be recorded, so it is not required.
-    promptPending: () => Boolean(session && !delegated && ownAck && lastPromptMs(session) > ownAck) && canKeepStamps(),
+    // A session is not bound to one repository: the new instruction must be acknowledged in the
+    // repository the session is actually working in (the call's root), not wherever the shell
+    // happens to start. When the session has already acknowledged *this* root after the prompt,
+    // the instruction is covered for it. If no stamp can be kept, a new acknowledgement could never
+    // be recorded, so it is not required.
+    promptPending: () => {
+      const promptAt = lastPromptMs(session);
+      if (!session || delegated || !ownAck || promptAt <= ownAck || !canKeepStamps()) return false;
+      // Covered for this root when the session's latest acknowledgement is in this root and after the prompt.
+      const latest = lastSessionAck(session);
+      if (latest && !latest.voided && latest.root === root && latest.at >= promptAt) return false;
+      return true;
+    },
     arrival: () => {
       if (!working || working === own.root) return null;
       const brain = projectBrainRoot(working);
@@ -870,20 +922,30 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
     },
     projectManagerRequired: ({ tool, command, path: targetPath }) => {
       if (delegated || !session || !canKeepStamps()) return null;
-      // Reads are always open, and the Project Manager commands themselves are how the rule is met.
-      const pmCommand = typeof command === 'string' && /\btotal-recall\b[^\n]*\bproject-manager\b/.test(command);
-      if (tool === 'read' || tool === 'search' || tool === 'web' || tool === 'meta' || tool === 'ui' || pmCommand) return null;
-      if (sessionUsedProjectManager(root, session)) return null;
+      // The docs-first rule gates edits, not reads or shell inspection: a read stays open,
+      // and the write/edit tool is what waits until the session has read the project docs.
+      if (tool !== 'write') return null;
+      // A new session that is covered by a delegated window (a subagent the harness started)
+      // answers to whoever started it, like the receipt checks, so it is not held here either.
+      if (!lastSessionAck(session) && lastDelegatedMs(root) > 0) return null;
+      // The session's working repo is the one it acknowledged, not the shell's cwd: a harness
+      // starts each shell in the workspace folder, so a session that acknowledged in another
+      // repository must not be asked for this folder's project documents.
+      const anchor = own?.root || root;
       // A write outside the repository root (e.g. the global brain) is not repository work.
       // Resolve symlinks on both sides: macOS temp paths differ between /var and /private/var.
-      if (tool === 'write' && targetPath) {
+      if (targetPath) {
         let resolved = String(targetPath);
         try { resolved = fs.realpathSync(targetPath); } catch { try { resolved = path.join(fs.realpathSync(path.dirname(targetPath)), path.basename(targetPath)); } catch { /* keep as given */ } }
-        if (!resolved.startsWith(root + path.sep) && resolved !== root) return null;
+        if (!resolved.startsWith(anchor + path.sep) && resolved !== anchor) return null;
       }
+      // The rule is: read the owning project's documents before editing. A Project Manager
+      // command alone does not satisfy it — the session must have read at least one of the
+      // five-document suite files (AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN, PROJECT_TRACKER).
+      if (sessionReadProjectDocs(anchor, session)) return null;
       return {
-        reason: `TR-PREFLIGHT gate: this session has not used Project Manager for ${root} yet. The rule is: before doing any task, use Project Manager — read the owning project and document the work. Run \`total-recall project-manager plan --repo ${root} --json\` (or status) and follow it with a \`project-manager log\` as you work.`,
-        fix: `total-recall project-manager plan --repo ${root} --json`,
+        reason: `TR-PREFLIGHT gate: this session has not read the project documents for ${anchor} yet. Read the owning project's docs before editing: docs/projects/<state>/<PROJECT>/ AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER (or run \`total-recall project-manager plan --repo ${anchor} --json\` and read the documents it names).`,
+        fix: `total-recall project-manager plan --repo ${anchor} --json`,
       };
     },
   });
@@ -902,8 +964,14 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
         const now = Date.now();
         const agyNative = Boolean(harness === 'agy' && session && !delegated);
         if (ackCommand && !codexNative && !delegated && verb === 'ack') markSessionAckPending(ackRoot, session, { now });
-        if (verb && noteCaller(ackRoot, session, verb, callerArguments(call.command, verb), { codexCall, codexNative, agyNative, now }) !== true) {
-          return {decision:'deny',rule:'caller-admission',reason:'Could not record this session’s caller identity. Retry the command after the caller store is available.',fix:'Retry the same command'};
+        if (verb) {
+          const callerArgs = callerArguments(call.command, verb);
+          // The CLI cannot see the shell's `cd`; record the root the command actually runs in so the
+          // acknowledgement resolves the same repository the gate recorded the caller under.
+          recordPendingRoot(ackRoot, verb, callerArgs, { now });
+          if (noteCaller(ackRoot, session, verb, callerArgs, { codexCall, codexNative, agyNative, now }) !== true) {
+            return {decision:'deny',rule:'caller-admission',reason:'Could not record this session’s caller identity. Retry the command after the caller store is available.',fix:'Retry the same command'};
+          }
         }
       }
     }
@@ -923,6 +991,26 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
     // Reading a skill's file is how it loads. Its rules are owed from the next call on.
     const loaded = session && !delegated && decision.decision === 'allow' ? (loadedSkill || (call.tool === 'read' ? skillOfPath(call.path) : null)) : null;
     if (loaded && readSkillRuleIndex(root)?.[loaded] && !skillRuleState(root, session).loaded[loaded]) markSkillLoaded(root, session, loaded);
+    // A rule edit made through this session's own command (remember/edit/forget, or a write to a
+    // rule file) must not force the same session to acknowledge again: the session delivered the
+    // rule change itself. Rebase the session's recorded rule revision to the new source revision
+    // so the next call stays standing (mirrors skill-edit-no-reack for rules).
+    if (session && !delegated && decision.decision === 'allow' && own?.source_revision) {
+      const ruleEdit = typeof call.command === 'string' && /\btotal-recall\b[^\n]*\b(remember|edit|forget)\b/.test(call.command)
+        || call.tool === 'write' && isRuleSourcePath(call.path);
+      if (ruleEdit) {
+        const current = revision(root);
+        if (current && current !== own.source_revision) {
+          const { rules, generations } = currentRuleSet(root, { actions: own.actions || [] });
+          markSessionAck(own.root || root, session, { now: Date.now(), sourceRevision: current, ...(rules && { rules }), ...(generations && { ruleGenerations: generations }), ...(own.task && { task: own.task }), ...(own.actions && { actions: own.actions }) });
+        }
+      }
+    }
+    // Reading one of the owning project's five-document files satisfies the "read the project
+    // docs before working" rule for this session.
+    if (session && !delegated && decision.decision === 'allow' && call.tool === 'read' && isProjectDocPath(call.path)) {
+      touchProjectDocs(anchor, session);
+    }
     if (decision.decision === 'allow' && call.tool === 'agent' && !subagent &&
         (!session || (ownAck && !arrivedAt && lastPromptMs(session) <= ownAck &&
           sessionHasStanding(root, session, { limitMs: check().limitMs, revision })))) {

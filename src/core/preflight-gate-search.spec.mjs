@@ -37,9 +37,48 @@ describe('tracked text search through the Git owner', () => {
     expect(decide(shell(command), consulted)).toMatchObject({ decision: 'deny', rule: 'grep' });
   });
 
+  it('admits the documented usage form exactly as the denial prints it', () => {
+    expect(decide(shell(trackedSearch), consulted).decision).toBe('allow');
+    // The handoff 2026-12-19 bug: the printed form was refused. It must pass.
+    const printed = "total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e '<text>' -- [paths]";
+    expect(decide(shell(printed), consulted).decision).toBe('allow');
+    expect(decide(shell(`${trackedSearch.replace("'Mixed Case'", "'one' -e 'two'")}`), consulted).decision).toBe('allow');
+  });
+
+  it('admits the owning fs grep form and refuses it when composed', () => {
+    expect(decide(shell('total-recall fs grep needle src'), consulted).decision).toBe('allow');
+    expect(decide(shell('total-recall fs grep "a b" src docs'), consulted).decision).toBe('allow');
+    expect(decide(shell('total-recall fs grep x | head -3'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep x; ls'), consulted).decision).toBe('deny');
+    expect(decide(shell('total-recall fs grep needle src'), fresh).rule).toBe('sweep');
+  });
+
   it('names the admitted command in raw search denials', () => {
     expect(decide(shell('grep -in needle docs/file'), consulted).reason)
       .toContain(trackedSearch.replace("'Mixed Case' -- docs", "'<text>' -- [paths]"));
+  });
+
+  it('every denial prints a fix that the gate itself allows', () => {
+    // A denial whose fix is refused is a retry loop (1,251 grep->grep pairs in the log).
+    // `decide` returns `fix` for each branch; run it back through the same gate state.
+    const cases = [
+      ['grep -in needle docs/file', consulted],
+      ['ls src', consulted],
+      ['cat package.json', consulted],
+      ['find . -name "*.mjs"', consulted],
+      ['npx vitest run', consulted],
+      ['ssh host ls', consulted],
+    ];
+    for (const [command, deps] of cases) {
+      const answer = decide(shell(command), deps);
+      expect(answer.decision, command).toBe('deny');
+      expect(answer.fix, command).toBeTruthy();
+      // The fix may be a placeholder (`<path>`); with concrete placeholders replaced, the gate
+      // must not deny the fix as `grep` or `cli-first`. Receipt-only fixes are verified elsewhere.
+      const fix = String(answer.fix).replace(/<[^>]+>/g, 'x').replace(/\[paths\]/g, 'src');
+      const again = decide(shell(fix), deps);
+      expect(again.decision, `${command} -> ${fix}`).toBe('allow');
+    }
   });
 });
 

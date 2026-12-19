@@ -5,8 +5,9 @@ import { getNodes } from './vault-cache.mjs';
 import { recordAccess } from './access-ledger.mjs';
 import { brainDir as globalBrainDir } from './local-config.mjs';
 import crypto from 'node:crypto';
-import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash } from './context-policy.mjs';
-import { retrieveTaskKnowledge, summarizeRetrieval } from './task-context.mjs';
+import { selectRules, selectSkillRules, assembleContext, curatedRules, ruleFingerprint, RULE_CATEGORIES, renderRule, currentConciseReview, conciseSourceHash, ruleBody } from './context-policy.mjs';
+import { generationOf } from './rule-source.mjs';
+import { retrieveTaskKnowledge, summarizeRetrieval, taskTerms } from './task-context.mjs';
 import { inferMemoryLayer, memoryLayerRoutingWeight } from './memory-layers.mjs';
 import { taskSkillLayers } from './task-skills.mjs';
 import { collectEmergencyAttention } from './operational-attention.mjs';
@@ -76,6 +77,14 @@ export async function compileContext({
   knowledgeOptions = {}, skillSelection, routedSkills = [], globalScope = false, includeInstructionDelivery = false,
   includeLocalAttention = false, attentionProvider = retrievePluginAttention,
   lessonAttentionProvider = effectiveLessonAttention,
+  // Whether automatic Lesson Review is running for this session's brain: 'running' | 'paused' | 'held'.
+  // Rendered as a one-line status so an agent knows the review happens and can `flag` problems.
+  lessonReview = null,
+  // The `project-manager summary --json` brief: project name/state, one-line doc summaries,
+  // tasks.next and the docs folder. Rendered as `## Project` (supporting, never a rule).
+  project = null,
+  // Metaharness on/off for this repository, read the same way the gate reads it.
+  metaharness = null,
 } = {}) {
   const startTime = Date.now();
   const b = { ...DEFAULT_BUDGET, ...budget };
@@ -85,7 +94,18 @@ export async function compileContext({
   const logicalSkills = skillSelection?.skills || [];
   const skills = taskSkillLayers(logicalSkills);
   const held = selectSkillRules(curated, [...logicalSkills.map(skill => skill.skillId), ...routedSkills], { projectRoot });
-  const rules = [...general, ...held];
+  // R-31: semantic ranking sets the order; the full set is always delivered. Rank by task-term
+  // overlap (title + body) so the rules that matter for this task lead; ties keep selection order.
+  const orderTerms = taskTerms(query);
+  const rankRules = (list) => {
+    if (!orderTerms.length) return list;
+    const score = node => {
+      const text = `${node.title || ''} ${node.slug || ''} ${ruleBody(node)}`.toLowerCase();
+      return orderTerms.reduce((n, term) => n + (text.includes(term) ? 1 : 0), 0);
+    };
+    return list.map((node, i) => ({ node, i, score: score(node) })).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.node);
+  };
+  const rules = rankRules([...general, ...held]);
   const required = rules.map(n => ({ id: `${n._layer || 'project'}:${n.slug}`, required: true,
     text: renderRule(n) }));
   const knowledge = includeKnowledge ? await retrieveTaskKnowledge({ query, nodes: allNodes, derivedDir, indexScopes,
@@ -145,6 +165,41 @@ export async function compileContext({
   if (skillSelection?.status === 'unavailable') {
     supporting.push({ id: 'skill-manager:unavailable', text: `Skill Manager could not resolve task skills. ${skillSelection.detail}` });
   }
+  // The project the agent is landing in: name/state, the five documents in one line each and
+  // what comes next. The docs-first gate reads this brief instead of asking for a file read.
+  if (project?.ok) {
+    const docLines = Object.entries(project.docs || {}).map(([kind, doc]) =>
+      `- ${kind}: ${doc.present ? (doc.line || 'present') : 'missing'}${doc.digest ? ` [${doc.digest}]` : ''}`);
+    supporting.push({
+      id: 'project:summary', retain: true,
+      text: `## Project: ${project.repo}/${project.project} — ${project.state}`
+        + `${project.statusReason ? ` (${project.statusReason})` : ''}\n`
+        + `Docs: ${project.docsFolder}\n`
+        + (docLines.length ? `${docLines.join('\n')}\n` : '')
+        + (project.tasks?.next ? `Next: ${project.tasks.next}\n` : '')
+        + `Read a document only when you need more than its one-line summary; update the summary when you rewrite the document.`,
+    });
+  }
+  if (metaharness) {
+    const paused = metaharness.state === 'paused';
+    supporting.push({
+      id: 'metaharness:status', retain: true,
+      text: '## Metaharness: ' + (paused ? 'paused' : 'enabled') + ' — ' + (paused
+        ? 'dispatch is refused by the gate; work directly with Total Recall and the owning plugins (project-manager log, code-quality run, git, mesh).'
+        : 'dispatch via total-recall project-manager run or total-recall meta-harness orchestrate "<task>" --execute --json.'),
+    });
+  }
+  // A one-line status of the background review and how to use it, so the agent knows a review
+  // is running and can flag a problem without leaving the repository.
+  if (lessonReview) {
+    const state = lessonReview.state === 'paused' ? 'paused' : lessonReview.state === 'held' ? `held until ${lessonReview.heldUntil}` : 'running';
+    supporting.push({
+      id: 'lesson-review:status',
+      retain: true,
+      text: `## Lesson Review: ${state} — Flag problems with \`total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]\` from this repository checkout; it records the checkout path and queues the fix.`
+        + (state === 'paused' ? ' Automatic review is paused; flags are still recorded.' : ''),
+    });
+  }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
   const result = assembleContext([...required, ...instructions, ...supporting.map(item => ({ ...item, retain: true })), ...liveAlerts, ...localAttention, ...lessonAttention, ...contributions], {
     total: b.total, allowRequiredOverflow: true, includeSections: includeInstructionDelivery,
@@ -170,6 +225,20 @@ export async function compileContext({
   result.stats.rules_hash = crypto.createHash('sha256')
     .update(JSON.stringify([...required, ...contributions.filter(item => item.required)].map(item => [item.id, item.text]).sort().concat(rules.map(node => conciseSourceHash(node)).sort())))
     .digest('hex').slice(0, 16);
+  // Per-rule binding: the id and exact source hash of every rule this capsule delivered, so a
+  // later check can tell whether a rule the session received changed instead of treating any rule
+  // edit as a change to every receipt. Legacy rule files (no frontmatter) are delivered like the
+  // curated nodes and must be bound the same way, with the same hash `currentRuleSet` computes.
+  result.stats.rules_map = Object.fromEntries([
+    ...rules.map(node => [`${node._layer || 'project'}:${node.slug}`, conciseSourceHash(node)]),
+    ...contributions.filter(item => item.required && item.text).map(({ id, text }) => [id, crypto.createHash('sha256').update(String(text)).digest('hex')]),
+  ].sort(([a], [b]) => a.localeCompare(b)));
+  // The file identity each delivered rule came from. Same bytes in a replaced file (atomic
+  // replace) is still a new source generation; the receipt binds it so that edit is seen.
+  result.stats.rule_generations = Object.fromEntries([
+    ...rules.map(node => [`${node._layer || 'project'}:${node.slug}`, generationOf(node._filePath)]),
+    ...contributions.filter(item => item.required && item.text).map(({ id, generation }) => [id, generation || null]),
+  ].filter(([, value]) => Array.isArray(value)).sort(([a], [b]) => a.localeCompare(b)));
   // Independent delivery revision: informational attention is not rule authority.
   result.stats.attention_hash = crypto.createHash('sha256')
     .update(JSON.stringify([...liveAlerts, ...localAttention, ...lessonAttention].map(({ id, text }) => [id, text.trim()])))
@@ -250,10 +319,13 @@ export function recordCapsuleAccess(derivedDir, rules = [], contributions = [], 
  * `head` still carries the rule (the rule once sat at line 544 of the output and
  * an agent that cut the output at 80 lines never saw it).
  */
-export const PREFLIGHT_NOTICE = 'PREFLIGHT: before any other tool call, read this whole capsule (never pipe or truncate it), then run this on its own, with nothing piped, chained or redirected: total-recall tr-preflight --ack --task "<task>" --action read,edit,test';
+export const PREFLIGHT_NOTICE = 'PREFLIGHT: before any other tool call, read this whole capsule (never pipe or truncate it), then run this on its own, with nothing piped, chained or redirected: total-recall tr-preflight --ack --task "<task>" --action read,edit,test\nExpand any rule by id: total-recall rules show <slug>\nLong commands (tests, gates, builds, installs) must run in the background so you keep working: use your harness background flag, or `total-recall code-quality run --background` / `total-recall code-quality test --background`; never sit on a blocking command unless it is a single quick check.';
 
 export function renderCapsule(result, format = 'json') {
-  return format === 'text' ? `ready:${result.ready} tokens:${result.stats.total_tokens} budget:${result.stats.budget} rules:${result.counts.rules} concise:${result.counts.concise} full:${result.counts.full} referenced:0 version:${result.stats.version} rules_hash:${result.stats.rules_hash}\n${PREFLIGHT_NOTICE}\n${result.context}` : JSON.stringify(result);
+  // The first line carries the budget contract: when the required rules exceed the budget the
+  // capsule says so (over-budget:required=...) instead of looking like a clean fit (R-02/R-04).
+  const over = result.stats.overflow_tokens > 0 ? ` over-budget:required=${result.stats.required_tokens ?? result.stats.total_tokens}` : '';
+  return format === 'text' ? `ready:${result.ready} tokens:${result.stats.total_tokens} budget:${result.stats.budget}${over} rules:${result.counts.rules} concise:${result.counts.concise} full:${result.counts.full} referenced:0 version:${result.stats.version} rules_hash:${result.stats.rules_hash}\n${PREFLIGHT_NOTICE}\n${result.context}` : JSON.stringify(result);
 }
 
 /** Budget the actual wire representation, including metadata, escaping and status. */

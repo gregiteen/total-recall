@@ -185,11 +185,25 @@ export function isBlockedGrep(command, options = {}) {
 
 const TRACKED_SEARCH = 'total-recall git -c grep.fallbackToNoIndex=false grep --no-color --no-textconv --no-recurse-submodules -n -i -I -F -e';
 const TRACKED_SEARCH_USAGE = `${TRACKED_SEARCH} '<text>' -- [paths]`;
+const FS_GREP_USAGE = 'total-recall fs grep "<text>" [paths]';
+
+/** The owning file-search command: a standalone `total-recall fs grep` that searches tracked files. */
+function isOwnerSearch(command) {
+  const text = String(command || '').trim();
+  if (!/^total-recall fs grep [^\n]+$/.test(text)) return false;
+  const commands = shellCommands(text);
+  return commands.length === 1 && commands[0].words[0] === 'total-recall' && commands[0].words[1] === 'fs' && commands[0].words[2] === 'grep' && !commands[0].words.some(w => /[|&;`$]/.test(w));
+}
+
+// The usage the gate prints carries `<text>` and `[paths]` placeholders. They are literal text
+// only in that exact printed form: any other `<`/`>` or `[` still fails the literal guard.
+const TRACKED_SEARCH_PLACEHOLDERS = / -e '<text>' -- \[paths\]/g;
 
 /** Admit only a standalone, literal search of tracked files through the Git owner (with optional -C <repo>). */
 function isTrackedSearch(command) {
   const text = String(command || '').trim();
-  if (!/^total-recall git (?:-C \S+ )?-c /.test(text) || !/^[\w./ =:\t'"-]+$/.test(blankLiterals(text, /[$`]/))) return false;
+  const guarded = text.replace(TRACKED_SEARCH_PLACEHOLDERS, match => match.replace(/[^\w./ =:\t'-]/g, ''));
+  if (!/^total-recall git (?:-C \S+ )?-c /.test(text) || !/^[\w./ =:\t'"-]+$/.test(blankLiterals(guarded, /[$`]/))) return false;
   const commands = shellCommands(text);
   if (commands.length !== 1) return false;
   const prefix = TRACKED_SEARCH.split(' ');
@@ -197,9 +211,22 @@ function isTrackedSearch(command) {
   const normalized = (words[0] === 'total-recall' && words[1] === 'git' && words[2] === '-C' && words[3])
     ? [words[0], words[1], ...words.slice(4)]
     : words;
-  const pattern = normalized[prefix.length];
-  return prefix.every((word, index) => normalized[index] === word)
-    && Boolean(pattern) && !/[\r\n]/.test(pattern) && normalized[prefix.length + 1] === '--';
+  if (!prefix.every((word, index) => normalized[index] === word)) return false;
+  // The prefix ends with `-e`, so the first pattern is the word right after it. Further
+  // `-e <text>` pairs are allowed before `--`; the recommendation prints exactly one.
+  let index = prefix.length;
+  if (normalized[index - 1] === '-e') {
+    const first = normalized[index];
+    if (!first || /[\r\n]/.test(first)) return false;
+    index += 1;
+    while (normalized[index] === '-e') {
+      const pattern = normalized[index + 1];
+      if (!pattern || /[\r\n]/.test(pattern)) return false;
+      index += 2;
+    }
+    return normalized[index] === '--';
+  }
+  return false;
 }
 
 /**
@@ -578,6 +605,18 @@ export function skillOfPayload(payload) {
   return /^[a-z0-9][\w-]*$/.test(name) ? name : null;
 }
 
+/**
+ * Whether a path is one of a repository's Project Manager documents. The five-document suite
+ * lives under `docs/projects/<state>/<PROJECT>/`: AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN
+ * and PROJECT_TRACKER. The match is on the file name only, so the same rule holds for every
+ * repository and every harness.
+ */
+export function isProjectDocPath(target) {
+  const norm = String(target || '').replace(/\\/g, '/');
+  if (!/(?:^|\/)docs\/projects\/(?:in-progress|planned|completed|archived)\/[^/]+\/[^/]+\.md$/i.test(norm)) return false;
+  return /(?:^|[\/_])(?:PROJECT_)?(?:AUDIT|PRD|ARCHITECTURE|DEVELOPMENT_PLAN|DEV_PLAN|TRACKER)\.md$/i.test(norm);
+}
+
 /** Core's own inventory commands, which every agent is told to run before anything else. */
 const DISCOVERY = { plugin: /^(library|list)(\s|$)/ };
 
@@ -618,7 +657,24 @@ function whyNotExempt(call) {
  * What a denied agent needs. The reason has to carry the command: adapters send the reason and
  * use the fix only when there is none, and a harness that reads a JSON decision ignores stderr.
  */
-function nextStep(call) {
+/** The concrete ack command for this session, or the placeholder when it has no record yet. */
+function ackCommandFor(deps = {}) {
+  const hint = deps.ackHint ? deps.ackHint() : null;
+  return hint?.task && hint?.actions
+    ? `total-recall tr-preflight --ack --task ${JSON.stringify(hint.task)} --action ${hint.actions}`
+    : ACK_COMMAND;
+}
+
+/** A foreground code-quality run/test, not already backgrounded by the agent or the harness. */
+function isLongForegroundRun(call) {
+  const command = String(call?.command || '');
+  if (!/\btotal-recall\b[^\n]*\bcode-quality\s+(?:run|test)\b/.test(command)) return false;
+  if (/--background\b/.test(command)) return false;
+  if (call?.run_in_background === true || call?.background === true || call?.runInBackground === true) return false;
+  return true;
+}
+
+function nextStep(call, deps = {}) {
   const refused = whyNotExempt(call);
   let why = '';
   if (refused) {
@@ -628,7 +684,9 @@ function nextStep(call) {
       + (live ? 'The shell would run that even inside double quotes. Single quotes keep it literal. '
         : 'Preflight commands are exempt only when each runs alone. Text in quotes may hold anything. ');
   }
-  return `${why}Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${ACK_COMMAND}`;
+  // Fill the session's own task and actions when it has acknowledged before: a placeholder is
+  // ambiguous and agents re-ran --ack with the wrong task. Unknown stays a placeholder.
+  return `${why}Run this on its own, with nothing piped, chained or redirected, and read everything it prints: ${ackCommandFor(deps)}`;
 }
 
 /** Why a receipt is stale, in numbers, so an expected expiry does not read as a fault. */
@@ -879,7 +937,7 @@ export function decide(call, deps) {
     const receipt = deps.check();
     if (!receipt.ok) {
       return deny('receipt', `TR-PREFLIGHT gate: ${receipt.problems[0] || 'check failed'} (directory: ${call.cwd || 'unknown'}).${staleness(receipt)} `
-        + `No work may start until it passes. ${OPEN_COMMANDS} ${nextStep(call)}`);
+        + `No work may start until it passes. ${OPEN_COMMANDS} ${nextStep(call, deps)}`, ackCommandFor(deps));
     }
     if (tool !== 'agent' && deps.sessionAcknowledged && !deps.sessionAcknowledged(receipt)) {
       const lapsed = deps.sessionLapsed ? deps.sessionLapsed(receipt) : false;
@@ -890,22 +948,23 @@ export function decide(call, deps) {
         : lapsed
         ? `this session's acknowledgement lapsed${receipt.limitMs ? ` after ${minutes(receipt.limitMs)} minutes` : ''} (directory: ${call.cwd || 'unknown'}). A newer receipt from another agent does not renew it.`
         : `this session has not acknowledged (directory: ${call.cwd || 'unknown'}). A receipt from another agent does not count.`;
-      return deny('receipt:session', `TR-PREFLIGHT gate: ${state} ${nextStep(call)}`);
+      return deny('receipt:session', `TR-PREFLIGHT gate: ${state} ${nextStep(call, deps)}`, ackCommandFor(deps));
     }
     if (tool !== 'agent' && deps.promptPending && deps.promptPending()) {
-      return deny('receipt:prompt', `TR-PREFLIGHT gate: the user sent a new instruction after this session's acknowledgement, which was for earlier work (directory: ${call.cwd || 'unknown'}). Acknowledge for the new task before any tool call. ${nextStep(call)}`);
+      return deny('receipt:prompt', `TR-PREFLIGHT gate: the user sent a new instruction after this session's acknowledgement, which was for earlier work (directory: ${call.cwd || 'unknown'}). Acknowledge for the new task before any tool call. ${nextStep(call, deps)}`, ackCommandFor(deps));
     }
     const trackedSearch = tool === 'shell' && isTrackedSearch(call.command);
-    if (tool === 'shell' && !trackedSearch && isBlockedGrep(call.command, deps.readFile ? { readFile: deps.readFile } : {})) {
+    const ownerSearch = tool === 'shell' && isOwnerSearch(call.command);
+    if (tool === 'shell' && !trackedSearch && !ownerSearch && isBlockedGrep(call.command, deps.readFile ? { readFile: deps.readFile } : {})) {
       const equivalent = searchEquivalent(call.command, deps.readFile ? { readFile: deps.readFile } : {});
       const literal = !equivalent || /^`(grep|egrep|fgrep|rg|ripgrep|ag|git grep)` /.test(equivalent);
       const reason = literal
         ? 'TR-PREFLIGHT gate: `grep`/`rg`/`ag` is blocked. Use Total Recall OpenWiki (`total-recall openwiki` / `openwiki/`) or `total-recall recall "<topic>" --local` instead.'
         : `TR-PREFLIGHT gate: this command searches text the way \`grep\` does (${equivalent}), and is blocked like \`grep\`. Read the file itself, or use Total Recall OpenWiki (\`total-recall openwiki context "<question>"\`) or \`total-recall recall "<topic>" --local\`.`;
-      return deny('grep', `${reason} For an exact search of tracked files, run \`${TRACKED_SEARCH_USAGE}\` in the repository.`, TRACKED_SEARCH_USAGE);
+      return deny('grep', `${reason} For an exact search of tracked files, run \`${FS_GREP_USAGE}\` (or \`${TRACKED_SEARCH_USAGE}\`).`, FS_GREP_USAGE);
     }
-    if ((tool === 'search' || trackedSearch || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {
-      return deny('sweep', 'TR-PREFLIGHT gate: do not sweep or search the repository before consulting Total Recall / OpenWiki. Run `total-recall openwiki hubs --json`, `total-recall recall "<topic>" --local`, or `total-recall help "<task>"` first.',
+    if ((tool === 'search' || trackedSearch || ownerSearch || (tool === 'shell' && isRepoSweep(call.command))) && !(deps.recentConsult ? deps.recentConsult() : false)) {
+      return deny('sweep', 'TR-PREFLIGHT gate: rule `sweep` (owning CLI: Total Recall) — do not sweep or search the repository before consulting Total Recall / OpenWiki. What satisfies this: run `total-recall openwiki hubs --json`, `total-recall recall "<topic>" --local`, or `total-recall help "<task>"` first.',
         'total-recall help "<task>"');
     }
     const notes = [];
@@ -941,7 +1000,71 @@ const CLI_FIRST_BLOCKED = new Set([
   // legitimate runner for a real script file.
   'ps', 'kill', 'pkill', 'lsof', 'netstat', 'systemctl', 'launchctl', 'service',
   'make', 'cargo', 'go', 'java', 'javac', 'gradle', 'mvn', 'npx', 'pnpm', 'yarn', 'bun', 'deno',
+  // Testing, typechecking and linting are owned by the code-quality plugin: `code-quality test
+  // [-- <paths>]` runs a targeted test, `code-quality run` the configured gates. Raw runners bypass
+  // that owner, so they are blocked like any other bypass.
+  'npm', 'vitest', 'jest', 'mocha',
+  'tsc', 'eslint', 'prettier', 'biome', 'oxlint', 'ruff', 'flake8', 'mypy', 'tsx', 'ts-node',
 ]);
+// The owning Total Recall command for each blocked shell verb. Every replacement exists and is
+// read-only (or the owner's own command): a block without a working replacement is a workaround
+// generator, which is what kept agents looping on grep/ls.
+const CLI_FIRST_REPLACEMENT = {
+  ls: 'total-recall fs list [dir]',
+  find: 'total-recall fs find <pattern> [dir]',
+  cat: 'total-recall fs read <path>',
+  head: 'total-recall fs read <path> --lines 1-N',
+  tail: 'total-recall fs read <path> --lines A-B',
+  sed: 'total-recall fs read <path> --lines A-B',
+  awk: 'total-recall fs grep <text> [paths]',
+  grep: 'total-recall fs grep <text> [paths]',
+  curl: 'total-recall openwiki (search/context/read) or the owning plugin CLI',
+  wget: 'total-recall openwiki (search/context/read) or the owning plugin CLI',
+  npx: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  npm: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  pnpm: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  yarn: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  bun: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  deno: 'total-recall code-quality run (or `total-recall code-quality test -- <paths>` for one spec)',
+  vitest: 'total-recall code-quality test -- <paths>',
+  jest: 'total-recall code-quality test -- <paths>',
+  mocha: 'total-recall code-quality test -- <paths>',
+  tsc: 'total-recall code-quality run (the configured typecheck gate)',
+  eslint: 'total-recall code-quality run (the configured lint gate)',
+  prettier: 'total-recall code-quality run (the configured format/diff gate)',
+  biome: 'total-recall code-quality run (the configured lint gate)',
+  oxlint: 'total-recall code-quality run (the configured lint gate)',
+  ruff: 'total-recall code-quality run (the configured lint gate)',
+  flake8: 'total-recall code-quality run (the configured lint gate)',
+  mypy: 'total-recall code-quality run (the configured typecheck gate)',
+  tsx: 'total-recall code-quality run',
+  'ts-node': 'total-recall code-quality run',
+  ssh: 'total-recall mesh exec <node> "<cmd>"',
+  scp: 'total-recall mesh exec <node> "<cmd>" or total-recall git handoff <branch>',
+  gh: 'total-recall git <same args>',
+  ps: 'total-recall agent list',
+  kill: 'total-recall agent kill <id|pid>',
+  pkill: 'total-recall agent kill <id|pid>',
+  lsof: 'total-recall startup check',
+  netstat: 'total-recall mesh status',
+  systemctl: 'total-recall server ensure [--dry-run]',
+  launchctl: 'total-recall server ensure [--dry-run]',
+  service: 'total-recall daemon status',
+  make: 'total-recall code-quality run',
+  cargo: 'total-recall code-quality run',
+  go: 'total-recall code-quality run',
+  java: 'total-recall code-quality run',
+  javac: 'total-recall code-quality run',
+  gradle: 'total-recall code-quality run',
+  mvn: 'total-recall code-quality run',
+  python: 'total-recall composable-cli create (write a script and register it)',
+  python3: 'total-recall composable-cli create (write a script and register it)',
+  sh: 'total-recall composable-cli create (write a script and register it)',
+  bash: 'total-recall composable-cli create (write a script and register it)',
+  zsh: 'total-recall composable-cli create (write a script and register it)',
+  docker: 'the owning service plugin command (see total-recall --help)',
+  pm2: 'total-recall daemon status / total-recall server ensure',
+};
 
 /**
  * A command that runs inline code through an interpreter (`node -e`, `python3 -c`,
@@ -967,7 +1090,7 @@ function cliFirstDenial(command) {
   if (inline) {
     return deny(
       'cli-first',
-      `TR-PREFLIGHT gate: inline interpreter code through \`${inline}\` is blocked by CLI-first policy. Use the owning plugin or Total Recall CLI instead: \`total-recall --help\`, \`total-recall openwiki\`, \`total-recall project-manager\`, or write the script and register it with \`total-recall composable-cli create\`.`,
+      `TR-PREFLIGHT gate: inline interpreter code through \`${inline}\` is blocked by CLI-first policy. Use the owning plugin or Total Recall CLI instead: \`total-recall --help\`, \`total-recall openwiki\`, \`total-recall project-manager\`, or write the script and register it with \`total-recall composable-cli create\`. What satisfies this: run a plain Total Recall command, or write the script to a file and run it.`,
       'total-recall --help',
     );
   }
@@ -978,9 +1101,10 @@ function cliFirstDenial(command) {
     const token = segment.split(/\s+/)[0];
     const base = path.basename(token);
     if (CLI_FIRST_BLOCKED.has(base)) {
+      const replacement = CLI_FIRST_REPLACEMENT[base] || 'the owning Total Recall plugin command';
       return deny(
         'cli-first',
-        `TR-PREFLIGHT gate: raw ad-hoc shell command \`${base}\` is blocked by CLI-first policy. Use \`total-recall --help\`, \`total-recall openwiki\`, \`total-recall project-manager\`, \`total-recall composable-cli create\`, or \`read_file\`/\`edit_file\` instead.`,
+        `TR-PREFLIGHT gate: raw ad-hoc shell command \`${base}\` is blocked by CLI-first policy. Use \`${replacement}\`. Start at \`total-recall --help\` or \`total-recall <namespace> --help\`. If no owning command exists, add it to the owner instead of routing around the gate.`,
         'total-recall --help',
       );
     }
@@ -1020,6 +1144,12 @@ function cliFirstDenial(command) {
       if (!notes.some((n) => n.name?.startsWith('owned:'))) {
         const cliFirst = cliFirstDenial(call.command);
         if (cliFirst) return cliFirst;
+      }
+      // Long owner runs (gates, tests) must not block the agent: steer a foreground run to the
+      // background form. A harness that already runs this call in the background (payload flag)
+      // is not told. A warning, not a deny: the run is legitimate.
+      if (isLongForegroundRun(call)) {
+        notes.push({ name: 'background', warning: 'Total Recall note: run long commands in the background so you keep working — add --background (`total-recall code-quality run|test --background`), or use your harness background flag, then continue; check the report/log later.' });
       }
     }
     if (!notes.length) return allow('receipt:fresh');

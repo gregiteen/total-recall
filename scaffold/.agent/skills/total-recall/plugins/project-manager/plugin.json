@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "project-manager",
   "name": "Project Manager",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "The sanctioned front door for project work: resolve the owning project, track direct or orchestrated work in its five Project Manager documents and Action Log, and verify closure.",
   "license": "MIT",
   "auth": {
@@ -57,12 +57,34 @@
             "flag": "--no-telemetry",
             "label": "Skip Git and version telemetry",
             "type": "boolean"
+          },
+          {
+            "name": "includeArchive",
+            "flag": "--include-archive",
+            "label": "Explicit historical archive review",
+            "type": "boolean"
           }
         ]
       },
       {
         "name": "workspace-hold",
         "description": "Persist an operator workspace hold; held repositories cannot enter new work",
+        "effect": "write",
+        "output": "json",
+        "terminal_only": true,
+        "args": [
+          {
+            "name": "name",
+            "flag": "--name",
+            "type": "string",
+            "label": "Workspace basename",
+            "required": true
+          }
+        ]
+      },
+      {
+        "name": "workspace-exclude",
+        "description": "Exclude a nonsoftware workspace from Project Manager discovery and work without changing its documents or brain registration",
         "effect": "write",
         "output": "json",
         "terminal_only": true,
@@ -94,6 +116,12 @@
             "flag": "--apply",
             "type": "boolean",
             "label": "Record archive receipts"
+          },
+          {
+            "name": "retireUnverified",
+            "flag": "--retire-unverified",
+            "type": "boolean",
+            "label": "Explicitly retire completed-lane verification gaps, preserving source evidence"
           },
           {
             "name": "repo",

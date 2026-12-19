@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ackDirectory, callerArguments, capsuleVerb, controlPlaneWriteDenial, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
+import { ackDirectory, callerArguments, capsuleVerb, controlPlaneWriteDenial, decide, findOwnedCommand, GATE_PACKAGE, gatePackageBroken, isAckCommand, isCheckCommand, isPlainTotalRecall, isProjectDocPath, isRepoSweep, isSatisfyingCommand, skillCommands, skillOfPath, skillOfPayload, SWEEP_CONSULT_MS, TOOL_CLASSES, whenGateFails } from './preflight-gate.mjs';
 
 describe('compact in the gate', () => {
   it('is open when plain and closed when chained or piped', () => {
@@ -237,7 +237,7 @@ describe('decide: a denial says what happened and what to run', () => {
 describe('decide: with a fresh receipt', () => {
   it('allows ordinary work', () => {
     for (const tool of ['write', 'web', 'mcp', 'agent', 'other']) expect(decide({ tool }, fresh()).decision, tool).toBe('allow');
-    expect(decide({ tool: 'shell', command: 'npm test' }, fresh()).decision).toBe('allow');
+    expect(decide({ tool: 'shell', command: 'total-recall code-quality run' }, fresh()).decision).toBe('allow');
   });
   it('still blocks a repository sweep or search tool without a recent consult, and opens it after one', () => {
     const sweep = { tool: 'shell', command: 'find . -name "*.mjs"' };
@@ -310,7 +310,7 @@ describe('decide: the session the user is talking to does its own work', () => {
   const stale = { router: () => ({ plugin: 'meta-harness', pattern: 'meta-harness\\s+route', use: 'total-recall meta-harness route "<task>" --json' }), routed: () => false, selection: () => ({ harness: 'codex', at: Date.now() }), harness: 'claude' };
 
   it('never asks it to route first, and never denies its writes over a harness a router picked', () => {
-    for (const call of [{ tool: 'write', path: 'a' }, { tool: 'shell', command: 'npm test' }, { tool: 'mcp' }]) {
+    for (const call of [{ tool: 'write', path: 'a' }, { tool: 'shell', command: 'total-recall code-quality run --background' }, { tool: 'mcp' }]) {
       expect(decide(call, fresh({ ...stale, recentConsult: () => true })), call.tool).toEqual({ decision: 'allow', rule: 'receipt:fresh' });
     }
   });
@@ -480,7 +480,7 @@ describe('skill rules are delivered before the skill is used (R-RB10)', () => {
     expect(decide({ tool: 'shell', command: 'total-recall mesh nodes', cwd: '/repo' }, fresh({ skillRules: () => null })).decision).toBe('allow');
   });
   it('leaves help, the delivery command and unrelated work open while a command is what triggers it', () => {
-    for (const command of ['total-recall mesh --help', use, 'total-recall git status', 'npm test']) {
+    for (const command of ['total-recall mesh --help', use, 'total-recall git status', 'total-recall code-quality run']) {
       expect(decide({ tool: 'shell', command, cwd: '/repo' }, owed(true)).decision, command).toBe('allow');
     }
     expect(decide({ tool: 'edit', path: '/repo/a.js', cwd: '/repo' }, owed(true)).decision).toBe('allow');
@@ -516,15 +516,11 @@ describe('decide: cli-first shell gate', () => {
       'env -C /repo total-recall openwiki hubs --json',
       'npx total-recall --help',
       'node bin/total-recall.mjs status',
-      'npm test',
-      'npx vitest run',
       'node script.mjs',
-      'vitest run',
-      'tsc --noEmit',
-      'eslint src/',
+      'total-recall code-quality run',
+      'total-recall code-quality test -- src/x.spec.mjs',
       'ssss status',
       'git status',
-      'cd /repo && npm test',
       'env -C /repo git diff',
     ]) {
       expect(decide({ tool: 'shell', command }, fresh()).decision, command).toBe('allow');
@@ -552,6 +548,12 @@ describe('decide: cli-first shell gate', () => {
       'gh pr list',
       'docker ps',
       'pm2 list',
+      'npx vitest run',
+      'pnpm install',
+      'tsc --noEmit',
+      'eslint src/',
+      'npm test',
+      'vitest run',
       'cd /repo && ls',
       'env -C /repo cat a.txt',
     ]) {
@@ -559,12 +561,31 @@ describe('decide: cli-first shell gate', () => {
       expect(answer.decision, command).toBe('deny');
       expect(answer.rule, command).toBe('cli-first');
       expect(answer.reason, command).toContain('total-recall --help');
-      expect(answer.reason, command).toContain('total-recall openwiki');
-      expect(answer.reason, command).toContain('total-recall project-manager');
-      expect(answer.reason, command).toContain('total-recall composable-cli create');
-      expect(answer.reason, command).toContain('read_file');
-      expect(answer.reason, command).toContain('edit_file');
+      // Every blocked verb names an owning Total Recall command, never a foreign tool name.
+      expect(answer.reason, command).toMatch(/`[^`]*total-recall [^`]*`/);
+      expect(answer.reason, command).not.toContain('read_file');
+      expect(answer.reason, command).not.toContain('edit_file');
     }
+  });
+
+  it.each([
+    ['ls src', 'total-recall fs list'],
+    ['cat src/x.mjs', 'total-recall fs read'],
+    ['head -n 5 src/x.mjs', 'total-recall fs read'],
+    ['tail -n 5 src/x.mjs', 'total-recall fs read'],
+    ['sed -n "1p" a.txt', 'total-recall fs read'],
+    ['awk \'{print}\' a.txt', 'total-recall fs grep'],
+    ['find . -name "*.mjs"', 'total-recall fs find'],
+    ['npx vitest run', 'total-recall code-quality run'],
+    ['tsc --noEmit', 'total-recall code-quality run'],
+    ['eslint src/', 'total-recall code-quality run'],
+    ['npm test', 'total-recall code-quality run'],
+    ['vitest run', 'total-recall code-quality test'],
+    ['ssh host ls', 'total-recall mesh exec'],
+  ])('names the owning replacement for %s', (command, replacement) => {
+    const answer = decide({ tool: 'shell', command }, fresh({ recentConsult: () => true }));
+    expect(answer.rule).toBe('cli-first');
+    expect(answer.reason).toContain(replacement);
   });
 
   it('skips cli-first when an unhealthy-owner warning is already in notes', () => {
@@ -675,5 +696,23 @@ describe('Project Manager before task work', () => {
     expect(decide({ tool: 'write', path: '/repo/a.txt' }, deps)).toEqual({ decision: 'deny', rule: 'project-manager:first', reason: due.reason, fix: due.fix });
     expect(decide({ tool: 'shell', command: 'total-recall git status' }, deps)).toMatchObject({ decision: 'deny', rule: 'project-manager:first' });
     expect(decide({ tool: 'read', path: '/repo/a.txt' }, deps)).toMatchObject({ decision: 'allow' });
+  });
+
+  it('gates only edits, keeping reads and shell inspection open', () => {
+    const deps = fresh({ projectManagerRequired: ({ tool }) => (tool === 'write' ? due : null) });
+    expect(decide({ tool: 'write', path: '/repo/a.txt' }, deps)).toEqual({ decision: 'deny', rule: 'project-manager:first', reason: due.reason, fix: due.fix });
+    expect(decide({ tool: 'read', path: '/repo/a.txt' }, deps)).toMatchObject({ decision: 'allow' });
+    expect(decide({ tool: 'shell', command: 'total-recall git status' }, deps)).toMatchObject({ decision: 'allow' });
+  });
+
+  it('recognises Project Manager document paths', () => {
+    expect(isProjectDocPath('docs/projects/in-progress/APP/APP_AUDIT.md')).toBe(true);
+    expect(isProjectDocPath('docs/projects/planned/X/X_PRD.md')).toBe(true);
+    expect(isProjectDocPath('docs/projects/in-progress/X/X_ARCHITECTURE.md')).toBe(true);
+    expect(isProjectDocPath('docs/projects/in-progress/X/X_DEVELOPMENT_PLAN.md')).toBe(true);
+    expect(isProjectDocPath('docs/projects/in-progress/X/X_PROJECT_TRACKER.md')).toBe(true);
+    expect(isProjectDocPath('src/app.mjs')).toBe(false);
+    expect(isProjectDocPath('docs/projects/in-progress/X/notes.md')).toBe(false);
+    expect(isProjectDocPath('README.md')).toBe(false);
   });
 });

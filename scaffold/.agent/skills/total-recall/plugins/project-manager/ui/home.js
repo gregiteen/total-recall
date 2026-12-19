@@ -154,13 +154,46 @@ class ProjectManagerHome extends HTMLElement {
     }
   }
 
+  async toggleRepositoryAutoAdvance(repo, checkbox) {
+    if (!this.bridge?.run) return;
+    const next = checkbox.checked;
+    checkbox.disabled = true;
+    this.alert.textContent = '';
+    try {
+      // Repository scope: --repo without --project sets every project in the
+      // repository. An existing per-project opt-out would still win, so for
+      // "on" also clear each project's explicit exemption first.
+      if (next) {
+        for (const project of repo.projects ?? []) {
+          if (project.autoAdvance === false) {
+            await this.bridge.run('auto-advance', ['--repo', repo.path, '--project', project.name, '--on', '--json']);
+          }
+        }
+      }
+      const reply = await this.bridge.run('auto-advance', ['--repo', repo.path, next ? '--on' : '--off', '--json']);
+      const output = reply?.output ?? reply;
+      const result = typeof output === 'string' ? JSON.parse(output) : output;
+      if (reply?.success === false || result?.ok === false) {
+        throw new Error(result?.error || 'Could not update repository auto-advance setting.');
+      }
+      repo.autoAdvance = Boolean(result?.autoAdvance ?? next);
+      this.feedback.textContent = `Auto-advance ${repo.autoAdvance ? 'enabled' : 'paused'} for repository ${repo.name}.`;
+      this.renderResults();
+    } catch (error) {
+      checkbox.checked = !next;
+      this.alert.textContent = error.message;
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
   async refresh() {
     if (!this.bridge?.run || this.refreshButton.disabled) return;
     this.refreshButton.disabled = true;
     this.alert.textContent = '';
     this.feedback.textContent = 'Reading project status and repo telemetry…';
     try {
-      const reply = await this.bridge.run('status', ['--json']);
+      const reply = await this.bridge.run('status', ['--json', '--include-archive']);
       const output = reply?.output ?? reply;
       const result = typeof output === 'string' ? JSON.parse(output) : output;
       if (reply?.success === false || !result?.totals || !Array.isArray(result.repositories)) {
@@ -254,7 +287,8 @@ class ProjectManagerHome extends HTMLElement {
     if (!this.report) return;
     const statusCounts = this.report.statusCounts ?? Object.entries(counts)
       .map(([state, label]) => ({ label, count: this.report.totals[state] }));
-    const totals = statusCounts.filter(({ count }) => count).map(({ label, count }) => {
+    const mode = this.statusFilter.value;
+    const totals = statusCounts.filter(({ status, count }) => count && (mode === 'all' || (mode === 'archived' ? status === 'archived' : status !== 'archived'))).map(({ label, count }) => {
       const tile = element('p', null, 'muted');
       tile.append(element('strong', String(count)), document.createTextNode(label));
       return tile;
@@ -284,6 +318,16 @@ class ProjectManagerHome extends HTMLElement {
       head.append(element('h2', repo.name));
       if (repo.path) head.append(element('code', repo.path));
       section.append(head);
+
+      const repoSwitch = element('label', null, 'switch repo-switch');
+      const repoInput = document.createElement('input');
+      repoInput.type = 'checkbox';
+      repoInput.setAttribute('role', 'switch');
+      repoInput.setAttribute('aria-label', `${repo.name} repository auto-advance`);
+      repoInput.checked = Boolean(repo.autoAdvance);
+      repoInput.addEventListener('change', () => void this.toggleRepositoryAutoAdvance(repo, repoInput));
+      repoSwitch.append(repoInput, document.createTextNode('Auto-advance this repository when campaign runs'));
+      section.append(repoSwitch);
 
       const telemetry = this.renderTelemetry(repo);
       if (telemetry) section.append(telemetry);

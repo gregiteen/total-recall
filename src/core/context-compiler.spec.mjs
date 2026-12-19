@@ -250,3 +250,23 @@ describe('rules_hash', () => {
     expect(await hash({ contributions: [{ id: 'evidence', required: false, text: 'Some evidence.' }] })).toBe(original);
   });
 });
+
+describe('Lesson Review status in the capsule', () => {
+  const rule = { slug: 'stable', category: 'invariants', status: 'active', body: 'Keep the stable rule.' };
+  const compile = (lessonReview) => compileContext({ nodes: [rule], actions: ['read'], projectRoot: '/project', includeKnowledge: false, lessonReview });
+  it.each(['running', 'paused'])('reports %s and how to flag', async (state) => {
+    const out = await compile({ state });
+    expect(out.context).toContain(`## Lesson Review: ${state} —`);
+    expect(out.context).toContain('total-recall flag');
+  });
+  it.each(['enabled', 'paused'])('reports Metaharness %s', async (state) => {
+    const out = await compileContext({ nodes: [rule], actions: ['read'], projectRoot: '/project', includeKnowledge: false, metaharness: { state } });
+    expect(out.context).toContain(`## Metaharness: ${state} —`);
+  });
+  it('leaves the rule set and its hash unchanged', async () => {
+    const plain = await compile(null);
+    const withStatus = await compile({ state: 'paused' });
+    expect(withStatus.stats.rules_hash).toBe(plain.stats.rules_hash);
+    expect(Object.keys(withStatus.stats.rules_map)).toEqual(Object.keys(plain.stats.rules_map));
+  });
+});
