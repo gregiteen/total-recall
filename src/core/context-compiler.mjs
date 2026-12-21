@@ -208,12 +208,22 @@ export async function compileContext({
   // A one-line status of the background review and how to use it, so the agent knows a review
   // is running and can flag a problem without leaving the repository.
   if (lessonReview) {
-    const state = lessonReview.state === 'paused' ? 'paused' : lessonReview.state === 'held' ? `held until ${lessonReview.heldUntil}` : 'running';
+    const metaharnessPaused = metaharness?.state === 'paused';
+    const state = lessonReview.state === 'paused'
+      ? 'paused'
+      : metaharnessPaused
+        ? 'inactive (Metaharness paused)'
+        : lessonReview.state === 'held'
+          ? `held until ${lessonReview.heldUntil}`
+          : 'running';
     supporting.push({
       id: 'lesson-review:status',
       retain: true,
-      text: `## Lesson Review: ${state} — Flag problems with \`total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]\` from this repository checkout; it records the checkout path and queues the fix.`
-        + (state === 'paused' ? ' Automatic review is paused; flags are still recorded.' : ''),
+      text: `## Lesson Review: ${state} — ` + (
+        state === 'paused' || metaharnessPaused
+          ? 'Automatic review is not running; fix problems you find directly in the owning repository and verify them yourself (flags may still be recorded with `total-recall flag`).'
+          : 'Flag problems with `total-recall flag "<problem and evidence>" [--fix "<suggested fix>"]` from this repository checkout; it records the checkout path and queues the fix.'
+      ),
     });
   }
   // Selected task evidence has its own retrieval budget. Keep it when rules grow.
