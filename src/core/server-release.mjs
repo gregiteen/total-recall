@@ -385,6 +385,10 @@ export async function converge(ctx) {
     update({ phase: 'moving traffic home' });
     const mainPid = readHomeUnit(ctx).mainPid;
     if (home.pid !== mainPid) throw new Error(`Port ${state.homePort} is served by PID ${home.pid}, not ${HOME_UNIT}'s PID ${mainPid}.`);
+    await waitFor(ctx, `${HOME_UNIT} listening on ${state.addresses.join(', ')}`, ctx.homeBootMs, async () => {
+      const listening = listeners(ctx, state.homePort);
+      return state.addresses.every((address) => listening.includes(address));
+    });
     if (chainExists(ctx)) applyRules(ctx, swapOffRules());
     try {
       for (const host of state.addresses) {

@@ -169,11 +169,36 @@ export function retiredInstall(base, script, hint) {
   } catch { return false; }
 }
 
+function matchingVersionDaemonEntry(entry, expectedEntry) {
+  if (!entry || path.basename(entry) !== 'daemon-loop.mjs') return false;
+  const suffix = path.join('src', 'core', 'daemon-loop.mjs');
+  if (!entry.endsWith(suffix) || !expectedEntry.endsWith(suffix)) return false;
+  try {
+    const observedPkg = JSON.parse(fs.readFileSync(path.join(entry.slice(0, -suffix.length), 'package.json'), 'utf8'));
+    const expectedPkg = JSON.parse(fs.readFileSync(path.join(expectedEntry.slice(0, -suffix.length), 'package.json'), 'utf8'));
+    return observedPkg?.name === 'total-recall-brain'
+      && expectedPkg?.name === 'total-recall-brain'
+      && typeof observedPkg.version === 'string'
+      && observedPkg.version === expectedPkg.version;
+  } catch {
+    return false;
+  }
+}
+
 /** The single installation-aware daemon observation for status and lifecycle. */
-export function observeDaemon(brainDir, { identity = processIdentity, expectedEntry = path.join(packageRoot, 'src', 'core', 'daemon-loop.mjs') } = {}) {
-  const expected_entry = expectedEntry;
+export function observeDaemon(brainDir, { identity = processIdentity, expectedEntry } = {}) {
+  const defaultRoot = process.env.TR_PACKAGE_ROOT && path.isAbsolute(process.env.TR_PACKAGE_ROOT)
+    ? process.env.TR_PACKAGE_ROOT
+    : packageRoot;
+  const expected_entry = expectedEntry ?? path.join(defaultRoot, 'src', 'core', 'daemon-loop.mjs');
   const pidFile = path.join(brainDir, 'daemon.pid');
-  const result = { ...identity(pidFile, expected_entry), expected_entry, source: 'local-pid' };
+  const raw = identity(pidFile, expected_entry);
+  const result = { ...raw, expected_entry, source: 'local-pid' };
+  if (raw.status === 'conflict' && raw.reason === 'foreign-pid' && matchingVersionDaemonEntry(raw.entry, expected_entry)) {
+    result.status = 'running';
+    result.observed_from = 'matching-version-checkout';
+    delete result.reason;
+  }
   let required;
   try { required = resolveDaemonMode(brainDir, 'full'); }
   catch { return { ...result, restriction: 'configuration-unreadable' }; }
