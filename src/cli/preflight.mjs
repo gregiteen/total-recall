@@ -284,7 +284,7 @@ async function ack(args) {
     deferReceipt: pagedMode,
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
       planCodexAcknowledgment(plan, current, codexState, caller.session, skills) }) });
-  const needsDependencies = actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
+  const needsDependencies = !rulesOnly && actions.split(',').some(action => ['edit', 'test'].includes(action.trim()));
   const dependencies = result.ok && needsDependencies ? await ensureDependencies(root, {
     reason: `preflight:${actions}`,
     timeoutMs: dependencyTimeout,

@@ -1320,6 +1320,7 @@ describe('Antigravity non-truncating paged tr-preflight delivery (real process)'
         _TR_TEST_AGENT_DIR: '',
         TR_META_HARNESS_RUN: '',
         TR_PREFLIGHT_MAX_AGE_MIN: '',
+        ANTIGRAVITY_CONVERSATION_ID: '',
       };
       // Gate records the caller under the checkout; the generic session has no ANTIGRAVITY_CONVERSATION_ID.
       spawnSync(process.execPath, [BIN, 'preflight', 'gate'], {
