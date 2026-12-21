@@ -1,3 +1,10 @@
+## 3.52.42 — 2026-12-21
+
+- Converge server release home swap only after listeners bind every configured mesh address, and recognize matching-version source checkouts in daemon health observations.
+- Route `total-recall flag` to the configured remote cloud leader with local-queue fallback, skip `ensureDependencies` on `--rules-only` preflight calls, and report Lesson Review inactive when Metaharness is paused.
+- Bound CLI semantic-index embedding concurrency (`TR_CLI_INDEX_CONCURRENCY`, default `2`), skip false per-node offline claims when the mesh control plane does not answer, skip hot SSD cache hydration on disk pressure instead of failing dependency verification, and ignore metadata-only `ctime` bumps in plugin router freshness checks.
+- Sync bundled default plugins (`auth` `1.3.21`, `automations` `1.4.20`, `code-quality` `0.4.14`, `decision` `0.4.6`, `meta-harness` `0.5.83`, `openwiki` `0.5.10`, `operator-alerts` `1.1.21`, `plugin-manager` `0.1.5`, `project-manager` `0.2.10`, `security` `0.4.9`).
+
 ## 3.52.41 — 2026-12-19
 
 Follow the [all-node rollout checklist](RELEASE.md) for this and future releases.

@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-decision",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "type": "module",
   "description": "White-label Total Recall decision plugin: typed decisions (choice, yes/no, score) from a System One decision model with confidence gates, fallbacks and SSSS decision records; the layout engine for composing UI from SSSS documents.",
   "scripts": {
@@ -32,5 +32,6 @@
   },
   "overrides": {
     "@ssss/cli": "npm:@gregiteen/ssss-cli@0.18.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

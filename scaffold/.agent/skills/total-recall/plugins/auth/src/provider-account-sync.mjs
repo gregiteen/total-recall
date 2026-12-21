@@ -19,6 +19,7 @@
  * - Brave/Serper/Tavily/Exa: validity only — no balance on search key → ERROR
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { throttledFetch as rawFetch } from './throttled-fetch.mjs';
 import { getSecret, listSecretsMeta, updateSecretMeta, recordUsageAsync, deleteSecret, loadSecrets, META_KEY } from './secrets-store.mjs';
 
@@ -26,20 +27,20 @@ import { getSecret, listSecretsMeta, updateSecretMeta, recordUsageAsync, deleteS
  * HTTP statuses seen by the probe that is running. A probe reports `key_valid: false`
  * on any non-2xx answer, but only a 401 proves the provider rejected the key: 403 can
  * mean a missing scope, and 429, 5xx and network failures say nothing about the key.
+ * Stored in AsyncLocalStorage so concurrent probes never cross-contaminate statuses.
  */
-let probeStatuses = null;
+const probeStatusStore = new AsyncLocalStorage();
 async function throttledFetch(...args) {
   const res = await rawFetch(...args);
-  probeStatuses?.push(res.status);
+  probeStatusStore.getStore()?.push(res.status);
   return res;
 }
 
 /** Run one probe and settle `key_valid`: false only on a 401, otherwise unknown (null). */
 export async function runProbe(probe, value, { fetchStatuses = null } = {}) {
-  probeStatuses = fetchStatuses || [];
-  try {
+  const seen = fetchStatuses || [];
+  return probeStatusStore.run(seen, async () => {
     const result = await probe(value);
-    const seen = probeStatuses;
     if (result.key_valid === false) {
       result.rejected = seen.includes(401);
       if (!result.rejected) {
@@ -49,9 +50,7 @@ export async function runProbe(probe, value, { fetchStatuses = null } = {}) {
     } else result.rejected = false;
     result.http_statuses = seen;
     return result;
-  } finally {
-    probeStatuses = null;
-  }
+  });
 }
 import { logger } from './logger.mjs';
 import { providerForKeyName } from './provider-catalog.mjs';
@@ -1124,31 +1123,85 @@ async function persistTracking(brainDir, key, result, meta = {}) {
   await updateSecretMeta(brainDir, key, patch);
 }
 
+const DEFAULT_SYNC_CONCURRENCY = 6;
+const DEFAULT_SYNC_TIMEOUT_MS = 180_000;
+const DEFAULT_KEY_TIMEOUT_MS = 25_000;
+
+function raceWithTimeout(promise, ms, onTimeout) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(onTimeout()), ms);
+    timer.unref?.();
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    timeout,
+  ]);
+}
+
 /**
- * Sync all secrets; returns report with hard errors.
+ * Sync all secrets with bounded concurrency and per-key / overall timeout budgets;
+ * returns report with hard errors and explicit timeout diagnostics.
  */
 export async function syncAllSecretAccounts(brainDir, opts = {}) {
   const keys = await listSecretsMeta(brainDir);
-  const results = [];
-  const errors = [];
   const only = opts.key || opts.keys || null;
   const onlySet = only
     ? new Set(Array.isArray(only) ? only : [only])
     : null;
+  const targets = keys.filter((row) => row.set && (!onlySet || onlySet.has(row.key)));
 
-  for (const row of keys) {
-    if (!row.set) continue;
-    if (onlySet && !onlySet.has(row.key)) continue;
-    try {
-      const r = await syncSecretAccount(brainDir, row.key, opts);
-      results.push(r);
-      if (r.tracking_status === 'error') {
-        errors.push({ key: row.key, error: r.error || 'tracking failed' });
+  const concurrency = Math.max(1, Number(opts.concurrency) || DEFAULT_SYNC_CONCURRENCY);
+  const totalTimeoutMs = Math.max(1, Number(opts.timeoutMs) || DEFAULT_SYNC_TIMEOUT_MS);
+  const keyTimeoutMs = Math.max(1, Number(opts.keyTimeoutMs) || DEFAULT_KEY_TIMEOUT_MS);
+  const deadline = Date.now() + totalTimeoutMs;
+
+  const results = new Array(targets.length);
+  const timedOutKeys = [];
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= targets.length) return;
+      const row = targets[idx];
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        const msg = `Skipped: overall account-sync budget (${totalTimeoutMs}ms) exhausted`;
+        timedOutKeys.push({ key: row.key, provider: row.provider || null, reason: 'budget-exhausted' });
+        results[idx] = { key: row.key, provider: row.provider || null, tracking_status: 'error', error: msg, timed_out: true };
+        continue;
       }
-    } catch (e) {
-      const err = { key: row.key, tracking_status: 'error', error: e.message };
-      results.push(err);
-      errors.push(err);
+      const perKeyMs = Math.min(keyTimeoutMs, remaining);
+      try {
+        const r = await raceWithTimeout(
+          syncSecretAccount(brainDir, row.key, opts),
+          perKeyMs,
+          () => {
+            timedOutKeys.push({ key: row.key, provider: row.provider || null, reason: 'key-timeout', timeout_ms: perKeyMs });
+            return {
+              key: row.key,
+              provider: row.provider || null,
+              tracking_status: 'error',
+              error: `Probe timed out after ${perKeyMs}ms`,
+              timed_out: true,
+            };
+          },
+        );
+        results[idx] = r;
+      } catch (e) {
+        results[idx] = { key: row.key, provider: row.provider || null, tracking_status: 'error', error: e.message };
+      }
+    }
+  }
+
+  const workerCount = Math.min(concurrency, targets.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const errors = [];
+  for (const r of results) {
+    if (r?.tracking_status === 'error') {
+      errors.push({ key: r.key, error: r.error || 'tracking failed', ...(r.timed_out ? { timed_out: true } : {}) });
     }
   }
 
@@ -1159,16 +1212,20 @@ export async function syncAllSecretAccounts(brainDir, opts = {}) {
     ok,
     errors: errors.length,
     error_keys: errors,
+    timed_out: timedOutKeys.length > 0,
+    timed_out_keys: timedOutKeys,
     results,
     healthy: errors.length === 0,
     message:
       errors.length === 0
         ? 'All set secrets are tracked or exempt'
-        : `TRACKING ERROR: ${errors.length} secret(s) lack account/usage/subscription tracking`,
+        : timedOutKeys.length > 0
+          ? `TRACKING ERROR: ${errors.length} secret(s) failed (${timedOutKeys.length} timed out)`
+          : `TRACKING ERROR: ${errors.length} secret(s) lack account/usage/subscription tracking`,
   };
 
   if (!report.healthy) {
-    logger.error('provider-account-sync', report.message, { count: errors.length });
+    logger.error('provider-account-sync', report.message, { count: errors.length, timed_out: timedOutKeys.length });
   } else {
     logger.info('provider-account-sync', report.message);
   }

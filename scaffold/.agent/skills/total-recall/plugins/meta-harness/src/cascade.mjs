@@ -47,6 +47,8 @@ export async function executeRoutedTask(task, options = {}) {
   return runInOrchestratorContext(() => executeRoutedTaskInContext(task, options));
 }
 
+import { tokenAllowance } from './token-allowance.mjs';
+
 async function executeRoutedTaskInContext(task, options = {}) {
   if (cancellationResult()) return cancellationResult();
   const remote = await forwardRemoteOperation('route', task, { ...options, execute: true });
@@ -55,6 +57,7 @@ async function executeRoutedTaskInContext(task, options = {}) {
   const cwd = options.cwd || process.cwd();
   // The requested model travels with the controls, so every attempt and a queued replay run it.
   const controls = { ...sessionOptions({ ...options, cwd }), ...(options.model !== undefined ? { model: options.model } : {}) };
+  const allowance = tokenAllowance(controls.maxTokens);
   if (!isGitRepo(cwd)) throw new Error('Routed execution writes on its own branch, so it must run inside a git repository');
   let baseCommit;
   const checkpoint = options.quotaCheckpoint;
@@ -147,6 +150,7 @@ async function executeRoutedTaskInContext(task, options = {}) {
       const result = await dispatchWithReceipt({ agent: harness, node, branch, cwd: directory, contextCwd: cwd, contextTask: task, prompt, permissions: { read: true, write: true }, timeoutMs, queueIfExhausted: false,
         ...(options.includedPlanOnly ? { includedPlanOnly: true } : {}),
         ...controls, ...(options.lesson ? lessonWorkerTools(harness) : {}),
+        ...(allowance ? { maxTokens: allowance.remaining } : {}),
         ...(model !== undefined ? { model } : {}), goal: controls.goal || task.slice(0, 4000),
         ...(progressFile ? { progressFile } : {}), allowUnknownAuth: options.allowUnknownAuth === true }, {
         dispatchFn: options.dispatchFn, validateModel: options.modelValidator, usagePolicy: options.policy ? async () => options.policy : undefined,
@@ -168,6 +172,14 @@ async function executeRoutedTaskInContext(task, options = {}) {
       attempt.goalCheck = result.goalCheck;
       attempt.structured = result.structured;
       attempt.usage = result.usage;
+      if (allowance) {
+        attempt.tokenLedger = allowance.ledger;
+        if (!allowance.debit('worker', result)) {
+          attempt.ok = false;
+          stopped = { ok: false, failureKind: 'limit', error: 'Worker token allowance exhausted or unverified.' };
+          Object.assign(attempt, stopped);
+        }
+      }
       if (!attempt.ok && result.stderr) attempt.stderr = result.stderr;
       if (result.ok) {
         const tip = commitAll(directory, `meta-harness: ${task.slice(0, 60)}\n\nAgent: ${harness}`) || headCommit(directory);
@@ -225,19 +237,22 @@ async function executeRoutedTaskInContext(task, options = {}) {
     }
 
     if (stopped?.cancelled) return { ...stopped, route, attempts, alerts, branch: attempt.branch, commit: attempt.commit, wip: attempt.wip, harness };
+    if (allowance && !attempt.ok && attempt.launchPrevented === undefined && !stopped) {
+      return { ok: false, failureKind: 'limit', error: 'Unverified worker usage after exception.', attempts, route, alerts };
+    }
     if (attempt.ok) {
       const superseded = attempts.slice(0, -1).filter(prior => prior.branch && !prior.keptWorktree)
         .map(prior => ({ branch: prior.branch, commit: prior.commit || prior.wip || prior.startCommit }));
       if (checkpoint) superseded.unshift({ branch: checkpoint.branch, commit: checkpoint.commit });
       const closeout = await closeOutJob({ cwd, branch, baseCommit, commit: attempt.commit || baseCommit, author: harness, task,
         evidence: reviewEvidence(options.jobId || process.env.TR_METAHARNESS_JOB, attempt), superseded,
-        dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer,
+        dispatchFn: options.dispatchFn, reviewFn: options.reviewFn, reviewer: options.reviewer, allowance,
         allowUnknownAuth: options.allowUnknownAuth === true, availableHarnesses: options.availableHarnesses,
         allowSameFamily: options.allowSameFamily === true,
         autoLand: options.autoLand, includedUsageOnly: options.includedPlanOnly === true || selection.requiresIncludedUsage === true, retryId: options.retryId });
       Object.assign(attempt, { ok: closeout.ok, review: closeout.review, failureKind: closeout.failureKind, error: closeout.error,
         ...(closeout.needsLanding ? { needsLanding: true } : {}) });
-      if (closeout.failureKind !== 'review') {
+      if (closeout.failureKind !== 'review' || allowance) {
         return { ...closeout, route, goalCheck: attempt.goalCheck, structured: attempt.structured,
           gateApplied: Boolean(options.gate), branch: attempt.branch, commit: attempt.commit, baseCommit, harness, attempts, alerts };
       }

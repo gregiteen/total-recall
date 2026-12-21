@@ -26,9 +26,9 @@ Commands:
                                               Schedule a registered command in this workspace
   run <command|binding-id>                    Run a scheduled command now
   unschedule <command|binding-id>             Remove a schedule and keep its command
-  place <plugin> (--node <hostname|self> | --off) [--task "<command>"]
+  place <plugin> [--node <hostname|self> | --off] [--task "<command>"]
                        Choose the mesh node that runs a plugin's selected-node tasks
-                       (all of them, or one with --task); --off leaves them unplaced
+                       Defaults to the cloud mesh node; --off leaves them unplaced
 
 Options:
   --local              Inspect this node only (also used by authenticated peers)
@@ -115,7 +115,7 @@ export function parseArgs(argv) {
       if (result[key] !== null) throw new Error(`Duplicate option: ${flag}`);
       result[key] = value;
     }
-    if (result.off === !!result.node) throw new Error('place requires exactly one of --node <hostname|self> or --off');
+    if (result.off && result.node) throw new Error('place accepts --node <hostname|self> or --off, not both');
     return result;
   }
   if (command === 'dream') {

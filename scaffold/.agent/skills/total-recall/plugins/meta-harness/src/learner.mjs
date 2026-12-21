@@ -6,7 +6,7 @@ import { computeEmpiricalScorecard } from '../capability/index.mjs';
 import { receiptsFile } from './paths.mjs';
 import { liveReceipts } from './execution-proof.mjs';
 import { classifyFailure } from './worker.mjs';
-import { agyBucketFromText, agyModelBucket } from './telemetry.mjs';
+import { agyBucketFromText, agyModelBucket, harnessAuthChangedAt } from './telemetry.mjs';
 
 async function store() {
   const { PluginStateStore } = await import('./ssss-store.mjs');
@@ -90,11 +90,19 @@ function buildWall(run, now, unknownResetMs) {
   return null;
 }
 
+function predatesAccountSwitch(run, now, authChangedAt = harnessAuthChangedAt) {
+  if (!run?.harness || !run?.timestamp || typeof authChangedAt !== 'function') return false;
+  const switchedAt = authChangedAt(run.harness);
+  const runAt = Date.parse(run.timestamp);
+  return Number.isFinite(switchedAt) && switchedAt > 0 && switchedAt <= now && Number.isFinite(runAt) && runAt < switchedAt;
+}
+
 /** Per-bucket quota walls for Antigravity (`gemini` and `claudeGpt` tracked independently). */
-export function activeAgyBucketWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000) {
+export function activeAgyBucketWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000, { authChangedAt = harnessAuthChangedAt } = {}) {
   const latest = new Map();
   for (const run of entries) {
     if (run.harness !== 'agy') continue;
+    if (!run.success && predatesAccountSwitch(run, now, authChangedAt)) continue;
     const isQuota = run.failureKind === 'quota' && run.error !== STORED_QUOTA_MESSAGE;
     if (!run.success && !isQuota) continue;
     const bucket = agyReceiptBucket(run);
@@ -117,10 +125,11 @@ export function activeAgyBucketWalls(entries = [], now = Date.now(), unknownRese
   return walls;
 }
 
-/** A harness is walled from its last quota failure until the reported reset, or until a later success proves it clear. */
-export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000) {
+/** A harness is walled from its last quota failure until the reported reset, or until a later success or account switch proves it clear. */
+export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs = 60 * 60 * 1000, { authChangedAt = harnessAuthChangedAt } = {}) {
   const latest = new Map();
   for (const run of entries) {
+    if (!run.success && predatesAccountSwitch(run, now, authChangedAt)) continue;
     if (run.harness === 'agy') {
       // Bucket-scoped agy quota failures wall only their own bucket, never the whole agy harness.
       const bucket = agyReceiptBucket(run);
@@ -137,7 +146,7 @@ export function activeQuotaWalls(entries = [], now = Date.now(), unknownResetMs 
     if (wall) walls[harness] = wall;
   }
   if (!walls.agy) {
-    const bucketWalls = activeAgyBucketWalls(entries, now, unknownResetMs);
+    const bucketWalls = activeAgyBucketWalls(entries, now, unknownResetMs, { authChangedAt });
     if (bucketWalls.gemini) {
       walls.agy = bucketWalls.gemini;
     }
@@ -176,10 +185,11 @@ export function proposalsFrom(scorecard, entries = []) {
 
 export const AUTH_WALL_REPROBE_MS = 60 * 60_000;
 
-/** Durable auth/subscription-failure walls: persists until a later success receipt clears it. */
-export function activeAuthWalls(entries = []) {
+/** Durable auth/subscription-failure walls: persists until a later success receipt or account switch clears it. */
+export function activeAuthWalls(entries = [], { now = Date.now(), authChangedAt = harnessAuthChangedAt } = {}) {
   const latest = new Map();
   for (const run of entries) {
+    if (!run.success && predatesAccountSwitch(run, now, authChangedAt)) continue;
     if (run.success || run.failureKind === 'auth') latest.set(run.harness, run);
   }
   const walls = {};
@@ -191,10 +201,13 @@ export function activeAuthWalls(entries = []) {
   return walls;
 }
 
-/** A harness whose last run failed for a missing login or key stays out of the pool for an hour, then gets another chance. */
-export function activeCredentialBlocks(entries = [], now = Date.now(), holdMs = 60 * 60 * 1000) {
+/** A harness whose last run failed for a missing login or key stays out of the pool for an hour unless the account changed. */
+export function activeCredentialBlocks(entries = [], now = Date.now(), holdMs = 60 * 60 * 1000, { authChangedAt = harnessAuthChangedAt } = {}) {
   const latest = new Map();
-  for (const run of entries) if (run.success || run.failureKind === 'auth') latest.set(run.harness, run);
+  for (const run of entries) {
+    if (!run.success && predatesAccountSwitch(run, now, authChangedAt)) continue;
+    if (run.success || run.failureKind === 'auth') latest.set(run.harness, run);
+  }
   const blocks = {};
   for (const [harness, run] of latest) if (!run.success && Date.parse(run.timestamp) + holdMs > now) blocks[harness] = { observedAt: run.timestamp, message: run.error };
   return blocks;

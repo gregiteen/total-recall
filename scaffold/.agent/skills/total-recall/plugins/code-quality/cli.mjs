@@ -40,11 +40,18 @@ import { normalizeTier } from './core/tier.mjs';
  */
 function runInBackground(argv, { json = false } = {}) {
   const self = path.resolve(process.argv[1]);
+  const isPluginChild = path.basename(self) === 'plugin-runner-child.mjs';
+  const trBin = process.env.TR_PACKAGE_ROOT
+    ? path.join(process.env.TR_PACKAGE_ROOT, 'bin', 'total-recall.mjs')
+    : null;
+  const target = (isPluginChild && trBin && fs.existsSync(trBin))
+    ? [trBin, 'code-quality', ...argv]
+    : [self, ...argv];
   const dir = path.join(process.cwd(), '.agent', 'skills', 'code-quality', 'reports');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const report = path.join(dir, 'background-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.log');
   const fd = fs.openSync(report, 'wx', 0o600);
-  const child = spawn(process.execPath, [self, ...argv], { detached: true, stdio: ['ignore', fd, fd] });
+  const child = spawn(process.execPath, target, { detached: true, stdio: ['ignore', fd, fd] });
   fs.closeSync(fd);
   child.unref();
   const status = { ok: true, pid: child.pid, report };
@@ -370,7 +377,11 @@ export async function run(argv = []) {
         const cwd = path.resolve(repo, check.cwd || '.');
         if (!json) console.error('[code-quality test] ' + check.id + ': ' + cmd + ' ' + args.join(' '));
         const started = Date.now();
-        const out = spawnSync(cmd, args, { cwd, stdio: json ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: process.env, encoding: 'utf8', timeout: ((check.timeoutSeconds ?? 3600) * 1000), maxBuffer: 64 * 1024 * 1024 });
+        // Do not leak the plugin runner's host TR_PACKAGE_ROOT/TR_DAEMON_MODE into the repo's tests.
+        const testEnv = { ...process.env };
+        delete testEnv.TR_PACKAGE_ROOT;
+        delete testEnv.TR_DAEMON_MODE;
+        const out = spawnSync(cmd, args, { cwd, stdio: json ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: testEnv, encoding: 'utf8', timeout: ((check.timeoutSeconds ?? 3600) * 1000), maxBuffer: 64 * 1024 * 1024 });
         const code = out.status ?? 1;
         results.push({ id: check.id, cmd: [cmd, ...args], cwd, exitCode: code, durationMs: Date.now() - started, ...(json ? { stdout: out.stdout || '', stderr: out.stderr || '' } : {}) });
         if (json) { if (out.stdout) process.stdout.write(out.stdout); if (out.stderr) process.stderr.write(out.stderr); }

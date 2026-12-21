@@ -478,7 +478,10 @@ async function reconcileAttempts({ attempts, state, targets, identify, metaharne
 
 export async function runPortfolio({ discover, store, metaharness, wait = delay, pollMs = 5000, isAlive = alive,
   signal, onEvent = () => {}, retryBlocked = false, singlePass = false, campaign, reconcileCampaign = false,
-  scope, identify = unchanged, authorize = async () => {}, objective = null, now = Date.now }) {
+  scope, identify = unchanged, authorize = async () => {}, objective = null, maxTokens, now = Date.now }) {
+  if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || !objective?.trim() || campaign || reconcileCampaign)) {
+    throw new Error('A positive token allowance requires one explicit objective');
+  }
   const retryAfter = retryBlocked ? new Date().toISOString() : '';
   let selected = scope;
   const execution = cwd => metaharness.availability?.(cwd) ?? { state: 'enabled' };
@@ -547,6 +550,7 @@ export async function runPortfolio({ discover, store, metaharness, wait = delay,
             name: consolidate ? `${next.repository.name} consolidation` : next.project.name,
             ...(consolidate ? { kind: 'consolidate', sources: open.map(project => project.name) } : {}),
             ...(objective ? { kind: 'objective', objective } : {}),
+            ...(maxTokens !== undefined ? { maxTokens } : {}),
             revision: next.project.revision, documentRevision: next.project.documentDigest ?? next.project.revision,
             id: null, retryAfter,
             submittedAt: new Date(now()).toISOString(),
@@ -560,7 +564,8 @@ export async function runPortfolio({ discover, store, metaharness, wait = delay,
           save(); // No external submission until the canonical project claim is committed.
           try {
             attempt.id = await metaharness.start(next.repository, brief, attempt.title,
-              { manual: Boolean(objective && !campaign && !reconcileCampaign) });
+          { manual: Boolean(objective && !campaign && !reconcileCampaign),
+            ...(maxTokens !== undefined ? { maxTokens } : {}) });
             attempt.state = 'running';
           } catch (error) {
             attempt.reason = error.message;

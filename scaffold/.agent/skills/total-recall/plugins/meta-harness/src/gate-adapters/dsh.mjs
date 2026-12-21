@@ -56,9 +56,16 @@ function findBridge(dshHome, env) {
   // inside the globally installed CLI, so the checkout root is a candidate too.
   if (env.TR_DSH_HOOK_BRIDGE && fs.existsSync(env.TR_DSH_HOOK_BRIDGE)) { try { return fs.realpathSync(env.TR_DSH_HOOK_BRIDGE); } catch { /* keep looking */ } }
   const roots = [path.join(path.dirname(dshHome), 'project', 'node_modules')];
-  for (const base of [path.join(os.homedir(), 'github'), path.join(os.homedir(), 'projects')]) {
-    roots.push(path.join(base, 'deepseek-harness', 'node_modules'));
-    roots.push(path.join(base, 'deepseek-harness', 'packages', 'experimental', 'hooks-claude-code'));
+  // The dev-checkout bridge lives only under the real operator home. A test or an isolated home
+  // gets no ambient search into ~/github, so an explicit env override or PATH stays authoritative.
+  const realHome = fs.realpathSync(os.homedir());
+  let dshHomeReal = dshHome;
+  try { dshHomeReal = fs.realpathSync(dshHome); } catch { /* keep as given */ }
+  if (dshHomeReal === path.join(realHome, '.dsh')) {
+    for (const base of [path.join(os.homedir(), 'github'), path.join(os.homedir(), 'projects')]) {
+      roots.push(path.join(base, 'deepseek-harness', 'node_modules'));
+      roots.push(path.join(base, 'deepseek-harness', 'packages', 'experimental', 'hooks-claude-code'));
+    }
   }
   for (const dir of String(env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
@@ -92,11 +99,19 @@ function mountBridge(dshHome, hooksPath, entry, dryRun) {
   const file = path.join(dshHome, 'cordis.patch.yml');
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const row = `# Runs the Total Recall gate in every profile.\n- insert:\n    - id: hooks-claude-code\n      name: '${entry}'\n      config:\n        configPath: ${hooksPath}\n`;
-  if (text.includes(row)) return [];
-  const rest = text.replace(MOUNT, '').replace(/\n*$/, '');
+  // A disabled DSH bridge may leave an explicit empty YAML sequence (`[]`).
+  // Appending a block sequence to it produces invalid YAML and prevents desktop startup.
+  // Normalize both a disabled patch and a patch already corrupted by this installer.
+  let rest = text.replace(MOUNT, '').replace(/\n*$/, '');
+  const significant = rest.split(/\r?\n/).filter((line) => line.trim() && !line.trimStart().startsWith('#'));
+  if (significant.length === 1 && significant[0].trim() === '[]') {
+    rest = rest.split(/\r?\n/).filter((line) => line.trim() !== '[]' && line.trim() !== '# Total Recall gate plugin disabled by operator').join('\n').trimEnd();
+  }
+  const next = rest ? `${rest}\n\n${row}` : row;
+  if (next === text) return [];
   if (!dryRun) {
     fs.mkdirSync(dshHome, { recursive: true });
-    fs.writeFileSync(file, rest ? `${rest}\n\n${row}` : row);
+    fs.writeFileSync(file, next);
   }
   return [`hook bridge in ${file}`];
 }
@@ -276,7 +291,11 @@ export const dshAdapter = {
   },
 
   install({ home = os.homedir(), env = process.env, dryRun = false, remove = false, off = false } = {}) {
-    const homes = dshHomes(home, env, { scanProcesses: !(remove || off) });
+    // An explicit operator pause survives routine install/update and launcher maintenance.
+    // It is DSH-only and outside hooks/ so cleaning that directory cannot erase consent.
+    const paused = fs.existsSync(path.join(home, '.dsh', 'preflight-paused'));
+    remove = remove || paused;
+    const homes = dshHomes(home, env, { scanProcesses: paused || !(remove || off) });
     const added = [];
     const removed = [];
     const command = gateCommandWithPath('dsh', env);
@@ -324,6 +343,7 @@ export const dshAdapter = {
       settings,
       added,
       removed,
+      ...(paused ? { paused: true, note: 'DSH hook paused by operator; no gate installed. Resume only by removing ~/.dsh/preflight-paused.' } : {}),
       ...(unmounted.length ? { unsupported: `The DSH hook bridge package was not found for ${unmounted.join(', ')}, so the gate will not run there.` } : {})
     };
   },

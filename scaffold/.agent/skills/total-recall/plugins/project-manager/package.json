@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-project-manager",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "private": true,
   "type": "module",
   "files": [
@@ -22,5 +22,6 @@
   "dependencies": {
     "@gregiteen/ssss-cli": "0.18.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "packageManager": "pnpm@12.29.0"
 }

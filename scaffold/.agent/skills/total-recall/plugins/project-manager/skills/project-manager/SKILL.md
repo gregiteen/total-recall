@@ -1,7 +1,7 @@
 ---
 name: project-manager
 description: "Coordinate Metaharness to complete documented projects across registered repositories."
-version: 0.2.8
+version: 0.2.10
 repo_scoped: false
 ---
 
@@ -30,7 +30,7 @@ Use `verify` for focused gates on work already assigned directly. Run it on the 
 
 Use `workspace-hold --name <workspace-basename> --json` to persist an operator exclusion in the existing portfolio ledger. Enroll the operator's holds on the designated coordination node before activating orchestration. Holds are add-only and survive restarts; no job retry clears them.
 
-Use `--repo` and `--project` to narrow scope. Use `--objective` to submit one operator objective for the one project it resolves — one brief, never a second dispatcher. Use `--once` to advance one pass and return. A later run reconciles existing job IDs before starting more work. Metaharness owns harness choice, review, recovery and landing. The coordinator requires checked tracker tasks, audit and verification evidence, and the completed folder before reporting verified completion, and it re-reads a submission whose closure is still open on every pass. Record the deployment decision in the project documents as `Deploy: required`, `Deploy: none`, or `Deploy: authorized hold — <reason>`; without one the submission stays `awaiting-deploy`.
+Use `--repo` and `--project` to narrow scope. Use `--objective` for one bounded request in one project. PM asks the orchestrator to skip planning and retain the full gate and review. Add `--max-tokens N` with a positive integer to share a token allowance across implementation and review. Omission leaves the objective uncapped. This option cannot be used for a background campaign. Use `--once` to advance one pass and return. A later run reconciles existing job IDs before starting more work. Metaharness owns harness choice, review, recovery and landing. The coordinator requires checked tracker tasks, audit and verification evidence, and the completed folder before reporting verified completion, and it re-reads a submission whose closure is still open on every pass. Record the deployment decision in the project documents as `Deploy: required`, `Deploy: none`, or `Deploy: authorized hold — <reason>`; without one the submission stays `awaiting-deploy`.
 
 Place the Project Manager task on one Total Recall daemon node before executing work. Run execution commands there so they share the same SSSS ledger. Add `--background` to arm automatic dispatch. Without a campaign, the scheduler only refreshes existing receipts. Use `stop` to disarm future dispatch and Metaharness itself to cancel a particular job. Use `--retry-blocked` after a recorded failure has been addressed. Quota, review and unresolved launch receipts keep ownership of the project and reserve its repository. A disabled Metaharness leaves claims intact and pauses receipt reads until the next enabled pass. Follow the original parent through `total-recall meta-harness watch <job-id> --json`.
 

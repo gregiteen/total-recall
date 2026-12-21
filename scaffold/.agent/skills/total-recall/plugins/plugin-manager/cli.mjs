@@ -43,13 +43,24 @@ function auditSkills(args) {
       total++;
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       const hasSkillsArr = Array.isArray(manifest.skills) && manifest.skills.length > 0;
-      const hasSkillFile = fs.existsSync(path.join(full, "SKILL.md")) ||
-        (hasSkillsArr && manifest.skills.some((s) =>
-          fs.existsSync(path.join(full, s.path || "", "SKILL.md")) ||
-          fs.existsSync(path.join(full, s.path || ""))
-        ));
+      // Every declared skill must resolve to an existing SKILL.md under the plugin.
+      const missingSkillFiles = hasSkillsArr
+        ? manifest.skills
+            .filter((s) => !s || !s.path)
+            .map((s) => (s && s.id) || "(unnamed)")
+            .concat(
+              manifest.skills
+                .filter((s) => s && s.path)
+                .filter((s) => {
+                  const p = path.join(full, s.path);
+                  return !fs.existsSync(p);
+                })
+                .map((s) => s.id || s.path)
+            )
+        : [];
+      const hasSkillFile = hasSkillsArr && missingSkillFiles.length === 0;
       if (!hasSkillsArr || !hasSkillFile) {
-        missing.push({ id: manifest.id || name, hasSkillsArr, hasSkillFile });
+        missing.push({ id: manifest.id || name, hasSkillsArr, hasSkillFile, missingSkillFiles });
       }
     }
   }
@@ -60,7 +71,10 @@ function auditSkills(args) {
   } else {
     console.log(`Plugin skill audit: ${report.compliant}/${report.total} compliant`);
     for (const item of missing) {
-      console.log(`  - ${item.id}: manifest.skills=${item.hasSkillsArr} SKILL.md=${item.hasSkillFile}`);
+      const files = item.missingSkillFiles && item.missingSkillFiles.length
+        ? ` missing=[${item.missingSkillFiles.join(", ")}]`
+        : "";
+      console.log(`  - ${item.id}: manifest.skills=${item.hasSkillsArr} SKILL.md=${item.hasSkillFile}${files}`);
     }
   }
   if (missing.length > 0) process.exitCode = 1;
@@ -111,6 +125,7 @@ async function changeDependencies(args, finalize = false) {
       ...(finalize ? { rollback: { type: "string" } } : {
         "shared-host": { type: "string" },
         "provision-first": { type: "boolean" },
+        "allow-store-target": { type: "boolean" },
       }),
       apply: { type: "boolean" },
       quiesced: { type: "boolean" },
@@ -126,7 +141,7 @@ async function changeDependencies(args, finalize = false) {
     const owner = report.owners.find((row) => row.id === values.plugin && row.checkout === checkout);
     if (!owner) throw new Error("No unambiguous installed plugin owner matches the selected ID and checkout");
     const result = finalize ? await finalizeDependency(owner, values) : await migrateDependency(owner, {
-      apply: values.apply, quiesced: values.quiesced, sharedHost: values["shared-host"], provisionFirst: values["provision-first"],
+      apply: values.apply, quiesced: values.quiesced, sharedHost: values["shared-host"], provisionFirst: values["provision-first"], allowStoreTarget: values["allow-store-target"],
     });
     return dependencyResult(values, { ok: true, ...result }, [
       `${owner.id} ${result.status}: ${checkout}`,

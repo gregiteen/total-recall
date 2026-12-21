@@ -196,7 +196,7 @@ export function readProjects({ registry = registryPath(), exclude = null } = {})
 }
 
 export const EXCLUDED = "excluded from OpenWiki (total-recall openwiki exclude --remove <name> to include it)";
-export const NO_WIKI = "no finished wiki; the nightly refresh only updates existing wikis. Create one with: total-recall openwiki generate --repo <name>";
+export const NO_WIKI = "no finished wiki; the weekly refresh only updates existing wikis. Create one with: total-recall openwiki generate --repo <name>";
 
 /** Does this project carry generated Markdown pages? */
 export function hasWiki(root) {

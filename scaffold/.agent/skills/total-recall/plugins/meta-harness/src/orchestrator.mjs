@@ -43,11 +43,12 @@ const CONTINUATION_BLOCKED = /does not match the orchestration attempt|has no st
 const NO_COMPLETED_RESULT = 'Agent returned no completed result.';
 const LIMIT_FIELDS = ['maxBudgetUsd', 'maxTokens', 'maxTurns'];
 const MAX_SUBTASKS = 12;
+import { measuredTokens, tokenShare } from './token-allowance.mjs';
 const MAX_LANDING_REVIEWS = 5;
 // A subtask entry mirrors the route result's field names, so a consumer never has to guess where the
 // deliverable lives. `attempts` is projected: attempt free text stays in that attempt's job log.
 const ATTEMPT_FIELDS = ['harness', 'model', 'observedModel', 'receiptId', 'ok', 'branch', 'commit', 'failureKind',
-  'resetsAt', 'durationMs', 'sessionId', 'progressFile', 'node', 'exitCode', 'launchPrevented'];
+  'resetsAt', 'durationMs', 'sessionId', 'progressFile', 'node', 'exitCode', 'launchPrevented', 'tokenLedger'];
 
 function attemptSummary(attempts) {
   return (Array.isArray(attempts) ? attempts : []).map(attempt => Object.fromEntries(
@@ -533,6 +534,7 @@ export async function orchestrateGoal(goal, options = {}) {
     const { cwd, node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator, placement } = options;
     await startOrchestrationJob(id, goal, path.resolve(cwd || process.cwd()), {
       ...sessionOptions(options), node, timeoutMs, gate, gateOptions, allowUnknownAuth, allowSameFamily, autoReview, model, orchestrator,
+      ...(options.direct ? { direct: true } : {}),
       ...(placement ? { placement } : {}),
       ...(options.placementWorkspace ? { placementWorkspace: options.placementWorkspace } : {}),
       ...(options.lesson ? { lesson: options.lesson, includedPlanOnly: true, autoLand: false } : {}),
@@ -709,7 +711,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
       // A planner at its usage limit hands planning to another included harness in the same pass.
       if (!planResult.launchPrevented) {
         const measured = planResult.usage || {};
-        const observed = { costUsd: measured.costUsd, tokens: measured.inputTokens + measured.outputTokens, turns: planResult.turns };
+        const observed = { costUsd: measured.costUsd, tokens: measuredTokens(measured), turns: planResult.turns };
         for (const [, field] of plannerCaps) {
           const priorUsage = plannerLaunched ? plannerUsage[field] : 0;
           plannerUsage[field] = Number.isFinite(priorUsage) && Number.isFinite(observed[field]) && observed[field] >= 0
@@ -743,9 +745,22 @@ async function runOrchestration(goal, options, save = async () => {}) {
         limitStateVerified: !plannerLaunched || LIMIT_FIELDS.every(field => options[field] === undefined) || plannerLimits() !== null };
     }
     plannerReceipt = { harness: planner.selected, model: planner.model, decisionId: planner.decisionId ?? null,
+      ...(options.maxTokens !== undefined ? { tokens: plannerUsage.tokens } : {}),
       stateHash: planner.stateHash ?? null, decisionModel: planner.decisionModel ?? null,
       observedModel: planResult.model ?? null, receiptId: planResult.receiptId ?? null };
     plan = parseOrchestrationPlan(planResult.response || '', cwd, goal);
+  }
+  if (options.execute && options.maxTokens !== undefined) {
+    // Partition once before starting any wave. Never duplicate a reservation
+    // on recovery or lend unused tokens between concurrent workers.
+    const spent = plannerReceipt ? plannerReceipt.tokens : (plan.direct || options.lesson ? 0 : null);
+    const share = tokenShare(options.maxTokens, spent, plan.subtasks.length);
+    if (!share || options.checkpoint?.inFlight?.length ||
+        savedOutcomes.some(row => !row.ok && !row.skipped && !row.launchPrevented)) {
+      return { ok: false, failureKind: 'limit', recoverable: false,
+        error: 'No verified token allowance remains for the planned work.' };
+    }
+    limits.maxTokens = share;
   }
   const waves = buildExecutionWaves(plan.subtasks);
 
@@ -934,7 +949,7 @@ async function runOrchestration(goal, options, save = async () => {}) {
         runResult = { ok: false, error: String(error?.message || error), failureKind: 'agent', attempts: [] };
       }
 
-      if (!options.lesson && !saved?.continuation && !saved?.pendingLanding && !runResult?.ok && !runResult?.cancelled && !cancellationResult()) {
+      if (options.maxTokens === undefined && !options.lesson && !saved?.continuation && !saved?.pendingLanding && !runResult?.ok && !runResult?.cancelled && !cancellationResult()) {
         recovery = await recoverSubtask(subtask, runResult, {
           resumeFn,
           routeFn,

@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { runBootstrapCommand } from './src/bootstrap.mjs';
 import { describeRetention, hasWiki, isDue, readProjects, staleness } from './src/refresh.mjs';
 import { DEFAULT_JOB_TIMEOUT_MS, breakerHeadroom, collectJob, startJob } from './src/jobs.mjs';
+import { runAiModelsRefresh } from './src/ai-models-refresh.mjs';
 
 const DEFAULT_REPO_CONCURRENCY = 2;
 import { loadOpenWikiConfig, setOpenWikiConfigValue, resetOpenWikiConfig, resolveConfigPath, setExcludedRoots, ALLOWED_CONFIG_KEYS } from './src/config.mjs';
@@ -31,15 +32,19 @@ import { refreshDiagnostics } from './src/refresh-diagnostics.mjs';
  */
 export async function refreshCommand(args, {
   read = readProjects, dueFor = isDue, collect = collectJob, start = startJob,
+  refreshWithAiModels = runAiModelsRefresh,
   configFor = loadOpenWikiConfig, budget = breakerHeadroom,
 } = {}) {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: total-recall openwiki refresh [--repo <name>] [--apply [--concurrency <n>]] [--force] [--diagnostics [--slot <local-minute>]] [--json]');
+    console.log('Usage: total-recall openwiki refresh [--repo <name>] [--apply [--concurrency <n>]] [--engine ai-models|meta-harness] [--force] [--diagnostics [--slot <local-minute>]] [--json]');
     return;
   }
   const json = args.includes('--json');
   const apply = args.includes('--apply');
   const force = args.includes('--force');
+  const engineArg = args.find((a) => a.startsWith('--engine='));
+  const engineIndex = args.indexOf('--engine');
+  const engine = engineArg ? engineArg.slice('--engine='.length) : (engineIndex >= 0 ? args[engineIndex + 1] : null);
   const repoIndex = args.indexOf('--repo');
   const onlyArg = args.find((a) => a.startsWith('--repo='));
   const only = onlyArg
@@ -145,11 +150,15 @@ export async function refreshCommand(args, {
       }
       let result;
       try {
-        result = start({ name: entry.name, root: entry.root }, { mode: entry.mode, timeoutMs });
+        if (engine === 'ai-models' || (engine === null && entry.mode === 'update' && entry.generationCommit && start === startJob)) {
+          result = await refreshWithAiModels({ name: entry.name, root: entry.root });
+        } else {
+          result = start({ name: entry.name, root: entry.root }, { mode: entry.mode, timeoutMs });
+        }
       } catch (error) {
         result = { action: 'failed', reason: error.message };
       }
-      if (result.action === 'dispatched') started += 1;
+      if (result.action === 'dispatched' || result.action === 'refreshed') started += 1;
       reports[index] = { ...reports[index], ...result };
       if (!json) {
         console.log(`  ${result.action === 'dispatched' ? '▶' : '✖'} ${entry.name.padEnd(28)} ${result.action}${result.job ? ` job ${result.job} (Metaharness chooses the harness)` : ''}${result.reason ? ` — ${result.reason}` : ''}`);
@@ -519,7 +528,7 @@ async function loadScheduleCore() {
 }
 
 /**
- * Where the nightly refresh runs. Like other selected-node tasks, the placement is
+ * Where the weekly refresh runs. Like other selected-node tasks, the placement is
  * task_nodes['auto-refresh'] in this plugin's record; with none, the task stays idle.
  * Pick the node that holds the repository checkouts.
  */
@@ -554,7 +563,7 @@ export async function scheduleCommand(args = [], { core = null } = {}) {
     const payload = { ok: true, task: taskName, schedule: task?.schedule || null, placement: task?.placement || null, node, ready: Boolean(node) };
     if (json) console.log(JSON.stringify(payload, null, 2));
     else {
-      console.log(`OpenWiki nightly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
+      console.log(`OpenWiki weekly refresh: ${node ? `runs on ${node}` : 'idle (no node selected)'} at "${payload.schedule}"`);
       console.log('  Wiki jobs: meta-harness orchestrate (Metaharness chooses the harness and model)');
     }
   } catch (err) {
@@ -699,7 +708,7 @@ export async function run(argv = process.argv) {
                               Show or set the wiki job timeout; Metaharness chooses
                               the harness and model
     schedule [--node <node>|--off] [--json]
-                              Choose the node that runs the nightly refresh
+                              Choose the node that runs the weekly refresh
 `);
     return;
   }

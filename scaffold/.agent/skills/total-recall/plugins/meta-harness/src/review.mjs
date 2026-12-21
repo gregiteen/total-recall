@@ -290,7 +290,11 @@ async function executeLocalReview(options, selection) {
         : sameFamily ? 'same-family-authorized'
         : author ? 'verified' : 'unverified: the author was not named';
       selection.reviewer = reviewer.id;
+      if (options.allowance?.remaining === 0) {
+        return { ok: false, failureKind: 'limit', error: 'Review token allowance exhausted.' };
+      }
       result = await dispatchWithReceipt({
+        ...(options.allowance ? { maxTokens: options.allowance.remaining } : {}),
         agent: reviewer.id, node: 'local', cwd: snapshot.directory, contextCwd: cwd, contextTask: task,
         model: route.model,
         prompt: buildReviewPrompt(diffResult.diff, { task: options.task, evidence: options.evidence, branch: options.branch || diffResult.target, stat: diffResult.stat, untracked: diffResult.untracked }),
@@ -300,6 +304,9 @@ async function executeLocalReview(options, selection) {
         usagePolicy: options.policy ? async () => options.policy : undefined, selection: route, retryId: options.retryId,
         configuration: options.configuration, role: 'Reviewer',
         includedUsageOnly: options.includedUsageOnly === true || route.requiresIncludedUsage === true });
+      if (options.allowance && !options.allowance.debit('review', result)) {
+        return { ok: false, failureKind: 'limit', error: 'Review token allowance exhausted or unverified.' };
+      }
       if (result.ok || result.failureKind !== 'quota' || options.reviewer) break;
 
       exhaustedHarnesses.add(reviewer.id);

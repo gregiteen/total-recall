@@ -389,7 +389,7 @@ async function ensure(root, { reason = 'work', timeoutMs, onProgress, run = runI
       fs.existsSync(path.join(root,'pnpm-workspace.yaml'));
     const placement=dependencyStorageStatus();
     const preferFast=Boolean(sharedPnpm && placement.fastPnpm);
-    const hydrate=preferFast && placement.fastPnpmMode==='hydrate';
+    let hydrate=preferFast && placement.fastPnpmMode==='hydrate';
     const selectedArgs=preferFast ? [...rawArgs,...(hydrate?['--prefer-offline']:['--offline','--frozen-store'])] : rawArgs;
     const args = manager === 'pnpm' ? dependencyStoragePnpmArgs(selectedArgs,process.env,{preferFast}) : selectedArgs;
     if(preferFast) base.cacheMode=hydrate?'local-capacity-guarded':'local-frozen-offline';
@@ -491,7 +491,10 @@ async function ensure(root, { reason = 'work', timeoutMs, onProgress, run = runI
           }:undefined;
           if(hydrate) {
             const hotPressure=diskPressure(root,{operation:'pnpm-hot-start'});
-            if(hotPressure) return result('failed',{trigger:hotPressure.reason,error:'Insufficient verified capacity for SSD cache hydration',diskPressure:hotPressure});
+            if(hotPressure) {
+              hydrate = false;
+              base.hotCacheSkipped = { trigger: hotPressure.reason, diskPressure: hotPressure };
+            }
           }
           const mutationOwner = dependencyStorageMutationOwner({cwd:root,preferFast});
           if (mutationOwner) {

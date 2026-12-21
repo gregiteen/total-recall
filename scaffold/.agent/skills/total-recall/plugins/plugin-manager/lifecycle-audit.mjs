@@ -145,17 +145,29 @@ export function resolveExpectedVersions(root = SELF_ROOT) {
   };
 }
 
+function parseJsonOutput(text) {
+  const raw = typeof text === "string" ? text.trim() : "";
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { /* fall through to the last JSON line */ }
+  for (const line of raw.split("\n").reverse()) {
+    try { return JSON.parse(line.trim()); } catch { /* keep looking */ }
+  }
+  return null;
+}
+
 function defaultTotalRecallJson(args, cwd) {
   try {
-    return JSON.parse(execFileSync("total-recall", args, {
+    return parseJsonOutput(execFileSync("total-recall", args, {
       cwd,
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
       timeout: 15_000,
       stdio: ["ignore", "pipe", "pipe"],
     }));
-  } catch {
-    return null;
+  } catch (error) {
+    // Owner probes (e.g. `ssss status`) report failures as valid JSON on stdout
+    // with a non-zero exit. Keep that payload so the audit can name the reason.
+    return parseJsonOutput(error?.stdout);
   }
 }
 
@@ -446,7 +458,10 @@ function checkBrainAndSsss(checkoutReal, registeredBrains, probe) {
   const ssss = hasTotalRecallDir && brainRegistered
     ? probe(["ssss", "status", "--json"], checkoutReal) : null;
   const ssssVerified = ssss?.ok === true && ssss.skill?.ok === true && ssss.scaffold?.ok === true;
-  if (!ssssVerified) issues.push("canonical SSSS installation not verified (ssss status)");
+  if (!ssssVerified) {
+    const detail = [ssss?.error, ssss?.skill?.error, ssss?.scaffold?.error].filter(Boolean).join("; ");
+    issues.push(`canonical SSSS installation not verified (ssss status)${detail ? `: ${detail}` : ""}`);
+  }
   return {
     ok: issues.length === 0,
     hasTotalRecallDir,

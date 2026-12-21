@@ -18,11 +18,50 @@ function recentSessionFiles(dir, depth = 3, limit = 5) {
   return files;
 }
 
-/** Codex logs its real rate-limit windows. A window whose reset has passed no longer applies. */
-export function readCodexRateLimits({ sessionsDir, now = Date.now() } = {}) {
+function authFileMtimeMs(candidates) {
+  let latest = 0;
+  for (const file of candidates) {
+    try {
+      const mtime = fs.statSync(file).mtimeMs;
+      if (Number.isFinite(mtime) && mtime > latest) latest = mtime;
+    } catch { /* absent */ }
+  }
+  return latest;
+}
+
+/**
+ * Latest mtime (ms) of a harness's local account/credential files (never reads secret contents).
+ * When the operator switches signed-in accounts, any newer mtime immediately invalidates prior
+ * account quota walls, auth walls, and cached quota snapshots.
+ */
+export function harnessAuthChangedAt(harness, env = process.env) {
+  const home = env.HOME || os.homedir();
+  if (harness === 'codex') {
+    const homes = Object.values(codexHomes(env.CODEX_HOME, home));
+    return authFileMtimeMs(homes.map(dir => path.join(dir, 'auth.json')));
+  }
+  if (harness === 'claude') {
+    const cfg = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+    return authFileMtimeMs([path.join(cfg, '.credentials.json'), path.join(home, '.claude.json')]);
+  }
+  if (harness === 'agy') {
+    return authFileMtimeMs([
+      path.join(home, '.gemini', 'oauth_creds.json'),
+      path.join(home, '.gemini', 'antigravity', 'oauth_creds.json'),
+      path.join(home, '.antigravity', 'auth.json'),
+    ]);
+  }
+  return 0;
+}
+
+/** Codex logs its real rate-limit windows. A window whose reset has passed or that predates a login switch no longer applies. */
+export function readCodexRateLimits({ sessionsDir, now = Date.now(), authChangedAt } = {}) {
   const homes = codexHomes(process.env.CODEX_HOME, process.env.HOME);
+  const rawAuthMs = authChangedAt ?? (sessionsDir ? 0 : harnessAuthChangedAt('codex'));
+  const minObservedMs = rawAuthMs > 0 && rawAuthMs <= now ? rawAuthMs : 0;
   const dirs = sessionsDir ? [sessionsDir] : Object.values(homes).map(home => path.join(home, 'sessions'));
-  return dirs.map(dir => latestCodexRateLimits(dir, now)).filter(Boolean)
+  return dirs.map(dir => latestCodexRateLimits(dir, now))
+    .filter(item => item && (!minObservedMs || !item.observedAt || Date.parse(item.observedAt) >= minObservedMs))
     .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0] || null;
 }
 
@@ -423,9 +462,10 @@ export function clearAgyUsageCache() {
   agyUsageCache = null;
 }
 
-/** Live `agy usage --json` probe with short in-memory TTL cache (never persisted to disk). */
+/** Live `agy usage --json` probe with short in-memory TTL cache (invalidated immediately on account switch). */
 export function readAgyUsage({ execFn, binary = 'agy', timeoutMs = 10_000, now = Date.now(), ttlMs = 30_000, env = process.env } = {}) {
-  if (!execFn && ttlMs > 0 && agyUsageCache && now - agyUsageCache.at < ttlMs) return agyUsageCache.value;
+  const authMtime = execFn ? 0 : harnessAuthChangedAt('agy', env);
+  if (!execFn && ttlMs > 0 && agyUsageCache && now - agyUsageCache.at < ttlMs && authMtime <= agyUsageCache.at) return agyUsageCache.value;
   try {
     const cleanEnv = { ...env };
     for (const key of AGY_PAID_ENV_KEYS) delete cleanEnv[key];

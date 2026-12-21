@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "openwiki",
   "name": "OpenWiki",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "description": "Multi-repo knowledge graph and documentation wiki engine for Total Recall.",
   "license": "MIT",
   "runtime": {
@@ -385,7 +385,7 @@
       },
       {
         "name": "auto-refresh",
-        "description": "Nightly run: collect finished wiki jobs and start new ones for stale wikis across registered repositories",
+        "description": "Weekly run (Sundays at 04:00): collect finished wiki jobs and start new ones for stale wikis across registered repositories",
         "timeout_ms": 300000,
         "effect": "write",
         "output": "json",
@@ -444,7 +444,7 @@
       },
       {
         "name": "schedule",
-        "description": "Show or choose the node for the nightly wiki refresh",
+        "description": "Show or choose the node for the weekly wiki refresh",
         "effect": "write",
         "output": "json",
         "args": [

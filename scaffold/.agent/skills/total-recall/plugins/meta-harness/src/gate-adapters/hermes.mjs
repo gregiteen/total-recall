@@ -114,6 +114,13 @@ export const hermesAdapter = {
     } else if (toolName === 'read_file' || toolName === 'search_files' || toolName === 'session_search' || toolName === 'Read') {
       tool = 'read';
       filePath = toolInput.path || toolInput.file_path || '';
+    } else if (toolName === 'skills_list' || toolName === 'skill_view') {
+      // Hermes's own skill tools: listing/viewing a skill is read-only (docs: skills_list is a
+      // tier-1 listing; skill_view views a SKILL.md or a file in its directory), so it never
+      // needs a receipt. skill_manage writes skills and stays work.
+      tool = 'read';
+    } else if (toolName === 'skill_manage') {
+      tool = 'write';
     } else if (toolName === 'delegate_task') {
       tool = 'agent';
     } else if (/^(web_search|web_extract|x_search)$/.test(toolName)) {

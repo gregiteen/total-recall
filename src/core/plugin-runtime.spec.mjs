@@ -330,6 +330,35 @@ describe('bounded plugin router and upgrade resolution', () => {
     expect(remoteApi.res.body).toEqual({ scoped: true });
   });
 
+  it('does not treat a metadata-only ctime change as a stale router source', async () => {
+    const { loadPluginRouters } = await import('./plugin-runtime.mjs');
+    const dir = add('ctime-stable', { modules: {}, routers: ['http.mjs'] });
+    const file = path.join(dir, 'http.mjs');
+    fs.writeFileSync(file, 'export default (req, res) => { res.status(200).json({ ok: true }); };');
+    const router = expressLib.Router();
+    router.get('/api/ctime/ping', (req, res) => { res.status(200).json({ ok: true }); });
+    const routers = await loadPluginRouters({
+      projectRoot: root,
+      activation: () => ({ enabled: true }),
+      importModule: async () => ({ default: router }),
+    });
+    const ctimeRouter = routers.find((r) => r.pluginId === 'ctime-stable');
+    expect(ctimeRouter).toBeDefined();
+    const before = fs.statSync(file);
+    // Flip a permission bit and restore it so ctime advances while mtime/size/dev/ino stay identical.
+    fs.chmodSync(file, 0o600);
+    fs.chmodSync(file, before.mode & 0o777);
+    const after = fs.statSync(file);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ctimeMs).toBeGreaterThanOrEqual(before.ctimeMs);
+    const res = { code: null, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    let nextCalled = false;
+    await ctimeRouter({ method: 'GET', url: '/api/ctime/ping', path: '/api/ctime/ping', headers: {} }, res, () => { nextCalled = true; });
+    expect(nextCalled).toBe(false);
+    expect(res.code).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+  });
+
   it('keeps cheap-path discovery counts separate: none while unchanged, one per changed owner state', async () => {
     const dir = add('owner', { modules: {}, routers: ['http.mjs'] });
     const loader = await import('./plugin-loader.mjs');

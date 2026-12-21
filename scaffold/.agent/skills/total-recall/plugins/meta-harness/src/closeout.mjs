@@ -140,7 +140,7 @@ async function defaultSiblingJobs(cwd, excludeJobId) {
 }
 
 export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit, author, task, evidence, threadId, verifyCandidate,
-  dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, reviewFn, superseded = [], autoLand = true,
+  dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, reviewFn, superseded = [], autoLand = true, allowance,
   publishedCommit, releaseFn = npmRelease, deployFn, siblingJobsFn = defaultSiblingJobs }) {
   let directory, review, landing, gate, release;
   let phase = 'landing';
@@ -148,7 +148,7 @@ export async function closeOutJob({ cwd, branch, baseCommit, commit = baseCommit
     phase = 'review-unavailable';
     const { executeCodeReview, reviewUnavailable, reviewBlocksPush } = await import('./review.mjs');
     review = await (reviewFn || executeCodeReview)({ cwd, author, task, evidence, threadId,
-      target, dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId });
+      target, dispatchFn, reviewer, availableHarnesses, allowUnknownAuth, includedUsageOnly, retryId, allowance });
     if (review?.ok !== true || reviewUnavailable(review)) {
       if (review?.ok !== true && review?.failureKind === 'goal' && review?.error) {
         phase = 'review';

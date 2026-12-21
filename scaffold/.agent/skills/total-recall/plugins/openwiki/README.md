@@ -36,7 +36,7 @@ Open **OpenWiki** from the dashboard's Plugins folder to search workspace passag
 
 ## How wikis are written
 
-Pages are written by background Metaharness jobs on included Claude/Codex usage, and Metaharness chooses the harness and model. OpenWiki keeps no model, harness, provider or credential. `refresh --apply` and the nightly `auto-refresh` collect finished jobs and start one per stale wiki; accepted pages are committed on their own, leaving any other uncommitted work as it was. See the [skill](skills/openwiki/SKILL.md) for the acceptance rules.
+Pages are written by background Metaharness jobs on included Claude/Codex usage, and Metaharness chooses the harness and model. OpenWiki keeps no model, harness, provider or credential. `refresh --apply` and the weekly `auto-refresh` collect finished jobs and start one per stale wiki; accepted pages are committed on their own, leaving any other uncommitted work as it was. See the [skill](skills/openwiki/SKILL.md) for the acceptance rules.
 
 ## Use it two ways
 

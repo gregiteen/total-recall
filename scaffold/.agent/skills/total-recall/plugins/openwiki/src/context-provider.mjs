@@ -7,6 +7,9 @@ import { searchWikiHubs, wikiBodyStart, wikiTaskTerms as termsOf } from './searc
 import { staleness, stillGenerating } from './refresh.mjs';
 
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
+// A directory is not a readable reference; a missing file stays a reference so the diagnostic
+// can say it is missing (the existing ENOENT path).
+const isDirectory = target => { try { return fs.statSync(target).isDirectory(); } catch { return false; } };
 const within = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)); };
 const sensitive = relative => relative.split(path.sep).some(part => ['.git', '.agent', '.agents', 'node_modules', 'dist', 'build', 'coverage', 'vault', 'memory-vault', 'memory-derived'].includes(part) || /^\.env(?:\.|$)|^secrets\.enc$|\.(?:pem|key|p12|pfx)$/i.test(part));
 const TEXT_EXTENSIONS = new Set(['.md', '.mdx', '.mjs', '.cjs', '.js', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs', '.sh', '.sql', '.json', '.yaml', '.yml', '.toml', '.css', '.html']);
@@ -60,14 +63,20 @@ function references(passage, source, root) {
     if ((!repoRelative && /^[a-z][a-z\d+.-]*:/i.test(raw)) || raw.startsWith('#')) continue;
     const [file, anchor] = (repoRelative ? raw.slice('repo://'.length) : raw).split('#');
     let decoded; try { decoded = decodeURIComponent(file); } catch { continue; }
-    found.push({ target: path.resolve(repoRelative ? root : path.dirname(source.file), decoded), line: Number(anchor?.match(/^L(\d+)/i)?.[1]) || undefined });
+    const target = path.resolve(repoRelative ? root : path.dirname(source.file), decoded);
+    if (isDirectory(target)) continue;
+    found.push({ target, line: Number(anchor?.match(/^L(\d+)/i)?.[1]) || undefined });
   }
   for (const match of passage.matchAll(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g)) {
     const file = match[1].endsWith('.md') ? match[1] : `${match[1]}.md`;
     found.push({ target: path.resolve(root, 'openwiki', file) });
   }
   for (const match of passage.matchAll(/`((?:src|lib|test|tests|docs|scripts)\/[\w./-]+)(?::(\d+)(?:-\d+)?)?`/g)) {
-    found.push({ target: path.resolve(root, match[1]), line: Number(match[2]) || undefined });
+    const target = path.resolve(root, match[1]);
+    // A backticked directory path (`src/core/`) is not a readable reference; skip it instead of
+    // turning it into an alarming "outside permitted workspace" diagnostic.
+    if (isDirectory(target)) continue;
+    found.push({ target, line: Number(match[2]) || undefined });
   }
   return found;
 }

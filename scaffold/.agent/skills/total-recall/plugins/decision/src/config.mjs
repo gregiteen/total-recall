@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hasAuthSecret, readAuthSecret } from '../auth-client.mjs';
-import { decisionEndpoint, DEFAULT_ENDPOINT, FALLBACK_ENDPOINT, DEFAULT_TIMEOUT_MS, DECISION_PROVIDERS, OPENAI_DECISIONS_ENDPOINT } from './client.mjs';
+import { decisionEndpoint, DEFAULT_ENDPOINT, FALLBACK_ENDPOINT, DEFAULT_TIMEOUT_MS, DECISION_PROVIDERS, OPENAI_DECISIONS_ENDPOINT, AGY_DECISIONS_ENDPOINT } from './client.mjs';
 import { DecisionFailure } from './failures.mjs';
 
 const CREDENTIAL = 'DECISION_MODEL_API_KEY';
@@ -81,6 +81,10 @@ function targetConfig(config, options, { credential, credentialSource }) {
   if (!DECISION_PROVIDERS.includes(provider)) throw new DecisionFailure('provider_invalid');
   const timeoutMs = Number(options.timeout ?? (process.env.DECISION_TIMEOUT || DEFAULT_TIMEOUT_MS));
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw new DecisionFailure('timeout_invalid');
+  if (provider === 'agy') {
+    if (options.endpoint) throw new DecisionFailure('endpoint_override');
+    return { ...config, timeoutMs, endpoint: AGY_DECISIONS_ENDPOINT, credentials: [] };
+  }
   if (provider === 'openai') {
     if (options.endpoint) throw new DecisionFailure('openai_endpoint_override');
     return { ...config, timeoutMs, endpoint: OPENAI_DECISIONS_ENDPOINT, credentials: [credentialName(credential || OPENAI_CREDENTIAL)] };
@@ -139,10 +143,12 @@ async function findCredential(config, presenceOnly) {
 }
 
 export async function configuredCredential(config, presenceOnly = false) {
+  if (config?.provider === 'agy') return presenceOnly ? true : 'agy-signed-in';
   return (await findCredential(config, presenceOnly))?.apiKey ?? (presenceOnly ? false : '');
 }
 
 export async function requireCredentialBinding(config) {
+  if (config?.provider === 'agy') return { credential: null, apiKey: 'agy-signed-in' };
   const resolved = await findCredential(config, false);
   if (!resolved) throw new DecisionFailure('credential_missing', undefined, { stage: 'credential_lookup', providerAttempted: false });
   return resolved;

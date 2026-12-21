@@ -7,6 +7,8 @@
  */
 import { coreModule } from './adapters.mjs';
 
+export const DEFAULT_AUTOMATIONS_NODE = 'cloud';
+
 export async function placeTasks(root, { plugin: pluginId, task = null, node = null, off = false }, { load = name => coreModule(root, name), cwd = process.cwd() } = {}) {
   const [loader, store, mesh] = await Promise.all([load('plugin-loader'), load('plugin-store'), load('mesh')]);
   const plugin = loader.getPlugin(pluginId, cwd);
@@ -18,8 +20,9 @@ export async function placeTasks(root, { plugin: pluginId, task = null, node = n
 
   let hostname = null;
   if (!off) {
-    const found = node === 'self' ? mesh.getMeshSelf?.() : mesh.findMeshNode(node);
-    if (!found?.hostname) throw new Error(node === 'self' ? 'This machine has no mesh hostname; name the node with --node <hostname>' : `Node ${node} is not recorded in the mesh`);
+    const targetNode = node || DEFAULT_AUTOMATIONS_NODE;
+    const found = targetNode === 'self' ? mesh.getMeshSelf?.() : mesh.findMeshNode(targetNode);
+    if (!found?.hostname) throw new Error(targetNode === 'self' ? 'This machine has no mesh hostname; name the node with --node <hostname>' : `Node ${targetNode} is not recorded in the mesh`);
     hostname = found.hostname;
   }
 

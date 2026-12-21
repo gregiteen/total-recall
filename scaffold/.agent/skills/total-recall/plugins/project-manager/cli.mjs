@@ -33,7 +33,7 @@ const commands = {
   doc: { ...readScope, kind: { type: 'string' }, append: { type: 'string' }, section: { type: 'string' }, body: { type: 'string' } },
   verify: { ...scope, node: { type: 'string' }, 'release-receipt': { type: 'string' } },
   run: { ...scope, execute: { type: 'boolean' }, once: { type: 'boolean' }, background: { type: 'boolean' },
-    'retry-blocked': { type: 'boolean' }, objective: { type: 'string' } },
+    'retry-blocked': { type: 'boolean' }, objective: { type: 'string' }, 'max-tokens': { type: 'string' } },
   observe: { json: { type: 'boolean' }, snapshot: { type: 'boolean' } },
   observation: { json: { type: 'boolean' } },
   changes: { json: { type: 'boolean' }, epoch: { type: 'string' }, after: { type: 'string' } },
@@ -102,6 +102,11 @@ export async function run(argv = []) {
     }
     if (!Object.hasOwn(commands, subcommand)) throw new Error(`Unknown Project Manager command ${subcommand}`);
     const { values } = parseArgs({ args, options: commands[subcommand] });
+    const bound = values['max-tokens'];
+    if (bound !== undefined && (!values.objective?.trim() || values.background || !/^[1-9]\d*$/.test(bound)
+        || !Number.isSafeInteger(Number(bound)))) {
+      throw new Error('--max-tokens requires a positive integer and a single --objective without --background');
+    }
     if ((values.once || values.background || values['retry-blocked'] || values.objective !== undefined) && !values.execute) {
       throw new Error('Pass --execute to change orchestration state');
     }
@@ -409,6 +414,7 @@ export async function run(argv = []) {
           signal: controller.signal, singlePass: subcommand === 'reconcile' || values.once || values.background,
           scope: selected, identify, authorize: requireLocalTaskPlacement, reconcileCampaign: subcommand === 'reconcile',
           objective: values.objective ?? null,
+          ...(bound !== undefined ? { maxTokens: Number(bound) } : {}),
           retryBlocked: values['retry-blocked'],
           campaign: values.background ? { scope: selected, startedAt: new Date().toISOString() } : undefined,
           onEvent: event => { if (!json) console.error(`${event.project} ${event.state}${event.job ? ` · ${event.job}` : ''}`); },

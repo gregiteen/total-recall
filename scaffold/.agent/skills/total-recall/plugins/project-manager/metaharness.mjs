@@ -87,10 +87,14 @@ export function metaharnessClient(projectRoot = process.cwd()) {
       }
       return { state: 'enabled' };
     },
-    async start(repo, brief, title, { manual = false } = {}) {
+    async start(repo, brief, title, { manual = false, maxTokens } = {}) {
+      if (maxTokens !== undefined && (!manual || !Number.isSafeInteger(maxTokens) || maxTokens < 1)) {
+        throw new Error('Invalid objective token allowance');
+      }
       const result = await command('orchestrate', [brief, '--title', title, '--cwd', repo.path,
         '--execute', '--background', '--gate', '--tier', 'full', '--auto-review',
-        ...(manual ? ['--manual'] : [])], repo.path);
+        ...(manual ? ['--manual', '--direct'] : []),
+        ...(maxTokens !== undefined ? ['--max-tokens', String(maxTokens)] : [])], repo.path);
       if (result.background !== true || typeof result.job !== 'string' || !result.job) throw new Error('Metaharness did not confirm background dispatch');
       return result.job;
     },

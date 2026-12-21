@@ -1,7 +1,7 @@
 {
   "id": "meta-harness",
   "name": "Metaharness",
-  "version": "0.5.82",
+  "version": "0.5.83",
   "description": "Discover, configure, document, track, and run coding agent harnesses through Total Recall across mesh nodes.",
   "configuration": {
     "fields": [
@@ -2062,6 +2062,18 @@
             "label": "Task description",
             "required": true,
             "positional": true
+          },
+          {
+            "name": "direct",
+            "flag": "--direct",
+            "type": "boolean",
+            "label": "One bounded objective without a planner turn"
+          },
+          {
+            "name": "maxTokens",
+            "flag": "--max-tokens",
+            "type": "number",
+            "label": "Aggregate planner, worker and review token allowance"
           },
           {
             "name": "orchestrator",

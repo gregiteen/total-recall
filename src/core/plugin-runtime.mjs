@@ -67,7 +67,7 @@ export async function loadPluginModule(id, name, { activeRequired = false, requi
 const statStamp = (file) => {
   try {
     const stat = fs.statSync(file);
-    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
   } catch { return 'absent'; }
 };
 const realOf = (file) => { try { return fs.realpathSync(file); } catch { return null; } };

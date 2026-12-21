@@ -19,6 +19,9 @@ export async function updateMeshBrainPackages({version,versions,listNodes,exec,s
   // A stored record with no live counterpart is a machine that left the mesh, but when every
   // row is stored the mesh itself did not answer, and that must not read as a clean run.
   const meshAnswered=nodes.some(node=>!node.vault_only);
+  if(nodes.length>0 && !meshAnswered){
+    return {failed:1,mesh_unavailable:true,results:[{node:'mesh',status:'failed',error:'Mesh control plane did not answer; skipping per-node offline claims'}]};
+  }
   for(const node of nodes){
     if(node.self)continue;
     const name=node.ip || node.hostname || 'unidentified peer';

@@ -28,6 +28,27 @@ import { runCloudroom } from './cloudroom-run.mjs';
 export const ROUTE_MODES = ['auto', 'mesh', 'cloudroom', 'local'];
 const nodePattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}$/;
 const CONFIG_REL = path.join('.agent', 'skills', 'code-quality', 'config.json');
+const CQ_JOB_DEST_RE = /^~\/tr-checks\/cq-job-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function readPinnedLeaderHosts() {
+  try {
+    const agentDir = process.env.AGENT_DIR || path.join(os.homedir(), '.agent');
+    const file = path.join(agentDir, 'skills', 'total-recall', 'config', 'leader.json');
+    if (!fs.existsSync(file)) return new Set();
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return new Set([data?.host, data?.ip, data?.hostname].filter(Boolean).map(v => String(v).toLowerCase()));
+  } catch {
+    return new Set();
+  }
+}
+
+function isProductionTarget(peer, leaderHosts = readPinnedLeaderHosts()) {
+  if (!peer) return false;
+  const labels = Array.isArray(peer.labels) ? peer.labels.map(l => String(l).toLowerCase()) : [];
+  const role = String(peer.role || '').toLowerCase();
+  if (labels.includes('production') || labels.includes('droplet') || labels.includes('leader') || role === 'production' || role === 'leader') return true;
+  const candidates = [peer.ip, peer.name, peer.hostname].filter(Boolean).map(v => String(v).toLowerCase());
+  return candidates.some(v => v === 'cloud.mesh' || v.startsWith('cloud.') || leaderHosts.has(v));
+}
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -96,8 +117,10 @@ export function openPeers(nodes) {
     .filter(node => node && node.online === true && node.self !== true && node.vault_only !== true)
     .map(node => ({
       name: node.os_hostname || node.title || node.hostname || node.ip,
+      hostname: node.hostname || null,
       ip: node.ip || null,
       os: node.os || null,
+      role: node.role || null,
       labels: Array.isArray(node.labels) ? node.labels : [],
     }))
     .filter(node => typeof node.name === 'string' && node.name.length > 0);
@@ -127,6 +150,7 @@ export function selectRouteTargets({ route = 'auto', peers = [], accesses = {},
   }
   if (route === 'mesh' || route === 'auto') {
     for (const peer of selected) {
+      if (isProductionTarget(peer)) continue;
       const access = accesses[peer.name];
       if (!access?.user || !access?.host) continue;
       ordered.push({ kind: 'mesh', node: peer.name, reason: 'mesh-access' });
@@ -240,11 +264,13 @@ export async function routeRun(args, {
       continue;
     }
     if (target.kind === 'mesh') {
+      let dest = null;
       try {
         const attempt = await runMeshJob({ root, node: target.node, tier: options.tier, only: options.only, wait: options.wait, configDigest, tr, trRaw, snapshotFn, sourceRootsFn });
+        dest = attempt.result?.dest ?? null;
         evidence.attempts.push({ kind: 'mesh', node: target.node, ...attempt.summary });
         if (attempt.ok) {
-          const remoteReport = await fetchRemoteReport({ node: target.node, dest: attempt.result.dest, trRaw });
+          const remoteReport = await fetchRemoteReport({ node: target.node, dest, trRaw });
           const receipt = finish({ backend: 'mesh', node: target.node, ok: true, result: { ...attempt.result, remoteReport: remoteReport?.summary ?? null } });
           if (remoteReport?.report) {
             await importRemoteReport(root, remoteReport, { node: target.node, jobId: attempt.result.jobId });
@@ -254,6 +280,8 @@ export async function routeRun(args, {
         }
       } catch (error) {
         evidence.attempts.push({ kind: 'mesh', node: target.node, ok: false, error: error.message });
+      } finally {
+        if (dest) await cleanupRemoteJobDir({ node: target.node, dest, trRaw });
       }
     }
   }
@@ -340,6 +368,17 @@ export async function runMeshJob({ root, node, tier, only = null, wait = 540, co
   const ok = state?.state === 'done' && state?.exit_code === 0;
   return { ok, result: { jobId, dest: `~/tr-checks/${name}`, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null, logTail: state?.log_tail ?? '' },
     summary: { jobId, ok, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null } };
+}
+
+/** Remove the exact temporary cq-job-<uuid> directory left on the peer after a routed gate run. */
+export async function cleanupRemoteJobDir({ node, dest, trRaw = trCommand }) {
+  if (!dest || !CQ_JOB_DEST_RE.test(dest)) return { ok: false, skipped: true };
+  try {
+    const res = await trRaw(['mesh', 'exec', node, '--timeout', '30', '--json', `rm -rf "${dest.replace(/^~/, '$HOME')}"`], { timeout: 45_000 });
+    return { ok: res.exitCode === 0, dest };
+  } catch (error) {
+    return { ok: false, dest, error: error.message };
+  }
 }
 
 /** Read the remote gate report left by the mesh job. */

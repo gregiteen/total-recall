@@ -46,7 +46,7 @@ export function scanSource(targetPath) {
       if (!testFile && /os\.(?:getenv\(\s*|environ(?:\.get\(\s*|\[\s*))['"][A-Z_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)['"]/.test(line)) rules.push(['python-ambient-credential-review', 'HIGH']);
       if (!testFile && /\.(?:sh|bash|ps1)$/.test(file) && /\$(?:env:|\{)?[A-Z_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)\b/.test(line)) rules.push(['shell-ambient-credential-review', 'HIGH']);
       if (!testFile && /(?:from\s*|import\s*\()\s*['"][^'"]*total-recall[^'"]*\/(?:secrets-store|secrets-gateway|crypto)\.mjs/.test(line)) rules.push(['core-secret-ownership', 'HIGH']);
-      if (!testFile && /(?:secret|passphrase|password).*(?:\|\||\?\?).*['"][^'"]+['"]/i.test(line)) rules.push(['credential-default-review', 'HIGH']);
+      if (!testFile && /\b(?:api[_-]?secret|client[_-]?secret|signing[_-]?secret|jwt[_-]?secret|secret|passphrase|password)\b[^;\n]*(?:\|\||\?\?)\s*['"][^'"]+['"]/i.test(line)) rules.push(['credential-default-review', 'HIGH']);
       for (const [rule, severity] of rules) findings.push({ file: path.relative(root, file) || path.basename(file), line: index + 1, rule, severity, detail: 'Review owning source; matched content withheld' });
     });
   }

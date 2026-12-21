@@ -17,6 +17,8 @@ total-recall project-manager run --repo <repo> --project <name> --objective "<wh
 
 Use `--repo` and `--project` to narrow the scope. `--objective` submits one operator objective for the one project it resolves and keeps tracking that submission; it never fans out to a second brief. Add `--once` for one reconciliation pass. Restarting the command resumes from the saved Metaharness job IDs and recovers an interrupted launch by its recorded tracking title. Outstanding blockers produce a nonzero foreground exit. The status command includes each blocker. If several historical parents still hold a project, status shows the first outstanding receipt and lists the other active attempts in JSON.
 
+For a single operator objective PM sends `--direct` to Metaharness, skipping the planner while keeping the full gate and review. Add `--max-tokens N` to the PM run to share an allowance across attempts and review. Use a positive integer with `--objective` and `--execute`. Campaigns do not accept this flag. Without it, PM sets no cap. A provider event may exceed the remaining amount before the harness sees usage. Unknown usage stops the next attempt.
+
 ## Closure
 
 A submission is complete only when **all** of these hold:

@@ -802,7 +802,7 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
     if (receipt?.ok !== true || typeof receipt.receipt !== 'string' || !receipt.receipt) throw notReady('Total Recall preflight did not issue a receipt');
   };
   const findCommands = async () => {
-    if (rulesOnly) return null;
+    if (rulesOnly || /^### Recommended task commands \((?:hybrid|lexical)\)$/m.test(capsule.context)) return null;
     try {
       const res = await probe(binary, ['help', task, '--json'], { cwd, timeoutMs: 30000, maxBytes: 1024 * 1024, env: agentEnvironment(env) });
       const out = String(res.stdout || '');
@@ -837,7 +837,8 @@ export async function totalRecallBootstrap(request, { probe = runProcess, env = 
   ]);
   const docs = JSON.parse(docsRaw);
   if (docs.ok !== true) throw notReady('Official agent documentation is unavailable or stale');
-  const matches = Array.isArray(found?.matches) ? found.matches.slice(0, 12) : [];
+  const matches = Array.isArray(found?.matches)
+    ? found.matches.filter(m => m?.callable !== false && typeof m?.verb === 'string').slice(0, 3) : [];
   const references = `${matches.length ? `Commands that match this task (Total Recall semantic command search):\n${matches.map(m => `- ${m.verb} — ${m.description}`).join('\n')}\n` : ''}Core Total Recall CLIs: total-recall openwiki hubs --json, total-recall openwiki context "<question>", total-recall project-manager status, total-recall git, total-recall auth, total-recall flag, total-recall remember, total-recall composable-cli. For anything else, run total-recall help "<what you need>" to find the command, then total-recall <namespace> --help for its arguments. Do not load whole command inventories.`;
   const operatingContext = hasEvidence ? capsule.context.slice(0, evidenceStart).trimEnd() : capsule.context;
   const projectWorkflow = request.internalReasoning === true ? '' : '\nFor project work, load the project-management skill and work from the owning project\'s audit, requirements, architecture, development plan and tracker. Record changes and verification in its tracker.';

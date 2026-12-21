@@ -554,8 +554,8 @@ export async function buildCliSemanticIndex({
   let failedCount = 0;
   const processedVerbs = [];
 
-  // Process with concurrency batching
-  const BATCH_SIZE = 8;
+  // Process with bounded concurrency so CPU-bound local embedding runtimes are not saturated.
+  const BATCH_SIZE = Math.max(1, Number(process.env.TR_CLI_INDEX_CONCURRENCY) || 2);
   for (let i = 0; i < harvested.length; i += BATCH_SIZE) {
     const batch = harvested.slice(i, i + BATCH_SIZE);
     await Promise.all(batch.map(async (verb) => {

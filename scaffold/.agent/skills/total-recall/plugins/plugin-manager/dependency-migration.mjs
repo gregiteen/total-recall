@@ -19,10 +19,17 @@ const BEFORE = "package.json.before";
 const ARCHIVE_FILES = [BEFORE, NPM_LOCK, PNPM_LOCK, WORKSPACE];
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
 
-function run(program, args, { cwd, timeout = 30_000, env } = {}) {
-  const result = spawnSync(program, args, { cwd, env, timeout, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+function run(program, args, { cwd, timeout = 30_000, env, onStderr } = {}) {
+  const result = spawnSync(program, args, {
+    cwd,
+    env: env ?? { ...process.env, CI: "true", npm_config_confirm_modules_purge: "false" },
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
   if (result.error || result.status !== 0) {
-    const detail = result.error?.message || (result.stderr || result.stdout).trim().split("\n").slice(-4).join("\n");
+    const detail = result.error?.message || (result.stderr || result.stdout).trim().split("\n").slice(-6).join("\n");
     throw new Error(`${program} ${args[0]} failed: ${detail || result.signal || result.status}`);
   }
   return result.stdout.trim();
@@ -147,7 +154,7 @@ function approvedHost(store, candidate, version) {
 function sharedSettings(root, yaml) {
   const pkg = JSON.parse(regularFile(path.join(root, MANIFEST)));
   const config = yaml.parse(regularFile(path.join(root, WORKSPACE)).toString());
-  if (config?.nodeLinker !== "isolated" || config?.virtualStoreType !== "global" || config?.packageImportMethod !== "hardlink"
+  if (config?.nodeLinker !== "isolated" || config?.virtualStoreType !== "global" || !["hardlink", "auto"].includes(config?.packageImportMethod)
       || !pkg.packageManager?.startsWith("pnpm@") || !EXACT_VERSION.test(pkg.packageManager.slice("pnpm@".length))
       || !fileIfPresent(path.join(root, PNPM_LOCK))?.isFile()) {
     throw new Error("Shared host is linked but checkout settings do not persist the shared layout");
@@ -214,6 +221,7 @@ function currentInventory(owner, store) {
 function assertAvailableTarget(owner, store, expected) {
   const { groups } = currentInventory(owner, store);
   const targets = groups.find(({ version }) => version === owner.exactVersion)?.targets ?? [];
+  if (expected && inside(store, expected)) return;
   const conflict = targets.find(({ realpath }) => inside(store, realpath) && realpath !== expected);
   if (conflict) {
     const action = expected ? "" : " Use --shared-host with the approved target.";
@@ -258,19 +266,21 @@ function registerMigratedProject(store, stage, root) {
   }
 }
 
-export async function migrateDependency(owner, { apply, quiesced, sharedHost, provisionFirst }) {
+export async function migrateDependency(owner, { apply, quiesced, sharedHost, provisionFirst, allowStoreTarget = false }) {
   assertOwner(owner);
-  if (provisionFirst && sharedHost !== undefined) throw new Error("Choose one of --provision-first or --shared-host");
+  if ([provisionFirst, allowStoreTarget, sharedHost !== undefined].filter(Boolean).length > 1) {
+    throw new Error("Choose one of --provision-first, --allow-store-target, or --shared-host");
+  }
   if (!apply) return { status: "preview", owner, changes: [MANIFEST, WORKSPACE, PNPM_LOCK, "node_modules"] };
   requireQuiesced(quiesced);
-  if (!provisionFirst && !path.isAbsolute(sharedHost ?? "")) {
+  if (!provisionFirst && !allowStoreTarget && !path.isAbsolute(sharedHost ?? "")) {
     throw new Error("Apply requires --shared-host with the proven absolute package realpath or --provision-first");
   }
   const root = owner.checkout;
   verifyWorkspaceScope(root);
   const store = globalVirtualStore(path.dirname(root));
-  const expected = provisionFirst ? null : approvedHost(store, sharedHost, owner.exactVersion);
-  if (provisionFirst && (owner.installed.layout !== "checkout-copy" || owner.installed.symlink)) {
+  const expected = (provisionFirst || allowStoreTarget) ? null : approvedHost(store, sharedHost, owner.exactVersion);
+  if ((provisionFirst || allowStoreTarget) && (owner.installed.layout !== "checkout-copy" || owner.installed.symlink)) {
     throw new Error("First provisioning requires a regular npm host tree in the selected checkout");
   }
   const lockHost = expected ?? owner.installed.realpath;
@@ -282,13 +292,13 @@ export async function migrateDependency(owner, { apply, quiesced, sharedHost, pr
       verifyRuntime(root, store, expected, owner.exactVersion);
       return { status: "already-shared", owner, sharedHost: expected };
     }
-    assertAvailableTarget(owner, store, expected);
+    if (!allowStoreTarget) assertAvailableTarget(owner, store, expected);
     const yaml = createRequire(path.join(lockHost, MANIFEST))("yaml");
-    return migrateOwner(owner, store, expected, yaml);
+    return migrateOwner(owner, store, expected, yaml, { allowStoreTarget });
   });
 }
 
-function migrateOwner(owner, store, expected, yaml) {
+function migrateOwner(owner, store, expected, yaml, { allowStoreTarget = false } = {}) {
   const { checkout: root, exactVersion: version } = owner;
   const manifestFile = path.join(root, MANIFEST);
   const manifest = regularFile(manifestFile);
@@ -333,7 +343,7 @@ function migrateOwner(owner, store, expected, yaml) {
     const allowBuilds = builds.length ? `\nallowBuilds:\n${builds.map((name) => `  ${JSON.stringify(name)}: true`).join("\n")}` : "";
     const configuredOverrides = Object.entries(overrides).map(([name, spec]) => `  ${JSON.stringify(name)}: ${JSON.stringify(spec)}`);
     const overrideConfig = configuredOverrides.length ? `\noverrides:\n${configuredOverrides.join("\n")}` : "";
-    fs.writeFileSync(path.join(stage, WORKSPACE), `nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: hardlink${allowBuilds}${overrideConfig}\n`);
+    fs.writeFileSync(path.join(stage, WORKSPACE), `nodeLinker: isolated\nvirtualStoreType: global\npackageImportMethod: auto${allowBuilds}${overrideConfig}\n`);
     const storeDir = path.dirname(path.dirname(store));
     run("pnpm", ["--store-dir", storeDir, "import"], { cwd: stage, timeout: 180_000 });
     const stagedLock = path.join(stage, PNPM_LOCK);
@@ -343,11 +353,11 @@ function migrateOwner(owner, store, expected, yaml) {
       return document.toJS();
     });
     const verifiedLockResolutions = verifyImportedLock(lock, projectLockDocument(documents));
-    run("pnpm", ["--store-dir", storeDir, "install", "--frozen-lockfile", "--prod=false"], { cwd: stage, timeout: 300_000 });
+    run("pnpm", ["--store-dir", storeDir, "install", "--frozen-lockfile", "--prefer-offline", "--prod=false", "--reporter=append-only"], { cwd: stage, timeout: 900_000 });
     if (!regularFile(stagedLock).equals(frozen)) throw new Error("Frozen install changed the staged lockfile");
     const target = expected ?? approvedHost(store, inspectHost(stage, store).realpath ?? "", version);
     verifyRuntime(stage, store, target, version);
-    assertAvailableTarget(owner, store, expected);
+    if (!allowStoreTarget) assertAvailableTarget(owner, store, expected);
     assertIdle(owner);
     assertUnchanged(root, snapshot);
 

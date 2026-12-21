@@ -3,7 +3,7 @@ name: plugin-manager
 description: Autonomous plugin lifecycle manager for Total Recall plugins (create, install, update, refresh, info, library, vendor, audit-skills, and audit-lifecycle).
 repo_scoped: false
 metadata:
-  version: "0.1.4"
+  version: "0.1.5"
 ---
 
 # Plugin Manager (`total-recall plugin-manager` / `total-recall plugin`)
@@ -14,6 +14,7 @@ Use this plugin when creating, installing, inspecting, refreshing, updating, ven
 1. Never hand-build `plugin.json` or plugin folder layout from scratch — always use `total-recall plugin-manager create <id> ...` (which ships `skills/<id>/SKILL.md` and `manifest.skills` by default and requests private GitHub provisioning). Choose `--local-only` explicitly for offline work; use `--public` only when authorized. Never guess an origin, skip a failed identity check or upload code without the Git owner gate.
 2. Keep `manifest.skills` aligned with the declared skill. Use Skill Manager to update the canonical skill, and record the requirement and resulting source revision in the owning project.
 3. After plugin changes, run `total-recall plugin refresh` and verify with `total-recall plugin info <id>`, `total-recall plugin-manager audit-skills --json`, and `total-recall plugin-manager audit-lifecycle --plugin <id> --json`.
+4. Every plugin keeps operator-specific stack and information out of its code and manifest. Paths, usernames, hostnames, mesh addresses, node names, provider accounts and personal repositories come from configuration, Auth, the project registry or the host's resolvers. Move a hardcoded value to configuration; never delete it. Prove the configured value reproduces today's behavior with a test before removing the literal. A hardcoded value is a defect to report to the operator, never a default.
 
 ## Mandatory End-to-End Plugin Lifecycle Checklist
 

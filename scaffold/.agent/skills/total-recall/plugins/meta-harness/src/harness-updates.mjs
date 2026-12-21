@@ -27,7 +27,10 @@ export const HARNESS_UPDATERS = Object.freeze({
   pi: { binary: 'pi', update: ['update', '--self'], idleOnly: true },
   cline: { binary: 'cline', update: ['update'], idleOnly: true },
   openclaw: { binary: 'openclaw', update: ['update', '--yes'], idleOnly: true },
-  dsh: { binary: 'dsh', owner: 'No supported custom DSH installer is configured; the installed build is left untouched.', noVersionProbe: true },
+  // DSH is published to npm as @deepseek-ai/dsh and installed globally, so its own package
+  // manages updates like the other npm-based harnesses. Only a global npm install is moved:
+  // anything else (a local checkout, a pinned runtime) reports unsupported and is left alone.
+  dsh: { binary: 'dsh', npm: '@deepseek-ai/dsh' },
   goose: { binary: 'goose', update: ['update'], standalone: true, idleOnly: true },
   aider: { binary: 'aider', uv: 'aider-chat', idleOnly: true },
   openhands: { binary: 'openhands', uv: 'openhands', idleOnly: true },
