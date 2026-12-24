@@ -175,18 +175,40 @@ export async function taskCommands(task, { limit = 6, timeoutMs = 4000, query, p
   } catch { return []; }
 }
 
-const CORE_CLI_REFERENCE = '  Core CLI & OpenWiki: project-manager, openwiki, recall, git, auth, meta-harness, release, composable-cli, flag, remember (discover all plugins: `total-recall plugin list` · `total-recall help "<topic>"`).';
+const CORE_CLI_REFERENCE = '  Core CLI & Action Classes: every plugin has a CLI — run `total-recall help "<what do I say to ...>"` for instant semantic match, `total-recall help` for all action classes, or `total-recall plugin list`.';
 
-function formatTaskCommands(commands) {
+export function openwikiStatusLine(root) {
+  if (!root) return null;
+  try {
+    const wikiDir = path.join(root, 'openwiki');
+    if (!fs.existsSync(wikiDir)) {
+      return '  OpenWiki: none in this repo — search all repos via `total-recall openwiki search "<query>" --all-vaults` or bootstrap via `total-recall openwiki generate`.';
+    }
+    const markerPath = path.join(wikiDir, '.last-update.json');
+    if (fs.existsSync(markerPath)) {
+      const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+      const date = typeof marker.updatedAt === 'string' ? marker.updatedAt.slice(0, 10) : 'unknown date';
+      const status = marker.status || 'present';
+      return `  OpenWiki: ready (${date}, ${status}) — read repo architecture & linked source evidence first via \`total-recall openwiki context "<task>"\`.`;
+    }
+    return '  OpenWiki: present — read repo architecture & linked source evidence first via `total-recall openwiki context "<task>"`.';
+  } catch {
+    return null;
+  }
+}
+
+function formatTaskCommands(commands, root = null) {
   const lines = [CORE_CLI_REFERENCE];
+  const wikiLine = openwikiStatusLine(root);
+  if (wikiLine) lines.push(wikiLine);
   if (!commands.length) return lines;
   lines.push('  Commands for this task (CLI index; use these before building or hand-rolling anything):');
   for (const c of commands) lines.push(`    ${c.verb} — ${String(c.description || '').split('\n')[0].slice(0, 160)}`);
   return lines;
 }
 
-function printTaskCommands(commands) {
-  for (const line of formatTaskCommands(commands)) console.log(line);
+function printTaskCommands(commands, root = null) {
+  for (const line of formatTaskCommands(commands, root)) console.log(line);
 }
 
 function formatInlineAckBody({ root, task, result, commands }) {
@@ -198,7 +220,7 @@ function formatInlineAckBody({ root, task, result, commands }) {
   if (result.file) lines.push(`  receipt: ${result.file}`);
   const router = readGateDeclarations().router;
   if (router) lines.push(`  next: ${router.use}`);
-  lines.push(...formatTaskCommands(commands));
+  lines.push(...formatTaskCommands(commands, root));
   lines.push('Your context capsule follows. Read all of it before any other tool call.');
   lines.push(result.capsule || '');
   return lines.join('\n');
@@ -301,7 +323,7 @@ async function ack(args) {
     if (!block) return printFailure(['Codex could not stage the acknowledgment in the current context. Run it again.']);
     if (wantsJson) console.log(JSON.stringify({ ok: true, capsule: block, commands, dependencies }));
     else {
-      printTaskCommands(commands);
+      printTaskCommands(commands, root);
       console.log(block);
     }
     return;
@@ -405,7 +427,7 @@ async function ack(args) {
     const age = result.unchanged.ageMs < 60000 ? 'less than a minute ago' : `${Math.round(result.unchanged.ageMs / 60000)} minutes ago`;
     console.log(`✔ tr-preflight recorded: this session received the capsule for this same task ${age}, and its rules and skills are unchanged, so it is not printed again.`);
     for (const note of result.notes || []) console.log(`  note: ${note}`);
-    printTaskCommands(commands);
+    printTaskCommands(commands, root);
     finishSession();
     return;
   }
@@ -501,7 +523,7 @@ async function gate(args) {
     const harness = flag(args, '--harness');
     if (harness) {
       const identity = { session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call),
-        loadedSkill: skillOfPayload(call), nativeToolUseId: call.tool_use_id };
+        payload: call, loadedSkill: skillOfPayload(call), nativeToolUseId: call.tool_use_id };
       const { adapters, failures } = await loadGateAdapters(typeof call.cwd === 'string' ? call.cwd : process.cwd());
       const adapter = adapters?.get?.(harness);
       if (!adapter) {
@@ -543,7 +565,7 @@ async function gate(args) {
       return;
     }
     const skillWrite = await skillWriteDecision(skillWritePaths(call, call), typeof call.cwd === 'string' ? call.cwd : undefined);
-    const answer = evaluate(call, { harness: 'generic', skillWrite, session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) });
+    const answer = evaluate(call, { payload: call, harness: 'generic', skillWrite, session: sessionOf(call), subagent: isSubagentPayload(call), nativeTool: nativeToolOf(call), loadedSkill: skillOfPayload(call) });
     process.stdout.write(`${JSON.stringify(answer)}\n`);
     if (answer.decision === 'allow') process.exitCode = 0;
     else explain(answer.reason, answer.fix || ACK_COMMAND);
@@ -854,7 +876,7 @@ export function metaharnessPaused(command) {
   };
 }
 
-function judge(call, { harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, skillWrite = null, nativeToolUseId } = {}) {
+function judge(call, { payload, harness, readablePaths, session = null, subagent = false, nativeTool = null, loadedSkill = null, skillWrite = null, nativeToolUseId } = {}) {
   const broken = gatePackageBroken();
   if (broken) return whenGateFails(call, new Error(broken));
   // The command may change directory before it runs (`cd <repo> && total-recall ...`), and the CLI
@@ -975,24 +997,13 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
       // A new session that is covered by a delegated window (a subagent the harness started)
       // answers to whoever started it, like the receipt checks, so it is not held here either.
       if (!lastSessionAck(session) && lastDelegatedMs(root) > 0) return null;
-      // The session's working repo is the one it acknowledged, not the shell's cwd: a harness
-      // starts each shell in the workspace folder, so a session that acknowledged in another
-      // repository must not be asked for this folder's project documents.
-      const anchor = own?.root || root;
-      // A write outside the repository root (e.g. the global brain) is not repository work.
-      // Resolve symlinks on both sides: macOS temp paths differ between /var and /private/var.
-      if (targetPath) {
-        let resolved = String(targetPath);
-        try { resolved = fs.realpathSync(targetPath); } catch { try { resolved = path.join(fs.realpathSync(path.dirname(targetPath)), path.basename(targetPath)); } catch { /* keep as given */ } }
-        if (!resolved.startsWith(anchor + path.sep) && resolved !== anchor) return null;
-      }
-      // The rule is: read the owning project's documents before editing. A Project Manager
-      // command alone does not satisfy it — the session must have read at least one of the
-      // five-document suite files (AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN, PROJECT_TRACKER).
-      if (sessionReadProjectDocs(anchor, session)) return null;
+      const targets = skillWritePaths({ ...call, tool, path: targetPath }, payload);
+      const owners = targets.length ? targets.map(file => projectOwner(file, anchor)) : [anchor];
+      const missing = owners.find(owner => owner && !sessionReadProjectDocs(owner, session));
+      if (!missing) return null;
       return {
-        reason: `TR-PREFLIGHT gate: this session has not read the project documents for ${anchor} yet. Read the owning project's docs before editing: docs/projects/<state>/<PROJECT>/ AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER (or run \`total-recall project-manager plan --repo ${anchor} --json\` and read the documents it names).`,
-        fix: `total-recall project-manager plan --repo ${anchor} --json`,
+        reason: `TR-PREFLIGHT gate: this session has not read the project documents for ${missing} yet. Read the owning project's docs before editing: docs/projects/<state>/<PROJECT>/ AUDIT, PRD, ARCHITECTURE, DEVELOPMENT_PLAN and PROJECT_TRACKER (or run \`total-recall project-manager plan --repo ${missing} --json\` and read the documents it names).`,
+        fix: `total-recall project-manager plan --repo ${missing} --json`,
       };
     },
   });
@@ -1056,7 +1067,8 @@ function judge(call, { harness, readablePaths, session = null, subagent = false,
     // Reading one of the owning project's five-document files satisfies the "read the project
     // docs before working" rule for this session.
     if (session && !delegated && decision.decision === 'allow' && call.tool === 'read' && isProjectDocPath(call.path)) {
-      touchProjectDocs(anchor, session);
+      const owner = projectOwner(path.resolve(call.cwd || process.cwd(), call.path), anchor);
+      if (owner) touchProjectDocs(owner, session);
     }
     if (decision.decision === 'allow' && call.tool === 'agent' && !subagent &&
         (!session || (ownAck && !arrivedAt && lastPromptMs(session) <= ownAck &&
@@ -1191,16 +1203,37 @@ function sessionStart(args = []) {
   process.exitCode = 0;
 }
 
+// Resolve new paths through their nearest existing ancestor, including symlinks.
+function projectOwner(file, anchor) {
+  let dir = file;
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  const resolved = fs.realpathSync(dir);
+  const owner = findRoot(fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved));
+  if (owner === anchor) return anchor;
+  if (fs.existsSync(path.join(owner, '.git')) || (owner !== os.homedir() && fs.existsSync(path.join(owner, '.agent')))) return owner;
+  return resolved.startsWith(anchor + path.sep) ? anchor : null;
+}
+
 function codexAckPost() {
   try {
     const call = JSON.parse(readStdin() || '{}');
     const command = call.tool_input?.command || call.tool_input?.cmd;
-    if (call.hook_event_name === 'PostToolUse' && !process.env.TR_META_HARNESS_RUN && !isSubagentPayload(call) &&
-        isAckCommand(command)) {
-      confirmCodexAcknowledgment({
-        session: sessionOf(call), toolUseId: call.tool_use_id,
-        cwd: ackDirectory(command, call.cwd || process.cwd()), toolResponse: call.tool_response,
-      });
+    if (call.hook_event_name === 'PostToolUse' && !process.env.TR_META_HARNESS_RUN && !isSubagentPayload(call) && command) {
+      const cwd = ackDirectory(command, callDirectory(call) || call.cwd || process.cwd());
+      const session = sessionOf(call);
+      if (isAckCommand(command)) {
+        confirmCodexAcknowledgment({ session, toolUseId: call.tool_use_id, cwd, toolResponse: call.tool_response });
+      } else if (session) {
+        const match = /^total-recall fs read (?:'([^']+)'|"([^"$\x60]+)"|([^\s;&|$<>\x60]+))(?: --lines \d+-\d+)?$/.exec(command);
+        const result = call.tool_response;
+        if (match && result?.exit_code === 0 && typeof result.output === 'string') {
+          const file = fs.realpathSync(path.resolve(cwd, match[1] || match[2] || match[3]));
+          const owner = findRoot(path.dirname(file));
+          if (isProjectDocPath(file) && /^# .+ \(\d+ bytes\)\r?\n.+/m.test(result.output) && fs.statSync(file).isFile()) {
+            touchProjectDocs(owner, session);
+          }
+        }
+      }
     }
   } catch { /* an unconfirmed response never grants standing */ }
   console.log('{}');

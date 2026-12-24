@@ -183,6 +183,7 @@ export async function compileContext({
   }
   // The project the agent is landing in: name/state, the five documents in one line each and
   // what comes next. The docs-first gate reads this brief instead of asking for a file read.
+  let projectBrief;
   if (project?.ok) {
     const docLines = Object.entries(project.docs || {}).map(([kind, doc]) =>
       `- ${kind}: ${doc.present ? (doc.line || 'present') : 'missing'}${doc.digest ? ` [${doc.digest}]` : ''}`);
@@ -195,13 +196,14 @@ export async function compileContext({
         + (project.tasks?.next ? `Next: ${project.tasks.next}\n` : '')
         + `Read a document only when you need more than its one-line summary; update the summary when you rewrite the document.`,
     });
+    projectBrief = supporting.at(-1).text;
   }
   if (metaharness) {
-    const paused = metaharness.state === 'paused';
+    const state = ['enabled', 'paused', 'inactive'].includes(metaharness.state) ? metaharness.state : 'unknown';
     supporting.push({
       id: 'metaharness:status', retain: true,
-      text: '## Metaharness: ' + (paused ? 'paused' : 'enabled') + ' — ' + (paused
-        ? 'dispatch is refused by the gate; work directly with Total Recall and the owning plugins (project-manager log, code-quality run, git, mesh).'
+      text: '## Metaharness: ' + state + ' — ' + (state !== 'enabled'
+        ? 'dispatch is disabled or unverified; work directly with Total Recall and the owning plugins (project-manager log, code-quality run, git, mesh).'
         : 'submit project jobs via total-recall project-manager run. Assigned workers execute directly.'),
     });
   }
@@ -243,6 +245,7 @@ export async function compileContext({
         revision: crypto.createHash('sha256').update(JSON.stringify([id, text.trim(), sourceHashes.get(id)])).digest('hex'),
       })),
       supporting: result.sections.supporting,
+      projectBriefDelivered: Boolean(projectBrief && result.sections.supporting.includes(projectBrief)),
     };
     delete result.sections;
   }
@@ -313,6 +316,7 @@ export function planInstructionDelivery(current, { session, generation, retained
     : null;
   const delivery = (mode, entries) => ({
     mode, text: entries.map(entry => entry.text).join('\n\n---\n\n'), supporting, receipt,
+    projectBriefDelivered: current.projectBriefDelivered === true,
   });
 
   if (!retained) return delivery('full', instructions);

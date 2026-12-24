@@ -43,72 +43,8 @@ const CLI_DIR = path.join(__dirname, '..', 'src', 'cli');
 
 import { CLI_COMMANDS as COMMANDS } from '../src/core/cli-commands.mjs';
 async function printHelp() {
-  let pluginsSection = '';
-  try {
-    const { discoverPlugins } = await import('../src/core/plugin-loader.mjs');
-    const plugins = discoverPlugins(process.cwd()).filter((p) => p.valid);
-    if (plugins.length > 0) {
-      pluginsSection = '\n  Installed Plugins:\n' + plugins.map((p) => {
-        const cmd = (p.manifest.cli?.command || p.id).padEnd(19, ' ');
-        const desc = p.manifest.description ? (p.manifest.description.length > 55 ? p.manifest.description.slice(0, 52) + '…' : p.manifest.description) : 'Plugin capability';
-        return `    ${cmd} ${desc}`;
-      }).join('\n') + '\n';
-    }
-  } catch {}
-
-  console.log(`
-  total-recall — Portable personal memory for any IDE
-
-  Usage: total-recall <command> [options]
-
-  Core (default product path):
-    init [--project]    Bootstrap a portable global or project brain
-    new <name> [--with ids]  Create a project (ssss new + Total Recall) with plugins as owned bricks
-    connect <client>    Wire IDE surface (Cursor, Claude, Codex, Grok, Replit, Lovable)
-    remember / forget / edit   Write-path memory (SSSS vault); --brain <name> targets another brain
-    recall              Read-path search; --brain <name> / --all-brains pick the brains
-    context "<task>"    Required-rule capsule to read before acting (require ready:true)
-    fs <cmd>            read | list | find | grep: the owning CLI for reading and finding files
-    preflight <cmd>     ack | check | gate: the receipt every harness hook enforces (alias: tr-preflight)
-    auth secret <cmd>   Credentials (the only secrets path): list|get|set|rotate|remote deploy|diff-env|export-env
-    compile             Rebuild instruction surfaces
-    dream               Memory consolidation cycle (--all-brains for this node)
-    lessons tick        Queue local session lessons at a turn interval or session end
-    server              Repair the macOS server LaunchAgent (ensure --dry-run to preview)
-    proposals <cmd>     Review / apply optimizer proposals (list|apply|revert)
-    task <cmd>          Enqueue daemon work (open envelope)
-    daemon <cmd>        Background worker (start|stop|status)
-    skill <cmd>         Skills registry, deploy, multi-repo sync
-    plugin <cmd>        Plugin manager: list, install, search, remove, info
-    harness <cmd>       Metaharness manager: list, usage (5h/weekly quotas), dispatch, council
-    agent <cmd>         Process controller: spawn, list, logs, kill across mesh
-    brain <cmd>         List, select, switch on/off, register any project brain
-    status / doctor     Health and diagnostics
-    brief               Session-start brief: state, runtime, rules, harnesses, trackers
-    startup check|ensure Readiness checks / missing managed local runtime start
-${pluginsSection}
-  Optional:
-    update [--apply]    Auto-download total-recall-brain for registered repos
-    release <action>    Publish, propagate and verify a package release (plan|publish|propagate|verify|all)
-    share, ingest, import, export, relay, setup, deploy,
-    start, backup, restore, config, map, generate-pat, lint, sync, …
-
-  Full inventory: docs/reference/CLI_INVENTORY.md
-  Default story: init → connect → remember/recall → dream (no LLM required)
-
-  Examples:
-    npx total-recall init --project
-    npx total-recall connect claude-code
-    npx total-recall remember fact "The API uses port 3000."
-    npx total-recall dream
-    npx total-recall skill track .
-    npx total-recall auth secret list
-
-  Options:
-    --help, -h          Show this help
-    --version, -v       Show version
-`);
-  console.log(`  Complete built-in command list:\n    ${Object.keys(COMMANDS).join(', ')}\n`);
+  const { printCliLibrary } = await import('../src/core/cli-library.mjs');
+  return printCliLibrary({ json: process.argv.includes('--json') });
 }
 
 async function main() {
@@ -133,7 +69,8 @@ async function main() {
 
   if (!command || command === '--help' || command === '-h') {
     await printHelp();
-    process.exit(0);
+    const { exitAfterFlush } = await import('../src/core/stdio-flush.mjs');
+    await exitAfterFlush(0);
   }
 
   if (command === '--version' || command === '-v') {

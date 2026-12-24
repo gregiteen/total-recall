@@ -6,7 +6,7 @@ export function skillWritePaths(call, payload) {
   const cwd = typeof call.cwd === 'string' && call.cwd ? call.cwd : process.cwd();
   const file = typeof call.path === 'string' && call.path ? [call.path] : [];
   const input = payload?.tool_input ?? payload?.toolInput;
-  const patch = typeof input === 'string' ? input : input?.command ?? input?.patch;
+  const patch = typeof input === 'string' ? input : input?.input ?? input?.patch ?? input?.command;
   if (typeof patch === 'string' && patch.startsWith('*** Begin Patch')) {
     for (const match of patch.matchAll(/^\*\*\* (?:Add File:|Update File:|Delete File:|Move to:) (.+?)\r?$/gm)) file.push(match[1]);
   }

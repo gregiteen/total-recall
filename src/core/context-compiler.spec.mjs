@@ -26,6 +26,17 @@ describe('verified native instruction delivery', () => {
     nodes, actions, projectRoot, includeKnowledge: false, includeInstructionDelivery: true,
   });
 
+  it('marks only a rendered project brief for native confirmation', async () => {
+    const result = await compileContext({
+      nodes: [rule], actions: ['read'], projectRoot: '/project', includeKnowledge: false,
+      includeInstructionDelivery: true, project: { ok: true, repo: 'fixture', project: 'PLAN', state: 'ready', docsFolder: '/project/docs' },
+    });
+    const planned = planInstructionDelivery(result.instructionDelivery, host);
+    expect(planned.supporting).toContain('## Project: fixture/PLAN');
+    expect(planned.projectBriefDelivered).toBe(true);
+    expect((await compile([rule])).instructionDelivery.projectBriefDelivered).toBe(false);
+  });
+
   it('reuses unchanged instructions across tasks and sends only newly applicable text', async () => {
     const original = await compile([rule, editRule]);
     const first = planInstructionDelivery(original.instructionDelivery, host);
@@ -280,7 +291,7 @@ describe('Lesson Review status in the capsule', () => {
     expect(out.context).toContain(`## Lesson Review: ${state} —`);
     expect(out.context).toContain('total-recall flag');
   });
-  it.each(['enabled', 'paused'])('reports Metaharness %s', async (state) => {
+  it.each(['enabled', 'paused', 'inactive', 'unknown'])('reports Metaharness %s', async (state) => {
     const out = await compileContext({ nodes: [rule], actions: ['read'], projectRoot: '/project', includeKnowledge: false, metaharness: { state } });
     expect(out.context).toContain(`## Metaharness: ${state} —`);
   });

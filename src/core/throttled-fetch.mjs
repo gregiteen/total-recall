@@ -122,7 +122,7 @@ export async function loadFirewallPolicy(brainDir) {
               : DEFAULT_TIMEOUT_MS;
             whitelistModeOverride = typeof fm.whitelist_mode === 'boolean' ? fm.whitelist_mode : null;
 
-            logger.info('throttled-fetch', `Loaded network policy: ${blockedDomains.size} blocked, ${allowedDomains.size} allowed, ${domainLimits.size} limits, ${domainMinInterval.size} rate limits.`);
+            logger.debug('throttled-fetch', `Loaded network policy: ${blockedDomains.size} blocked, ${allowedDomains.size} allowed, ${domainLimits.size} limits, ${domainMinInterval.size} rate limits.`);
 
             // Any capacity/interval change may unblock queued requests.
             drainQueue();

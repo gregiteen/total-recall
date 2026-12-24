@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SKILLS, markPrompt, skillHashes, lastSessionAck, lastCapsuleDelivery } from './preflight-receipt.mjs';
+import { SKILLS, markPrompt, skillHashes, lastSessionAck, lastCapsuleDelivery, sessionReadProjectDocs } from './preflight-receipt.mjs';
 import { startCodexDelivery, beginCodexAcknowledgment, stageCodexAcknowledgment, continueCodexAcknowledgment, confirmCodexAcknowledgment, checkCodexReceipt } from './codex-preflight-delivery.mjs';
 import { planInstructionDelivery } from './context-compiler.mjs';
 import { currentRuleRevision } from './rule-source.mjs';
@@ -29,11 +29,22 @@ describe('native Codex acknowledged delivery', () => {
   const stage = (call, text = 'Current rule', sourceRevision) => {
     const skills = skillHashes(root, home).hashes;
     const receipt = { at: new Date().toISOString(), repo: root, task: 'test', ready: true, skills, rules_hash: 'abc', attention_hash: 'b'.repeat(64), ...(sourceRevision && { source_revision: sourceRevision }) };
-    const delivery = planInstructionDelivery({ scope: root, instructions: [{ id: 'rule', revision: 'v1', text }], supporting: [] }, { session, generation: call.generation });
+    const delivery = planInstructionDelivery({ scope: root, instructions: [{ id: 'rule', revision: 'v1', text }], supporting: call.brief || '', projectBriefDelivered: Boolean(call.brief) }, { session, generation: call.generation });
     return stageCodexAcknowledgment({ session, ...call, result: { receipt, delivery, heldSkills: {} } }, opts);
   };
   const confirm = (toolUseId, toolResponse) => confirmCodexAcknowledgment({ session, toolUseId, toolResponse, cwd: root }, opts);
   const check = () => checkCodexReceipt(root, session, opts);
+  it('credits a verified project brief only after delivery', () => {
+    const block = stage({ ...begin('docs'), brief: '## Project: fixture/PLAN — ready' });
+    expect(sessionReadProjectDocs(root, session, opts)).toBe(false);
+    expect(confirm('docs', block)).toBe(true);
+    expect(sessionReadProjectDocs(root, session, opts)).toBe(true);
+    expect(sessionReadProjectDocs(tmp, session, opts)).toBe(false);
+  });
+  it('does not credit a project heading in rule text', () => {
+    expect(confirm('fake', stage(begin('fake'), '## Project: fixture/PLAN — ready'))).toBe(true);
+    expect(sessionReadProjectDocs(root, session, opts)).toBe(false);
+  });
   it('grants standing only after the exact final verified result', () => {
     const call = begin('first');
     const block = stage(call);

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { runtimeTarget } from '../core/running-server.mjs';
 import path from 'node:path';
 import { getGlobalBrainDir, resolveBrainDir } from './agent-dir.mjs';
 import { startupHealth } from '../core/startup-health.mjs';
@@ -8,8 +9,8 @@ export async function inspectStartup(options = {}) {
   const globalBrain = getGlobalBrainDir();
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(path.join(resolveBrainDir(), 'config', 'brain.json'), 'utf8')); } catch {}
-  if (!cfg.url) try { cfg = JSON.parse(fs.readFileSync(path.join(globalBrain, 'config', 'brain.json'), 'utf8')); } catch {}
-  const url = process.env.TR_BRAIN || cfg.url || null;
+  const target = runtimeTarget(cfg, globalBrain, process.env.TR_BRAIN);
+  const url = target.url;
   // The saved token comes from the Auth owner, bound to the configured origin. When Auth is
   // unavailable the check still runs unauthenticated and says so; a legacy file token is never used.
   let credential = { status: 'none' };
@@ -27,7 +28,8 @@ export async function inspectStartup(options = {}) {
       credential = { status: 'unavailable', reason: err.message };
     }
   }
-  const report = await startupHealth({ brainDir: globalBrain, brainUrl: url, token, brainId: cfg.layer === 'project' && cfg.name ? `project:${cfg.name}` : null, ...options });
+  const report = await startupHealth({ brainDir: globalBrain, brainUrl: url, token, brainId: !target.shared && cfg.layer === 'project' && cfg.name ? `project:${cfg.name}` : null, ...options });
+  if (target.shared) report.runtime = { scope: 'shared', project: cfg.name || null, project_source: 'local' };
   // Only a failed credential source is added to the report; it is never silently replaced.
   return credential.status === 'unavailable' ? { ...report, credential } : report;
 }

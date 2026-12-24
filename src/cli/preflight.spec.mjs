@@ -473,6 +473,33 @@ describe('receipts count per session', () => {
     touchProjectManager(root, session, { home });
   };
 
+  it('checks every patch destination and credits only successful owner reads', () => {
+    const session = 'patch-owners';
+    standing(session);
+    const nested = path.join(repo, 'nested');
+    fs.mkdirSync(path.join(nested, '.git'), { recursive: true });
+    const doc = 'docs/projects/in-progress/PLAN/PLAN_PRD.md';
+    fs.mkdirSync(path.dirname(path.join(nested, doc)), { recursive: true });
+    fs.writeFileSync(path.join(nested, doc), 'Brief');
+    const patch = (...files) => gate({ tool: 'write', session_id: session, tool_input: {
+      input: ['*** Begin Patch', ...files.map(file => '*** Update File: ' + file), '*** End Patch'].join('\n'),
+    } });
+    const outside = path.join(tmp, 'notes.md');
+    expect(patch(outside).code).toBe(0);
+    expect(patch(outside, 'nested/a').answer.reason).toContain('nested');
+    const post = exit_code => spawnSync(process.execPath, [BIN, 'preflight', 'codex-ack-post'], {
+      cwd: repo, env: env(), encoding: 'utf8', input: JSON.stringify({
+        session_id: session, cwd: repo, hook_event_name: 'PostToolUse', tool_name: 'Bash',
+        tool_input: { command: 'total-recall fs read ' + doc, workdir: nested },
+        tool_response: { exit_code, output: '# ' + doc + ' (5 bytes)\nBrief' },
+      }),
+    });
+    expect(post(1).status).toBe(0);
+    expect(patch('nested/a').code).toBe(2);
+    expect(post(0).status).toBe(0);
+    expect(patch(outside, 'nested/a').code).toBe(0);
+  });
+
   beforeAll(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-home-'));
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pf-sess-tmp-'));
@@ -596,7 +623,7 @@ describe('receipts count per session', () => {
       expect(acknowledged.status, acknowledged.stderr).toBe(0);
       const priorTmp = process.env.TMPDIR;
       process.env.TMPDIR = tmp;
-      try { touchProjectDocs(repo, 'sandboxed', { home }); } finally { process.env.TMPDIR = priorTmp; }
+      try { touchProjectDocs(repo, 'sandboxed', { home }); } finally { if (priorTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = priorTmp; }
       expect(gate({ tool: 'shell', command: ROUTE, session_id: 'sandboxed' }).code).toBe(0);
       expect(gate({ ...WORK, session_id: 'sandboxed' }).code).toBe(0);
     } finally { fs.chmodSync(state(), 0o700); }

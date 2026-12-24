@@ -12,6 +12,21 @@ import { comparePackageVersions } from './package-version.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
+// A thin client can own a local project without hosting its HTTP runtime.
+export function runtimeTarget(project, globalDir, override) {
+  let shared;
+  try { shared = JSON.parse(fs.readFileSync(path.join(globalDir, 'config', 'brain.json'), 'utf8')).url; } catch {}
+  if (!override && shared) {
+    try {
+      const server = new URL(shared);
+      const local = !project?.url || LOOPBACK.has(new URL(project.url).hostname);
+      if (local && !LOOPBACK.has(server.hostname) && ['https:', 'http:'].includes(server.protocol)
+          && !server.username && !server.password) return { url: shared, shared: true };
+    } catch { /* Keep invalid configurations visible to the health check. */ }
+  }
+  return { url: override || project?.url || shared || null, shared: false };
+}
+
 /** Identity a deploy compares to tell one release from another. */
 export function deploymentHealth({ name, version, pid = process.pid, port = null }) {
   return { status: 'ok', version, deploymentId: `${name}@${version}`, pid, port };

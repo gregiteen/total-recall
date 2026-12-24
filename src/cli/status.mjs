@@ -1,5 +1,5 @@
 import { fetchStartup, observeRuntimeDaemon, daemonStatusString, daemonOwnedByLocalServer } from '../core/startup-health.mjs';
-import { localServerUrl } from '../core/running-server.mjs';
+import { localServerUrl, runtimeTarget } from '../core/running-server.mjs';
 /**
  * total-recall status
  *
@@ -162,7 +162,8 @@ export default async function statusCmd(args) {
   const brainConfig = loadBrainConfig(path.join(brainDir, 'config', 'brain.json'));
   const syncState = loadSyncState(path.join(brainDir, 'config', 'sync-state.json'));
   const clientsRegistry = loadClientsRegistry(path.join(brainDir, 'config', 'clients.json'));
-  const brainUrl = opts.brain || brainConfig?.url || null;
+  const target = runtimeTarget(brainConfig, globalBrainDir, opts.brain || process.env.TR_BRAIN);
+  const brainUrl = target.url;
   // The Auth owner resolves the saved token and binds it to the configured origin, so a --brain on
   // another origin gets none. An explicit --token is the operator's own and is used as given.
   const token = (await resolveConnectionToken({ explicit: opts.token, url: brainUrl, legacyBrainJson: [path.join(brainDir, 'config', 'brain.json')] })).token;
@@ -204,7 +205,7 @@ export default async function statusCmd(args) {
   let serverUptime = null;
   let localHealth = null;
   try {
-    let healthBase = isLoopback(brainUrl) ? brainUrl : localServerUrl({ brainDir: globalBrainDir });
+    let healthBase = target.shared || isLoopback(brainUrl) ? brainUrl : localServerUrl({ brainDir: globalBrainDir });
     if (!healthBase) {
       let healthPort = 3000;
       try {
@@ -216,7 +217,7 @@ export default async function statusCmd(args) {
     const res = await fetchStartup(new URL('/health', healthBase));
     if (res.ok) {
       const hData = await res.json();
-      localHealth = hData;
+      if (!target.shared) localHealth = hData;
       serverHealth = hData.status || 'healthy';
       serverUptime = hData.uptime_seconds || null;
     }
@@ -246,7 +247,7 @@ export default async function statusCmd(args) {
 
   let remote = null;
   if (brainUrl) {
-    remote = await probeBrain(brainUrl, token, serverBrainId(brainDir, brainConfig));
+    remote = await probeBrain(brainUrl, token, target.shared ? null : serverBrainId(brainDir, brainConfig));
   }
 
   const inSync = !!(localInstructions && remote?.instructions_sha256 &&
@@ -283,7 +284,8 @@ export default async function statusCmd(args) {
         bytes: remote.instructions_bytes,
         modified: remote.modified
       } : null,
-      in_sync: inSync
+      in_sync: target.shared ? null : inSync,
+      ...(target.shared && { scope: 'local-project/shared-runtime' })
     },
     last_sync: syncState.last_sync || null,
     targets: syncState.targets ? Object.keys(syncState.targets) : [],
@@ -316,7 +318,7 @@ export default async function statusCmd(args) {
   if (remote?.instructions_sha256) {
     console.log(`  Remote INSTR.:    ${remote.instructions_bytes} bytes, sha=${remote.instructions_sha256.slice(0, 12)}…`);
   }
-  console.log(`  In sync:          ${inSync ? 'yes' : 'no'}`);
+  console.log(`  In sync:          ${target.shared ? 'separate scopes' : inSync ? 'yes' : 'no'}`);
   // Push sync only exists for remote deploys; a local server serves this brain
   // directly, so "never" there read as a fault that was not one.
   const pushSync = deployMode !== 'local' || report.last_sync || report.targets.length;

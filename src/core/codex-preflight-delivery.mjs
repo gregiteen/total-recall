@@ -6,7 +6,7 @@ import { changedTaskSkills } from './task-skills.mjs';
 import { currentRuleRevision } from './rule-source.mjs';
 import {
   checkReceipt, forgetCapsuleDeliveries, lastPromptMs, markSessionAck, receiptPath, recordCapsuleDelivery,
-  recordSkillRuleDelivery, sessionKey, skillHashes, voidSessionAck,
+  recordSkillRuleDelivery, sessionKey, skillHashes, touchProjectDocs, voidSessionAck,
 } from './preflight-receipt.mjs';
 import { fallbackFile, findRoot, stateDir, writeBookkeeping } from './preflight-stamps.mjs';
 
@@ -113,6 +113,7 @@ export function stageCodexAcknowledgment({ session, generation, toolUseId, resul
   const { receipt, delivery, heldSkills } = result;
   const body = [delivery.text, delivery.supporting, delivery.notice].filter(Boolean).join('\n\n---\n\n');
   const pending = { chunks: splitBody(body), mode: delivery.mode, index: 0, receipt, heldSkills,
+    projectBriefDelivered: delivery.projectBriefDelivered === true,
     retained: { ...delivery.receipt, skills: receipt.skills } };
   return stageChunk(session, state, pending, toolUseId, home);
 }
@@ -172,5 +173,6 @@ export function confirmCodexAcknowledgment({ session, toolUseId, cwd, toolRespon
   if (Object.keys(heldSkills).length) recordSkillRuleDelivery(receipt.repo, session, heldSkills, { home });
   if (!storeDelivery(session, { generation: state.generation, retained, receipt }, home)) return false;
   markSessionAck(receipt.repo, session, { home, sourceRevision: receipt.source_revision });
+  if (pending.projectBriefDelivered) touchProjectDocs(receipt.repo, session, { home });
   return true;
 }

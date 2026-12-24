@@ -60,6 +60,12 @@ describe('startup saved credential', () => {
     for (const [k, v] of [['TR_PAT', saved.pat], ['TOTAL_RECALL_TOKEN', saved.tok], ['TR_BRAIN', saved.brain]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   });
 
+  it('uses the shared endpoint without requesting a remote copy of the local project', async () => {
+    fs.writeFileSync(path.join(conn.global, 'config', 'brain.json'), JSON.stringify({ url: 'https://shared.test' }));
+    fs.writeFileSync(path.join(conn.brain, 'config', 'brain.json'), JSON.stringify({ url: 'http://localhost:3000', layer: 'project', name: 'demo' }));
+    await inspectStartup();
+    expect(startupHealth).toHaveBeenLastCalledWith(expect.objectContaining({ brainUrl: 'https://shared.test', brainId: null }));
+  });
   it('asks the Auth owner with the endpoint and explicit legacy context, and sends only its token', async () => {
     conn.resolve.mockResolvedValue({ token: 'owner-token', source: 'auth' });
     await inspectStartup();

@@ -152,6 +152,21 @@ const CORE_METADATA = {
     usage: 'total-recall context "<task>" [--action <a>]',
     effect: 'read'
   },
+  fs: {
+    description: 'Owning CLI for reading, listing, finding, and grepping repository files.',
+    usage: 'total-recall fs [read|list|find|grep]',
+    effect: 'read'
+  },
+  preflight: {
+    description: 'Preflight gate receipt, plugin coverage audit, harness verification, and operator switch.',
+    usage: 'total-recall preflight [ack|check|coverage|status|enable|disable|verify|report|install|mode]',
+    effect: 'write'
+  },
+  'tr-preflight': {
+    description: 'Alias for preflight gate receipt acknowledgment and check (--ack | --check).',
+    usage: 'total-recall tr-preflight --ack --task "<task>" [--action read,edit,test]',
+    effect: 'write'
+  },
   rules: {
     description: 'Inspect, audit, or draft rule curation policies.',
     usage: 'total-recall rules [audit|draft|apply]',
@@ -383,6 +398,12 @@ const readOperations = [
   ['fs list', '[dir]', 'List directory contents and file sizes'],
   ['lessons status', '[--global]', 'Check the lesson review queue, pending reviews and failures'],
   ['lessons curate --global', '', 'Show global CLI curator status and enabled curation targets'],
+  ['preflight coverage', '[--dir <folder>] [--json]', 'Audit preflight plugin coverage: list plugins as declared or missing gate.tasks, gate.owned_commands, and agent README docs'],
+  ['preflight status', '', 'Check whether the preflight gate is enabled or paused across harnesses'],
+  ['preflight check', '[--repo <name>] [--json]', 'Verify whether a fresh preflight receipt covers this agent session'],
+  ['preflight verify', '', 'Verify harness preflight adapter installation and synthetic deny enforcement'],
+  ['preflight report', '', 'Report preflight harness adapter statuses and historical allow/deny decisions'],
+  ['preflight mode', '[--json]', 'Show preflight operator state and configured plugin enforcement modes'],
 ];
 
 // Vocabulary for operations whose owners use a different term in their synopsis.
@@ -400,6 +421,9 @@ const vocabulary = new Map([
   ['total-recall automations list', 'automation schedules scheduled tasks timers recurring jobs'],
   ['total-recall plugin-manager list', 'registered plugin plugins inventory installed installation locally'],
   ['total-recall composable-cli list', 'find available composed command commands inventory'],
+  ['total-recall preflight coverage', 'check preflight plugin coverage missing tasks owned commands docs gaps audit'],
+  ['total-recall preflight verify', 'verify preflight gate adapters hooks synthetic deny flawless'],
+  ['total-recall preflight status', 'is preflight enabled disabled paused switch status'],
 ]);
 
 /** Compute a deterministic content hash for a harvested CLI verb. */
@@ -469,6 +493,15 @@ export function harvestAllCliVerbs({ projectRoot = process.cwd(), catalog = buil
     verbs.push({ ...capability, ...(alias && { cliAlias: alias }), category, verb, usage, namespace: capability.kind === 'cli' ? verb.split(' ')[1] : null });
   }
 
+  const declaredVerbs = new Set(verbs.map(v => v.verb));
+  for (const operation of catalog.commands || []) {
+    if (!operation.command || declaredVerbs.has(operation.command)) continue;
+    const id = operation.id || `plugin:${operation.plugin}:cli:${operation.name}`;
+    verbs.push({ ...operation, id, kind: 'cli', category: 'plugin', verb: operation.command,
+      usage: operation.command + formatSubcommandArgs(operation.args),
+      callable: operation.callable === true, cliAlias: cliAliases.get(operation.plugin) });
+    declaredVerbs.add(operation.command);
+  }
   return verbs.map(v => ({
     ...v,
     hash: hashVerb(v)

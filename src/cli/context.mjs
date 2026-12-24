@@ -58,11 +58,11 @@ function metaharnessState(projectRoot) {
     try {
       const record = readActivationRecord(path.join(globalBrainDirFor(), 'memory-vault', 'system', 'plugins', 'meta-harness.md'), 'meta-harness');
       enabled = record?.runtime_enabled !== false;
-    } catch { /* no shared record: default enabled */ }
+    } catch { return { state: 'unknown' }; }
     try {
       const override = projectActivationOverride('meta-harness', projectRoot).record;
       if (typeof override?.runtime_enabled === 'boolean') enabled = override.runtime_enabled;
-    } catch { /* no repository override */ }
+    } catch { return { state: 'unknown' }; }
     return enabled ? { state: 'enabled' } : { state: 'paused' };
   } catch { return null; }
 }
