@@ -932,6 +932,7 @@ export async function compileSurface({
       catalog,
       force: rebuildVectors,
       semantic,
+      localOnly: Boolean(semantic),
     });
     if (cliIndexResult.built > 0) {
       logger.info('surface', `CLI semantic index: ${cliIndexResult.built} indexed, ${cliIndexResult.skipped} skipped.`, { derivedDir });
