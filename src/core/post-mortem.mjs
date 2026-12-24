@@ -456,7 +456,28 @@ export async function runPostMortem(sessionPath, { vaultDir, inboxDir, runtimeCo
       tags: ['lesson-review', 'rule-violation'], sourceSession: sessionSlug, hold });
   }
 
-  const verifiedCommandGaps = !hold ? await filterExistingCommandGaps(commandGaps, { projectRoot: path.resolve(vaultDir, '../../../..') }) : commandGaps;
+  const missedDiscoveries = [];
+  const projectRoot = path.resolve(vaultDir, '../../../..');
+  const verifiedCommandGaps = await filterExistingCommandGaps(commandGaps, {
+    projectRoot,
+    onMissedDiscovery: (item) => missedDiscoveries.push(item),
+  });
+  if (missedDiscoveries.length) {
+    try {
+      const { recordCliCuratorEvidence } = await import('./cli-curator.mjs');
+      const brainDir = path.dirname(vaultDir);
+      recordCliCuratorEvidence(brainDir, missedDiscoveries.map(({ gap, matchedVerb, score }) => ({
+        classification: 'missed_discovery',
+        target: projectRoot,
+        name: gap?.name || null,
+        matchedVerb: matchedVerb || null,
+        score: score ?? null,
+        description: gap?.description || '',
+        evidence: gap?.evidence || '',
+        sourceSession: sessionSlug,
+      })));
+    } catch { /* passive evidence retention must never fail post-mortem */ }
+  }
   const registrations = !hold
     ? queueLessonCommandRegistrations(queueDir, verifiedCommandGaps, {
       entries: reviewed, sourceSession: sessionSlug, max: MAX_LESSON_FIXES - fixes.length,
@@ -480,7 +501,7 @@ const LESSON_COMMAND_NAME = /^[a-z][a-z0-9-]{0,63}$/;
  * match against the CLI index above a cautious threshold. The model proposes; the index decides.
  * Returns the gaps that still look like gaps (never throws; on error keep the gap for review).
  */
-export async function filterExistingCommandGaps(gaps, { projectRoot = process.cwd(), exactCover = null } = {}) {
+export async function filterExistingCommandGaps(gaps, { projectRoot = process.cwd(), exactCover = null, onMissedDiscovery = null } = {}) {
   if (!Array.isArray(gaps) || !gaps.length) return gaps;
   let verbs = [];
   try {
@@ -492,13 +513,28 @@ export async function filterExistingCommandGaps(gaps, { projectRoot = process.cw
   const kept = [];
   for (const gap of gaps) {
     const name = String(gap?.name || '').toLowerCase();
-    if (name && names.has(name)) continue;
-    if (exactCover && exactCover.has(name)) continue;
+    if (name && names.has(name)) {
+      const matched = verbs.find(v => {
+        const clean = v.replace(/^total-recall\s+/, '').toLowerCase();
+        const parts = clean.split(/\s+/);
+        return parts[0] === name || parts[parts.length - 1] === name;
+      }) || name;
+      onMissedDiscovery?.({ gap, reason: 'exact_verb_match', matchedVerb: matched, score: 1 });
+      continue;
+    }
+    if (exactCover && exactCover.has(name)) {
+      onMissedDiscovery?.({ gap, reason: 'exact_cover_match', matchedVerb: name, score: 1 });
+      continue;
+    }
     try {
       const { queryCliSemanticIndex } = await import('./cli-semantic-index.mjs');
       const hits = await queryCliSemanticIndex(`${name} ${gap?.description || ''}`, { projectRoot, limit: 3, minScore: 0 });
       // A semantic score near-certain match means the command likely exists.
-      if (hits.some(h => Number(h.score) >= 0.85)) continue;
+      const strongHit = hits.find(h => Number(h.score) >= 0.85);
+      if (strongHit) {
+        onMissedDiscovery?.({ gap, reason: 'semantic_match', matchedVerb: strongHit.verb || name, score: Number(strongHit.score) });
+        continue;
+      }
     } catch { /* keep the gap when the index cannot answer */ }
     kept.push(gap);
   }

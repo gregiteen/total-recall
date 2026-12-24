@@ -32,8 +32,143 @@ export const CLI_CURATOR_STAGES = Object.freeze([
 const hash12 = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 12);
 
 const stateFileFor = brainDir => path.join(brainDir, 'memory-derived', 'cli-curator-state.json');
+const evidenceFileFor = brainDir => path.join(brainDir, 'memory-derived', 'cli-curator-evidence.json');
 const changelogFileFor = brainDir => path.join(brainDir, 'memory-derived', 'cli-curator-changelog.jsonl');
 const composableCliConfigFileFor = brainDir => path.join(brainDir, 'config', 'composable-cli.json');
+
+/** Canonical Lesson Review -> CLI Curator evidence classifications (AC6/AC7). */
+export const REVIEW_EVIDENCE_CLASSES = Object.freeze({
+  missed_discovery: Object.freeze({ action: 'metadata_or_ranking_fix', proposeCommand: false }),
+  missing_capability: Object.freeze({ action: 'propose_command', proposeCommand: true }),
+  unavailable_owner: Object.freeze({ action: 'record_owner_unavailable', proposeCommand: false }),
+  policy_denial: Object.freeze({ action: 'record_policy_denial', proposeCommand: false }),
+  confirmed_noncompliance: Object.freeze({ action: 'record_noncompliance', proposeCommand: false }),
+});
+
+export function buildReviewEventId(entry = {}) {
+  if (typeof entry.eventId === 'string' && entry.eventId.trim()) return entry.eventId.trim();
+  const payload = JSON.stringify({
+    classification: entry.classification || '',
+    target: entry.target || '',
+    owner: entry.owner || '',
+    sourceSession: entry.sourceSession || '',
+    name: entry.name || '',
+    matchedVerb: entry.matchedVerb || '',
+    rule: entry.rule || '',
+    evidence: entry.evidence || '',
+  });
+  return `rev-${crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24)}`;
+}
+
+export function classifyReviewFinding(finding = {}, { verbs = [], semanticHits = [], unavailableOwners = new Set() } = {}) {
+  const unavailable = unavailableOwners instanceof Set ? unavailableOwners : new Set(unavailableOwners || []);
+  const owner = typeof finding.owner === 'string' && finding.owner.trim() ? finding.owner.trim() : null;
+  let classification = 'missing_capability';
+  let matchedVerb = finding.matchedVerb || null;
+  let score = Number.isFinite(Number(finding.score)) ? Number(finding.score) : null;
+
+  if (finding.classification && REVIEW_EVIDENCE_CLASSES[finding.classification]) {
+    classification = finding.classification;
+  } else if (finding.kind === 'policy_denial' || finding.policyDenial === true) {
+    classification = 'policy_denial';
+  } else if (finding.kind === 'unavailable_owner' || finding.ownerUnavailable === true || (owner && unavailable.has(owner))) {
+    classification = 'unavailable_owner';
+  } else if (finding.kind === 'confirmed_noncompliance' || finding.noncompliance === true || finding.violation) {
+    classification = 'confirmed_noncompliance';
+  } else {
+    const normalizedName = String(finding.name || '').trim().toLowerCase();
+    const normalizedVerbs = verbs.map(v => String(v || '').replace(/^total-recall\s+/, '').trim().toLowerCase()).filter(Boolean);
+    const exactMatch = normalizedName && normalizedVerbs.find(v => {
+      const parts = v.split(/\s+/);
+      return parts[0] === normalizedName || parts[parts.length - 1] === normalizedName || v === normalizedName;
+    });
+    const topSemantic = Array.isArray(semanticHits)
+      ? semanticHits.find(h => Number(h?.score) >= 0.85)
+      : null;
+    if (exactMatch) {
+      classification = 'missed_discovery';
+      matchedVerb = matchedVerb || `total-recall ${exactMatch}`;
+      score = score ?? 1;
+    } else if (topSemantic) {
+      classification = 'missed_discovery';
+      matchedVerb = matchedVerb || topSemantic.verb || null;
+      score = Number(topSemantic.score);
+    }
+  }
+
+  const policy = REVIEW_EVIDENCE_CLASSES[classification];
+  const record = {
+    classification,
+    action: policy.action,
+    proposeCommand: policy.proposeCommand,
+    target: typeof finding.target === 'string' && finding.target.trim() ? path.resolve(finding.target) : (finding.target || owner || 'global'),
+    owner,
+    name: finding.name || null,
+    matchedVerb,
+    score,
+    rule: finding.rule || null,
+    description: finding.description || '',
+    evidence: finding.evidence || '',
+    sourceSession: finding.sourceSession || null,
+  };
+  record.eventId = buildReviewEventId({ ...record, eventId: finding.eventId });
+  return record;
+}
+
+export function readCliCuratorEvidence(brainDir = globalBrainDirFor()) {
+  const file = evidenceFileFor(brainDir);
+  const empty = { version: 1, byEventId: {}, byTarget: {} };
+  if (!fs.existsSync(file)) return empty;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+    const byEventId = parsed.byEventId && typeof parsed.byEventId === 'object' ? parsed.byEventId : {};
+    const byTarget = {};
+    for (const item of Object.values(byEventId)) {
+      if (!item || typeof item !== 'object') continue;
+      const key = typeof item.target === 'string' && item.target ? item.target : (item.owner || 'global');
+      if (!byTarget[key]) byTarget[key] = [];
+      byTarget[key].push(item);
+    }
+    return { version: 1, byEventId, byTarget };
+  } catch {
+    return empty;
+  }
+}
+
+export function recordCliCuratorEvidence(brainDir = globalBrainDirFor(), entries = [], { now = Date.now() } = {}) {
+  const store = readCliCuratorEvidence(brainDir);
+  const list = Array.isArray(entries) ? entries : [entries];
+  const added = [];
+  const duplicate = [];
+  const timestamp = new Date(now).toISOString();
+
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const normalized = raw.classification && REVIEW_EVIDENCE_CLASSES[raw.classification] && raw.eventId
+      ? { ...raw }
+      : classifyReviewFinding(raw);
+    const id = buildReviewEventId(normalized);
+    if (store.byEventId[id]) {
+      duplicate.push(id);
+      continue;
+    }
+    const stored = { ...normalized, eventId: id, recordedAt: normalized.recordedAt || timestamp };
+    store.byEventId[id] = stored;
+    const key = typeof stored.target === 'string' && stored.target ? stored.target : (stored.owner || 'global');
+    if (!store.byTarget[key]) store.byTarget[key] = [];
+    store.byTarget[key].push(stored);
+    added.push(stored);
+  }
+
+  if (added.length) {
+    const file = evidenceFileFor(brainDir);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    atomicWrite(file, `${JSON.stringify({ version: 1, updatedAt: timestamp, byEventId: store.byEventId }, null, 2)}\n`);
+  }
+
+  return { added, duplicate, total: Object.keys(store.byEventId).length, byTarget: store.byTarget };
+}
 
 function readComposableCliConfigFile(brainDir) {
   const file = composableCliConfigFileFor(brainDir);
@@ -492,6 +627,7 @@ export function enqueueCliCuratorRuns({
   }
   const activeByCwd = activeCuratorTasksByCwd(queueDir);
   const state = readCliCuratorState(brainDir);
+  const effectiveEvidenceByTarget = evidenceByTarget ?? readCliCuratorEvidence(brainDir).byTarget;
 
   const queued = [];
   const skipped = [];
@@ -519,7 +655,7 @@ export function enqueueCliCuratorRuns({
 
     const record = state.targets[key] || {};
     const revision = revisionForTarget(target);
-    const evidence = evidenceFor(target, evidenceByTarget);
+    const evidence = evidenceFor(target, effectiveEvidenceByTarget);
     const signal = curationSignal(record, revision, evidence);
     if (!force && !signal.changed) {
       if (revision && !record.observedRevision) {
