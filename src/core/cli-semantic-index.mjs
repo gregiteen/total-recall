@@ -53,13 +53,13 @@ const CORE_METADATA = {
     effect: 'write'
   },
   start: {
-    description: 'Start foreground brain server with local endpoints.',
+    description: 'Launch the foreground HTTP brain server daemon on the cloud host (cloud host only).',
     usage: 'total-recall start',
-    effect: 'read'
+    effect: 'write'
   },
   startup: {
-    description: 'Verify readiness checks or start missing local runtime services.',
-    usage: 'total-recall startup [check|ensure]',
+    description: 'Session start runtime health check: verify server, brain, daemon, SSSS, plugin checks, and harnesses (check) or start missing configured local services (ensure).',
+    usage: 'total-recall startup [check|ensure] [--json]',
     effect: 'write'
   },
   server: {
@@ -82,10 +82,25 @@ const CORE_METADATA = {
     usage: 'total-recall backup',
     effect: 'read'
   },
+  prune: {
+    description: 'Prune stale, expired, or superseded vault entries and caches.',
+    usage: 'total-recall prune [--dry-run]',
+    effect: 'write'
+  },
+  flag: {
+    description: 'Record a bug, stall, friction point, or CLI/skill gap with evidence for Lesson Review.',
+    usage: 'total-recall flag "<problem and evidence>"',
+    effect: 'write'
+  },
   dream: {
     description: 'Trigger memory consolidation sleep cycle.',
     usage: 'total-recall dream [--all-brains] [--dry-run] [--json]',
     effect: 'write'
+  },
+  lessons: {
+    description: 'Inspect Lesson Review queue, run curation status checks, and review captured lessons.',
+    usage: 'total-recall lessons [status|curate] [--global]',
+    effect: 'read'
   },
   lint: {
     description: 'Validate SSSS schemas and markdown frontmatter formatting.',
@@ -111,6 +126,11 @@ const CORE_METADATA = {
     description: 'Auto-download and propagate Total Recall and SSSS updates across repos.',
     usage: 'total-recall update [--all-brains] [--apply]',
     effect: 'write'
+  },
+  release: {
+    description: 'Verify release readiness, consumer package pins, and version propagation across repositories.',
+    usage: 'total-recall release [verify|status]',
+    effect: 'read'
   },
   friction: {
     description: 'Watchdog latency and session friction analysis.',
@@ -148,8 +168,8 @@ const CORE_METADATA = {
     effect: 'read'
   },
   context: {
-    description: 'Generate task rule capsule before taking action.',
-    usage: 'total-recall context "<task>" [--action <a>]',
+    description: 'Load task rule capsule or domain skill rules (--skill <id>) before running domain commands.',
+    usage: 'total-recall context ["<task>" --action <a> | --skill <id>]',
     effect: 'read'
   },
   fs: {
@@ -157,19 +177,29 @@ const CORE_METADATA = {
     usage: 'total-recall fs [read|list|find|grep]',
     effect: 'read'
   },
+  compact: {
+    description: 'Compact vault history, caches, or session context surfaces.',
+    usage: 'total-recall compact',
+    effect: 'write'
+  },
   preflight: {
     description: 'Preflight gate receipt, plugin coverage audit, harness verification, and operator switch.',
     usage: 'total-recall preflight [ack|check|coverage|status|enable|disable|verify|report|install|mode]',
     effect: 'write'
   },
   'tr-preflight': {
-    description: 'Alias for preflight gate receipt acknowledgment and check (--ack | --check).',
+    description: 'Mandatory session-start preflight: load compiled Total Recall rules and record gate receipt before any repository work.',
     usage: 'total-recall tr-preflight --ack --task "<task>" [--action read,edit,test]',
     effect: 'write'
   },
+  'context-stats': {
+    description: 'Inspect compiled rule token budgets, capsule sizes, and context-loading telemetry.',
+    usage: 'total-recall context-stats [--json]',
+    effect: 'read'
+  },
   rules: {
-    description: 'Inspect, audit, or draft rule curation policies.',
-    usage: 'total-recall rules [audit|draft|apply]',
+    description: 'Inspect, list, show, verify, audit, or draft vault rules.',
+    usage: 'total-recall rules [list|show <slug>|verify|audit|draft|apply]',
     effect: 'write'
   },
   search: {
@@ -332,6 +362,11 @@ const CORE_METADATA = {
     usage: 'total-recall help [topic|command]',
     effect: 'read'
   },
+  cli: {
+    description: 'Sub-second semantic CLI discovery and index management across core, plugin, and composed commands.',
+    usage: 'total-recall cli [search "<query>"|index --refresh] [--json]',
+    effect: 'read'
+  },
   command: {
     description: 'Create or manage dynamic composed agent CLI commands.',
     usage: 'total-recall command [create|list|remove]',
@@ -404,10 +439,20 @@ const readOperations = [
   ['preflight verify', '', 'Verify harness preflight adapter installation and synthetic deny enforcement'],
   ['preflight report', '', 'Report preflight harness adapter statuses and historical allow/deny decisions'],
   ['preflight mode', '[--json]', 'Show preflight operator state and configured plugin enforcement modes'],
+  ['startup check', '[--json]', 'Read-only session-start health check for server, brain, daemon, SSSS, plugin startup checks, and harnesses'],
+  ['cli search', '"<query>" [--json]', 'Sub-second semantic and keyword search across all Total Recall core, plugin, and composed CLI commands'],
+  ['rules verify', '[--json]', 'Verify compiled rules for stale, orphaned, or broken entries'],
+  ['rules show', '<slug>', 'Display the full text and metadata of a rule by slug'],
 ];
 
 // Vocabulary for operations whose owners use a different term in their synopsis.
 const vocabulary = new Map([
+  ['total-recall tr-preflight', 'start session session start begin work load compiled rules mandatory first step preflight ack'],
+  ['total-recall startup check', 'start session session start startup-check runtime health readiness check plugins daemon server'],
+  ['total-recall brief', 'start session session start summary status trackers repo overview'],
+  ['total-recall flag', 'report bug stall friction cli gap skill gap lesson review evidence'],
+  ['total-recall cli search', 'find command discover cli verb semantic search help what command'],
+  ['total-recall release', 'verify release consumer pins version propagation npm publish'],
   ['total-recall automations schedule', 'recurring task cron periodic timer repeat daily weekly monthly'],
   ['total-recall openwiki search', 'find topic topics project documentation docs wiki evidence'],
   ['total-recall git status', 'working tree edits pending changes repository status unstaged staged modified changed files paths current branch unsaved uncommitted'],
