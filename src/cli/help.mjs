@@ -234,7 +234,7 @@ async function printGeneralHelp() {
       if (/\b(mesh|deploy|domains|storage|system-monitor|wifi|automations|operator-alerts|alerts|vibebrain-remote)\b/.test(text)) return 'Mesh, Infra & Ops';
       if (/\b(git|code-quality|composable-cli|plugin-manager|project-manager|skill-manager)\b/.test(text)) return 'Code, Plugins & PM';
       if (/\b(auth|security|signing|google-accounts)\b/.test(text)) return 'Auth & Security';
-      if (/\b(phone|text|gro-crm|tickets|maps|apify|x-api)\b/.test(text)) return 'Comms, CRM & Channels';
+      if (/\b(phone|text|crm|tickets|maps|apify|x-api)\b/.test(text)) return 'Comms, CRM & Channels';
       if (/\b(design|image-generator|music-generator|media-player|tr-transcribe|translator|marketing)\b/.test(text)) return 'Media, Design & Content';
       if (/\b(accounting|payments|stripe|shopping)\b/.test(text)) return 'Finance & Commerce';
       return 'Other';
