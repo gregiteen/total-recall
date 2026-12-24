@@ -22,7 +22,7 @@ describe('CLI quick reference', () => {
 
   it('links to the live command inventories', async () => {
     const help = execFileSync('node', [bin, '--help'], { encoding: 'utf8' });
-    expect(help).toContain('Complete built-in command list:');
+    expect(help).toContain('Complete CLI command library');
     const block = await buildRulesBlock(null, [], { bootstrap: true });
     expect(block).toContain('`total-recall --help`');
     expect(block).toContain('`total-recall plugin library`');
