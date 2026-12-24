@@ -252,7 +252,7 @@ describe('formatSubcommandArgs', () => {
 describe('CORE_METADATA coverage', () => {
   it('provides explicit non-fallback metadata for every built-in CLI_COMMANDS entry', async () => {
     const { CLI_COMMANDS } = await import('./cli-commands.mjs');
-    const verbs = harvestAllCliVerbs({ catalog: [] });
+    const verbs = harvestAllCliVerbs({ catalog: { capabilities: [] } });
     const byName = new Map(verbs.filter(v => v.kind === 'core').map(v => [v.name, v]));
     const missing = Object.keys(CLI_COMMANDS).filter(name => {
       const entry = byName.get(name);
