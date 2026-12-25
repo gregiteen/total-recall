@@ -11,7 +11,7 @@ function dashboardPrincipal(claims) {
   if (claims.auth_type === 'google_oauth2' && typeof claims.google_sub === 'string' && claims.google_sub) {
     return 'google:' + crypto.createHash('sha256').update(claims.google_sub).digest('hex');
   }
-  if (claims.user === 'admin' && (!claims.auth_type || claims.auth_type === 'passkey')) return 'local:dashboard';
+  if (claims.user === 'admin' && (!claims.auth_type || claims.auth_type === 'passkey' || claims.auth_type === 'mesh' || claims.auth_type === 'passwordless')) return 'local:dashboard';
 }
 
 export function createServerAuth({ brainDir, authBrainDir = brainDir, nodeEnv, watchdog, findValidKeyByToken, keyHasAnyScope, recordKeyUsage, recordKeyOutcome, logger }) {
@@ -350,13 +350,29 @@ async function requireAuth(req, res, next) {
       req.auth = { type: 'dashboard_session', scopes: ['*'], ...(principal ? { profile_principal: principal } : {}) };
       return next();
     } catch (err) {
-      return res.status(401).json({ error: 'Invalid or expired session' });
+      if (!isDirectMeshPeer(req, config)) {
+        return res.status(401).json({ error: 'Invalid or expired session' });
+      }
     }
   }
 
-  // If running locally, maybe we can bypass? PRD says:
-  // "All endpoints require authentication (except /health on localhost)"
-  // So authentication is strictly required.
+  // 3. Direct WireGuard / Headscale mesh browser peer auto-authentication.
+  // Evaluated strictly after Bearer PATs so scoped agent tokens retain their
+  // restricted scopes, and never trusted when proxy forwarding headers exist.
+  if (isDirectMeshPeer(req, config)) {
+    const ttlHours = config.dashboard?.session_ttl_hours || 24;
+    const token = signSessionToken({ user: 'admin', auth_type: 'mesh' }, { ttlSeconds: ttlHours * 3600 });
+    if (typeof res?.cookie === 'function') {
+      res.cookie('session', token, sessionCookieOptions(req, ttlHours * 60 * 60 * 1000));
+    }
+    req.auth = {
+      type: 'dashboard_session',
+      scopes: ['*'],
+      profile_principal: 'local:dashboard',
+      method: 'mesh',
+    };
+    return next();
+  }
 
   return res.status(401).json({ error: 'Authentication required. Provide Bearer token or login via dashboard.' });
 }
@@ -448,6 +464,7 @@ async function loginHandler(req, res) {
   const ttlHours = config.dashboard?.session_ttl_hours || 24;
   const token = signSessionToken({ user: 'admin' }, { ttlSeconds: ttlHours * 3600 });
 
+  clearMeshLogoutPause(req, res);
   res.cookie('session', token, sessionCookieOptions(req, ttlHours * 60 * 60 * 1000));
 
   
@@ -516,12 +533,39 @@ async function verifyDashboardPassword(password) {
   return credentials.verifyDashboardPassword(password);
 }
 
+function isUnproxiedMeshPeer(req, config = loadSecurityConfig()) {
+  if (config?.network?.mesh_auto_auth === false) return false;
+  return isMeshIp(req?.socket?.remoteAddress) && forwardedClientIps(req).length === 0;
+}
+
+function isDirectMeshPeer(req, config = loadSecurityConfig()) {
+  if (req?.cookies?.tr_mesh_logged_out === '1') return false;
+  return isUnproxiedMeshPeer(req, config);
+}
+
+function clearMeshLogoutPause(req, res) {
+  if (typeof res?.clearCookie === 'function') {
+    const { maxAge, ...clearOptions } = sessionCookieOptions(req, 0);
+    res.clearCookie('tr_mesh_logged_out', clearOptions);
+  }
+}
+
+async function setDashboardPassword(newPassword) {
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 4096) {
+    throw new Error('Password must be at least 8 characters');
+  }
+  await credentials.setDashboardPassword(newPassword);
+}
+
 function logoutHandler(req, res) {
   // Attributes must match those the cookie was set with or the browser keeps it.
   const { maxAge, ...clearOptions } = sessionCookieOptions(req, 0);
   res.clearCookie('session', clearOptions);
+  if (isMeshIp(req?.socket?.remoteAddress) && forwardedClientIps(req).length === 0) {
+    res.cookie('tr_mesh_logged_out', '1', sessionCookieOptions(req, 24 * 60 * 60 * 1000));
+  }
   res.json({ success: true });
 }
 
-return { loadSecurityConfig, apiRateLimiter, authRateLimiter, sandboxRateLimiter, ingestRateLimiter, isLoopbackIp, isMeshIp, isLocalRequest, requireHttps, requireAuthOrLocal, corsOptions, requireAuth, requireScope, requireSandboxEnabled, sessionCookieOptions, loginHandler, changePasswordHandler, mintStepUpToken, verifyStepUpToken, verifyDashboardPassword, logoutHandler, signSessionToken, dashboardAuthState };
+return { loadSecurityConfig, apiRateLimiter, authRateLimiter, sandboxRateLimiter, ingestRateLimiter, isLoopbackIp, isMeshIp, isUnproxiedMeshPeer, isDirectMeshPeer, clearMeshLogoutPause, isLocalRequest, requireHttps, requireAuthOrLocal, corsOptions, requireAuth, requireScope, requireSandboxEnabled, sessionCookieOptions, loginHandler, changePasswordHandler, setDashboardPassword, mintStepUpToken, verifyStepUpToken, verifyDashboardPassword, logoutHandler, signSessionToken, dashboardAuthState };
 }

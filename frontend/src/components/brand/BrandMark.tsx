@@ -8,14 +8,14 @@ interface BrandMarkProps {
   height?: number
   className?: string
   alt?: string
-  /** Light plate behind lockup for dark surfaces (PNG has white bg). */
+  /** Dark obsidian glass plate behind mark/lockup. */
   plate?: boolean
   /** Render dynamic looping 3D vector animation mark. */
   animated?: boolean
 }
 
 const SRC: Record<Exclude<BrandVariant, 'animated'>, string> = {
-  lockup: '/brand/total-recall-lockup-transparent.png',
+  lockup: '/brand/total-recall-lockup-dark.svg',
   icon: '/brand/total-recall-icon.svg',
   badge: '/brand/total-recall-badge.jpg',
   mark: '/brand/total-recall-mark.svg',
@@ -50,7 +50,7 @@ export default function BrandMark({
         objectFit: 'contain',
         display: 'block',
         filter: variant === 'lockup'
-          ? 'drop-shadow(0 0 14px rgba(56, 189, 248, 0.52)) drop-shadow(0 0 28px rgba(37, 99, 235, 0.28))'
+          ? 'drop-shadow(0 4px 18px rgba(15, 23, 42, 0.45))'
           : undefined,
       }}
       draggable={false}
@@ -66,10 +66,10 @@ export default function BrandMark({
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 8,
+        padding: '8px 14px',
         borderRadius: 16,
-        background: 'rgba(15, 23, 42, 0.55)',
-        boxShadow: '0 0 24px rgba(56, 189, 248, 0.22), 0 0 0 1px rgba(56, 189, 248, 0.22)',
+        background: 'rgba(9, 15, 29, 0.72)',
+        boxShadow: '0 12px 32px rgba(2, 6, 23, 0.45), 0 0 0 1px rgba(56, 189, 248, 0.2)',
       }}
     >
       {img}

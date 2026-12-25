@@ -2,7 +2,7 @@
   "$schema": "https://github.com/gregiteen/total-recall/blob/main/metadata.plugin.schema.json",
   "id": "auth",
   "name": "Auth & Secrets",
-  "version": "1.3.21",
+  "version": "1.3.22",
   "description": "Encrypted credentials, repository bindings, dashboard sign-in and access across brains and machines.",
   "author": "Total Recall contributors",
   "license": "MIT",
@@ -234,7 +234,9 @@
     "plugin": "auth",
     "methods": [
       "passkey",
-      "google-oauth2"
+      "google-oauth2",
+      "passwordless",
+      "mesh"
     ],
     "session_verification": true
   },
@@ -264,6 +266,7 @@
       "configuration": "src/configuration.mjs",
       "server-auth": "src/server-auth.mjs",
       "session-credentials": "src/session-credentials.mjs",
+      "passwordless-auth": "src/passwordless-auth.mjs",
       "commands": "cli.mjs",
       "credential-preservation": "src/credential-preservation.mjs",
       "access-keys": "src/access-keys.mjs",

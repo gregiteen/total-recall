@@ -96,9 +96,31 @@ function readStdinValue() {
   return raw.endsWith('\n') ? raw.slice(0, -1) : raw;
 }
 
+function writeTerminalPrompt(text) {
+  let ttyFd = null;
+  try {
+    ttyFd = fs.openSync('/dev/tty', 'w');
+    fs.writeSync(ttyFd, text);
+    return;
+  } catch {
+    process.stderr.write(text);
+  } finally {
+    if (ttyFd !== null) {
+      try { fs.closeSync(ttyFd); } catch { /* ignore */ }
+    }
+  }
+}
+
 function readTtyLine() {
-  const stty = (arg) => { try { execFileSync('stty', [arg], { stdio: ['inherit', 'ignore', 'ignore'] }); } catch { /* not a tty */ } };
-  process.stderr.write('Paste the value and press Enter: ');
+  // Total Recall's plugin-runner pipes child stderr until exit and spawns non-attached
+  // subcommands detached from the foreground process group. Write the prompt directly
+  // to /dev/tty so the operator sees it immediately instead of staring at a blank line.
+  const canToggleEcho = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+  const stty = (arg) => {
+    if (!canToggleEcho) return;
+    try { execFileSync('stty', [arg], { stdio: ['inherit', 'ignore', 'ignore'] }); } catch { /* not foreground tty */ }
+  };
+  writeTerminalPrompt('Paste the value and press Enter: ');
   stty('-echo');
   let line = '';
   try {
@@ -112,7 +134,7 @@ function readTtyLine() {
     }
   } finally {
     stty('echo');
-    process.stderr.write('\n');
+    writeTerminalPrompt('\n');
   }
   return line.split(/[\r\n]/)[0];
 }
@@ -947,8 +969,15 @@ export default async function secretCli(argv) {
     }
 
     if (opts.command === 'set') {
+      if (opts.fromClipboard && opts.value == null) {
+        opts.value = readSystemClipboard();
+        if (!opts.value) {
+          console.error('❌ Clipboard is empty');
+          await exitAfterFlush(1);
+        }
+      }
       if (!opts.key || opts.value == null) {
-        console.error('Usage: total-recall auth secret set <key> <value>');
+        console.error('Usage: total-recall auth secret set <key> --stdin | --from-clipboard');
         await exitAfterFlush(1);
       }
       const setKey = await resolveSecretKey(brainDir, opts.key, currentRepoName());
