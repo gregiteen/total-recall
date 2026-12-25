@@ -663,17 +663,22 @@ function runCheck(check) {
     let peakForeignLoadPerCore = 0;
     let ownProcessesSeen = 0;
 
+    const childEnv = {
+      ...process.env,
+      ...(heapMb ? { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --max-old-space-size=${heapMb}`.trim() } : {}),
+      ...expandEnv(config.env),      // repo-wide env, e.g. PYTHONPATH=${REPO_ROOT}
+      ...expandEnv(check.env),       // per-check env, e.g. SSSS_ALLOW_AUTO_PROVISION=true
+      FORCE_COLOR: '0',
+      NO_COLOR: '1'
+    };
+    // Do not leak the plugin runner's host TR_PACKAGE_ROOT/TR_DAEMON_MODE into repo checks or tests.
+    if (!config.env?.TR_PACKAGE_ROOT && !check.env?.TR_PACKAGE_ROOT) delete childEnv.TR_PACKAGE_ROOT;
+    if (!config.env?.TR_DAEMON_MODE && !check.env?.TR_DAEMON_MODE) delete childEnv.TR_DAEMON_MODE;
+
     const child = spawn(cmd, args, {
       cwd,
       detached: process.platform !== 'win32', // own process group => killable as a unit
-      env: {
-        ...process.env,
-        ...(heapMb ? { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --max-old-space-size=${heapMb}`.trim() } : {}),
-        ...expandEnv(config.env),      // repo-wide env, e.g. PYTHONPATH=${REPO_ROOT}
-        ...expandEnv(check.env),       // per-check env, e.g. SSSS_ALLOW_AUTO_PROVISION=true
-        FORCE_COLOR: '0',
-        NO_COLOR: '1'
-      },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe']
     });
     currentChild = child;

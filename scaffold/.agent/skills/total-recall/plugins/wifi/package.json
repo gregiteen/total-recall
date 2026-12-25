@@ -1,6 +1,6 @@
 {
   "name": "tr-plugin-wifi",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "files": [
     "capability/*.mjs",
     "capability/*.py",

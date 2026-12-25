@@ -50,6 +50,16 @@ function isProductionTarget(peer, leaderHosts = readPinnedLeaderHosts()) {
   return candidates.some(v => v === 'cloud.mesh' || v.startsWith('cloud.') || leaderHosts.has(v));
 }
 
+function isLaptopTarget(peer) {
+  if (!peer) return false;
+  const labels = Array.isArray(peer.labels) ? peer.labels.map(l => String(l).toLowerCase()) : [];
+  const role = String(peer.role || '').toLowerCase();
+  if (labels.some(l => l === 'laptop' || l === 'workstation' || l === 'no-compute' || l === 'no-ci' || l === 'no-heavy-compute')) return true;
+  if (role === 'laptop' || role === 'workstation') return true;
+  const candidates = [peer.name, peer.hostname].filter(Boolean).map(v => String(v).toLowerCase());
+  return candidates.some(v => /\bmacbook\b|\bchromebook\b|\bthinkpad\b/.test(v) || v.includes('macbook-pro') || v.includes('macbook-air'));
+}
+
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** Parse the flags of `code-quality run --route …`. Unknown or repeated flags fail. */
@@ -151,6 +161,7 @@ export function selectRouteTargets({ route = 'auto', peers = [], accesses = {},
   if (route === 'mesh' || route === 'auto') {
     for (const peer of selected) {
       if (isProductionTarget(peer)) continue;
+      if (!node && isLaptopTarget(peer)) continue;
       const access = accesses[peer.name];
       if (!access?.user || !access?.host) continue;
       ordered.push({ kind: 'mesh', node: peer.name, reason: 'mesh-access' });
@@ -300,7 +311,7 @@ export function writeRouteReceipt(root, jobId, evidence) {
 }
 
 /** Top-level tracked roots of the repository, the reviewed scope for a mesh snapshot. */
-export function sourceRoots(root, { run = spawnSync } = {}) {
+export function sourceRoots(root, { run = spawnSync, lstatSync = fs.lstatSync } = {}) {
   const result = run('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error('Mesh route needs a readable git repository');
   const roots = new Set();
@@ -310,6 +321,10 @@ export function sourceRoots(root, { run = spawnSync } = {}) {
     if (!/^[A-Za-z0-9._-]+$/.test(first) || first === '.' || first === '..') continue;
     // --omit-env drops env files, so an env-only root would fail scope validation.
     if (/^\.env(\.|$)/.test(first) || first === 'tr.env' || first === 'secrets.enc') continue;
+    // Snapshot rejects symlink-only include paths, so skip top-level symlinks.
+    try {
+      if (lstatSync(path.join(root, first)).isSymbolicLink()) continue;
+    } catch {}
     roots.add(first);
   }
   if (!roots.size) throw new Error('Mesh route found no tracked source');
@@ -347,7 +362,9 @@ export async function runMeshJob({ root, node, tier, only = null, wait = 540, co
   }
   const remote = [
     `cd ${dest}`,
-    'npm ci --include=dev --no-audit --no-fund >/dev/null 2>&1 || { echo "CQ-JOB-INSTALL-FAILED"; exit 2; }',
+    'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    'if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile >.cq-install.log 2>&1 || { tail -n 20 .cq-install.log; echo "CQ-JOB-INSTALL-FAILED"; exit 2; }; elif [ -f package-lock.json ]; then npm ci --include=dev --no-audit --no-fund >.cq-install.log 2>&1 || { tail -n 20 .cq-install.log; echo "CQ-JOB-INSTALL-FAILED"; exit 2; }; elif [ -f package.json ]; then npm install --include=dev --no-audit --no-fund >.cq-install.log 2>&1 || { tail -n 20 .cq-install.log; echo "CQ-JOB-INSTALL-FAILED"; exit 2; }; fi',
+    'rm -f .cq-install.log',
     'runner="$(dirname "$(dirname "$(readlink -f "$(command -v total-recall)")")")"/scaffold/.agent/skills/total-recall/plugins/code-quality/core/check.mjs',
     'test -f "$runner" || { echo "CQ-JOB-NO-RUNNER"; exit 2; }',
     `node "$runner" --tier ${tier}${only ? ` --only ${only}` : ''} --repo "$PWD" >&2`,
@@ -366,8 +383,10 @@ export async function runMeshJob({ root, node, tier, only = null, wait = 540, co
     if (state?.state === 'done' || state?.state === 'failed' || state?.state === 'cancelled') break;
   }
   const ok = state?.state === 'done' && state?.exit_code === 0;
-  return { ok, result: { jobId, dest: `~/tr-checks/${name}`, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null, logTail: state?.log_tail ?? '' },
-    summary: { jobId, ok, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null } };
+  const logTail = String(state?.log_tail ?? '');
+  return { ok, result: { jobId, dest: `~/tr-checks/${name}`, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null, logTail },
+    summary: { jobId, ok, state: state?.state ?? 'unknown', exitCode: state?.exit_code ?? null,
+      ...(!ok && logTail ? { logTail: logTail.split('\n').slice(-20).join('\n') } : {}) } };
 }
 
 /** Remove the exact temporary cq-job-<uuid> directory left on the peer after a routed gate run. */
