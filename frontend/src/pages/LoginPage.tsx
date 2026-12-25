@@ -26,7 +26,7 @@ type RecoveryStep = "request" | "verify"
 function isMeshHostname(): boolean {
   try {
     const host = window.location?.hostname || ""
-    return host.endsWith(".mesh.ultrachat.app") || /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(host)
+    return host.includes(".mesh.") || host.endsWith(".ts.net") || /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(host)
   } catch {
     return false
   }

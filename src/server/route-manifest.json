@@ -1101,7 +1101,15 @@
   },
   {
     "method": "GET",
+    "path": "/auth/magic"
+  },
+  {
+    "method": "GET",
     "path": "/auth/me"
+  },
+  {
+    "method": "POST",
+    "path": "/auth/mesh-login"
   },
   {
     "method": "POST",
@@ -1114,6 +1122,14 @@
   {
     "method": "GET",
     "path": "/auth/providers"
+  },
+  {
+    "method": "POST",
+    "path": "/auth/recovery/send"
+  },
+  {
+    "method": "POST",
+    "path": "/auth/recovery/verify"
   },
   {
     "method": "POST",
