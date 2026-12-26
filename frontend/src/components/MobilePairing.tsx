@@ -118,7 +118,7 @@ export function MobilePairing() {
     >
       <h3 style={{ margin: '0 0 8px' }}>Mobile Device Pairing</h3>
       <p style={{ color: 'var(--text-tertiary)', fontSize: '13px', marginBottom: '16px' }}>
-        Scan with your phone to open this Total Recall dashboard. Prefer <strong>LAN</strong> on the same
+        Scan with your phone to open this Present dashboard. Prefer <strong>LAN</strong> on the same
         Wi‑Fi, or <strong>Tailscale/mesh</strong> if the phone is on your tailnet.
       </p>
 

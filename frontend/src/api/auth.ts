@@ -41,17 +41,120 @@ export async function meshLogin(): Promise<{ ok: boolean; error?: string }> {
   }
 }
 
+export interface GatewaySendResponse {
+  ok: boolean
+  challengeId?: string
+  channel?: 'sms' | 'telegram' | 'email'
+  fallbackFrom?: string
+  username?: string
+  displayName?: string
+  maskedDestination?: string | null
+  mobileTargetUrl?: string
+  expiresInSeconds?: number
+  error?: string
+}
+
+export async function sendGatewayLink(params: {
+  username?: string
+  channel?: 'auto' | 'sms' | 'telegram' | 'email'
+  destination?: string
+  nextPath?: string
+  mobileTargetUrl?: string
+  appName?: string
+}): Promise<GatewaySendResponse> {
+  try {
+    const res = await fetch(API_BASE + '/auth/gateway/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(params),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok) return { ok: true, ...data }
+    return { ok: false, error: data.error || 'Unable to send sign-in link' }
+  } catch {
+    return { ok: false, error: 'Network error — is the server running?' }
+  }
+}
+
+export async function registerGatewayUsername(params: {
+  username: string
+  displayName?: string
+  phone?: string
+  telegramChatId?: string
+  email?: string
+  presentUser?: boolean
+  nextPath?: string
+  mobileTargetUrl?: string
+  appName?: string
+}): Promise<GatewaySendResponse> {
+  try {
+    const res = await fetch(API_BASE + '/auth/gateway/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(params),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok) return { ok: true, ...data }
+    return { ok: false, error: data.error || 'Unable to register username' }
+  } catch {
+    return { ok: false, error: 'Network error — is the server running?' }
+  }
+}
+
+export async function verifyGatewayCode(params: {
+  challengeId?: string
+  code: string
+}): Promise<{ ok: boolean; user?: string; displayName?: string; nextPath?: string; error?: string }> {
+  try {
+    const res = await fetch(API_BASE + '/auth/gateway/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(params),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok) return { ok: true, ...data }
+    return { ok: false, error: data.error || 'Invalid or expired passcode' }
+  } catch {
+    return { ok: false, error: 'Network error — is the server running?' }
+  }
+}
+
+export async function claimGatewaySession(): Promise<{
+  ok: boolean
+  status: 'waiting' | 'approved'
+  user?: string
+  displayName?: string
+  nextPath?: string
+}> {
+  try {
+    const res = await fetch(API_BASE + '/auth/gateway/claim', {
+      method: 'POST',
+      credentials: 'include',
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.status === 'approved') {
+      return { ok: true, status: 'approved', user: data.user, displayName: data.displayName, nextPath: data.nextPath }
+    }
+    return { ok: true, status: 'waiting' }
+  } catch {
+    return { ok: false, status: 'waiting' }
+  }
+}
+
 export interface RecoverySendResponse {
   ok: boolean
   challengeId?: string
-  channel?: 'email' | 'sms'
+  channel?: 'email' | 'sms' | 'telegram'
   maskedDestination?: string | null
   expiresInSeconds?: number
   error?: string
 }
 
 export async function sendRecoveryCode(params: {
-  channel: 'email' | 'sms'
+  channel: 'email' | 'sms' | 'telegram'
   destination?: string
   nextPath?: string
 }): Promise<RecoverySendResponse> {
@@ -158,6 +261,22 @@ export interface PasswordlessProviderInfo {
   masked_phone: string | null
 }
 
+export interface GatewayProviderInfo {
+  enabled: boolean
+  sms: boolean
+  telegram: boolean
+  email?: boolean
+  allow_registration?: boolean
+  present_home_path?: string
+  masked_phone: string | null
+  masked_telegram: string | null
+  known_user: {
+    username: string
+    display_name: string
+    present_user: boolean
+  } | null
+}
+
 export interface MeshProviderInfo {
   eligible: boolean
   paused: boolean
@@ -168,12 +287,14 @@ export interface AuthProvidersResponse {
   passkey: { enabled: boolean; has_passkeys: boolean; count: number }
   google?: { configured: boolean; client_id: string | null }
   passwordless?: PasswordlessProviderInfo
+  gateway?: GatewayProviderInfo
   mesh?: MeshProviderInfo
 }
 
-export async function getAuthProviders(): Promise<AuthProvidersResponse> {
+export async function getAuthProviders(username?: string): Promise<AuthProvidersResponse> {
   try {
-    const res = await fetch(API_BASE + '/auth/providers', { credentials: 'include' })
+    const qs = username ? `?username=${encodeURIComponent(username)}` : ''
+    const res = await fetch(API_BASE + '/auth/providers' + qs, { credentials: 'include' })
     if (res.ok) return await res.json()
     return {
       password: { configured: true },

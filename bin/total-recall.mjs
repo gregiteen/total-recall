@@ -75,7 +75,8 @@ async function main() {
 
   if (command === '--version' || command === '-v') {
     const pkg = await import(path.join(__dirname, '..', 'package.json'), { with: { type: 'json' } });
-    console.log(`total-recall v${pkg.default.version}`);
+    const invoked = path.basename(process.argv[1] || "total-recall").replace(/\.(m?js|cjs)$/i, "") || "total-recall";
+    console.log(`${invoked === "total-recall" ? "total-recall" : invoked} v${pkg.default.version}`);
     process.exit(0);
   }
 

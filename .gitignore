@@ -184,4 +184,4 @@ docs/projects
 .tmp/
 .tmp-*/
 .tmp-*
-
+.openhands/

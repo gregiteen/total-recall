@@ -77,7 +77,7 @@ describe('App', () => {
     const handle = await screen.findByRole('button', { name: 'Workspace navigation' });
     expect(handle).toHaveAttribute('aria-expanded', 'false');
     const header = screen.getByRole('banner', { name: 'Dashboard' });
-    expect(within(header).getByRole('img', { name: 'Total Recall' })).toBeVisible();
+    expect(within(header).getByRole('img', { name: 'Present' })).toBeVisible();
     fireEvent.click(handle);
     expect(screen.getByRole('button', { name: 'Plugins' })).toBeInTheDocument();
     fireEvent.click(screen.getByText('Memory', { selector: 'summary' }));

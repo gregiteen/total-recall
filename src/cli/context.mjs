@@ -262,7 +262,7 @@ Delivers each applicable rule as verified concise wording or its full original, 
   const retainedDelivery = profile === 'delta' && caller
     ? lastCapsuleDelivery(targetRoot, caller)?.instruction_delivery || null
     : null;
-  const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
+  const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope, consumer: 'cli',
     derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,
     includeInstructionDelivery, includeLocalAttention: true, lessonReview, project, metaharness,
     profile, runtimeContext, retainedDelivery, deliverySession: caller || 'cli', deliveryGeneration: '1' });

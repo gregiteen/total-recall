@@ -1,3 +1,4 @@
+import path from 'node:path';
 /** Passive unified CLI discovery. Never imports or executes registered command handlers. */
 import { buildPluginCatalogWithProviders } from './plugin-catalog.mjs';
 import { harvestAllCliVerbs, formatSubcommandArgs } from './cli-semantic-index.mjs';
@@ -47,9 +48,15 @@ export async function buildCliLibrary({projectRoot=process.cwd(),catalog,pluginI
 }
 
 /** Root help and `cli --help` share this complete, on-demand command list. */
-export async function printCliLibrary({projectRoot=process.cwd(),json=false}={}) {
+export function resolveInvokedCliName(argv1 = process.argv[1]) {
+  const base = path.basename(String(argv1 || 'total-recall')).replace(/\.(m?js|cjs)$/i, '');
+  return /^[a-z][a-z0-9-]{0,31}$/i.test(base) ? base : 'total-recall';
+}
+
+export async function printCliLibrary({projectRoot=process.cwd(),json=false,cliName}={}) {
   const library=await buildCliLibrary({projectRoot});
+  const bin=cliName || resolveInvokedCliName();
   if(json) console.log(JSON.stringify(library));
-  else console.log(`total-recall — Complete CLI command library\n\nUsage: total-recall <command> [options]\nSearch: total-recall cli search "<task>" [--json]\nIndex: total-recall cli index [--refresh] [--json]\nCommand options: total-recall <command> --help\n\n${renderCommandLibrary(library.commands)}\n\n${library.commands.length} commands. Includes built-ins, plugin operations and scoped composed commands. Inactive entries are labeled; discovery never activates them.`);
+  else console.log(`${bin} — Complete CLI command library\n\nUsage: ${bin} <command> [options]\nSearch: ${bin} cli search "<task>" [--json]\nIndex: ${bin} cli index [--refresh] [--json]\nCommand options: ${bin} <command> --help\n\n${renderCommandLibrary(library.commands)}\n\n${library.commands.length} commands. Includes built-ins, plugin operations and scoped composed commands. Inactive entries are labeled; discovery never activates them.`);
   return library;
 }

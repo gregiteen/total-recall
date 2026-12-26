@@ -1,6 +1,8 @@
-# Total Recall
+# Present (formerly Total Recall)
 
-Portable memory and instructions for coding agents. Keep facts, rules and decisions in SSSS Markdown, retrieve them locally, and compile task-specific instruction capsules for connected clients.
+Current awareness, portable SSSS memory, and compiled instructions for coding agents and connected devices. Keep facts, rules, and decisions in validated SSSS Markdown, retrieve them locally, and compile task-specific instruction capsules for connected clients.
+
+Install the `total-recall-brain` package to get both the `present` and `total-recall` CLI commands (and choose your own custom assistant and CLI command alias during onboarding or `present setup`).
 
 [MIT license](LICENSE) · [Architecture](docs/ARCHITECTURE.md) · [SSSS](docs/SSSS.md) · [Release notes](docs/developer/CHANGELOG.md)
 
@@ -8,8 +10,8 @@ Portable memory and instructions for coding agents. Keep facts, rules and decisi
 
 ```sh
 npm install -g total-recall-brain
-total-recall init --project
-total-recall remember fact "The application reads its port from configuration." --project
+present init --project        # or: total-recall init --project
+present remember fact "The application reads its port from configuration." --project
 total-recall recall "application port" --local
 total-recall context "Update application configuration" --action read,edit,test
 ```

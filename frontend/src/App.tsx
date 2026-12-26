@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, NavLink, Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { checkSession, logout, registerUnauthedCallback, clearUnauthedCallback, fetchHealth } from './api'
@@ -12,7 +12,6 @@ import NetworkPage from './pages/NetworkPage'
 import { WebhooksPage } from './pages/WebhooksPage'
 import BrainSelector from './components/BrainSelector'
 import RulesPage from './pages/RulesPage'
-import GraphPage from './pages/GraphPage'
 import PluginWorkspace from './components/plugins/PluginWorkspace'
 import OnboardingPage from './pages/OnboardingPage'
 import { NotificationsPage } from './pages/NotificationsPage'
@@ -23,6 +22,9 @@ import { SavedPages, WorkspacePage } from './components/workspace/WorkspacePage'
 
 // ─── Auth state type ──────────────────────────────────────────────────────────
 type AuthState = 'loading' | 'authed' | 'unauthed'
+
+// Keep the graph engine off the dashboard's initial render path.
+const GraphPage = lazy(() => import('./pages/GraphPage'))
 
 interface SidebarProps {
   activeBrainId: string
@@ -126,7 +128,11 @@ function MainContent({ activeBrainId }: { activeBrainId: string }) {
           <Route path="/onboarding" element={<OnboardingPage />} />
           <Route path="/memory" element={<MemoryPage activeBrainId={activeBrainId} />} />
           <Route path="/rules" element={<RulesPage activeBrainId={activeBrainId} />} />
-          <Route path="/graph" element={<GraphPage activeBrainId={activeBrainId} />} />
+          <Route path="/graph" element={
+            <Suspense fallback={<p role="status">Loading graph…</p>}>
+              <GraphPage activeBrainId={activeBrainId} />
+            </Suspense>
+          } />
           <Route path="/tasks" element={<Navigate to="/plugins?id=automations" replace />} />
           <Route path="/skills" element={<Navigate to="/plugins?id=skill-manager" replace />} />
           <Route path="/openwiki" element={<Navigate to="/plugins?id=openwiki" replace />} />

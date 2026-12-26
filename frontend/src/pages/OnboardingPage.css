@@ -32,3 +32,7 @@
 .quickstart-success { color:var(--accent); background:var(--bg-secondary); border:1px solid var(--border); }
 .quickstart a { color:var(--accent); }
 @media(max-width:520px) { .quickstart-steps { gap:10px; }.quickstart-steps span { font-size:10px; }.quickstart-client { flex-wrap:wrap; padding:14px; gap:10px; }.quickstart-client small { max-width:210px; }.quickstart-brand img { max-width:160px; } }
+.quickstart-identity { padding:20px 24px; background:var(--bg-secondary); border:1px solid var(--border); border-radius:14px; margin:20px 0; }
+.quickstart-input { width:100%; box-sizing:border-box; font:inherit; font-size:15px; padding:11px 14px; border:1px solid var(--border); border-radius:10px; background:var(--bg-primary); color:var(--text-primary); }
+.quickstart-cli-hint { display:block; margin-top:10px; font-size:12px; color:var(--text-tertiary); line-height:1.5; }
+.quickstart-cli-hint code,.quickstart-note code,.quickstart-summary code { font-family:var(--tr-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace); font-size:12px; padding:2px 6px; border-radius:5px; background:rgba(148,163,184,.12); }

@@ -70,3 +70,32 @@ test('lexical order puts task-matching rules first and keeps the rest', () => {
   assert.equal(ordered[0].id, 'project:billing');
   assert.equal(ordered.length, RULES.length);
 });
+
+test('cooldownOnUnavailable skips repeated live provider timeouts until cooldown expires', async () => {
+  const { UNAVAILABLE_COOLDOWN_MS } = await import('./rule-order.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rule-order-cooldown-'));
+  let calls = 0;
+  let healthy = false;
+  const requestDecision = async (opts) => {
+    calls += 1;
+    if (!healthy) return null;
+    return fakeDecision().requestDecision(opts);
+  };
+  const first = await orderRules(RULES, {
+    query: 'first-task', requestDecision, brainDir: dir, cache: true, cooldownOnUnavailable: true, now: 1000,
+  });
+  const duringCooldown = await orderRules(RULES, {
+    query: 'second-task', requestDecision, brainDir: dir, cache: true, cooldownOnUnavailable: true, now: 2000,
+  });
+  assert.equal(first.source, 'unavailable');
+  assert.equal(duringCooldown.source, 'unavailable');
+  assert.equal(calls, 1, 'provider is not hammered across tasks while unavailable cooldown is active');
+
+  healthy = true;
+  const afterCooldown = await orderRules(RULES, {
+    query: 'second-task', requestDecision, brainDir: dir, cache: true, cooldownOnUnavailable: true, now: 1000 + UNAVAILABLE_COOLDOWN_MS + 1,
+  });
+  assert.equal(afterCooldown.source, 'jev');
+  assert.equal(calls, 2);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

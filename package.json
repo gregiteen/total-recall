@@ -1,10 +1,11 @@
 {
   "name": "total-recall-brain",
   "version": "3.52.43",
-  "description": "The Vibe Coding Brain & Autonomous Software Factory: memory, rules, secrets, and 33 visual plugins automatically managed across all your devices.",
+  "description": "Present (total-recall-brain): Current awareness, portable SSSS memory, compiled instructions, and composable CLI capabilities across coding harnesses and devices.",
   "type": "module",
   "bin": {
     "total-recall": "bin/total-recall.mjs",
+    "present": "bin/total-recall.mjs",
     "vibebrain": "bin/total-recall.mjs",
     "antigravity": "bin/antigravity.mjs",
     "total-recall-memory": "bin/total-recall-memory.mjs",

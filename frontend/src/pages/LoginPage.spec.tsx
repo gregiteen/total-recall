@@ -6,85 +6,86 @@ import * as api from '../api';
 
 vi.mock('../api');
 
-describe('LoginPage', () => {
+describe('LoginPage (Trusted Gateway)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    document.cookie = 'tr_username=; Max-Age=0; path=/';
   });
 
   it('renders loading state initially while checking auth status', () => {
     vi.mocked(api.getAuthStatus).mockImplementation(() => new Promise(() => {}));
-
     render(<LoginPage onAuthenticated={() => {}} />);
-
-    expect(screen.queryByText(/Sign In/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Welcome back/i)).not.toBeInTheDocument();
   });
 
-  it('renders Welcome back with dark-surface vector lockup if already configured', async () => {
+  it('renders personalized Welcome back greeting and texts magic link + verifies 6-digit passcode', async () => {
     vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
-
-    render(<LoginPage onAuthenticated={() => {}} />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Welcome back/i)).toBeInTheDocument();
+    vi.mocked(api.getAuthProviders).mockResolvedValue({
+      password: { configured: true },
+      passkey: { enabled: false, has_passkeys: false, count: 0 },
+      gateway: {
+        enabled: true,
+        sms: true,
+        telegram: true,
+        present_home_path: '/remote/?present=1',
+        masked_phone: '+13•••0199',
+        masked_telegram: 'tg•••7766',
+        known_user: {
+          username: 'greg',
+          display_name: 'Greg',
+          present_user: true,
+        },
+      },
     });
-
-    const logo = screen.getByAltText('Total Recall');
-    expect(logo).toHaveAttribute('src', '/brand/total-recall-lockup-dark.svg');
-    expect(document.querySelector('.brand-plate')).toBeInTheDocument();
-    expect(screen.getByText(/Sign In/i)).toBeInTheDocument();
-  });
-
-  it('renders Setup Admin Password if not configured', async () => {
-    vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: false });
-
-    render(<LoginPage onAuthenticated={() => {}} />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Setup Admin Password/i)).toBeInTheDocument();
+    vi.mocked(api.sendGatewayLink).mockResolvedValue({
+      ok: true,
+      challengeId: 'chg-gw-1',
+      channel: 'sms',
+      username: 'greg',
+      displayName: 'Greg',
+      maskedDestination: '+13•••0199',
+      expiresInSeconds: 600,
     });
-
-    expect(screen.getByText(/Create Password & Continue/i)).toBeInTheDocument();
-  });
-
-  it('calls login api and triggers onAuthenticated on success', async () => {
-    vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
-    vi.mocked(api.login).mockResolvedValue({ ok: true });
+    vi.mocked(api.verifyGatewayCode).mockResolvedValue({
+      ok: true,
+      user: 'greg',
+      displayName: 'Greg',
+      nextPath: '/',
+    });
 
     const onAuth = vi.fn();
     render(<LoginPage onAuthenticated={onAuth} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Welcome back/i)).toBeInTheDocument();
+      expect(screen.getByText(/Welcome back, Greg/i)).toBeInTheDocument();
     });
 
-    const input = screen.getByLabelText(/Password/i);
-    await userEvent.type(input, 'test-password');
+    expect(screen.queryByText(/Sign in with Google/i)).not.toBeInTheDocument();
 
-    const button = screen.getByText(/Sign In/i);
-    await userEvent.click(button);
+    const textBtn = screen.getByRole('button', { name: /Text sign-in link/i });
+    await userEvent.click(textBtn);
 
     await waitFor(() => {
-      expect(api.login).toHaveBeenCalledWith('test-password');
-      expect(onAuth).toHaveBeenCalled();
+      expect(api.sendGatewayLink).toHaveBeenCalledWith(
+        expect.objectContaining({ username: 'greg', channel: 'auto', appName: 'Present' }),
+      );
+      expect(screen.getByText(/Check your phone/i)).toBeInTheDocument();
+    });
+
+    const codeInput = await screen.findByLabelText(/6-Digit Passcode/i);
+    await userEvent.type(codeInput, '654321');
+    await userEvent.click(screen.getByRole('button', { name: /Verify Passcode & Continue/i }));
+
+    await waitFor(() => {
+      expect(api.verifyGatewayCode).toHaveBeenCalledWith({
+        challengeId: 'chg-gw-1',
+        code: '654321',
+      });
+      expect(onAuth).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('renders the Passkey button and no Google button when a passkey is enrolled', async () => {
-    vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
-    vi.mocked(api.getAuthProviders).mockResolvedValue({
-      password: { configured: true },
-      passkey: { enabled: true, has_passkeys: true, count: 1 },
-    });
-
-    render(<LoginPage onAuthenticated={() => {}} />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Sign in with Passkey/i)).toBeInTheDocument();
-      expect(screen.queryByText(/Sign in with Google/i)).not.toBeInTheDocument();
-    });
-  });
-
-  it('supports one-click WireGuard Mesh sign-in when eligible', async () => {
+  it('supports Instant WireGuard Mesh Sign-In when eligible', async () => {
     vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
     vi.mocked(api.getAuthProviders).mockResolvedValue({
       password: { configured: true },
@@ -96,7 +97,7 @@ describe('LoginPage', () => {
     const onAuth = vi.fn();
     render(<LoginPage onAuthenticated={onAuth} />);
 
-    const meshBtn = await screen.findByRole('button', { name: /Continue with WireGuard Mesh/i });
+    const meshBtn = await screen.findByRole('button', { name: /Instant WireGuard Mesh Sign-In/i });
     await userEvent.click(meshBtn);
 
     await waitFor(() => {
@@ -105,107 +106,44 @@ describe('LoginPage', () => {
     });
   });
 
-  it('supports Email/SMS 6-digit code and magic link sign-in', async () => {
+  it('supports new username registration with SMS magic link', async () => {
     vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
     vi.mocked(api.getAuthProviders).mockResolvedValue({
       password: { configured: true },
       passkey: { enabled: false, has_passkeys: false, count: 0 },
-      passwordless: {
+      gateway: {
         enabled: true,
-        email: true,
         sms: true,
-        masked_email: 'g***@example.com',
-        masked_phone: '***1234',
-      },
-    });
-    vi.mocked(api.sendRecoveryCode).mockResolvedValue({
-      ok: true,
-      challengeId: 'chg-123',
-      channel: 'sms',
-      maskedDestination: '***1234',
-      expiresInSeconds: 600,
-    });
-    vi.mocked(api.verifyRecoveryCode).mockResolvedValue({
-      ok: true,
-      passwordUpdated: false,
-      nextPath: '/',
-    });
-
-    const onAuth = vi.fn();
-    render(<LoginPage onAuthenticated={onAuth} />);
-
-    await userEvent.click(await screen.findByRole('button', { name: /Email or SMS Code \/ Magic Link/i }));
-    await userEvent.click(screen.getByRole('button', { name: /SMS/i }));
-    await userEvent.click(screen.getByRole('button', { name: /Send Code & Magic Link/i }));
-
-    await waitFor(() => {
-      expect(api.sendRecoveryCode).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: 'sms' }),
-      );
-    });
-
-    const codeInput = await screen.findByLabelText(/6-Digit Verification Code/i);
-    await userEvent.type(codeInput, '654321');
-    await userEvent.click(screen.getByRole('button', { name: /Verify Code & Continue/i }));
-
-    await waitFor(() => {
-      expect(api.verifyRecoveryCode).toHaveBeenCalledWith({
-        challengeId: 'chg-123',
-        code: '654321',
-      });
-      expect(onAuth).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('supports Forgot Password reset with 6-digit code and new password', async () => {
-    vi.mocked(api.getAuthStatus).mockResolvedValue({ configured: true });
-    vi.mocked(api.getAuthProviders).mockResolvedValue({
-      password: { configured: true },
-      passkey: { enabled: false, has_passkeys: false, count: 0 },
-      passwordless: {
-        enabled: true,
-        email: true,
-        sms: false,
-        masked_email: 'g***@example.com',
+        telegram: false,
         masked_phone: null,
+        masked_telegram: null,
+        known_user: null,
       },
     });
-    vi.mocked(api.sendRecoveryCode).mockResolvedValue({
+    vi.mocked(api.registerGatewayUsername).mockResolvedValue({
       ok: true,
-      challengeId: 'chg-reset-1',
-      channel: 'email',
-      maskedDestination: 'g***@example.com',
-      expiresInSeconds: 600,
-    });
-    vi.mocked(api.verifyRecoveryCode).mockResolvedValue({
-      ok: true,
-      passwordUpdated: true,
-      nextPath: '/',
+      challengeId: 'chg-reg-1',
+      channel: 'sms',
+      maskedDestination: '+13•••0144',
     });
 
-    const onAuth = vi.fn();
-    render(<LoginPage onAuthenticated={onAuth} />);
+    render(<LoginPage onAuthenticated={() => {}} />);
 
-    await userEvent.click(await screen.findByRole('button', { name: /Forgot password\?/i }));
-    await userEvent.click(screen.getByRole('button', { name: /Send Reset Code/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Register new username/i }));
+    await userEvent.type(screen.getByLabelText(/New Username/i), 'hunter_g');
+    await userEvent.type(screen.getByLabelText(/First \/ Display Name/i), 'Hunter');
+    await userEvent.type(screen.getByLabelText(/Mobile Phone/i), '+13035550144');
+    await userEvent.click(screen.getByRole('button', { name: /Register & Text Magic Link/i }));
 
     await waitFor(() => {
-      expect(api.sendRecoveryCode).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: 'email' }),
+      expect(api.registerGatewayUsername).toHaveBeenCalledWith(
+        expect.objectContaining({
+          username: 'hunter_g',
+          displayName: 'Hunter',
+          phone: '+13035550144',
+        }),
       );
-    });
-
-    await userEvent.type(await screen.findByLabelText(/6-Digit Verification Code/i), '123456');
-    await userEvent.type(screen.getByLabelText(/New Password/i), 'NewStrongPass123!');
-    await userEvent.click(screen.getByRole('button', { name: /Reset Password & Continue/i }));
-
-    await waitFor(() => {
-      expect(api.verifyRecoveryCode).toHaveBeenCalledWith({
-        challengeId: 'chg-reset-1',
-        code: '123456',
-        newPassword: 'NewStrongPass123!',
-      });
-      expect(onAuth).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/Check your phone/i)).toBeInTheDocument();
     });
   });
 });

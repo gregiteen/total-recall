@@ -539,89 +539,135 @@ export async function startupHealth({ cwd = process.cwd(), brainDir, brainUrl = 
       return { ...verdict, ...(drift ? { stale: drift } : {}), source: local ? 'local-verified-listener' : 'remote-health' };
     } catch { return { status: 'offline', reason: 'health-unreachable' }; }
   };
-  report.server = await probeServer();
   const probeDaemon = () => observeRuntimeDaemon(brainDir, { identity, placement: daemonPlacement, fetchImpl, cwd });
-  report.daemon = local ? await probeDaemon() : remoteDaemon;
-  const serverIdentity = local ? identity(serverFile, path.join(packageRoot, 'src', 'server', 'index.mjs')) : null;
-  if (ensure && local && report.server.status === 'offline' && ['not-started', 'stopped'].includes(serverIdentity.status)) {
-    const plist = path.join(home, 'Library', 'LaunchAgents', 'com.totalrecall.server.plist');
-    if (platform === 'darwin' && fs.existsSync(plist)) {
-      let started = await run('launchctl', ['start', 'com.totalrecall.server'], { cwd });
-      if (started.code !== 0) started = await run('launchctl', ['load', plist], { cwd });
-      actions.push({ component: 'server', action: 'existing-user-service-start', accepted: started.code === 0 && !started.reason });
-      if (started.code === 0 && !started.reason) for (let i = 0; i < 10; i++) {
-        report.server = await probeServer(); if (report.server.status !== 'offline') break;
-        await new Promise(resolve => setTimeout(resolve, 300));
-      }
-    } else actions.push({ component: 'server', action: 'not-started', reason: 'no-existing-user-service' });
-  }
-  if (ensure && local && report.server.status === 'ready' && report.daemon.source === 'local-pid' && !report.daemon.placement && ['not-started', 'stopped'].includes(report.daemon.status)) {
-    // Delegate lifecycle to the existing CLI. Never restart a live/unknown process.
-    if (platform === 'linux' && fs.existsSync('/run/systemd/system')) actions.push({ component: 'daemon', action: 'not-started', reason: 'system-service-needs-owning-deploy' });
-    else {
-      const result = await run(process.execPath, [cliEntry, 'daemon', 'start'], { cwd });
-      actions.push({ component: 'daemon', action: 'cli-start', accepted: result.code === 0 && !result.reason });
-      for (let i = 0; i < 10; i++) {
-        report.daemon = await probeDaemon(); if (report.daemon.status === 'running') break;
-        await new Promise(resolve => setTimeout(resolve, 200));
-      }
-    }
-  }
-  if (brainUrl) {
+  const probeBrain = async () => {
+    if (!brainUrl) return { status: 'unknown' };
     try {
       const url = new URL('/api/instructions', brainUrl);
       if (brainId) url.searchParams.set('brain', brainId);
       const response = await fetchStartup(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, redirect: 'error' }, fetchImpl);
-      if (!response.ok) report.brain = { status: 'failed', reason: `instructions-http-${response.status}` };
-      else {
-        const text = await response.text();
-        const type = response.headers?.get?.('content-type') || '';
-        let valid = text.trim().length > 0 && !type.includes('html') && !/^\s*<(?:!doctype|html)/i.test(text);
-        if (type.includes('json')) { try { const body = JSON.parse(text); valid = typeof body.content === 'string' && body.content.length > 0; } catch { valid = false; } }
-        report.brain = { status: valid ? 'ready' : 'unknown', scope: 'instructions-access-only; selected project identity not independently verified', reason: valid ? undefined : 'unrecognized-instructions-response' };
-      }
-    } catch { report.brain = { status: 'offline', reason: 'instructions-unreachable' }; }
-  }
-  // SSSS is tooling that may be vendored by the project under test, installed
-  // alongside this package, or only on PATH. Searching `cwd` alone reported a
-  // working install as `unavailable` whenever the operator ran the check from
-  // anywhere other than a repository root, which made `shared_ready` depend on
-  // the caller's directory rather than on the machine.
-  const candidates = [
-    path.join(cwd, 'ssss'),
-    path.join(cwd, 'node_modules', '.bin', 'ssss'),
-    path.join(packageRoot, 'node_modules', '.bin', 'ssss'),
-    path.join(packageRoot, '..', '.bin', 'ssss'),
-  ];
-  const tool = candidates.find(file => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } }) || 'ssss';
-  const tooling = await run(tool, ['--help'], { cwd });
-  report.ssss = { status: tooling.code === 0 && !tooling.reason && /ssss/i.test(tooling.output) ? 'available' : 'unavailable', role: report.ssss.role };
+      if (!response.ok) return { status: 'failed', reason: `instructions-http-${response.status}` };
+      const text = await response.text();
+      const type = response.headers?.get?.('content-type') || '';
+      let valid = text.trim().length > 0 && !type.includes('html') && !/^\s*<(?:!doctype|html)/i.test(text);
+      if (type.includes('json')) { try { const body = JSON.parse(text); valid = typeof body.content === 'string' && body.content.length > 0; } catch { valid = false; } }
+      return { status: valid ? 'ready' : 'unknown', scope: 'instructions-access-only; selected project identity not independently verified', reason: valid ? undefined : 'unrecognized-instructions-response' };
+    } catch { return { status: 'offline', reason: 'instructions-unreachable' }; }
+  };
+  const probeSsss = async () => {
+    // SSSS is tooling that may be vendored by the project under test, installed
+    // alongside this package, or only on PATH. Searching `cwd` alone reported a
+    // working install as `unavailable` whenever the operator ran the check from
+    // anywhere other than a repository root, which made `shared_ready` depend on
+    // the caller's directory rather than on the machine.
+    const candidates = [
+      path.join(cwd, 'ssss'),
+      path.join(cwd, 'node_modules', '.bin', 'ssss'),
+      path.join(packageRoot, 'node_modules', '.bin', 'ssss'),
+      path.join(packageRoot, '..', '.bin', 'ssss'),
+    ];
+    const tool = candidates.find(file => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } }) || 'ssss';
+    const tooling = await run(tool, ['--help'], { cwd });
+    return { status: tooling.code === 0 && !tooling.reason && /ssss/i.test(tooling.output) ? 'available' : 'unavailable', role: report.ssss.role };
+  };
   const runApp = async name => {
     const file = projectCommand(cwd, name);
     if (!file) return { code: 1, reason: 'invalid-current-repo-command', output: '' };
     const invoke = `import { pathToFileURL } from 'node:url'; const file = process.argv[1]; const name = process.argv[2]; const handler = await import(pathToFileURL(file)); if (typeof handler.run === 'function') await handler.run([process.execPath,file,name,'--json']); else if (typeof handler.default === 'function') await handler.default(['--json']); else throw new Error('Missing command handler');`;
     return run(process.execPath, ['--input-type=module', '-e', invoke, file, name], { cwd });
   };
-  if (appCheck) {
-    if (!projectCommand(cwd, appCheck)) report.app = { status: 'not-configured', reason: 'check-not-current-repo-command' };
-    else {
-      report.app = appVerdict(await runApp(appCheck));
-      if (ensure && report.app.status !== 'ready' && appStart && projectCommand(cwd, appStart)) {
-        const started = await runApp(appStart);
-        actions.push({ component: 'app', action: 'declared-command-start', accepted: started.code === 0 && !started.reason });
-        report.app = appVerdict(await runApp(appCheck));
+
+  if (!ensure) {
+    const [
+      serverAndDaemon,
+      brainResult,
+      ssssResult,
+      appResult,
+      requiredPluginsResult,
+      dashboardResult,
+      pluginChecksResult,
+    ] = await Promise.all([
+      (async () => {
+        const srv = await probeServer();
+        const dmn = local ? await probeDaemon() : remoteDaemon;
+        return { srv, dmn };
+      })(),
+      probeBrain(),
+      probeSsss(),
+      (async () => {
+        if (!appCheck) return report.app;
+        if (!projectCommand(cwd, appCheck)) return { status: 'not-configured', reason: 'check-not-current-repo-command' };
+        return appVerdict(await runApp(appCheck));
+      })(),
+      (async () => {
+        const { inspectRequiredPlugins } = await import('./required-plugins.mjs');
+        return inspectRequiredPlugins(brainDir);
+      })(),
+      (dashboardCheck ?? defaultDashboardCheck)(),
+      (pluginChecks ?? (async () => {
+        const { runPluginStartupChecks } = await import('./plugin-startup-checks.mjs');
+        return runPluginStartupChecks({ cwd });
+      }))(),
+    ]);
+    report.server = serverAndDaemon.srv;
+    report.daemon = serverAndDaemon.dmn;
+    report.brain = brainResult;
+    report.ssss = ssssResult;
+    report.app = appResult;
+    report.required_plugins = requiredPluginsResult;
+    report.dashboard = dashboardResult;
+    report.plugin_checks = pluginChecksResult;
+  } else {
+    report.server = await probeServer();
+    report.daemon = local ? await probeDaemon() : remoteDaemon;
+    const serverIdentity = local ? identity(serverFile, path.join(packageRoot, 'src', 'server', 'index.mjs')) : null;
+    if (local && report.server.status === 'offline' && ['not-started', 'stopped'].includes(serverIdentity.status)) {
+      const plist = path.join(home, 'Library', 'LaunchAgents', 'com.totalrecall.server.plist');
+      if (platform === 'darwin' && fs.existsSync(plist)) {
+        let started = await run('launchctl', ['start', 'com.totalrecall.server'], { cwd });
+        if (started.code !== 0) started = await run('launchctl', ['load', plist], { cwd });
+        actions.push({ component: 'server', action: 'existing-user-service-start', accepted: started.code === 0 && !started.reason });
+        if (started.code === 0 && !started.reason) for (let i = 0; i < 10; i++) {
+          report.server = await probeServer(); if (report.server.status !== 'offline') break;
+          await new Promise(resolve => setTimeout(resolve, 300));
+        }
+      } else actions.push({ component: 'server', action: 'not-started', reason: 'no-existing-user-service' });
+    }
+    if (local && report.server.status === 'ready' && report.daemon.source === 'local-pid' && !report.daemon.placement && ['not-started', 'stopped'].includes(report.daemon.status)) {
+      // Delegate lifecycle to the existing CLI. Never restart a live/unknown process.
+      if (platform === 'linux' && fs.existsSync('/run/systemd/system')) actions.push({ component: 'daemon', action: 'not-started', reason: 'system-service-needs-owning-deploy' });
+      else {
+        const result = await run(process.execPath, [cliEntry, 'daemon', 'start'], { cwd });
+        actions.push({ component: 'daemon', action: 'cli-start', accepted: result.code === 0 && !result.reason });
+        for (let i = 0; i < 10; i++) {
+          report.daemon = await probeDaemon(); if (report.daemon.status === 'running') break;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
       }
     }
+    report.brain = await probeBrain();
+    report.ssss = await probeSsss();
+    if (appCheck) {
+      if (!projectCommand(cwd, appCheck)) report.app = { status: 'not-configured', reason: 'check-not-current-repo-command' };
+      else {
+        report.app = appVerdict(await runApp(appCheck));
+        if (report.app.status !== 'ready' && appStart && projectCommand(cwd, appStart)) {
+          const started = await runApp(appStart);
+          actions.push({ component: 'app', action: 'declared-command-start', accepted: started.code === 0 && !started.reason });
+          report.app = appVerdict(await runApp(appCheck));
+        }
+      }
+    }
+    const { inspectRequiredPlugins } = await import('./required-plugins.mjs');
+    report.required_plugins = inspectRequiredPlugins(brainDir);
+    // Reported, not part of readiness: a stale dashboard or unfinished work still
+    // leaves the runtime usable, but neither may stay invisible.
+    report.dashboard = await (dashboardCheck ?? defaultDashboardCheck)();
+    report.plugin_checks = await (pluginChecks ?? (async () => {
+      const { runPluginStartupChecks } = await import('./plugin-startup-checks.mjs');
+      return runPluginStartupChecks({ cwd });
+    }))();
   }
-  const { inspectRequiredPlugins } = await import('./required-plugins.mjs');
-  report.required_plugins = inspectRequiredPlugins(brainDir);
-  // Reported, not part of readiness: a stale dashboard or unfinished work still
-  // leaves the runtime usable, but neither may stay invisible.
-  report.dashboard = await (dashboardCheck ?? defaultDashboardCheck)();
-  report.plugin_checks = await (pluginChecks ?? (async () => {
-    const { runPluginStartupChecks } = await import('./plugin-startup-checks.mjs');
-    return runPluginStartupChecks({ cwd });
-  }))();
   report.shared_ready = report.required_plugins.status === 'ready' && report.server.status === 'ready' && report.brain.status === 'ready' && report.daemon.status === 'running' && daemonRestrictionSatisfied(report.daemon) && report.ssss.status === 'available';
   report.ready_scope = appCheck ? 'shared-and-declared-current-repo-app' : 'shared-runtime-only';
   report.ready = report.shared_ready && (!appCheck || report.app.status === 'ready');

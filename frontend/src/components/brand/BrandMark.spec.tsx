@@ -1,33 +1,39 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import BrandMark, { BrandChip } from './BrandMark';
+import BrandMark, { BrandChip, BRAND } from './BrandMark';
 
 describe('BrandMark', () => {
   it('renders with default dark-surface vector lockup variant', () => {
     render(<BrandMark />);
-    const img = screen.getByAltText('Total Recall');
+    const img = screen.getByAltText(BRAND.displayName);
     expect(img).toBeInTheDocument();
-    expect(img).toHaveAttribute('src', '/brand/total-recall-lockup-dark.svg');
+    expect(img).toHaveAttribute('src', BRAND.assets.lockupDark);
+  });
+
+  it('renders light-surface vector lockup variant when surface="light"', () => {
+    render(<BrandMark surface="light" />);
+    const img = screen.getByAltText(BRAND.displayName);
+    expect(img).toHaveAttribute('src', BRAND.assets.lockupLight);
   });
 
   it('renders icon variant with square dimensions', () => {
     render(<BrandMark variant="icon" height={48} />);
-    const img = screen.getByAltText('Total Recall');
-    expect(img).toHaveAttribute('src', '/brand/total-recall-icon.svg');
+    const img = screen.getByAltText(BRAND.displayName);
+    expect(img).toHaveAttribute('src', BRAND.assets.markDark);
     expect(img.style.width).toBe('48px');
     expect(img.style.height).toBe('48px');
   });
 
-  it('renders badge variant', () => {
+  it('renders badge variant using canonical mark asset', () => {
     render(<BrandMark variant="badge" />);
-    const img = screen.getByAltText('Total Recall');
-    expect(img).toHaveAttribute('src', '/brand/total-recall-badge.jpg');
+    const img = screen.getByAltText(BRAND.displayName);
+    expect(img).toHaveAttribute('src', BRAND.assets.markDark);
   });
 
   it('renders mark variant', () => {
     render(<BrandMark variant="mark" />);
-    const img = screen.getByAltText('Total Recall');
-    expect(img).toHaveAttribute('src', '/brand/total-recall-mark.svg');
+    const img = screen.getByAltText(BRAND.displayName);
+    expect(img).toHaveAttribute('src', BRAND.assets.markDark);
   });
 
   it('wraps in plate div when plate=true', () => {

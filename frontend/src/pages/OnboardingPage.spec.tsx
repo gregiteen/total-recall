@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
-import OnboardingPage from './OnboardingPage';
+import OnboardingPage, { toCliAlias } from './OnboardingPage';
 import * as api from '../api';
 
 vi.mock('../api');
@@ -27,10 +27,35 @@ describe('OnboardingPage', () => {
     expect(localStorage.getItem('tr-onboarding-complete')).toBe('1');
   });
 
-  it('renders welcome step first', () => {
+  it('renders welcome step first with default present CLI name', () => {
     renderWithRouter(<OnboardingPage />);
     expect(screen.getByText(/Tell your tools once\./i)).toBeInTheDocument();
+    const nameInput = screen.getByLabelText(/Name your assistant & CLI command/i) as HTMLInputElement;
+    expect(nameInput.value).toBe('present');
     expect(screen.getByRole('button', { name: /Get started/i })).toBeInTheDocument();
+  });
+
+  it('allows naming a custom assistant & CLI command during onboarding and saves SSSS preference', async () => {
+    vi.mocked(api.createMemory).mockResolvedValue({ success: true } as never);
+    renderWithRouter(<OnboardingPage />);
+
+    const nameInput = screen.getByLabelText(/Name your assistant & CLI command/i);
+    fireEvent.change(nameInput, { target: { value: 'Atlas OS' } });
+    expect(toCliAlias('Atlas OS')).toBe('atlas-os');
+    expect(screen.getByText('atlas-os')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Get started/i }));
+    await waitFor(() => {
+      expect(api.createMemory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slug: 'assistant-identity',
+          category: 'preferences',
+          tags: ['onboarding', 'identity'],
+        }),
+        'global'
+      );
+    });
+    expect(screen.getByText(/What should Atlas OS remember\?/i)).toBeInTheDocument();
   });
 
   it('saves and verifies a first memory with readback confirmation', async () => {

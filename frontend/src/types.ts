@@ -1,4 +1,4 @@
-// ─── Types for the Total Recall frontend ────────────────────────────────────────
+// ─── Types for the Present frontend ────────────────────────────────────────
 
 export interface ChatMessage {
   id: string

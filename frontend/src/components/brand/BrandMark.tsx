@@ -1,4 +1,5 @@
 import AnimatedBrandMark from './AnimatedBrandMark'
+import { BRAND } from '../../brand.config'
 
 export type BrandVariant = 'lockup' | 'icon' | 'badge' | 'mark' | 'animated'
 
@@ -12,33 +13,44 @@ interface BrandMarkProps {
   plate?: boolean
   /** Render dynamic looping 3D vector animation mark. */
   animated?: boolean
+  /** Surface polarity for selecting light vs dark vector assets. */
+  surface?: 'dark' | 'light'
 }
 
-const SRC: Record<Exclude<BrandVariant, 'animated'>, string> = {
-  lockup: '/brand/total-recall-lockup-dark.svg',
-  icon: '/brand/total-recall-icon.svg',
-  badge: '/brand/total-recall-badge.jpg',
-  mark: '/brand/total-recall-mark.svg',
+const SRC_DARK: Record<Exclude<BrandVariant, 'animated'>, string> = {
+  lockup: BRAND.assets.lockupDark,
+  icon: BRAND.assets.markDark,
+  badge: BRAND.assets.markDark,
+  mark: BRAND.assets.markDark,
 }
 
-export { AnimatedBrandMark }
+const SRC_LIGHT: Record<Exclude<BrandVariant, 'animated'>, string> = {
+  lockup: BRAND.assets.lockupLight,
+  icon: BRAND.assets.markLight,
+  badge: BRAND.assets.markLight,
+  mark: BRAND.assets.markLight,
+}
+
+export { AnimatedBrandMark, BRAND }
 
 export default function BrandMark({
   variant = 'lockup',
   height = 40,
   className = '',
-  alt = 'Total Recall',
+  alt = BRAND.displayName,
   plate = false,
   animated = false,
+  surface = 'dark',
 }: BrandMarkProps) {
   if (animated || variant === 'animated') {
     return <AnimatedBrandMark size={height} className={className} alt={alt} />
   }
 
   const isSquare = variant === 'icon' || variant === 'badge' || variant === 'mark'
+  const srcMap = surface === 'light' ? SRC_LIGHT : SRC_DARK
   const img = (
     <img
-      src={SRC[variant]}
+      src={srcMap[variant]}
       alt={alt}
       height={height}
       width={isSquare ? height : undefined}
@@ -49,9 +61,6 @@ export default function BrandMark({
         maxWidth: '100%',
         objectFit: 'contain',
         display: 'block',
-        filter: variant === 'lockup'
-          ? 'drop-shadow(0 4px 18px rgba(15, 23, 42, 0.45))'
-          : undefined,
       }}
       draggable={false}
     />
@@ -67,9 +76,12 @@ export default function BrandMark({
         alignItems: 'center',
         justifyContent: 'center',
         padding: '8px 14px',
-        borderRadius: 16,
-        background: 'rgba(9, 15, 29, 0.72)',
-        boxShadow: '0 12px 32px rgba(2, 6, 23, 0.45), 0 0 0 1px rgba(56, 189, 248, 0.2)',
+        borderRadius: 14,
+        background: surface === 'light' ? 'rgba(255, 255, 255, 0.82)' : 'rgba(11, 11, 14, 0.82)',
+        backdropFilter: 'blur(24px)',
+        boxShadow: surface === 'light'
+          ? '0 0 0 1px rgba(226, 232, 240, 0.9), 0 8px 24px rgba(15, 23, 42, 0.08)'
+          : '0 0 0 1px rgba(244, 244, 245, 0.12), 0 12px 32px rgba(0, 0, 0, 0.45)',
       }}
     >
       {img}
@@ -77,24 +89,25 @@ export default function BrandMark({
   )
 }
 
-/** Compact cube-style brand chip for nav / floating chrome. */
-export function BrandChip({ size = 36 }: { size?: number }) {
+/** Compact p| hairline brand chip for nav / floating chrome. */
+export function BrandChip({ size = 36, surface = 'dark' }: { size?: number; surface?: 'dark' | 'light' }) {
   return (
     <div
       className="brand-chip"
       style={{
         width: size,
         height: size,
-        borderRadius: Math.round(size * 0.28),
+        borderRadius: Math.round(size * 0.24),
         overflow: 'hidden',
         flexShrink: 0,
-        boxShadow:
-          '0 0 0 1px rgba(96,165,250,0.35), 0 8px 24px rgba(37,99,235,0.25)',
-        background: 'linear-gradient(145deg, #1e3a8a, #0b1220)',
+        boxShadow: surface === 'light'
+          ? '0 0 0 1px #e2e8f0'
+          : '0 0 0 1px #27272a',
+        background: surface === 'light' ? BRAND.theme.surfaceLight : BRAND.theme.surfaceDark,
       }}
     >
       <img
-        src="/brand/total-recall-icon.svg"
+        src={surface === 'light' ? BRAND.assets.markLight : BRAND.assets.markDark}
         alt=""
         width={size}
         height={size}

@@ -387,6 +387,26 @@ export async function storeBrainConfig(brDir, brainUrl, token, provider, apiKey,
   if (apiKey) await saveSetupSecret(`${provider}_api_key`, apiKey);
 }
 
+
+export function sanitizeCliAlias(raw, fallback = 'present') {
+  const clean = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+  return /^[a-z][a-z0-9-]{0,31}$/.test(clean) ? clean : fallback;
+}
+
+export function ensureLocalCliAlias(alias, { binTarget = path.join(__dirname, '..', '..', 'bin', 'total-recall.mjs'), binDir = path.join(os.homedir(), '.local', 'bin') } = {}) {
+  const safe = sanitizeCliAlias(alias);
+  if (safe === 'total-recall') return { ok: true, alias: safe, linkPath: binTarget, skipped: true };
+  fs.mkdirSync(binDir, { recursive: true });
+  const linkPath = path.join(binDir, safe);
+  try {
+    const st = fs.lstatSync(linkPath);
+    if (!st.isSymbolicLink()) return { ok: false, alias: safe, linkPath, reason: 'existing-non-symlink' };
+    fs.unlinkSync(linkPath);
+  } catch {}
+  fs.symlinkSync(binTarget, linkPath);
+  return { ok: true, alias: safe, linkPath };
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 export default async function setup(args) {
@@ -406,7 +426,7 @@ export default async function setup(args) {
   const dryRun = args.includes('--dry-run');
   const yes = args.includes('--yes');
 
-  box('Total Recall Setup', 'Interactive first-time configuration wizard');
+  box('Present Setup', 'Open your own present — interactive first-time wizard');
 
   if (dryRun) {
     warn('Dry-run mode: no changes will be made.');
@@ -414,6 +434,20 @@ export default async function setup(args) {
 
   const agentDir = resolveAgentDir();
   const brDir = resolveBrainDir();
+
+  // ── Step 0: Name your assistant & CLI command ────────────────────────────────
+  const chosenRaw = yes ? 'present' : (await prompt('Name your assistant & CLI command [present]:'));
+  const cliAlias = sanitizeCliAlias(chosenRaw || 'present', 'present');
+  if (!dryRun) {
+    try {
+      const linked = ensureLocalCliAlias(cliAlias);
+      if (linked.ok) ok(`CLI command ready: ${cliAlias} (linked at ${linked.linkPath}; total-recall always remains active)`);
+    } catch (e) {
+      warn(`Could not create ~/.local/bin/${cliAlias} alias: ${e.message}`);
+    }
+  } else {
+    info(`[dry-run] would link CLI alias: ${cliAlias}`);
+  }
 
   // ── Step 1: Where are you running? ──────────────────────────────────────────
   console.log('\n  Where do you want to run Total Recall?\n');
@@ -661,7 +695,7 @@ export default async function setup(args) {
   // ── Done ─────────────────────────────────────────────────────────────────────
 
   hr();
-  console.log('\n  ✅ Total Recall setup complete!\n');
+  console.log(`\n  ✅ ${cliAlias} setup complete!\n`);
 
   if (brainUrl) {
     console.log(`  Brain URL:   ${brainUrl}`);
@@ -677,6 +711,6 @@ export default async function setup(args) {
   console.log('    • Add memory: edit files in ~/.agent/skills/total-recall/memory-vault/ then run: npx total-recall compile');
   console.log('    • Check status: npx total-recall status');
   console.log('    • Start Dream Cycle: npx total-recall daemon start');
-  console.log('    • Full CLI: npx total-recall --help');
+  console.log(`    • Full CLI: ${cliAlias} --help (or npx total-recall --help)`);
   console.log('');
 }

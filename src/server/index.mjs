@@ -834,7 +834,7 @@ const serverSecurityConfig = loadSecurityConfig();
 const PORT = configPort || serverSecurityConfig.bind?.port || 3000;
 import { getMeshHostname, getMeshIp } from '../core/mesh.mjs';
 import { resolveServerHost } from '../core/network-bind.mjs';
-import { listenMeshHttps, loadMeshTls } from './mesh-https.mjs';
+import { listenDualHttpHttps, listenMeshHttps, loadMeshTls } from './mesh-https.mjs';
 import {
   registerBoundHost,
   getBoundHosts,
@@ -869,8 +869,26 @@ try {
   logger.error('server', `Mesh HTTPS configuration failed: ${error.message}`);
 }
 
+const useSamePortDualTls = Boolean(tlsOptions && tlsOptions.port === Number(PORT));
+
+function bindAppPort(port, host, onBound) {
+  if (useSamePortDualTls) {
+    return listenDualHttpHttps(
+      app,
+      tlsOptions,
+      { port, host, hostname: getMeshHostname() || '' },
+      { onUpgrade: pluginUpgradeHandler, onListening: onBound },
+    );
+  }
+  const srv = app.listen(port, host, () => {
+    setupUpgradeHandler(srv);
+    onBound?.();
+  });
+  return srv;
+}
+
 function startMeshHttps(ip) {
-  if (!tlsOptions || !ip || tlsServer || process.isShuttingDown) return;
+  if (!tlsOptions || useSamePortDualTls || !ip || tlsServer || process.isShuttingDown) return;
   const hostname = getMeshHostname();
   const reportError = error => logger.error('server', `Mesh HTTPS unavailable: ${error.message}`);
   try {
@@ -884,19 +902,18 @@ function startMeshHttps(ip) {
   }
 }
 
-const server = app.listen(PORT, HOST, () => {
-  setupUpgradeHandler(server);
+const server = bindAppPort(PORT, HOST, () => {
   registerBoundHost(HOST);
   if (HOST !== configuredHost) {
     logger.error("server", `Refusing public bind '${configuredHost}' in production. Bound to ${HOST}.`);
   }
-  logger.info("server", `Total Recall Brain v3.0.0 is listening on http://${HOST}:${PORT}`);
+  logger.info("server", `Total Recall Brain v3.0.0 is listening on ${useSamePortDualTls ? 'http+https' : 'http'}://${HOST}:${PORT}`);
   startMeshHttps(meshIp);
 
   // Only meaningful once the socket is up: asking before the callback fires
   // reads an empty set, which is "unknown", so the watch never armed.
   const needsMeshHttp = bindResolution.usedLoopbackFallback && isReachableFromOtherDevices() === false;
-  if (needsMeshHttp || (tlsOptions && !meshIp)) {
+  if (needsMeshHttp || (tlsOptions && !useSamePortDualTls && !meshIp)) {
     logger.warn('server', needsMeshHttp
       ? `HTTP is listening on loopback at :${PORT}. Waiting for the mesh address.`
       : 'Mesh HTTPS is waiting for the mesh address.');
@@ -908,8 +925,7 @@ const server = app.listen(PORT, HOST, () => {
       // status quo rather than an outage.
       bind: async (ip) => {
         if (needsMeshHttp) await new Promise((resolve, reject) => {
-          const extra = app.listen(PORT, ip, () => {
-            setupUpgradeHandler(extra);
+          const extra = bindAppPort(PORT, ip, () => {
             registerBoundHost(ip);
             resolve();
           });
@@ -928,10 +944,9 @@ server.on('error', (err) => {
 
 // If bound to a mesh IP, also bind to 127.0.0.1 so local CLI/Dashboard works
 if (HOST !== '127.0.0.1' && HOST !== '0.0.0.0') {
-  const localServer = app.listen(PORT, '127.0.0.1', () => {
-    setupUpgradeHandler(localServer);
+  const localServer = bindAppPort(PORT, '127.0.0.1', () => {
     registerBoundHost('127.0.0.1');
-    logger.info("server", `Total Recall Brain v3.0.0 is ALSO listening on http://127.0.0.1:${PORT}`);
+    logger.info("server", `Total Recall Brain v3.0.0 is ALSO listening on ${useSamePortDualTls ? 'http+https' : 'http'}://127.0.0.1:${PORT}`);
   });
   localServer.on('error', (err) => {
     logger.error('server', `Failed to bind 127.0.0.1:${PORT}: ${err.message}. Exiting.`);

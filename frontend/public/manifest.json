@@ -1,22 +1,25 @@
 {
-  "name": "Total Recall — Portable Memory",
-  "short_name": "Total Recall",
-  "description": "Portable personal memory for any IDE. Remember everything, recall anywhere.",
+  "name": "Present",
+  "short_name": "Present",
+  "description": "See what changed, what needs attention and when your sources were last checked.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#070b14",
-  "theme_color": "#3b82f6",
+  "background_color": "#09090b",
+  "theme_color": "#111113",
   "orientation": "any",
-  "categories": ["productivity", "utilities"],
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
   "icons": [
     {
-      "src": "/favicon.svg",
+      "src": "/brand/present-mark-dark.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
     },
     {
-      "src": "/brand/total-recall-icon.svg",
+      "src": "/brand/present-mark-light.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"

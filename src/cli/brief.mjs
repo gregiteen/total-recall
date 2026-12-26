@@ -13,11 +13,14 @@ const path = await import('node:path');
 const argl = Array.isArray(args) ? args : [];
 const asJson = argl.includes('--json');
 const withMesh = argl.includes('--mesh');
+const skipStartup = argl.includes('--skip-startup');
 if (argl.includes('--help') || argl.includes('-h')) {
-  console.log(`Usage: total-recall brief [--json] [--mesh] [--all-projects]
+  console.log(`Usage: total-recall brief [--json] [--mesh] [--skip-startup] [--all-projects]
 
 --all-projects inventories outstanding trackers and daemon tasks across every
 registered root, with source paths and dates; it does not claim live readiness.
+--skip-startup omits redundant shared-runtime inspection when the caller already
+ran \`total-recall startup check|ensure\`.
 
 Read-only brief for the start of a session in the current repo. Composes:
 project-id, group, command list, secret catalog/rotation-due/shared/tracking-health
@@ -70,6 +73,16 @@ const git = (...a) => { const r = spawnSync('git', a, { cwd: process.cwd(), enco
 const now = new Date();
 const root = git('rev-parse', '--show-toplevel') || process.cwd();
 const rel = (p) => path.relative(root, p) || '.';
+
+const runtimePromise = skipStartup
+  ? Promise.resolve({ skipped: true })
+  : import('./startup.mjs').then(({ inspectStartup }) => inspectStartup()).catch(() => ({ ready: false, status: 'unknown' }));
+const harnessesPromise = import('../core/meta-harness.mjs')
+  .then(({ queryHarnessUsage }) => queryHarnessUsage())
+  .catch(() => []);
+const presentPromise = import('../core/present-attention.mjs')
+  .then(({ readPresentSnapshot }) => readPresentSnapshot())
+  .catch(() => null);
 
 const [pid, groupsRes, cmds, catalog, due, shared, tracking, tasks, secretList, mesh, ping] = await Promise.all([
   tr(['project-id', '--json']),
@@ -171,15 +184,14 @@ try { scripts = Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'package.
 const launchers = fs.readdirSync(root).filter((f) => { try { const st = fs.statSync(path.join(root, f)); return st.isFile() && (st.mode & 0o111) && !f.includes('.'); } catch { return false; } });
 const domain = { providers, integrations, automations, launchers, npm_scripts: scripts };
 
-const { inspectStartup } = await import('./startup.mjs');
-const runtime = await inspectStartup().catch(() => ({ ready: false, status: 'unknown' }));
-const { queryHarnessUsage } = await import('../core/meta-harness.mjs');
-const harnesses = await queryHarnessUsage().catch(() => []);
+const [runtime, harnesses, present] = await Promise.all([runtimePromise, harnessesPromise, presentPromise]);
 const warnings = [];
-if (!runtime.ready) warnings.push('Shared runtime readiness failed or unknown: total-recall startup check --json.');
-// Unfinished merges, a stale dashboard and other plugin startup checks.
-const { startupFindings } = await import('./startup.mjs');
-for (const line of startupFindings(runtime)) warnings.push(line);
+if (!skipStartup) {
+  if (!runtime.ready) warnings.push('Shared runtime readiness failed or unknown: total-recall startup check --json.');
+  // Unfinished merges, a stale dashboard and other plugin startup checks.
+  const { startupFindings } = await import('./startup.mjs');
+  for (const line of startupFindings(runtime)) warnings.push(line);
+}
 if (!project?.project_id) warnings.push('No project brain here (total-recall init) — memory, secrets and rules are global-only.');
 if (secrets.rotation_due && secrets.rotation_due !== 0) warnings.push(`Secrets overdue for rotation: ${secrets.rotation_due} (total-recall auth secret rotation-due).`);
 if (secrets.shared_values && secrets.shared_values !== 0) warnings.push(`Credential values reused across keys/apps: ${secrets.shared_values} group(s) (total-recall auth secret shared).`);
@@ -198,7 +210,7 @@ const brief = {
   generated: { local: now.toString(), utc: now.toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
   project: project ? { id: project.project_id, name: project.name, groups } : null,
   repo, rules, skills, repo_start_skill: startSkill ? rel(startSkill) : null, openwiki, trackers,
-  domain, runtime,
+  domain, runtime, present,
   harnesses: harnesses.map((h) => ({
     id: h.id,
     name: h.name,
@@ -233,7 +245,25 @@ L.push(`Secrets: ${secrets.keys ?? '?'} keys / ${secrets.providers ?? '?'} provi
 L.push(`Providers with keys (${providers.length}): ${providers.join(', ') || 'none'}`);
 L.push(`Integrations: ${integrations.join(', ') || 'none'}  | automations: ${automations.join(', ') || 'none'}`);
 L.push(`Entry points: launchers ${launchers.map((f) => './' + f).join(' ') || 'none'}; npm scripts ${scripts.length}${scripts.length ? ` (${scripts.slice(0, 12).join(', ')}${scripts.length > 12 ? ', …' : ''})` : ''}`);
-L.push(`Runtime: server ${runtime.server?.status || 'unknown'}; brain ${runtime.brain?.status || 'unknown'}; daemon ${runtime.daemon?.status || 'unknown'}; SSSS ${runtime.ssss?.status || 'unknown'}; app ${runtime.app?.status || 'unknown'}`);
+if (skipStartup) {
+  L.push('Runtime: checked separately (--skip-startup)');
+} else {
+  L.push(`Runtime: server ${runtime.server?.status || 'unknown'}; brain ${runtime.brain?.status || 'unknown'}; daemon ${runtime.daemon?.status || 'unknown'}; SSSS ${runtime.ssss?.status || 'unknown'}; app ${runtime.app?.status || 'unknown'}`);
+}
+if (present) {
+  const pm = present.channels?.projects?.metrics;
+  const mm = present.channels?.mesh?.metrics;
+  const im = present.channels?.messages?.metrics;
+  const am = present.channels?.alerts?.metrics;
+  const parts = [
+    `coverage ${present.coverage} (${Math.round(present.ageMs / 1000)}s old)`,
+    mm ? `mesh ${mm.online ?? '?'}/${mm.total ?? '?'} online` : null,
+    pm ? `projects ${pm.ready ?? '?'}/${pm.total ?? '?'} ready` : null,
+    im ? `unread ${im.unread ?? '?'}` : null,
+    am ? `alerts ${am.count ?? '?'}` : null,
+  ].filter(Boolean);
+  L.push(`Present: ${parts.join('; ')}`);
+}
 const availableHarnesses = harnesses.filter((h) => h.available);
 const authedHarnesses = availableHarnesses.filter((h) => h.authed);
 if (availableHarnesses.length) {

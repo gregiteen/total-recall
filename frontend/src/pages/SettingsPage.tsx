@@ -993,7 +993,7 @@ export default function SettingsPage({ activeBrainId }: { activeBrainId?: string
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24, marginTop: 20 }}>
             <div style={{ background: 'rgba(255,255,255,0.03)', padding: 20, borderRadius: 12, border: '1px solid rgba(255,255,255,0.06)' }}>
               <div style={{ fontSize: 24, marginBottom: 12 }}>🦊</div>
-              <h4 style={{ margin: '0 0 8px', fontSize: 15 }}>Total Recall Browser Extension</h4>
+              <h4 style={{ margin: '0 0 8px', fontSize: 15 }}>Present Browser Extension</h4>
               <p style={{ fontSize: 13, color: 'var(--text-tertiary)', margin: '0 0 16px', lineHeight: 1.5 }}>
                 Capture context directly from your browser. Install from the Chrome Web Store or load unpacked from <code>/extension</code> directory.
               </p>
@@ -1039,7 +1039,7 @@ export default function SettingsPage({ activeBrainId }: { activeBrainId?: string
             <div className="settings-icon-wrap" style={{ background: 'linear-gradient(135deg, rgba(63, 185, 80, 0.2), rgba(34, 197, 94, 0.05))', borderColor: 'rgba(63, 185, 80, 0.2)' }}>🚀</div>
             <div>
               <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>System Update</h3>
-              <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '4px 0 0' }}>Manage Total Recall version updates</p>
+              <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '4px 0 0' }}>Manage Present version updates</p>
             </div>
           </div>
           

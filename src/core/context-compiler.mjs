@@ -14,6 +14,7 @@ import { taskSkillLayers } from './task-skills.mjs';
 import { collectEmergencyAttention } from './operational-attention.mjs';
 import { retrievePluginAttention } from './local-attention.mjs';
 import { effectiveLessonAttention } from './lesson-attention.mjs';
+import { presentAttention } from './present-attention.mjs';
 
 // ─── Token Budget Defaults ──────────────────────────────────────────────────
 
@@ -137,7 +138,7 @@ export async function compileContext({
   nodes, contributions = [], versionInputs = '', includeKnowledge = true, indexScopes,
   knowledgeOptions = {}, skillSelection, routedSkills = [], globalScope = false, includeInstructionDelivery = false,
   includeLocalAttention = false, attentionProvider = retrievePluginAttention,
-  lessonAttentionProvider = effectiveLessonAttention,
+  lessonAttentionProvider = effectiveLessonAttention, presentProvider = presentAttention,
   profile = 'full',
   runtimeContext = null,
   retainedDelivery = null,
@@ -237,7 +238,13 @@ export async function compileContext({
   // Explicit local CLI opt-in only. HTTP and global-only callers cannot inherit
   // access to a private owner projection from a generic memory grant.
   const localAttention = includeLocalAttention && !globalScope && indexScopes?.some(scope => scope.layer === 'project')
-    ? await attentionProvider({ projectRoot, actions }) : [];
+    ? [...await attentionProvider({ projectRoot, actions })] : [];
+  // Only project-scoped local CLI requests may consume this owner snapshot.
+  // Treat it as attention so preflight detects changes without revising policy.
+  if (consumer === 'cli' && includeLocalAttention && includeKnowledge && !globalScope &&
+      !runtimeContext?.node && indexScopes?.some(scope => scope.layer === 'project')) {
+    localAttention.push(...presentProvider(query));
+  }
   const lessonAttention = includeLocalAttention && !globalScope && indexScopes?.some(scope => scope.layer === 'project')
     ? await lessonAttentionProvider(rules, indexScopes) : [];
   const instructions = skills.map(({ skillId, scope, source, content }) => ({

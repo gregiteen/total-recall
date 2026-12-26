@@ -9,7 +9,7 @@ interface AnimatedBrandMarkProps {
 export default function AnimatedBrandMark({
   size = 42,
   className = '',
-  alt = 'Total Recall Animated Mark',
+  alt = 'Present Animated Mark',
 }: AnimatedBrandMarkProps) {
   const containerStyle: CSSProperties = {
     width: size,

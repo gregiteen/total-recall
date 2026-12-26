@@ -23,6 +23,9 @@ import { brainDir as globalBrainDir } from './local-config.mjs';
 
 /** Below this, Jev is unsure and the deterministic order stands (R-34 uncertain ⇒ load). */
 export const DEFAULT_MIN_CONFIDENCE = 0.5;
+export const DEFAULT_LIVE_TIMEOUT_MS = 2500;
+export const UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
+const UNAVAILABLE_KEY = '__unavailable__';
 const CACHE_VERSION = 1;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -83,7 +86,11 @@ function readCache(brainDir, now) {
     const entries = data && typeof data === 'object' && data.entries ? data.entries : {};
     const alive = {};
     for (const [k, v] of Object.entries(entries)) {
-      if (v && typeof v.at === 'number' && now - v.at < CACHE_TTL_MS) alive[k] = v;
+      if (k === UNAVAILABLE_KEY) {
+        if (v && typeof v.until === 'number' && v.until > now) alive[k] = v;
+      } else if (v && typeof v.at === 'number' && now - v.at < CACHE_TTL_MS) {
+        alive[k] = v;
+      }
     }
     return alive;
   } catch { return {}; }
@@ -107,7 +114,7 @@ function writeCache(brainDir, entries) {
 export async function orderRules(rules, {
   query = '', actions = [], requestDecision = null, model = null, endpoint = null,
   timeoutMs = 8000, minConfidence = DEFAULT_MIN_CONFIDENCE, brainDir = null, now = Date.now(),
-  cache = true,
+  cache = true, cooldownOnUnavailable = !requestDecision && !model && !endpoint,
 } = {}) {
   if (!Array.isArray(rules) || rules.length < 2) return { order: [...(rules || [])], source: 'single' };
   const deterministic = lexicalRuleOrder(rules, { query });
@@ -119,21 +126,39 @@ export async function orderRules(rules, {
     const fromCache = [...hit.ids.map(id => byId.get(id)).filter(Boolean), ...deterministic.filter(r => !hit.ids.includes(r.id))];
     if (fromCache.length === deterministic.length) return { order: fromCache, source: 'cache', model: hit.model || null };
   }
+  const useCooldown = Boolean(cache && cooldownOnUnavailable);
+  if (useCooldown && entries[UNAVAILABLE_KEY]?.until > now) {
+    return { order: deterministic, source: 'unavailable' };
+  }
 
   let decision = null;
+  let ask = requestDecision;
   try {
-    let ask = requestDecision;
     if (!ask) {
       ask = await configuredDecision();
     }
     if (!ask) return { order: deterministic, source: 'unavailable' };
     const questions = buildRuleOrderQuestions(deterministic, { query, actions });
-    decision = await ask({ questions, timeoutMs, ...(model ? { model } : {}), ...(endpoint ? { endpoint } : {}) });
+    const effectiveTimeoutMs = !requestDecision && !model && !endpoint
+      ? Math.min(timeoutMs, DEFAULT_LIVE_TIMEOUT_MS)
+      : timeoutMs;
+    decision = await ask({ questions, timeoutMs: effectiveTimeoutMs, ...(model ? { model } : {}), ...(endpoint ? { endpoint } : {}) });
   } catch (error) {
     logger.debug?.('rule-order', `Jev order unavailable: ${error?.message || error}`);
+    if (useCooldown && ask) {
+      entries[UNAVAILABLE_KEY] = { at: now, until: now + UNAVAILABLE_COOLDOWN_MS };
+      writeCache(brainDir, entries);
+    }
     return { order: deterministic, source: 'unavailable' };
   }
-  if (!decision || typeof decision.noul !== 'function') return { order: deterministic, source: 'unavailable' };
+  if (!decision || typeof decision.noul !== 'function') {
+    if (useCooldown && ask) {
+      entries[UNAVAILABLE_KEY] = { at: now, until: now + UNAVAILABLE_COOLDOWN_MS };
+      writeCache(brainDir, entries);
+    }
+    return { order: deterministic, source: 'unavailable' };
+  }
+  if (useCooldown && entries[UNAVAILABLE_KEY]) delete entries[UNAVAILABLE_KEY];
 
   // One yes/no per rule: an applicable rule with a confident yes leads (R-34: Jev judges
   // every rule). Ties keep the deterministic order, so the remainder is always the complete
