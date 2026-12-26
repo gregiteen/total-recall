@@ -1,6 +1,6 @@
 {
   "name": "total-recall-brain",
-  "version": "3.52.43",
+  "version": "3.52.44",
   "description": "Present (total-recall-brain): Current awareness, portable SSSS memory, compiled instructions, and composable CLI capabilities across coding harnesses and devices.",
   "type": "module",
   "bin": {
