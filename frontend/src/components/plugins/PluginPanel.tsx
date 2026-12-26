@@ -229,7 +229,22 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
       if (disposed) return
       const styles = getComputedStyle(window.document.documentElement)
       const theme: Record<string, string> = {}
-      for (const name of ['--text-primary', '--text-secondary', '--text-tertiary', '--bg-primary', '--bg-secondary', '--border', '--accent', '--font-sans', '--color-text', '--color-surface', '--color-border', '--spacing-md', '--radius-md']) theme[name] = styles.getPropertyValue(name)
+      for (const name of ['--text-primary', '--text-secondary', '--text-tertiary', '--bg-primary', '--bg-secondary', '--border', '--accent', '--font-sans', '--font-mono', '--color-text', '--color-surface', '--color-border', '--spacing-md', '--radius-md']) theme[name] = styles.getPropertyValue(name)
+      const pick = (keys: string[], fallback: string) => keys.map(k => theme[k]?.trim()).find(Boolean) || fallback
+      theme['--tr-surface'] = pick(['--bg-primary', '--color-surface'], '#0b0e14')
+      theme['--tr-surface-elevated'] = pick(['--bg-secondary'], '#131822')
+      theme['--tr-ink'] = pick(['--text-primary', '--color-text'], '#f1f5f9')
+      theme['--tr-muted'] = pick(['--text-secondary', '--text-tertiary'], '#94a3b8')
+      theme['--tr-hairline'] = pick(['--border', '--color-border'], 'rgba(255,255,255,0.1)')
+      theme['--tr-accent'] = pick(['--accent'], '#38bdf8')
+      theme['--tr-font-sans'] = pick(['--font-sans'], 'Inter, system-ui, -apple-system, sans-serif')
+      theme['--tr-font-mono'] = pick(['--font-mono'], "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace")
+      theme['--tr-radius'] = pick(['--radius-md'], '10px')
+      theme['--tr-space-1'] = '4px'
+      theme['--tr-space-2'] = '8px'
+      theme['--tr-space-3'] = '12px'
+      theme['--tr-space-4'] = '16px'
+      theme['--tr-space-6'] = '24px'
       setDocument(pluginFrameDocument(source, element.tag, channel, theme, plugin.id, pluginCommandTimeouts(plugin.manifest), [...allowed], credentialPanel, authInventory, authChanges, activeDevice.current, homeProfiles, paymentsProfile))
     }
     load().catch(err => { if (!disposed) setError(err.message) })
@@ -246,8 +261,8 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
 
   const showNav = elements.length > 1
 
-  return <section>
-    {showNav && <nav style={{ display: 'flex', gap: 8 }}>
+  return <section className="plugin-home-canvas" style={{ margin: 0, padding: 0, width: '100%' }}>
+    {showNav && <nav style={{ display: 'flex', gap: 8, padding: '8px 16px' }}>
       {elements.map(element => <button key={element.id} className="btn btn-sm" onClick={() => setSelected(element.id)} aria-pressed={selected === element.id}>{element.description || element.id}</button>)}
     </nav>}
     {error && <div role="alert" className="alert alert-error">{error}</div>}
@@ -256,6 +271,6 @@ export function PluginPanel({ plugin, elementId, readOnly = false, designCss, br
       data-device={device}
       allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
       onLoad={updateFrameDesign}
-      srcDoc={document} style={{ width: '100%', height, border: 0 }} />}
+      srcDoc={document} style={{ display: 'block', width: '100%', height, border: 0, background: 'transparent' }} />}
   </section>
 }

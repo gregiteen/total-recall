@@ -166,6 +166,15 @@ function MainContent({ activeBrainId }: { activeBrainId: string }) {
 const BRAIN_STORAGE_KEY = 'total-recall-active-brain'
 const SIDEBAR_IDLE_MS = 5000
 
+function isMeshHostname(): boolean {
+  try {
+    const host = window.location?.hostname || ''
+    return host.includes('.mesh.') || host.endsWith('.ts.net') || /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(host)
+  } catch {
+    return false
+  }
+}
+
 function Dashboard() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -323,7 +332,7 @@ function Dashboard() {
                     <AccountMenu health={health} onLogout={handleLogout} />
                   </div>
                 </header>
-                {window.isSecureContext === false && <p role="status">Installation and passkeys require an HTTPS connection.</p>}
+                {window.isSecureContext === false && !isMeshHostname() && <p role="status">Installation and passkeys require an HTTPS connection.</p>}
                 <div className="workspace-body" hidden={!!page}>
                   <MainContent activeBrainId={activeBrainId} />
                 </div>

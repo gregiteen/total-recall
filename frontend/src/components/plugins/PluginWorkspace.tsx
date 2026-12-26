@@ -44,6 +44,74 @@ function pluginOrigin(plugin: PluginInfo) {
   return 'User'
 }
 
+interface PluginDomainBand {
+  id: string
+  label: string
+  accent: string
+  bgTint: string
+  ids: readonly string[]
+}
+
+const PLUGIN_DOMAIN_BANDS: readonly PluginDomainBand[] = [
+  {
+    id: 'system-mesh',
+    label: 'System & Mesh',
+    accent: '#38bdf8',
+    bgTint: 'rgba(56, 189, 248, 0.12)',
+    ids: ['auth', 'mesh', 'deploy', 'security', 'domains', 'storage', 'vfs', 'ai-models', 'cloudroom', 'vibebrain-remote', 'operator-alerts', 'embeddings', 'git', 'code-quality', 'composable-cli', 'skill-manager'],
+  },
+  {
+    id: 'work-automation',
+    label: 'Work & Automation',
+    accent: '#a78bfa',
+    bgTint: 'rgba(167, 139, 250, 0.12)',
+    ids: ['project-manager', 'automations', 'meta-harness', 'openwiki', 'decision', 'google-accounts', 'calendar', 'tasks', 'notes'],
+  },
+  {
+    id: 'media-creative',
+    label: 'Media & Creative',
+    accent: '#f472b6',
+    bgTint: 'rgba(244, 114, 182, 0.12)',
+    ids: ['design', 'marketing', 'media-player', 'photos', 'music', 'video', 'poster'],
+  },
+  {
+    id: 'comms-finance',
+    label: 'Comms & Finance',
+    accent: '#34d399',
+    bgTint: 'rgba(52, 211, 153, 0.12)',
+    ids: ['accounting', 'payments', 'stripe', 'tickets', 'mail', 'gmail', 'chat', 'sms', 'voice', 'phone'],
+  },
+  {
+    id: 'hardware-local',
+    label: 'Hardware & Local',
+    accent: '#fb923c',
+    bgTint: 'rgba(251, 146, 60, 0.12)',
+    ids: ['wifi', 'lan-cast', 'bluetooth', 'printer', 'camera', 'local', 'home'],
+  },
+]
+
+const OTHER_DOMAIN_BAND: PluginDomainBand = {
+  id: 'other',
+  label: 'Installed & Extensions',
+  accent: '#94a3b8',
+  bgTint: 'rgba(148, 163, 184, 0.12)',
+  ids: [],
+}
+
+function resolvePluginBand(plugin: PluginInfo): PluginDomainBand {
+  const normalized = plugin.id.replace(/^tr-plugin-/, '').toLowerCase()
+  for (const band of PLUGIN_DOMAIN_BANDS) {
+    if (band.ids.some(key => normalized === key || normalized.includes(key))) return band
+  }
+  return OTHER_DOMAIN_BAND
+}
+
+function pluginMonogram(name: string): string {
+  const parts = name.trim().split(/[\s_-]+/).filter(Boolean)
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+  return name.slice(0, 2).toUpperCase()
+}
+
 export default function PluginWorkspace({ activeBrainId, renderShell, onOpenPlugin, onStaleBrain }: WorkspaceProps) {
   const [params, setParams] = useSearchParams()
   const { pathname } = useLocation()
@@ -52,6 +120,7 @@ export default function PluginWorkspace({ activeBrainId, renderShell, onOpenPlug
   const [failure, setFailure] = useState<{ selection: string; message: string }>()
   const [openAttempt, setOpenAttempt] = useState<OpenAttempt>()
   const [browse, setBrowse] = useState(false)
+  const [filterQuery, setFilterQuery] = useState('')
   const request = useRef(0)
   const currentSelection = useRef(activeBrainId)
   const plugins = inventory?.selection === activeBrainId ? inventory.plugins : null
@@ -143,39 +212,127 @@ export default function PluginWorkspace({ activeBrainId, renderShell, onOpenPlug
     <p role="alert">{loadError || `No installed plugin matches ${id}.`}</p>
     <button type="button" className="btn btn-ghost" onClick={() => select(null)}>Close</button>
   </section>
-  else if (params.has('plugins') && pathname === '/memory' && !params.get('page')) page = (
-    <section className="plugin-workspace-page" aria-label="Installed plugins overview" style={{ padding: '24px', maxWidth: '1120px', width: '100%', margin: '0 auto' }}>
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Plugins</h1>
-          <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-            {plugins ? `${plugins.length} installed plugins` : 'Loading installed plugins…'}
-          </p>
-        </div>
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => setBrowse(true)}>Browse and install</button>
-      </header>
-      {loadError ? <div className="plugin-folder-message" role="alert">
-        {loadError} <button className="btn btn-ghost btn-sm" onClick={() => void refresh()}>Retry</button>
-      </div> : plugins === null ? <p role="status">Loading plugins…</p> : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px' }}>
-          {plugins.map(plugin => (
-            <button key={plugin.id} type="button" onClick={() => { select(plugin.id); void openArmed(plugin) }}
+  else if (params.has('plugins') && pathname === '/memory' && !params.get('page')) {
+    const query = filterQuery.trim().toLowerCase()
+    const filtered = (plugins || []).filter(plugin => {
+      if (!query) return true
+      return plugin.name.toLowerCase().includes(query) ||
+        plugin.id.toLowerCase().includes(query) ||
+        (plugin.description || '').toLowerCase().includes(query)
+    })
+    const activePlugins = filtered.filter(plugin => plugin.activation?.mode !== 'on-use' && plugin.core)
+    const grouped = [...PLUGIN_DOMAIN_BANDS, OTHER_DOMAIN_BAND]
+      .map(band => ({
+        band,
+        items: filtered.filter(plugin => resolvePluginBand(plugin).id === band.id),
+      }))
+      .filter(group => group.items.length > 0)
+
+    const renderTile = (plugin: PluginInfo, band: PluginDomainBand) => {
+      const isArmed = plugin.activation?.mode === 'on-use'
+      const dotColor = isArmed ? '#f59e0b' : '#22c55e'
+      const statusTitle = isArmed ? 'On-use (click to activate)' : 'Active'
+      return (
+        <button key={plugin.id} type="button" onClick={() => { select(plugin.id); void openArmed(plugin) }}
+          className="plugin-launcher-tile"
+          style={{
+            textAlign: 'left', padding: '12px 14px', borderRadius: 'var(--radius-md, 10px)',
+            background: 'var(--bg-secondary)', border: '1px solid var(--border)',
+            borderLeft: `3px solid ${band.accent}`,
+            color: 'var(--text-primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '12px',
+          }}>
+          <span aria-hidden="true" style={{
+            width: 34, height: 34, borderRadius: 8, flexShrink: 0,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            background: band.bgTint, color: band.accent,
+            fontWeight: 700, fontSize: '0.78rem', letterSpacing: '0.04em',
+            fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+          }}>
+            {pluginMonogram(plugin.name)}
+          </span>
+          <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <strong style={{ fontSize: '0.94rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{plugin.name}</strong>
+              <span title={statusTitle} aria-label={statusTitle} style={{
+                width: 7, height: 7, borderRadius: '999px', background: dotColor, flexShrink: 0,
+              }} />
+            </div>
+            {plugin.description && <span style={{
+              color: 'var(--text-secondary)', fontSize: '0.78rem', lineHeight: 1.35,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{plugin.description}</span>}
+          </div>
+          <small style={{ color: 'var(--text-tertiary, var(--text-secondary))', fontSize: '0.72rem', flexShrink: 0 }}>
+            {pluginOrigin(plugin)}
+          </small>
+        </button>
+      )
+    }
+
+    page = (
+      <section className="plugin-workspace-page" aria-label="Installed plugins overview" style={{ padding: '24px', maxWidth: '1160px', width: '100%', margin: '0 auto' }}>
+        <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Plugins</h1>
+            <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+              {plugins ? `${filtered.length} of ${plugins.length} installed plugins` : 'Loading installed plugins…'}
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <input
+              type="search"
+              value={filterQuery}
+              onChange={event => setFilterQuery(event.target.value)}
+              placeholder="Filter plugins…"
+              aria-label="Filter plugins"
               style={{
-                textAlign: 'left', padding: '16px', borderRadius: 'var(--radius-md)',
-                background: 'var(--bg-secondary)', border: '1px solid var(--border)',
-                color: 'var(--text-primary)', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px'
-              }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <strong style={{ fontSize: '1rem' }}>{plugin.name}</strong>
-                <small style={{ color: 'var(--text-secondary)' }}>{pluginOrigin(plugin)}</small>
-              </div>
-              {plugin.description && <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', lineHeight: 1.4 }}>{plugin.description}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  )
+                padding: '7px 12px', borderRadius: 'var(--radius-md, 8px)',
+                border: '1px solid var(--border)', background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)', fontSize: '0.88rem', minWidth: '210px',
+              }}
+            />
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setBrowse(true)}>Browse and install</button>
+          </div>
+        </header>
+        {loadError ? <div className="plugin-folder-message" role="alert">
+          {loadError} <button className="btn btn-ghost btn-sm" onClick={() => void refresh()}>Retry</button>
+        </div> : plugins === null ? <p role="status">Loading plugins…</p> : filtered.length === 0 ? (
+          <p style={{ color: 'var(--text-secondary)' }}>No plugins match “{filterQuery}”.</p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+            {activePlugins.length > 0 && !query && (
+              <section aria-label="Core Active">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+                  <span style={{ width: 8, height: 8, borderRadius: '999px', background: '#f59e0b' }} aria-hidden="true" />
+                  <h2 style={{ margin: 0, fontSize: '0.82rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#f59e0b' }}>
+                    Favorites &amp; Active
+                  </h2>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>{activePlugins.length}</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
+                  {activePlugins.map(plugin => renderTile(plugin, resolvePluginBand(plugin)))}
+                </div>
+              </section>
+            )}
+            {grouped.map(({ band, items }) => (
+              <section key={band.id} aria-label={band.label}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+                  <span style={{ width: 8, height: 8, borderRadius: '999px', background: band.accent }} aria-hidden="true" />
+                  <h2 style={{ margin: 0, fontSize: '0.82rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: band.accent }}>
+                    {band.label}
+                  </h2>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>{items.length}</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
+                  {items.map(plugin => renderTile(plugin, band))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </section>
+    )
+  }
 
   return <>
     {renderShell(folder, page, loadError ? null : plugins)}
