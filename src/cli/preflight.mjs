@@ -241,6 +241,7 @@ async function ack(args) {
   const root = target.root;
   const task = flag(args, '--task') || '';
   const actions = flag(args, '--action') || 'read,edit,test';
+  const profile = flag(args, '--profile') || null;
   const rulesOnly = args.includes('--rules-only');
   const timeoutFlag = '--dependency-idle-timeout-ms';
   const timeoutValue = flag(args, timeoutFlag);
@@ -301,7 +302,7 @@ async function ack(args) {
   }
   if (caller?.codexNative && !codexCall) return printFailure(['Codex has no verified acknowledgment call in the current session.']);
   const plan = codexState ? (await import('../core/context-compiler.mjs')).planInstructionDelivery : null;
-  const result = acknowledge({ root, task, actions, rulesOnly, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session || (pagedMode ? agySession : null),
+  const result = acknowledge({ root, task, actions, rulesOnly, profile, maxAgeMs: await configuredMaxAgeMs(), session: caller?.session || (pagedMode ? agySession : null),
     deferSessionDelivery: Boolean(caller?.session && !codexState),
     deferReceipt: pagedMode,
     ...(codexState && { prepareDelivery: true, planDelivery: (current, skills) =>
@@ -1209,6 +1210,11 @@ function projectOwner(file, anchor) {
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
   const resolved = fs.realpathSync(dir);
   const owner = findRoot(fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved));
+  // Nested `docs/projects/.git` checkouts belong to their parent repository.
+  if (path.basename(owner) === 'projects' && path.basename(path.dirname(owner)) === 'docs') {
+    const parentRepo = path.dirname(path.dirname(owner));
+    if (fs.existsSync(path.join(parentRepo, '.git'))) return parentRepo;
+  }
   if (owner === anchor) return anchor;
   if (fs.existsSync(path.join(owner, '.git')) || (owner !== os.homedir() && fs.existsSync(path.join(owner, '.agent')))) return owner;
   return resolved.startsWith(anchor + path.sep) ? anchor : null;

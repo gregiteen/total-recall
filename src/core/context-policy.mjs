@@ -78,10 +78,49 @@ export function ruleAppliesToRepo(node, repo) {
   return true;
 }
 
+const normLower = value => String(value ?? '').trim().toLowerCase();
+const normStringList = value => (Array.isArray(value) ? value.map(normLower).filter(Boolean) : []);
+
+/**
+ * Conservative runtime-predicate filter for `applies_when` / `x_applies_when`.
+ * Returns `false` ONLY when a known, verified runtime fact explicitly refutes the predicate.
+ * Absent/unknown runtime facts always retain the rule conservatively.
+ */
+export function ruleMatchesRuntimeContext(node, runtimeContext = null) {
+  const pred = node?.applies_when || node?.x_applies_when;
+  if (!pred || typeof pred !== 'object' || Array.isArray(pred)) return true;
+  if (!runtimeContext || typeof runtimeContext !== 'object') return true;
+
+  const harnesses = normStringList(pred.harnesses);
+  if (harnesses.length && typeof runtimeContext.harness === 'string' && runtimeContext.harness.trim()) {
+    if (!harnesses.includes(normLower(runtimeContext.harness))) return false;
+  }
+
+  const nodes = normStringList(pred.nodes);
+  if (nodes.length && typeof runtimeContext.node === 'string' && runtimeContext.node.trim()) {
+    if (!nodes.includes(normLower(runtimeContext.node))) return false;
+  }
+
+  const environments = normStringList(pred.environments);
+  if (environments.length && typeof runtimeContext.environment === 'string' && runtimeContext.environment.trim()) {
+    if (!environments.includes(normLower(runtimeContext.environment))) return false;
+  }
+
+  if (Array.isArray(runtimeContext.activePlugins)) {
+    const active = new Set(runtimeContext.activePlugins.map(normLower).filter(Boolean));
+    const requiredAll = normStringList(pred.plugins_active);
+    if (requiredAll.length && requiredAll.some(id => !active.has(id))) return false;
+    const requiredAny = normStringList(pred.plugins_any);
+    if (requiredAny.length && !requiredAny.some(id => active.has(id))) return false;
+  }
+
+  return true;
+}
+
 /** Apply repository ownership and sharing before interpreting action tags.
  * Unknown actions still activate every admitted restriction.
  */
-export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), globalScope = false, bootstrap = false, now = Date.now() } = {}) {
+export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), globalScope = false, bootstrap = false, now = Date.now(), runtimeContext = null } = {}) {
   const repo = path.basename(projectRoot).toLowerCase();
   const applicable = nodes.filter(node => {
     if (!RULE_CATEGORIES.has(node.category) || node.status !== 'active' || node.superseded_by || node._contextExcluded) return false;
@@ -89,9 +128,10 @@ export function selectRules(nodes, { actions = [], projectRoot = process.cwd(), 
     if (node.expires_at && Date.parse(node.expires_at) <= now) return false;
     if (!ruleAppliesToRepo(node, repo)) return false;
     if (ruleRoutes(node).length && !isAlwaysInCapsuleInvariant(node)) return false;
+    if (!ruleMatchesRuntimeContext(node, runtimeContext)) return false;
     const sourceTags = Array.isArray(node.tags) ? node.tags : [];
     if (node._layer === 'global' && !globalScope && !node.project &&
-        !node[PROJECT_SHARING_GRANT] && !sourceTags.includes('context:universal')) return false;
+        !node[PROJECT_SHARING_GRANT] && !(sourceTags.includes('context:universal') || sourceTags.includes('context:shared'))) return false;
     const tags = node._contextTags ?? sourceTags;
     if (tags.includes('context:universal')) return true;
     const triggers = tags.flatMap(t => {

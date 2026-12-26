@@ -298,12 +298,12 @@ const timedOutProblem = (command) => `total-recall ${command} timed out after ${
  * differ from the ones the last note was about.
  * `run` is injectable so the specs need no child process.
  */
-export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, maxAgeMs, run = runSelf,
+export function acknowledge({ root, task = '', actions = 'read,edit,test', rulesOnly = false, profile = null, maxAgeMs, run = runSelf,
   now = Date.now(), home = os.homedir(), session = null, prepareDelivery = false, planDelivery, deferSessionDelivery = false, deferReceipt = false,
   cwd, projectRoot, brainDir }) {
   const { hashes, missing, files } = skillHashes(root, home);
   if (missing.length) return { ok: false, problems: missing.map((rel) => `missing mandatory skill: ${rel}`) };
-  const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : [])], root,
+  const context = run(['context', task || '(no task given)', '--action', actions, ...(rulesOnly ? ['--rules-only'] : []), ...(profile ? ['--profile', profile] : [])], root,
     ...(prepareDelivery ? [{ includeInstructionDelivery: true }] : []));
   if (context.timedOut) return { ok: false, problems: [timedOutProblem('context')] };
   if (!context.ok || !/^ready:true(?:\s|$)/.test(context.out)) {
@@ -470,9 +470,10 @@ export function takeCaller(root, verb, { args = [], home = os.homedir(), now = D
 const capsulePath = (root, session, home) => path.join(stateDir(home), scoped('capsule', brainRootOf(root), session));
 
 /** This session has just been handed a capsule with these rules and skills. */
-export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], sourceRevision, fullScope, attentionHash }, { home = os.homedir(), now = Date.now() } = {}) {
+export function recordCapsuleDelivery(root, session, { rulesHash, skills, task = '', taskSkills = [], sourceRevision, fullScope, attentionHash, instructionDelivery }, { home = os.homedir(), now = Date.now() } = {}) {
   writeBookkeeping(capsulePath(root, session, home), (target) => fs.writeFileSync(target, JSON.stringify({ at: now, rules_hash: rulesHash, skills, task,
-    ...(taskSkills.length && { task_skills: taskSkills }), ...(sourceRevision && { source_revision: sourceRevision }), ...(fullScope !== undefined && { full_scope: fullScope }), ...(attentionHash && { attention_hash: attentionHash }) }), { mode: 0o600 }));
+    ...(taskSkills.length && { task_skills: taskSkills }), ...(sourceRevision && { source_revision: sourceRevision }), ...(fullScope !== undefined && { full_scope: fullScope }), ...(attentionHash && { attention_hash: attentionHash }),
+    ...(instructionDelivery && typeof instructionDelivery === 'object' && { instruction_delivery: instructionDelivery }) }), { mode: 0o600 }));
 }
 
 export function lastCapsuleDelivery(root, session, { home = os.homedir() } = {}) {

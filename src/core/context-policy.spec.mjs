@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selectRules, selectSkillRules, routedRuleIndex, ruleRoutes, assembleContext, ruleFingerprint, legacyRuleFingerprint, curationMatches, curatedRules } from './context-policy.mjs';
+import { selectRules, selectSkillRules, routedRuleIndex, ruleRoutes, ruleMatchesRuntimeContext, assembleContext, ruleFingerprint, legacyRuleFingerprint, curationMatches, curatedRules } from './context-policy.mjs';
 const rule = (slug, tags = [], extra = {}) => ({ slug, category: 'invariants', status: 'active', tags, body: slug, ...extra });
 describe('curation fingerprint (R-RB6)', () => {
   const node = { slug: 'r', category: 'invariants', status: 'active', title: 'T', body: 'Do the thing.', tags: ['a'], updated: '2026-11-01', last_accessed: '2026-01-01', decay: { access_count: 1 }, confidence: 1 };
@@ -176,5 +176,25 @@ describe('rules routed to a skill (R-RB10)', () => {
     expect(index.plugin.count).toBe(2);
     expect(index['only-abs']).toBeUndefined();
     expect(index['only-imm']).toBeUndefined();
+  });
+});
+
+describe('context:shared and runtime predicates', () => {
+  it('shares global rules tagged context:shared across repos while filtering by action', () => {
+    const shared = rule('shared-publish', ['context:shared', 'context:action:publish'], { _layer: 'global' });
+    const unshared = rule('unshared-publish', ['context:action:publish'], { _layer: 'global' });
+    expect(selectRules([shared, unshared], { actions: ['read'], projectRoot: '/fixture/repo' })).toEqual([]);
+    expect(selectRules([shared, unshared], { actions: ['publish'], projectRoot: '/fixture/repo' }).map(n => n.slug)).toEqual(['shared-publish']);
+  });
+
+  it('prunes applies_when predicates only when a known runtime fact refutes them', () => {
+    const agyOnly = rule('agy-only', ['context:universal'], { applies_when: { harnesses: ['agy'], plugins_active: ['mesh'] } });
+    expect(ruleMatchesRuntimeContext(agyOnly, null)).toBe(true);
+    expect(ruleMatchesRuntimeContext(agyOnly, {})).toBe(true);
+    expect(ruleMatchesRuntimeContext(agyOnly, { harness: 'agy', activePlugins: ['mesh', 'auth'] })).toBe(true);
+    expect(ruleMatchesRuntimeContext(agyOnly, { harness: 'codex' })).toBe(false);
+    expect(ruleMatchesRuntimeContext(agyOnly, { harness: 'agy', activePlugins: ['auth'] })).toBe(false);
+    expect(selectRules([agyOnly], { actions: ['read'], runtimeContext: { harness: 'codex' } })).toEqual([]);
+    expect(selectRules([agyOnly], { actions: ['read'], runtimeContext: { harness: 'agy' } }).map(n => n.slug)).toEqual(['agy-only']);
   });
 });

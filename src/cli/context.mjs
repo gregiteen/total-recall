@@ -5,13 +5,13 @@ import path from 'node:path';
 import { getBothBrains, parseLayerFlag } from './agent-dir.mjs';
 import { getNodes } from '../core/vault-cache.mjs';
 import { mergeGlobalRuleNodes, legacyRuleContributions, ruleSourceRevision } from '../core/rule-source.mjs';
-import { compileContext, capsuleResponse, renderCapsule } from '../core/context-compiler.mjs';
+import { compileContext, capsuleResponse, renderCapsule, CONTEXT_PROFILES } from '../core/context-compiler.mjs';
 import { isBrainEnabled, resolveRegisteredRepoRoot } from '../core/brain-registry.mjs';
 import { surfaceInputsHash } from '../core/command-surface.mjs';
 import { readConfigValue } from './config.mjs';
 import { recordCapsule } from '../core/context-telemetry.mjs';
 import { curatedRules, estimateTokens, renderRule, routedRuleIndex, selectSkillRules } from '../core/context-policy.mjs';
-import { findRoot, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
+import { findRoot, lastCapsuleDelivery, recordCapsuleDelivery, recordSkillRuleDelivery, skillHashes, takeCaller, writeSkillRuleIndex } from '../core/preflight-receipt.mjs';
 import { changedTaskSkills, resolveTaskSkills, taskSkillBindings, withStartupSkill } from '../core/task-skills.mjs';
 import { isLessonsPaused, lessonsHeldUntil } from '../core/internal-sessions.mjs';
 import { globalBrainDirFor } from '../core/brain-registry.mjs';
@@ -83,11 +83,11 @@ function projectSummary(projectRoot) {
  * knowledge in a note that lives for seconds: the caller claims that note when the command starts,
  * because building a capsule can outlive it.
  */
-function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope, targetRoot = findRoot(), attentionHash) {
+function noteDelivery(session, query, rulesHash, taskSkills, heldSkills, sourceRevision, fullScope, targetRoot = findRoot(), attentionHash, instructionDelivery = null) {
   try {
     if (!session) return;
     const root = targetRoot;
-    recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills, sourceRevision, fullScope, attentionHash });
+    recordCapsuleDelivery(root, session, { rulesHash, skills: skillHashes(root).hashes, task: query, taskSkills, sourceRevision, fullScope, attentionHash, instructionDelivery });
     if (Object.keys(heldSkills).length) recordSkillRuleDelivery(root, session, heldSkills);
   } catch { /* the only cost is one more printed capsule */ }
 }
@@ -176,7 +176,7 @@ function takeRepoFlag(args) {
 
 export default async function context(args = []) {
   if (!args.length || args.includes('--help')) {
-    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--budget N] [--format text|json] [--rules-only] [--debug] [--repo <name>] [--project|--global]
+    console.log(`Usage: total-recall context "task" [--action edit,test,publish] [--profile full|delta|focused|mesh-worker|audit] [--harness ID] [--node ID] [--env KIND] [--budget N] [--format text|json] [--rules-only] [--debug] [--repo <name>] [--project|--global]
        total-recall context --skill <id>[,<id>] [--repo <name>]   Deliver the rules held for those skills. The gate requires this before a skill's commands run.
 Delivers each applicable rule as verified concise wording or its full original, with task evidence. Repository context includes explicitly shared global rules. Use --global to inspect the global brain. Use --repo <name> to target a registered repository without changing directory. --budget and context_budget are size targets for reporting. Capsules stay ready when they grow past the target. Use compact --expand <slug> to see an original. --debug requires JSON format. Refresh on task, action, project or policy changes.`);
     return;
@@ -211,7 +211,8 @@ Delivers each applicable rule as verified concise wording or its full original, 
     }
     return undefined;
   })();
-  let actions = [], budget = configuredBudget ?? 4000, format = 'text', includeKnowledge = true, debug = false;
+  let actions = [], budget = configuredBudget ?? 4000, format = 'text', includeKnowledge = true, debug = false, profile = 'full';
+  let runtimeHarness = null, runtimeNode = null, runtimeEnv = null;
   const receiptMetadata = process.env.TR_CONTEXT_RECEIPT === '1';
   const includeInstructionDelivery = receiptMetadata && process.env.TR_CONTEXT_INSTRUCTION_DELIVERY === '1';
   for (let i = 1; i < remainingArgs.length; i++) {
@@ -223,8 +224,18 @@ Delivers each applicable rule as verified concise wording or its full original, 
     if (flag === '--action') actions = value?.split(',').filter(Boolean) || [];
     else if (flag === '--budget') budget = Number(value);
     else if (flag === '--format' && ['json', 'text'].includes(value)) format = value;
+    else if (flag === '--profile') {
+      const normalized = String(value || '').trim().toLowerCase();
+      if (!CONTEXT_PROFILES.includes(normalized)) throw new Error(`Unknown --profile "${value}". Expected one of: ${CONTEXT_PROFILES.join(', ')}`);
+      profile = normalized;
+    } else if (flag === '--harness') runtimeHarness = value || null;
+    else if (flag === '--node') runtimeNode = value || null;
+    else if (flag === '--env') runtimeEnv = value || null;
     else throw new Error(`Unknown context option: ${flag}`);
   }
+  const runtimeContext = (runtimeHarness || runtimeNode || runtimeEnv)
+    ? { ...(runtimeHarness && { harness: runtimeHarness }), ...(runtimeNode && { node: runtimeNode }), ...(runtimeEnv && { environment: runtimeEnv }) }
+    : null;
   const scope = loadContextNodes(layer, targetPath);
   const { nodes, projectRoot, globalScope, skillsDir, legacySkillsDir, derivedDirs, indexScopes, own, global } = scope;
   const derivedDir = derivedDirs[0];
@@ -248,14 +259,29 @@ Delivers each applicable rule as verified concise wording or its full original, 
   } catch { /* unknown state is not a reason to fail the capsule */ }
   const project = projectRoot && layer !== 'global' ? projectSummary(projectRoot) : null;
   const metaharness = metaharnessState(projectRoot);
+  const retainedDelivery = profile === 'delta' && caller
+    ? lastCapsuleDelivery(targetRoot, caller)?.instruction_delivery || null
+    : null;
   const result = await compileContext({ query, actions, nodes, includeKnowledge, budget: { total: budget }, projectRoot, globalScope,
     derivedDir, indexScopes, contributions, versionInputs: surfaceInputsHash({ skillsDir }), skillSelection, routedSkills,
-    includeInstructionDelivery, includeLocalAttention: true, lessonReview, project, metaharness });
+    includeInstructionDelivery, includeLocalAttention: true, lessonReview, project, metaharness,
+    profile, runtimeContext, retainedDelivery, deliverySession: caller || 'cli', deliveryGeneration: '1' });
   const taskSkills = taskSkillBindings(skillSelection.skills);
   if (changedTaskSkills(taskSkills).length) throw new Error('A selected skill changed while building this capsule. Run context again.');
   if (debug && format === 'text') throw new Error('--debug requires --format json');
-  const response = capsuleResponse(result, { total: budget, debug, format });
-  let output = renderCapsule(response, format);
+  const response = capsuleResponse(result, { total: budget, debug, format, profile });
+  let output;
+  if (result.deltaDelivery && (result.deltaDelivery.mode === 'reuse' || result.deltaDelivery.mode === 'append')) {
+    const compactBody = [result.deltaDelivery.text, result.deltaDelivery.supporting].filter(Boolean).join('\n\n---\n\n');
+    const compactTokens = estimateTokens(compactBody);
+    if (format === 'text') {
+      output = `ready:${response.ready} profile:delta mode:${result.deltaDelivery.mode} retained_count:${result.deltaDelivery.retained_count} delta_count:${result.deltaDelivery.delta_count} tokens:${compactTokens} budget:${budget} rules_hash:${result.stats.rules_hash} version:${result.stats.version}\n${compactBody}`;
+    } else {
+      output = JSON.stringify({ ...response, context: compactBody, stats: { ...response.stats, total_tokens: compactTokens } });
+    }
+  } else {
+    output = renderCapsule(response, format);
+  }
   try {
     writeSkillRuleIndex(targetRoot, Object.fromEntries(Object.entries(skillIndex).map(([id, entry]) => [id, { hash: entry.hash, count: entry.count }])));
   } catch { /* the gate then asks for nothing */ }
@@ -279,5 +305,6 @@ Delivers each applicable rule as verified concise wording or its full original, 
   } });
   if (!response.ready) process.exitCode = 2;
   else if (!receiptMetadata) noteDelivery(caller, query, result.stats.rules_hash, taskSkills, heldSkills, sourceRevision,
-    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)), targetRoot, result.stats.attention_hash);
+    layer === 'auto' && includeKnowledge && ['read', 'edit', 'test'].every(action => actions.includes(action)), targetRoot, result.stats.attention_hash,
+    result.deltaDelivery?.receipt || null);
 }

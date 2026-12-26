@@ -13,7 +13,8 @@ const NOW = '2026-12-02T00:00:00.000Z';
 describe('a sort plan', () => {
   it('reads each destination', () => {
     expect(parseDestination('core')).toMatchObject({ kind: 'core' });
-    expect(parseDestination('act:edit,publish')).toMatchObject({ kind: 'act', actions: ['edit', 'publish'] });
+    expect(parseDestination('act:edit,publish')).toMatchObject({ kind: 'act', actions: ['edit', 'publish'], shared: false });
+    expect(parseDestination('act:publish|shared')).toMatchObject({ kind: 'act', actions: ['publish'], shared: true });
     expect(parseDestination('skill:Plugin,security')).toMatchObject({ kind: 'skill', skills: ['plugin', 'security'], kept: false });
     expect(parseDestination('skill:plugin|kept')).toMatchObject({ kind: 'skill', kept: true });
     expect(parseDestination('written:plugin')).toMatchObject({ kind: 'written', skills: ['plugin'] });
@@ -27,7 +28,7 @@ describe('a sort plan', () => {
     expect(parseDestination('archive').kind).toBe('archive');
   });
   it('refuses a destination that is unknown or names two places', () => {
-    for (const bad of ['', 'somewhere', 'act:', 'act:fly', 'skill:', 'written:a,b', 'repo:', 'merge:', 'merge:other:x', 'core|fact', 'core|act:edit', 'act:edit|skill:plugin', 'fact|repo:x', 'core|kept']) {
+    for (const bad of ['', 'somewhere', 'act:', 'act:fly', 'skill:', 'written:a,b', 'repo:', 'merge:', 'merge:other:x', 'core|fact', 'core|act:edit', 'act:edit|skill:plugin', 'fact|repo:x', 'core|kept', 'shared', 'core|shared']) {
       expect(() => parseDestination(bad), bad).toThrow();
     }
   });
@@ -44,6 +45,7 @@ describe('placing a rule', () => {
     expect(placeRule(node, parseDestination('core'))).toMatchObject({ tags: ['topic', 'context:universal'] });
     expect(placeRule(node, parseDestination('core')).routes_to_skills).toBeUndefined();
     expect(placeRule(node, parseDestination('act:test,deploy')).tags).toEqual(['topic', 'context:action:test', 'context:action:deploy']);
+    expect(placeRule(node, parseDestination('act:publish|shared')).tags).toEqual(['topic', 'context:shared', 'context:action:publish']);
     const routed = placeRule(node, parseDestination('skill:plugin'));
     expect(routed).toMatchObject({ tags: ['topic'], routes_to_skills: ['plugin'] });
     expect(placeRule(node, parseDestination('skill:plugin|kept')).x_skill_review).toBe('kept');

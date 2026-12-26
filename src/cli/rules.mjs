@@ -12,6 +12,7 @@ import {
   CONTEXT_ACTIONS, RULE_CATEGORIES, curatedRules, selectRules, ruleFingerprint, curationMatches, estimateTokens, ruleAppliesToRepo, originalRuleText, renderRule, currentConciseReview,
 } from '../core/context-policy.mjs';
 import { parseSortPlan, runSortPlan, sortStatus } from '../core/rule-sort.mjs';
+import { buildRuleChangelog, ENSHRINEMENT_STAGES, parseSinceDuration } from '../core/rule-changelog.mjs';
 import { writeNodeValidatedAsync } from '../core/validated-write.mjs';
 import { queueConciseRuleWrite } from '../core/rule-concise.mjs';
 import remember from './remember.mjs';
@@ -56,6 +57,8 @@ function help() {
     audit   [--budget N] [--top N] [--json]   Capsule size per action, largest rules, curation health
     show    <slug> [--global|--project|--brain NAME] [--json]  Print one rule's full text (the capsule's rule ids are expandable this way)
     history <slug> [--global|--project|--brain NAME] [--json]  A rule's change history (timestamp, action, before/after revision)
+    changelog [--since 24h|7d|ISO] [--stage ${ENSHRINEMENT_STAGES.join('|')}] [--limit N] [--global|--project|--brain NAME] [--json]
+             Cross-brain rule enshrinement changelog with lifecycle stages and token-savings ledger
     check   "<draft>" [--json]                Compare a draft with visible active rules using local text
     draft   [--all] [--actions a,b] [--out F]  Write an applicability policy scaffold
     draft   --propose [--out F] [--json]       Queue an included-plan review and write its proposed policy; applies nothing
@@ -556,6 +559,41 @@ async function history(args) {
   for (const row of rows) console.log(row.at + ' ' + row.action + ' ' + row.subject + ' ' + row.before + ' -> ' + row.after);
 }
 
+async function changelog(args) {
+  const { flags } = parseFlags(args, ['brain', 'since', 'stage', 'limit']);
+  if (flags.help) {
+    console.log(`Usage: total-recall rules changelog [--since 24h|7d|ISO] [--stage ${ENSHRINEMENT_STAGES.join('|')}] [--limit N] [--global|--project|--brain NAME] [--json]`);
+    return;
+  }
+  const brains = getBothBrains();
+  const named = (name) => findLocalBrain(listLocalBrains({ activeProject: brains.project }), name);
+  const selected = flags.brain ? named(flags.brain) : flags.global ? brains.global : flags.project ? brains.project : brains.project || brains.global;
+  if (!selected || !isBrainEnabled(selected.brainDir) || !fs.existsSync(path.join(selected.brainDir, 'memory-vault'))) {
+    throw new Error('No enabled brain in selected scope');
+  }
+  const targets = flags.global
+    ? [{ layer: 'global', brainDir: selected.brainDir }]
+    : flags.project || flags.brain
+      ? [{ layer: 'project', brainDir: selected.brainDir }]
+      : [
+          { layer: 'project', brainDir: selected.brainDir },
+          ...(brains.global && brains.global.brainDir !== selected.brainDir ? [{ layer: 'global', brainDir: brains.global.brainDir }] : []),
+        ];
+  const sinceMs = flags.since ? parseSinceDuration(flags.since) : null;
+  const limit = flags.limit ? Number(flags.limit) : 50;
+  const report = buildRuleChangelog({ brains: targets, sinceMs, stageFilter: flags.stage || null, limit });
+  if (flags.json) { console.log(JSON.stringify(report, null, 2)); return; }
+  const s = report.summary;
+  console.log(`Rule enshrinement changelog (${report.returned}/${report.total_events} events)`);
+  console.log(`  stages: candidate ${s.stage_counts.candidate}, universal ${s.stage_counts.universal}, scoped ${s.stage_counts.scoped}, codified ${s.stage_counts.codified}, retired ${s.stage_counts.retired}`);
+  console.log(`  tokens: active ${s.active_current_tokens}/${s.active_original_tokens} (concise saved ${s.concise_saved_tokens} across ${s.concise_verified_rules} rules; codified saved ${s.codified_saved_tokens}; retired saved ${s.retired_saved_tokens})`);
+  for (const e of report.events) {
+    const delta = e.saved_tokens > 0 ? ` (-${e.saved_tokens} tok)` : '';
+    const why = e.rationale ? ` — ${e.rationale}` : '';
+    console.log(`  ${e.at} [${e.layer}:${e.stage}] ${e.action} ${e.slug}${delta}${why}`);
+  }
+}
+
 export default async function rules(args = []) {
   const [cmd, ...rest] = args;
   if (!cmd || cmd === '--help' || cmd === 'help') return help();
@@ -569,5 +607,6 @@ export default async function rules(args = []) {
   if (cmd === 'sort') return sort(rest);
   if (cmd === 'show') return show(rest);
   if (cmd === 'history') return history(rest);
+  if (cmd === 'changelog') return changelog(rest);
   throw new Error(`Unknown rules command: ${cmd}. Run total-recall rules --help`);
 }

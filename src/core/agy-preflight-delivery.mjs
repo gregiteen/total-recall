@@ -6,7 +6,7 @@ import { changedTaskSkills } from './task-skills.mjs';
 import { currentRuleRevision } from './rule-source.mjs';
 import {
   lastPromptMs, markSessionAck, markSessionAckPending, receiptPath,
-  recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillHashes,
+  recordCapsuleDelivery, recordSkillRuleDelivery, sessionKey, skillHashes, touchProjectDocs,
 } from './preflight-receipt.mjs';
 import { fallbackFile, stateDir, writeBookkeeping } from './preflight-stamps.mjs';
 
@@ -226,7 +226,16 @@ export function deliverAgyPart({
     recordSkillRuleDelivery(root, session, pending.heldSkills, { home, now });
   }
   clearAgyDelivery(session, { home, now });
-  markSessionAck(root, session, { home, now, sourceRevision: pending.sourceRevision || undefined });
+  markSessionAck(root, session, {
+    home,
+    now,
+    sourceRevision: pending.sourceRevision || undefined,
+    rules: receipt.rules,
+    ruleGenerations: receipt.rule_generations,
+    task: receipt.task,
+    actions: receipt.actions,
+  });
+  touchProjectDocs(root, session, { home });
   return {
     ok: true,
     complete: true,

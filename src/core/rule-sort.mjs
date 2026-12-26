@@ -26,7 +26,7 @@ const list = (text) => String(text || '').split(',').map(item => item.trim().toL
 export function parseDestination(text) {
   const parts = String(text || '').split('|').map(part => part.trim()).filter(Boolean);
   if (!parts.length) throw new Error('no destination');
-  const out = { kind: null, actions: [], skills: [], repo: null, keeper: null, keeperLayer: null, kept: false };
+  const out = { kind: null, actions: [], skills: [], repo: null, keeper: null, keeperLayer: null, kept: false, shared: false };
   const kind = (value) => { if (out.kind && out.kind !== value) throw new Error(`${out.kind} cannot be combined with ${value}`); out.kind = value; };
   for (const part of parts) {
     const [head, ...tail] = part.split(':');
@@ -35,6 +35,7 @@ export function parseDestination(text) {
     else if (part === 'fact') kind('fact');
     else if (part === 'archive') kind('archive');
     else if (part === 'kept') out.kept = true;
+    else if (part === 'shared') out.shared = true;
     else if (head === 'act') {
       out.actions = list(value);
       const unknown = out.actions.filter(action => !CONTEXT_ACTIONS.has(action));
@@ -64,6 +65,7 @@ export function parseDestination(text) {
   }
   if (!out.kind) throw new Error('no destination');
   if (out.kept && out.kind !== 'skill' && !(out.kind === 'repo' && out.skills.length)) throw new Error('kept applies to a rule routed to a skill');
+  if (out.shared && !(out.kind === 'act' && out.actions.length)) throw new Error('shared applies only with act:<a,b>');
   if (out.actions.length && out.skills.length) throw new Error('a rule goes to a kind of work or to a skill, not both');
   return out;
 }
@@ -87,7 +89,9 @@ export function parseSortPlan(text) {
 }
 
 const plainTags = (node) => (Array.isArray(node.tags) ? node.tags : []).filter(tag => !String(tag).startsWith('context:'));
-const contextTags = (row) => (row.kind === 'core' ? ['context:universal'] : row.actions.map(action => `context:action:${action}`));
+const contextTags = (row) => (row.kind === 'core'
+  ? ['context:universal']
+  : [...(row.shared ? ['context:shared'] : []), ...row.actions.map(action => `context:action:${action}`)]);
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** The rule as it should be once it applies where the row says. */

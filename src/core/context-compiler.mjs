@@ -19,6 +19,66 @@ import { effectiveLessonAttention } from './lesson-attention.mjs';
 
 const DEFAULT_BUDGET = { total: 4000 };
 
+export const CONTEXT_PROFILES = Object.freeze(['full', 'delta', 'focused', 'mesh-worker', 'audit']);
+
+export function resolveContextProfile(profileName = 'full', options = {}) {
+  const profile = String(profileName || 'full').trim().toLowerCase();
+  if (!CONTEXT_PROFILES.includes(profile)) {
+    throw new Error(`Unknown context profile "${profileName}". Expected one of: ${CONTEXT_PROFILES.join(', ')}`);
+  }
+  const baseActions = Array.isArray(options.actions) ? options.actions : [];
+  const baseBudget = { ...DEFAULT_BUDGET, ...(options.budget || {}) };
+  const baseKnowledge = { ...(options.knowledgeOptions || {}) };
+  if (profile === 'focused') {
+    return {
+      profile,
+      actions: baseActions,
+      budget: options.budget?.total ? baseBudget : { ...baseBudget, total: Math.min(baseBudget.total, 3200) },
+      knowledgeOptions: { ...baseKnowledge, limit: baseKnowledge.limit ?? 1 },
+      includeLocalAttention: options.includeLocalAttention ?? false,
+      includeInstructionDelivery: Boolean(options.includeInstructionDelivery),
+    };
+  }
+  if (profile === 'mesh-worker') {
+    return {
+      profile,
+      actions: baseActions,
+      budget: baseBudget,
+      knowledgeOptions: baseKnowledge,
+      includeLocalAttention: false,
+      includeInstructionDelivery: Boolean(options.includeInstructionDelivery),
+    };
+  }
+  if (profile === 'audit') {
+    return {
+      profile,
+      actions: baseActions.length ? baseActions : ['read'],
+      budget: baseBudget,
+      knowledgeOptions: baseKnowledge,
+      includeLocalAttention: false,
+      includeInstructionDelivery: Boolean(options.includeInstructionDelivery),
+    };
+  }
+  if (profile === 'delta') {
+    return {
+      profile,
+      actions: baseActions,
+      budget: baseBudget,
+      knowledgeOptions: baseKnowledge,
+      includeLocalAttention: options.includeLocalAttention ?? false,
+      includeInstructionDelivery: true,
+    };
+  }
+  return {
+    profile: 'full',
+    actions: baseActions,
+    budget: baseBudget,
+    knowledgeOptions: baseKnowledge,
+    includeLocalAttention: options.includeLocalAttention ?? false,
+    includeInstructionDelivery: Boolean(options.includeInstructionDelivery),
+  };
+}
+
 // Rough token estimation: ~4 chars per token (conservative)
 const CHARS_PER_TOKEN = 4;
 
@@ -78,6 +138,11 @@ export async function compileContext({
   knowledgeOptions = {}, skillSelection, routedSkills = [], globalScope = false, includeInstructionDelivery = false,
   includeLocalAttention = false, attentionProvider = retrievePluginAttention,
   lessonAttentionProvider = effectiveLessonAttention,
+  profile = 'full',
+  runtimeContext = null,
+  retainedDelivery = null,
+  deliverySession = 'cli',
+  deliveryGeneration = '1',
   // Whether automatic Lesson Review is running for this session's brain: 'running' | 'paused' | 'held'.
   // Rendered as a one-line status so an agent knows the review happens and can `flag` problems.
   lessonReview = null,
@@ -88,10 +153,15 @@ export async function compileContext({
   metaharness = null,
 } = {}) {
   const startTime = Date.now();
-  const b = { ...DEFAULT_BUDGET, ...budget };
+  const resolvedProfile = resolveContextProfile(profile, { actions, budget, knowledgeOptions, includeLocalAttention, includeInstructionDelivery });
+  actions = resolvedProfile.actions;
+  const b = resolvedProfile.budget;
+  knowledgeOptions = resolvedProfile.knowledgeOptions;
+  includeLocalAttention = resolvedProfile.includeLocalAttention;
+  includeInstructionDelivery = resolvedProfile.includeInstructionDelivery;
   const allNodes = (nodes || getNodes(vaultDir)).map(n => ({ ...n }));
   const curated = curatedRules(allNodes);
-  const general = selectRules(curated, { actions, projectRoot, globalScope });
+  const general = selectRules(curated, { actions, projectRoot, globalScope, runtimeContext });
   const logicalSkills = skillSelection?.skills || [];
   const skills = taskSkillLayers(logicalSkills);
   const activated = new Set([...logicalSkills.map(skill => skill.skillId), ...routedSkills]);
@@ -247,8 +317,27 @@ export async function compileContext({
       supporting: result.sections.supporting,
       projectBriefDelivered: Boolean(projectBrief && result.sections.supporting.includes(projectBrief)),
     };
+    if (resolvedProfile.profile === 'delta') {
+      const planned = planInstructionDelivery(result.instructionDelivery, {
+        session: deliverySession,
+        generation: deliveryGeneration,
+        retained: retainedDelivery || null,
+      });
+      const retainedCount = retainedDelivery && Array.isArray(retainedDelivery.instructions) && (planned.mode === 'reuse' || planned.mode === 'append')
+        ? retainedDelivery.instructions.length
+        : 0;
+      result.deltaDelivery = {
+        mode: planned.mode,
+        text: planned.text,
+        supporting: planned.supporting,
+        receipt: planned.receipt,
+        retained_count: retainedCount,
+        delta_count: Math.max(0, result.instructionDelivery.instructions.length - retainedCount),
+      };
+    }
     delete result.sections;
   }
+  result.stats.profile = resolvedProfile.profile;
   const concise = rules.filter(node => currentConciseReview(node)?.verdict === 'verified').length;
   const count = required.length + contributions.filter(item => item.required && item.text).length;
   result.counts = { rules: count, concise, full: count - concise, referenced: 0 };
@@ -363,14 +452,26 @@ export function renderCapsule(result, format = 'json') {
 }
 
 /** Budget the actual wire representation, including metadata, escaping and status. */
-export function capsuleResponse(result, { total = 4000, debug = false, format = 'json' } = {}) {
+export function capsuleResponse(result, { total = 4000, debug = false, format = 'json', profile } = {}) {
   if (!Number.isFinite(total) || total < 1) throw new Error('Context total must be a positive finite token estimate');
-  const stats = debug ? { ...result.stats } : {
+  const resolvedProfile = result.stats.profile || profile;
+  const deltaStats = result.deltaDelivery ? {
+    mode: result.deltaDelivery.mode,
+    retained_count: result.deltaDelivery.retained_count,
+    delta_count: result.deltaDelivery.delta_count,
+  } : undefined;
+  const stats = debug ? {
+    ...result.stats,
+    ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+    ...(deltaStats ? { delta: deltaStats } : {}),
+  } : {
     version: result.stats.version, rules_hash: result.stats.rules_hash, mode: result.stats.mode,
     token_measurement: 'estimated_chars_divided_by_four',
     required_count: result.stats.required_ids.length, body_tokens: estimateTokens(result.context),
     retrieval: summarizeRetrieval(result.stats.retrieval),
     ...(result.stats.rule_order ? { rule_order: result.stats.rule_order } : {}),
+    ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+    ...(deltaStats ? { delta: deltaStats } : {}),
   };
   const response = { ready: result.ready, compacted: result.counts.concise > 0, context: result.context, counts: result.counts, stats };
   if (result.stats.task_skills) stats.task_skills = result.stats.task_skills;
